@@ -3,7 +3,7 @@
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 
-use crate::run::{Run, RunId};
+use crate::run::{Run, RunId, RunStatus};
 use crate::store::{Store, StoreError, schema_version};
 
 #[derive(Serialize)]
@@ -44,6 +44,52 @@ pub struct ApprovalAudit {
     pub revision: String,
     pub policy: String,
     pub recorded_at: String,
+}
+
+pub struct AuditEvent {
+    pub id: i64,
+    pub attempt: i64,
+    pub name: String,
+    pub observed_at: String,
+}
+
+impl RunAudit {
+    fn status(&self) -> RunStatus {
+        let Some(attempt) = self.attempts.last() else {
+            return self.run.status;
+        };
+        if self
+            .approvals
+            .iter()
+            .any(|entry| entry.attempt == attempt.id)
+        {
+            return RunStatus::Approved;
+        }
+        match attempt.status.as_str() {
+            "interrupted" => return RunStatus::Interrupted,
+            "recovered" => return RunStatus::Recovered,
+            _ => {}
+        }
+        if self.run.status != RunStatus::Registered {
+            return self.run.status;
+        }
+        if let Some(review) = &self.review
+            && review.attempt == attempt.id
+        {
+            return if review.findings == 0 {
+                RunStatus::AwaitingApproval
+            } else {
+                RunStatus::ChangesRequired
+            };
+        }
+        match (attempt.status.as_str(), attempt.role.as_deref()) {
+            ("running", Some("review")) => RunStatus::Reviewing,
+            ("running", _) => RunStatus::Implementing,
+            ("cancelled", _) => RunStatus::Cancelled,
+            ("completed", _) => RunStatus::Interrupted,
+            _ => RunStatus::Failed,
+        }
+    }
 }
 
 impl Store {
@@ -118,7 +164,44 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<_>>()?;
         }
+        report.run.status = report.status();
         db.commit()?;
         Ok(report)
+    }
+
+    /// Read the newest registered run IDs, up to the given limit.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn recent_runs(&self, limit: u8) -> Result<Vec<RunId>, StoreError> {
+        let mut query = self
+            .connection
+            .prepare("SELECT id FROM runs ORDER BY id DESC LIMIT ?1")?;
+        let rows = query.query_map([limit], |row| row.get(0))?;
+        rows.map(|row| Ok(RunId::new(row?)?)).collect()
+    }
+
+    /// Read up to 64 events after the last displayed cursor.
+    ///
+    /// # Errors
+    /// Returns an error if the run history cannot be read.
+    pub fn events_after(&self, id: RunId, after: i64) -> Result<Vec<AuditEvent>, StoreError> {
+        if schema_version(&self.connection)? < 2 {
+            return Ok(Vec::new());
+        }
+        let mut query = self.connection.prepare(
+            "SELECT e.id, e.attempt_id, e.name, e.observed_at
+             FROM attempt_events e JOIN attempts a ON a.id = e.attempt_id
+             WHERE a.run_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT 64",
+        )?;
+        let rows = query.query_map((id.get(), after), |row| {
+            Ok(AuditEvent {
+                id: row.get(0)?,
+                attempt: row.get(1)?,
+                name: row.get(2)?,
+                observed_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

@@ -127,6 +127,11 @@ pub(crate) enum WorkspaceError {
 }
 
 impl WorkspaceConfig {
+    #[cfg(unix)]
+    pub(crate) fn environment_names(&self) -> impl Iterator<Item = &String> {
+        self.environments.keys()
+    }
+
     pub(crate) fn select<'a>(
         &'a self,
         project: &str,

@@ -256,6 +256,18 @@ impl Store {
         Ok(result)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn set_status(&self, id: RunId, status: RunStatus) -> Result<(), StoreError> {
+        let updated = self.connection.execute(
+            "UPDATE runs SET status = ?1 WHERE id = ?2",
+            params![status.as_str(), id.get()],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound(id.get()));
+        }
+        Ok(())
+    }
+
     /// Execute one provider attempt and persist its sanitized event history.
     ///
     /// # Errors

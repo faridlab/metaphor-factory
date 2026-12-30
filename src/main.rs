@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod config;
+#[cfg(unix)]
+mod console;
 mod workspace;
 
 use std::fs::File;
@@ -52,6 +54,12 @@ enum Command {
     },
     /// Validate a handoff and display its run and tested revision.
     CheckHandoff { file: PathBuf },
+    /// Inspect and operate on Factory runs in the terminal.
+    #[cfg(unix)]
+    Console {
+        #[command(subcommand)]
+        view: Option<console::View>,
+    },
     /// Work with the local run history.
     Run {
         #[command(subcommand)]
@@ -156,6 +164,8 @@ fn main() -> anyhow::Result<()> {
             )
         }
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config)?),
+        #[cfg(unix)]
+        Command::Console { view } => console::run(view, &config, stdout),
         Command::Context {
             target,
             run,
@@ -196,7 +206,7 @@ fn main() -> anyhow::Result<()> {
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match command {
         #[cfg(unix)]
-        RunCommand::Execute(args) => execute_workflow(&args, config, stdout),
+        RunCommand::Execute(args) => execute_workflow(&args, config, stdout, false),
         RunCommand::Register { tracker, issue } => {
             let task = TaskRef::new(tracker, issue)?;
             let store = Store::open_for_write(&config.database_path())?;
@@ -209,7 +219,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         }
         RunCommand::Show { id } => {
             let store = Store::open_for_read(&config.database_path())?;
-            write_json(stdout, &store.run(id)?)
+            write_json(stdout, &store.audit(id)?.run)
         }
         RunCommand::Attempts { id } => {
             let store = Store::open_for_read(&config.database_path())?;
@@ -251,7 +261,12 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
 }
 
 #[cfg(unix)]
-fn execute_workflow(args: &ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+fn execute_workflow(
+    args: &ExecuteArgs,
+    config: &Config,
+    stdout: impl Write,
+    terminal: bool,
+) -> anyhow::Result<()> {
     use metaphor_factory::{
         claude::Claude,
         codex::Codex,
@@ -281,7 +296,11 @@ fn execute_workflow(args: &ExecuteArgs, config: &Config, stdout: impl Write) -> 
     };
     let cancellation = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&cancellation);
-    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
+    ctrlc::set_handler(move || {
+        if !signal.swap(true, Ordering::Relaxed) && terminal {
+            eprintln!("Cancellation requested. Waiting for the runner to stop.");
+        }
+    })?;
     let result = workflow::execute(
         &store,
         &tracker,

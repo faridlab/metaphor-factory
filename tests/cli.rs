@@ -93,6 +93,19 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
     assert_eq!(audit["review"]["environment"], "fixture");
     assert_eq!(audit["approvals"][0]["revision"], "tested-revision");
     assert_eq!(audit["remaining_quota"], Value::Null);
+    #[cfg(unix)]
+    {
+        let console = factory(&config, &["console", "show", "1"])?;
+        ensure!(
+            console.status.success(),
+            "could not read fixture in the console"
+        );
+        let lines = String::from_utf8(console.stdout)?;
+        assert!(lines.contains("Run 1  approved  DIT test-dit #42"));
+        assert!(lines.contains("Review findings  0"));
+        assert!(lines.contains("12s"));
+        assert!(!lines.contains("canary"));
+    }
     Ok(())
 }
 

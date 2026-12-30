@@ -86,6 +86,15 @@ struct Locator {
 }
 
 impl Tracker<'_> {
+    /// Read the issue detail produced by the native DIT CLI.
+    ///
+    /// # Errors
+    /// Returns an error if DIT cannot read the issue.
+    pub fn describe(&self, issue: NonZeroU32) -> Result<String, DitError> {
+        let output = self.invoke(None, "issue", &["show", &format!("#{issue}")])?;
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
     /// Check prerequisites, acquire a DIT claim and move the issue to `in_progress`.
     ///
     /// # Errors

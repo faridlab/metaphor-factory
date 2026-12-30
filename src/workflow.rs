@@ -18,7 +18,7 @@ use crate::{
     gates::{Gate, GateError},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
     provider::{Adapter, ProviderError, Request, Role},
-    run::RunId,
+    run::{RunId, RunStatus},
     store::{RecordedAttempt, Store, StoreError},
     supervisor::ExecutionError,
     worktree::{Changes, Worktree, WorktreeError},
@@ -161,13 +161,33 @@ pub fn execute(
     }
     let item = store.run(input.run)?;
     let claim = tracker.begin(item.task.issue())?;
-    let run = stages(store, input, implementation, reviewer, cancel);
+    let run = store
+        .set_status(input.run, RunStatus::Implementing)
+        .map_err(WorkflowError::from)
+        .and_then(|()| stages(store, input, implementation, reviewer, cancel));
     let disposition = if run.is_ok() {
         Disposition::ReadyForReview
     } else {
         Disposition::Failed
     };
-    match (run, tracker.record(&claim, input.run, disposition)) {
+    let recorded = tracker.record(&claim, input.run, disposition);
+    let status = match (&run, &recorded) {
+        (_, Err(_)) => RunStatus::TrackerHeld,
+        (Ok(ready), Ok(())) if ready.review.findings.is_empty() => RunStatus::AwaitingApproval,
+        (Ok(_), Ok(())) => RunStatus::ChangesRequired,
+        (
+            Err(
+                WorkflowError::Cancelled
+                | WorkflowError::Store(StoreError::Execution(ExecutionError::Cancelled))
+                | WorkflowError::Gate(GateError::Execution(ExecutionError::Cancelled)),
+            ),
+            Ok(()),
+        ) => RunStatus::Cancelled,
+        (Err(WorkflowError::GateHeld(_)), Ok(())) => RunStatus::GateHeld,
+        (Err(_), Ok(())) => RunStatus::Failed,
+    };
+    store.set_status(input.run, status)?;
+    match (run, recorded) {
         (Ok(ready), Ok(())) => Ok(ready),
         (Err(run), Ok(())) => Err(run),
         (Ok(_), Err(error)) => Err(error.into()),
@@ -225,6 +245,7 @@ fn stages(
         Some(subject) => checkout.commit_with_subject(allowed, subject)?,
         None => checkout.commit(allowed)?,
     };
+    store.set_status(input.run, RunStatus::Checking)?;
     verify_and_review(
         store, input, &checkout, &changes, &artifacts, reviewer, cancel,
     )
@@ -328,6 +349,7 @@ fn verify_and_review(
         &input.state_dir.join(artifacts).join("review-context.json"),
         &review.snapshot,
     )?;
+    store.set_status(input.run, RunStatus::Reviewing)?;
     let result = store.execute(
         input.run,
         reviewer,
@@ -353,6 +375,10 @@ fn verify_and_review(
         &input.state_dir.join(artifacts).join("review-status.json"),
         &serde_json::json!({"findings": review.findings.len()}),
     )?;
+    write_record(
+        &input.state_dir.join(artifacts).join("review-details.json"),
+        &review,
+    )?;
     Ok(ReviewReady {
         run: input.run,
         tested: changes.tested.clone(),
@@ -363,10 +389,13 @@ fn verify_and_review(
 }
 
 fn write_record(path: &Path, record: &impl Serialize) -> Result<(), WorkflowError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let bytes = serde_json::to_vec_pretty(record)?;
     OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(path)?
         .write_all(&bytes)?;
     Ok(())

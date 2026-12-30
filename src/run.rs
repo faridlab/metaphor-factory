@@ -77,16 +77,41 @@ impl TaskRef {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
     Registered,
+    Implementing,
+    Checking,
+    Reviewing,
+    AwaitingApproval,
+    ChangesRequired,
+    Approved,
+    Cancelled,
+    Failed,
+    GateHeld,
+    TrackerHeld,
+    Interrupted,
+    Recovered,
 }
 
 impl RunStatus {
-    pub(crate) fn as_str(&self) -> &'static str {
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Registered => "registered",
+            Self::Implementing => "implementing",
+            Self::Checking => "checking",
+            Self::Reviewing => "reviewing",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::ChangesRequired => "changes_required",
+            Self::Approved => "approved",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+            Self::GateHeld => "gate_held",
+            Self::TrackerHeld => "tracker_held",
+            Self::Interrupted => "interrupted",
+            Self::Recovered => "recovered",
         }
     }
 }
@@ -97,6 +122,18 @@ impl FromStr for RunStatus {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "registered" => Ok(Self::Registered),
+            "implementing" => Ok(Self::Implementing),
+            "checking" => Ok(Self::Checking),
+            "reviewing" => Ok(Self::Reviewing),
+            "awaiting_approval" => Ok(Self::AwaitingApproval),
+            "changes_required" => Ok(Self::ChangesRequired),
+            "approved" => Ok(Self::Approved),
+            "cancelled" => Ok(Self::Cancelled),
+            "failed" => Ok(Self::Failed),
+            "gate_held" => Ok(Self::GateHeld),
+            "tracker_held" => Ok(Self::TrackerHeld),
+            "interrupted" => Ok(Self::Interrupted),
+            "recovered" => Ok(Self::Recovered),
             other => Err(RunError::Status(other.to_owned())),
         }
     }

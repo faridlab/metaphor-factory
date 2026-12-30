@@ -86,3 +86,17 @@ metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR
 ```
 
 Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
+
+## Local operator console
+
+```sh
+metaphor-factory console
+metaphor-factory console show "$RUN"
+metaphor-factory console task "$RUN"
+metaphor-factory console patch "$RUN"
+metaphor-factory console follow "$RUN" --after "$LAST_EVENT"
+```
+
+`console project`, `console agents` and `console settings` show project resolution, installed provider capabilities, and configured workspaces. `console show` shows the run lifecycle, gate results and review receipts. Add `--findings` to read the local findings record when available. `run show` reports the same lifecycle.
+
+Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.

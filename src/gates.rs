@@ -85,7 +85,7 @@ struct Service {
     outcome: OrcargoOutcome,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct GateRecord {
     pub name: String,
     pub revision: Revision,
