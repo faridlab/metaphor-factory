@@ -3,7 +3,8 @@
 mod config;
 mod workspace;
 
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
@@ -14,7 +15,11 @@ use serde_json::json;
 use config::Config;
 use metaphor_factory::run::{RunId, TaskRef};
 use metaphor_factory::store::Store;
-use metaphor_factory::{context, provider::Role};
+use metaphor_factory::{
+    context,
+    handoff::{Handoff, MAX_HANDOFF_BYTES},
+    provider::Role,
+};
 use workspace::WorkspaceError;
 
 #[derive(Parser)]
@@ -45,6 +50,8 @@ enum Command {
         #[arg(long)]
         with_metaphor_brief: bool,
     },
+    /// Validate a handoff and display its run and tested revision.
+    CheckHandoff { file: PathBuf },
     /// Work with the local run history.
     Run {
         #[command(subcommand)]
@@ -103,6 +110,17 @@ fn main() -> anyhow::Result<()> {
     let stdout = io::stdout().lock();
     match cli.command {
         Command::CheckConfig => write_json(stdout, &json!({ "version": config.version })),
+        Command::CheckHandoff { file } => {
+            let mut contents = Vec::new();
+            File::open(file)?
+                .take(u64::try_from(MAX_HANDOFF_BYTES)? + 1)
+                .read_to_end(&mut contents)?;
+            let handoff = Handoff::decode(&contents)?;
+            write_json(
+                stdout,
+                &json!({ "version": handoff.details().version, "run_id": handoff.details().run_id, "tested": handoff.details().tested }),
+            )
+        }
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config)?),
         Command::Context {
             target,
