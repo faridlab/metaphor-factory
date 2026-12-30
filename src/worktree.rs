@@ -1,0 +1,298 @@
+//! Allocate a single writer for a repository and inspect its actual changes.
+
+use std::fs::{self, File, OpenOptions};
+use std::path::{Component, Path, PathBuf};
+
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::{
+    git::{self, GitError},
+    handoff::{HandoffError, Revision},
+    run::RunId,
+};
+
+#[derive(Debug, Error)]
+pub enum WorktreeError {
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error(transparent)]
+    Revision(#[from] HandoffError),
+    #[error("could not prepare the Factory worktree directory: {0}")]
+    Directory(#[source] std::io::Error),
+    #[error("another local Factory writer holds this repository: {0}")]
+    Writer(#[source] std::fs::TryLockError),
+    #[error("Factory worktrees must live outside the source checkout")]
+    InsideSource,
+    #[error("expected a Git checkout root at {}", .0.display())]
+    Source(PathBuf),
+    #[error("worktree paths must be valid UTF-8")]
+    UnsupportedPath,
+    #[error("worktree contains uncommitted changes")]
+    Dirty,
+    #[error("worktree HEAD no longer matches the expected detached revision")]
+    UnexpectedHead,
+    #[error("worktree contains a change outside the approved paths: {}", .0.display())]
+    OutOfScope(PathBuf),
+    #[error("the implementation produced no changed files")]
+    NoChanges,
+    #[error("the Git status response was invalid")]
+    InvalidStatus,
+}
+
+pub struct Worktree {
+    path: PathBuf,
+    base: Revision,
+    _writer: File,
+}
+
+#[derive(Serialize)]
+pub struct Changes {
+    pub base: Revision,
+    pub tested: Revision,
+    pub files: Vec<PathBuf>,
+}
+
+impl Worktree {
+    /// Allocate a detached worktree from the current source revision and hold its writer lease.
+    /// Keep the returned handle through implementation, verification, and review.
+    ///
+    /// # Errors
+    /// Returns an error if the source is not a Git root, allocation fails, or a writer already owns it.
+    pub fn allocate(source: &Path, directory: &Path, id: RunId) -> Result<Self, WorktreeError> {
+        let source = source.canonicalize().map_err(WorktreeError::Directory)?;
+        let root = git::text(&source, &["rev-parse", "--show-toplevel"])?;
+        if Path::new(root.trim_end_matches(['\r', '\n'])) != source {
+            return Err(WorktreeError::Source(source));
+        }
+
+        // Resolve the nearest existing ancestor before creation so a directory symlink
+        // cannot redirect state writes inside the approved source checkout.
+        let inside = directory
+            .ancestors()
+            .find(|parent| parent.exists())
+            .map(Path::canonicalize)
+            .transpose()
+            .map_err(WorktreeError::Directory)?
+            .is_some_and(|parent| parent.starts_with(&source));
+        if inside {
+            return Err(WorktreeError::InsideSource);
+        }
+        fs::create_dir_all(directory).map_err(WorktreeError::Directory)?;
+        let directory = directory.canonicalize().map_err(WorktreeError::Directory)?;
+        if directory.starts_with(&source) {
+            return Err(WorktreeError::InsideSource);
+        }
+        let common = git::text(
+            &source,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let lock_path =
+            Path::new(common.trim_end_matches(['\r', '\n'])).join("metaphor-factory-writer.lock");
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .map_err(WorktreeError::Directory)?;
+        lock.try_lock().map_err(WorktreeError::Writer)?;
+        let base = revision(&source)?;
+        let path = directory.join(format!("run-{}", id.get()));
+        git::output(
+            &source,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                "--",
+                path.to_str().ok_or(WorktreeError::UnsupportedPath)?,
+                base.as_str(),
+            ],
+        )?;
+        Ok(Self {
+            path,
+            base,
+            _writer: lock,
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn base(&self) -> &Revision {
+        &self.base
+    }
+
+    /// Read the tested commit and changed paths from a clean worktree.
+    ///
+    /// # Errors
+    /// Returns an error for an uncommitted or unrelated revision or if Git cannot inspect it.
+    pub fn capture(&self) -> Result<Changes, WorktreeError> {
+        let dirty = git::output(
+            &self.path,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        )?;
+        if !dirty.is_empty() {
+            return Err(WorktreeError::Dirty);
+        }
+        let tested = revision(&self.path)?;
+        git::output(
+            &self.path,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                self.base.as_str(),
+                tested.as_str(),
+            ],
+        )?;
+        let names = git::text(
+            &self.path,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                self.base.as_str(),
+                tested.as_str(),
+                "--",
+            ],
+        )?;
+        Ok(Changes {
+            base: self.base.clone(),
+            tested,
+            files: names.split_terminator('\0').map(PathBuf::from).collect(),
+        })
+    }
+
+    /// Commit exactly the worktree's current approved paths and capture the result.
+    ///
+    /// # Errors
+    /// Returns an error for out-of-scope paths, no changes, or a Git failure.
+    pub fn commit(&self, allowed: &[PathBuf]) -> Result<Changes, WorktreeError> {
+        self.commit_with_subject(allowed, "Apply scoped Factory task")
+    }
+
+    /// Commit the approved paths with the operator's subject and capture the result.
+    ///
+    /// # Errors
+    /// Returns an error for out-of-scope paths, no changes, or a Git failure.
+    pub(crate) fn commit_with_subject(
+        &self,
+        allowed: &[PathBuf],
+        subject: &str,
+    ) -> Result<Changes, WorktreeError> {
+        self.require_detached_head(&self.base)?;
+        let status = git::text(
+            &self.path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+            ],
+        )?;
+        let mut paths = Vec::new();
+        for entry in status.split_terminator('\0') {
+            let path = entry
+                .get(3..)
+                .filter(|value| !value.is_empty())
+                .ok_or(WorktreeError::InvalidStatus)?;
+            approve_path(Path::new(path), allowed)?;
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            return Err(WorktreeError::NoChanges);
+        }
+        let mut args = vec!["add", "--"];
+        args.extend(paths);
+        git::output(&self.path, &args)?;
+        let staged = git::text(
+            &self.path,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "--",
+            ],
+        )?;
+        for path in staged.split_terminator('\0') {
+            approve_path(Path::new(path), allowed)?;
+        }
+        self.require_detached_head(&self.base)?;
+        git::output(&self.path, &["commit", "-m", subject, "--"])?;
+        let changes = self.capture()?;
+        self.require_detached_head(&changes.tested)?;
+        let parents = git::text(
+            &self.path,
+            &["show", "-s", "--format=%P", changes.tested.as_str()],
+        )?;
+        if parents.trim() != self.base.as_str() {
+            return Err(WorktreeError::UnexpectedHead);
+        }
+        if changes.files.is_empty() {
+            return Err(WorktreeError::NoChanges);
+        }
+        for path in &changes.files {
+            approve_path(path, allowed)?;
+        }
+        Ok(changes)
+    }
+
+    fn require_detached_head(&self, expected: &Revision) -> Result<(), WorktreeError> {
+        let name = git::text(&self.path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        if name.trim() != "HEAD" || &revision(&self.path)? != expected {
+            return Err(WorktreeError::UnexpectedHead);
+        }
+        Ok(())
+    }
+
+    /// Read the patch for an already captured worktree revision.
+    ///
+    /// # Errors
+    /// Returns a Git error if the revisions cannot be read.
+    pub fn patch(&self, tested: &Revision) -> Result<String, WorktreeError> {
+        Ok(git::text(
+            &self.path,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                self.base.as_str(),
+                tested.as_str(),
+                "--",
+            ],
+        )?)
+    }
+}
+
+fn approve_path(path: &Path, allowed: &[PathBuf]) -> Result<(), WorktreeError> {
+    let safe = path.components().all(|part| match part {
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            !matches!(name.as_ref(), ".git" | ".aws" | ".codex" | ".ssh")
+                && !name.starts_with(".env")
+        }
+        _ => false,
+    });
+    if !safe || !allowed.iter().any(|root| path.starts_with(root)) {
+        return Err(WorktreeError::OutOfScope(path.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn revision(root: &Path) -> Result<Revision, WorktreeError> {
+    Ok(
+        git::text(root, &["rev-parse", "--verify", "HEAD^{commit}"])?
+            .trim()
+            .to_owned()
+            .try_into()?,
+    )
+}

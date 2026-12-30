@@ -1,0 +1,44 @@
+# Recover a local Factory run
+
+DIT #29 · Recovery of the local runner and a disposable environment
+
+## Preserve the existing run
+
+Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its provider or gate processes have stopped. `run recover` clears the history hold after that confirmation. It does not stop processes.
+
+Recovery also accounts for an interrupted check or review phase. An active Factory workflow holds a local run lease. Recovery returns an error while the lease is held. If approval is recorded and DIT publication is pending, retry the original `run approve --complete-issue` command for that revision and operator. The publication receipt lets the runner recognize a previously recorded DIT comment.
+
+```sh
+metaphor-factory --config "$CONFIG" run show "$RUN"
+metaphor-factory --config "$CONFIG" run attempts "$RUN"
+metaphor-factory --config "$CONFIG" run recover "$RUN" --confirmed-stopped
+metaphor-factory --config "$CONFIG" run attempts "$RUN"
+dit -W "$TRACKER" issue show "#$ISSUE"
+```
+
+For an interrupted task with no completed approval, check the worktree and claim before requeuing it. Release your own claim or coordinate with its owner. Return the issue to `todo`, check `dit ready`, and register a new run for the same tracker and issue. The new run gets fresh worktree and artifact paths. Use the archived history to explain the earlier interruption.
+
+## Validate configuration and the database
+
+Keep a copy of the valid version 1 configuration at its original relative location or adjust its relative paths for the copy. Run `check-config` before resuming. An unsupported configuration version is rejected. The drill restored the known-good version 1 file. Only version 1 is currently supported.
+
+Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. A write transaction migrates SQLite schema 1 to the current schema. Verify the run's DIT reference and the database before and after migration.
+
+```sh
+sqlite3 "$COPY" 'PRAGMA user_version; PRAGMA integrity_check; PRAGMA foreign_key_check;'
+metaphor-factory --config "$COPY_CONFIG" run show "$RUN"
+```
+
+Expect `ok` from the integrity check and no rows from the foreign-key check. Compare the task pointer with `dit issue show`. Test migration and restoration on a copy before using a new runner version on active history.
+
+## Recheck a disposable Compose environment
+
+Use the exact approved target and existing project volumes. Run read-only `orcargo check`, start the disposable project with its own Compose file, and run `orcargo status`. Verify the service and expected application data using a scoped test such as the Reelay Morse guest scenario. A fresh Morse checkout needs the approved loopback server, host permission, and synthetic store binding in its ignored `.dit/morse.local.yaml`. Record the environment, service outcomes, tested revisions and proof. Stop the disposable projects after the drill while retaining their volumes for reproducibility.
+
+## Drill evidence
+
+The local drill restored a known-good configuration after a deliberate version rejection. A legacy database copy migrated from schema 1 to schema 3 and both copies passed SQLite integrity and foreign-key checks. A synthetic interrupted attempt retained its event and acquired a recovery timestamp. The former and replacement runs link to the same DIT issue, which was returned to the ready queue. The supervisor test separately verifies that a stale running attempt holds execution before operator recovery.
+
+The Compose drill restarted the two disposable projects from their retained volumes. Orcargo reported the required services and addresses healthy. Morse returned HTTP 201 for the expected synthetic store and recorded proof at `8899407` in the isolated tracker.
+
+The DIT #29 checkpoint identifies the isolated local and Compose receipts.

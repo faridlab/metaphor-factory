@@ -1,0 +1,284 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use metaphor_factory::approval::{ApprovalError, ReviewInput};
+use metaphor_factory::gates::Gate;
+use metaphor_factory::handoff::{Handoff, Revision};
+use metaphor_factory::provider::{
+    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
+};
+use metaphor_factory::run::TaskRef;
+use metaphor_factory::store::{Store, StoreError};
+use metaphor_factory::supervisor::ExecutionError;
+
+struct OfflineProvider<'a> {
+    script: &'a str,
+    cancel_after_start: Option<&'a AtomicBool>,
+}
+
+impl Adapter for OfflineProvider<'_> {
+    fn probe(&self) -> Result<Capabilities, ProviderError> {
+        Ok(Capabilities {
+            version: "test".to_owned(),
+            roles: vec![Role::Implement],
+            authentication: AuthStatus::Unknown,
+        })
+    }
+
+    fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", self.script])
+            .current_dir(request.checkout);
+        Ok(Invocation {
+            command,
+            stdin: request.prompt.as_bytes().to_vec(),
+        })
+    }
+
+    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        let event = serde_json::from_str(line)?;
+        if matches!(event, Event::Started { .. })
+            && let Some(cancel) = self.cancel_after_start
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        Ok(Some(event))
+    }
+}
+
+fn fixture_request(path: &Path) -> Request<'_> {
+    Request {
+        role: Role::Implement,
+        checkout: path,
+        prompt: "synthetic-input-secret",
+    }
+}
+
+#[test]
+fn records_success_timeout_cancel_and_failure_without_raw_provider_content() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&db)?;
+    let run = store.register(TaskRef::new("metaphor-dit".to_owned(), 18.try_into()?)?)?;
+    let request = fixture_request(dir.path());
+    let cancel = AtomicBool::new(false);
+    let budget = Duration::from_secs(2);
+    let mut adapter = OfflineProvider {
+        script: r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"test"}' '{"event":"completed","output":"synthetic-output-secret"}'; printf '%s\n' 'synthetic-stderr-secret' >&2"#,
+        cancel_after_start: None,
+    };
+    assert_eq!(
+        store
+            .execute(run.id, &mut adapter, &request, budget, &cancel)?
+            .output(),
+        "synthetic-output-secret"
+    );
+
+    adapter.script = "cat >/dev/null; sleep 10";
+    assert!(matches!(
+        store.execute(
+            run.id,
+            &mut adapter,
+            &request,
+            Duration::from_millis(40),
+            &cancel
+        ),
+        Err(StoreError::Execution(ExecutionError::TimedOut))
+    ));
+
+    adapter.script =
+        r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"test"}'; sleep 10"#;
+    adapter.cancel_after_start = Some(&cancel);
+    assert!(matches!(
+        store.execute(run.id, &mut adapter, &request, budget, &cancel),
+        Err(StoreError::Execution(ExecutionError::Cancelled))
+    ));
+
+    cancel.store(false, Ordering::Relaxed);
+    adapter.cancel_after_start = None;
+    adapter.script = "cat >/dev/null; echo malformed";
+    let error = store
+        .execute(run.id, &mut adapter, &request, budget, &cancel)
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("malformed stream succeeded"))?;
+    assert!(
+        matches!(
+            error,
+            StoreError::Execution(ExecutionError::Protocol(ProviderError::Malformed(_)))
+        ),
+        "{error:?}"
+    );
+    drop(store);
+
+    let reopened = Store::open_for_read(&db)?;
+    let history = reopened.attempts(run.id)?;
+    let outcomes: Vec<_> = history
+        .iter()
+        .map(|attempt| attempt.status.as_str())
+        .collect();
+    assert_eq!(outcomes, ["completed", "timed_out", "cancelled", "failed"]);
+    assert!(history.iter().all(|attempt| attempt.finished_at.is_some()));
+    assert_eq!(
+        history.first().map(|attempt| attempt.events.as_slice()),
+        Some(
+            [
+                "provider_started".to_owned(),
+                "provider_completed".to_owned()
+            ]
+            .as_slice()
+        )
+    );
+    assert!(!String::from_utf8_lossy(&fs::read(db)?).contains("synthetic-"));
+    Ok(())
+}
+
+#[test]
+fn earlier_schema_survives_and_restart_holds_a_stale_attempt() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("state.sqlite3");
+    let legacy = rusqlite::Connection::open(&db)?;
+    legacy.execute_batch("CREATE TABLE runs (id INTEGER PRIMARY KEY, tracker TEXT, issue INTEGER, status TEXT); INSERT INTO runs VALUES (1, 'metaphor-dit', 18, 'registered'); PRAGMA user_version = 1;")?;
+    drop(legacy);
+    assert!(
+        Store::open_for_read(&db)?
+            .attempts("1".parse()?)?
+            .is_empty()
+    );
+
+    let store = Store::open_for_write(&db)?;
+    let run = store.run("1".parse()?)?;
+    let connection = rusqlite::Connection::open(&db)?;
+    connection.execute(
+        "INSERT INTO attempts(run_id, status) VALUES (1, 'running')",
+        [],
+    )?;
+    drop(connection);
+    let cancel = AtomicBool::new(false);
+    let mut adapter = OfflineProvider {
+        script: "exit 0",
+        cancel_after_start: None,
+    };
+    assert!(matches!(
+        store.execute(
+            run.id,
+            &mut adapter,
+            &fixture_request(dir.path()),
+            Duration::from_secs(1),
+            &cancel
+        ),
+        Err(StoreError::RecoveryRequired)
+    ));
+    assert_eq!(
+        store
+            .attempts(run.id)?
+            .first()
+            .map(|attempt| attempt.status.as_str()),
+        Some("interrupted")
+    );
+    let lease = store.lock_workflow(run.id)?;
+    assert!(matches!(
+        store.confirm_stopped(run.id),
+        Err(StoreError::Lock(_))
+    ));
+    drop(lease);
+    assert_eq!(store.confirm_stopped(run.id)?, 1);
+    assert_eq!(
+        store
+            .attempts(run.id)?
+            .first()
+            .map(|attempt| attempt.status.as_str()),
+        Some("recovered")
+    );
+    Ok(())
+}
+
+#[test]
+fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo)?;
+    let git = |args: &[&str]| -> anyhow::Result<String> {
+        let result = Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(String::from_utf8(result.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    git(&["commit", "--allow-empty", "-qm", "Create test revision"])?;
+    let revision: Revision = git(&["rev-parse", "HEAD"])?.trim().to_owned().try_into()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?;
+    let run = store.register(TaskRef::new("metaphor-dit".to_owned(), 24.try_into()?)?)?;
+    assert!(matches!(
+        store.approve(run.id, revision.clone(), "owner"),
+        Err(ApprovalError::MissingReview)
+    ));
+    let gate: Gate = serde_json::from_value(
+        serde_json::json!({"name":"native","operation":{"kind":"native","program":"true","args":[]}}),
+    )?;
+    let cancel = AtomicBool::new(false);
+    let budget = Duration::from_secs(2);
+    let gates = [gate.run(&repo, &revision, "fixture", budget, &cancel)?];
+    let draft = serde_json::json!({
+        "version": 1, "run_id": run.id.get(), "source": "codex", "reviewer": "claude",
+        "base": revision, "tested": revision, "environment": "fixture", "changed_files": [], "remaining_work": [],
+        "evidence": [{"gate":"native", "revision":revision, "environment":"fixture", "outcome":"passed", "source":"runner", "artifact":"native.json"}]
+    });
+    let handoff = Handoff::decode(&serde_json::to_vec(&draft)?)?;
+
+    let mut reviewer = OfflineProvider {
+        script: r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"{\"summary\":\"reviewed\",\"findings\":[]}"}'"#,
+        cancel_after_start: None,
+    };
+    let result = store.execute(
+        run.id,
+        &mut reviewer,
+        &Request {
+            role: Role::Review,
+            checkout: &repo,
+            prompt: "synthetic",
+        },
+        budget,
+        &cancel,
+    )?;
+    let receipt = ReviewInput {
+        checkout: &repo,
+        policy: "fixture-policy",
+        handoff: &handoff,
+        gates: &gates,
+        result: &result,
+    };
+    assert_eq!(store.record_review(run.id, &receipt)?.summary, "reviewed");
+    assert_eq!(
+        store.approve(run.id, revision.clone(), "owner")?.operator,
+        "owner"
+    );
+    git(&[
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "Move past the reviewed revision",
+    ])?;
+    assert!(matches!(
+        store.approve(run.id, revision, "owner"),
+        Err(ApprovalError::Stale)
+    ));
+    Ok(())
+}

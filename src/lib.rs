@@ -1,0 +1,27 @@
+#![forbid(unsafe_code)]
+
+#[cfg(unix)]
+pub mod approval;
+pub mod audit;
+pub mod claude;
+pub mod codex;
+#[cfg(unix)]
+mod completion;
+pub mod context;
+#[cfg(unix)]
+pub mod coordination;
+pub mod dit;
+#[cfg(unix)]
+pub mod gates;
+mod git;
+pub mod handoff;
+#[cfg(unix)]
+pub mod plan;
+pub mod provider;
+pub mod run;
+pub mod store;
+#[cfg(unix)]
+pub mod supervisor;
+#[cfg(unix)]
+pub mod workflow;
+pub mod worktree;

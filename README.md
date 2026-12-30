@@ -1,7 +1,120 @@
 # Metaphor Factory
 
-Metaphor Factory is the planned local orchestrator for software development across existing Metaphor and Logia workspaces. It coordinates provider runs, quality gates, evidence, and human approval using DIT and Orcargo.
+Metaphor Factory orchestrates software development across existing Metaphor and Logia workspaces. It coordinates provider runs, quality gates, evidence, and human approval using DIT and Orcargo.
 
 Planning lives in the Metaphora workspace under `docs/proposals/ADCC.md` and `docs/proposals/software-factory-handoff.md`. Tasks and checkpoints live in the separate `metaphor-dit` workspace. Run `dit -W metaphor-dit list` to find the work queue.
 
 The MVP decision and implementation scope are tracked in DIT issue #2.
+
+See [installation and upgrades](docs/install.md) for the packaged runner and terminal console.
+See [roadmap assessments](docs/roadmap-assessments.md) for decisions on optional capabilities after the local release.
+
+## Local run history
+
+Create `factory.json` with a configuration version and a local state directory. A relative state directory is resolved beside the configuration file.
+
+```json
+{
+  "version": 1,
+  "state_dir": ".metaphor-factory"
+}
+```
+
+```sh
+cargo run -- check-config
+cargo run -- run register --tracker metaphor-dit --issue 13
+cargo run -- run show 1
+```
+
+Registration stores a run linked to the supplied DIT reference in SQLite. It prints the assigned ID and emits a JSON event on stderr. Use the returned ID to reopen the record. Provider execution and DIT state updates are separate workflow steps.
+
+`run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. If the runner stopped before recording an outcome, check that its earlier provider processes have stopped before running `run recover <id> --confirmed-stopped`.
+
+`run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures.
+
+## Resolve a project and environment
+
+Extend the same configuration file with approved workspace roots and named environments. A `metaphor` workspace selects a project by name from its manifest through the Metaphor CLI. A `git` workspace selects a checkout by path relative to its approved root. Use `.` for the workspace checkout itself.
+
+```json
+{
+  "version": 1,
+  "state_dir": ".metaphor-factory",
+  "workspaces": {
+    "shop": {
+      "root": "./shop-workspace",
+      "source": "git",
+      "environments": {
+        "local": {
+          "orcargo": { "config": "deployment/orcargo.yaml", "environment": "dev" }
+        }
+      }
+    }
+  }
+}
+```
+
+```sh
+cargo run -- resolve --workspace shop --project apps/storefront --environment local
+```
+
+Resolution checks the checkout roots and reports whether an Orcargo configuration is available. It reads project metadata without starting the environment or running operational checks.
+
+## Run one approved DIT task
+
+Keep the task brief and policy under operator control. The policy names the paths Factory can commit and contains the mandatory commands. For an Orcargo gate use the `orcargo` operation with `command` set to `check` or `status`, the configured `config` path and `target` environment, and any explicitly `required` report labels or services.
+
+```json
+{
+  "version": 1,
+  "write_paths": ["src/"],
+  "commit_subject": "Update service validation rules",
+  "timeout_seconds": 180,
+  "attempts": 2,
+  "gates": [{
+    "name": "tests",
+    "operation": { "kind": "native", "program": "cargo", "args": ["test", "--locked"] }
+  }]
+}
+```
+
+Set the optional `commit_subject` when the project requires a descriptive subject.
+
+```sh
+metaphor-factory plan --policy policy.json
+```
+
+The versioned JSON plan shows the write scope, timeout, implementation attempt limit and ordered dependencies from implementation through human approval. Gate steps show names and kinds. Run the preview before selecting a target or registering a DIT issue.
+
+For a Metaphor workspace with a configured `metaphor.done.json`, set `"metaphor_done": true` in the policy. Factory runs `metaphor done` from the workspace after independent review and the DIT transition to `review`. The check uses the detached checkout and approved base. Factory records the result in `completion.json` and requires a pass for the tested revision before approval.
+
+After registering the task, use the returned run ID and approved base commit. The workflow claims the DIT issue, creates a detached worktree, runs implementation and gates, and sends the tested patch and handoff to the independent reviewer. Use Ctrl-C to cancel an active run.
+
+```sh
+metaphor-factory run execute 1 --workspace shop --project apps/storefront \
+  --environment local --base "$BASE_COMMIT" --policy policy.json --task task.md
+metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR" --complete-issue
+```
+
+Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
+
+If a review leaves findings, return the DIT issue to the ready queue and register the new run with `--supersedes "$PREVIOUS_RUN"` against the same tracker and issue. Factory links the runs and includes the recorded findings with the new task. Execute the replacement with its own reviewed task, policy and base.
+
+With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
+
+## Local operator console
+
+```sh
+metaphor-factory console
+metaphor-factory console show "$RUN"
+metaphor-factory console plan "$RUN"
+metaphor-factory console task "$RUN"
+metaphor-factory console patch "$RUN"
+metaphor-factory console follow "$RUN" --after "$LAST_EVENT"
+```
+
+`console project`, `console agents` and `console settings` show project resolution, installed provider capabilities, and configured workspaces. `console show` shows the run lifecycle, gate results and review receipts. Add `--findings` to read the local findings record when available. `run show` reports the same lifecycle.
+
+Factory saves the validated execution plan before invoking the implementer. `console plan` shows that snapshot for runs that recorded one.
+
+Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.

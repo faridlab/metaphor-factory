@@ -1,0 +1,427 @@
+use std::fs::File;
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use clap::Subcommand;
+use metaphor_factory::approval::Findings;
+use metaphor_factory::dit::Tracker;
+use metaphor_factory::gates::GateRecord;
+use metaphor_factory::handoff::Handoff;
+use metaphor_factory::provider::Adapter;
+use metaphor_factory::run::{RunId, RunStatus};
+use metaphor_factory::store::Store;
+
+use super::{Config, ExecuteArgs, RunCommand, Target, execute_workflow, read_input, run_command};
+
+#[derive(Subcommand)]
+pub(super) enum View {
+    /// Resolve a project and its configured environment.
+    Project(Target),
+    /// Read a run's DIT issue, including ownership, blockers and acceptance criteria.
+    Task { id: RunId },
+    /// Show the installed implementation and review capabilities.
+    Agents,
+    /// Show configured workspaces and local state paths.
+    Settings,
+    /// Inspect a run and its current evidence.
+    Show {
+        id: RunId,
+        #[arg(long)]
+        findings: bool,
+    },
+    /// Display the validated execution plan recorded for a run.
+    Plan { id: RunId },
+    /// Display the recorded patch of a tested revision.
+    Patch { id: RunId },
+    /// Follow a local run from an event cursor.
+    Follow {
+        id: RunId,
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
+    /// Execute a task while following its local events. Ctrl-C requests cancellation.
+    Execute(ExecuteArgs),
+    /// Confirm and approve the exact reviewed revision.
+    Approve {
+        id: RunId,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        operator: String,
+        #[arg(long)]
+        complete_issue: bool,
+    },
+}
+
+pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> anyhow::Result<()> {
+    match view {
+        None => overview(config, &mut out),
+        Some(View::Project(target)) => super::write_json(out, &target.resolve(config)?),
+        Some(View::Task { id }) => {
+            let store = Store::open_for_read(&config.database_path())?;
+            let task = store.run(id)?.task;
+            let details = Tracker::Registered(task.tracker()).describe(task.issue())?;
+            writeln!(out, "{}", printable(&details))?;
+            Ok(())
+        }
+        Some(View::Agents) => agents(&mut out),
+        Some(View::Settings) => settings(config, &mut out),
+        Some(View::Show { id, findings }) => show(config, id, findings, &mut out),
+        Some(View::Plan { id }) => plan(config, id, &mut out),
+        Some(View::Patch { id }) => patch(config, id, &mut out),
+        Some(View::Follow { id, after }) => {
+            watch(config, id, after, &AtomicBool::new(false), &mut out)
+        }
+        Some(View::Execute(args)) => execute(&args, config, out),
+        Some(View::Approve {
+            id,
+            revision,
+            operator,
+            complete_issue,
+        }) => {
+            confirm(config, id, &revision, &operator, &mut out)?;
+            run_command(
+                RunCommand::Approve {
+                    id,
+                    revision,
+                    operator,
+                    complete_issue,
+                },
+                config,
+                out,
+            )
+        }
+    }
+}
+
+fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
+    writeln!(out, "Metaphor Factory")?;
+    let database = config.database_path();
+    if database.try_exists()? {
+        let store = Store::open_for_read(&database)?;
+        for id in store.recent_runs(12)? {
+            let run = store.audit(id)?.run;
+            writeln!(
+                out,
+                "{}  {}  {} #{}",
+                run.id.get(),
+                run.status.as_str(),
+                run.task.tracker(),
+                run.task.issue()
+            )?;
+        }
+    } else {
+        writeln!(
+            out,
+            "No runs registered. Use run register to link a DIT issue."
+        )?;
+    }
+    writeln!(
+        out,
+        "Use console show <run> for evidence or console --help for all views."
+    )?;
+    Ok(())
+}
+
+fn agents(out: &mut impl Write) -> anyhow::Result<()> {
+    for (label, limit, capabilities) in [
+        (
+            "Codex",
+            "implementation with worktree writes",
+            metaphor_factory::codex::Codex::default().probe(),
+        ),
+        (
+            "Claude Code",
+            "review with tools disabled",
+            metaphor_factory::claude::Claude.probe(),
+        ),
+    ] {
+        writeln!(out, "{label}  {limit}")?;
+        match capabilities {
+            Ok(capabilities) => super::write_json(&mut *out, &capabilities)?,
+            Err(_) => writeln!(out, "Capability probe unavailable")?,
+        }
+    }
+    Ok(())
+}
+
+fn settings(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
+    writeln!(
+        out,
+        "Local state  {}",
+        printable(&config.state_dir().display().to_string())
+    )?;
+    for (name, workspace) in &config.workspaces {
+        writeln!(
+            out,
+            "{}  {}",
+            printable(name),
+            printable(&workspace.root.display().to_string())
+        )?;
+        for environment in workspace.environment_names() {
+            writeln!(out, "  {}", printable(environment))?;
+        }
+    }
+    Ok(())
+}
+
+fn directory(config: &Config, id: RunId) -> PathBuf {
+    config
+        .state_dir()
+        .join("artifacts")
+        .join(format!("run-{}", id.get()))
+}
+
+fn plan(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> {
+    Store::open_for_read(&config.database_path())?.run(id)?;
+    let path = directory(config, id).join("plan.json");
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            anyhow::bail!("no execution plan recorded for run {}", id.get());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    io::copy(&mut file, out)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
+    let store = Store::open_for_read(&config.database_path())?;
+    let audit = store.audit(id)?;
+    writeln!(
+        out,
+        "Run {}  {}  DIT {} #{}",
+        id.get(),
+        audit.run.status.as_str(),
+        audit.run.task.tracker(),
+        audit.run.task.issue()
+    )?;
+    for attempt in &audit.attempts {
+        let duration = attempt
+            .duration_seconds
+            .map_or_else(|| "in progress".to_owned(), |seconds| format!("{seconds}s"));
+        writeln!(
+            out,
+            "Attempt {}  {}  {}  {}  {} events",
+            attempt.id,
+            printable(attempt.role.as_deref().unwrap_or("unavailable")),
+            printable(&attempt.status),
+            duration,
+            attempt.event_count
+        )?;
+    }
+    if let Some(review) = &audit.review {
+        writeln!(out, "Tested revision  {}", printable(&review.revision))?;
+        writeln!(out, "Environment  {}", printable(&review.environment))?;
+        writeln!(out, "Policy  {}", printable(&review.policy))?;
+        writeln!(out, "Review findings  {}", review.findings)?;
+    }
+    for approval in audit.approvals {
+        writeln!(
+            out,
+            "Recorded approval  {}  {}",
+            printable(&approval.revision),
+            printable(&approval.recorded_at)
+        )?;
+    }
+    if let Some(previous) = audit.predecessor_run {
+        writeln!(out, "Replaces run  {previous}")?;
+    }
+    if let Some(publication) = audit.dit_publication {
+        writeln!(
+            out,
+            "DIT publication  {}",
+            serde_json::to_string(&publication)?.trim_matches('"')
+        )?;
+    }
+    let artifacts = directory(config, id);
+    if artifacts.try_exists()? {
+        gate_receipts(&artifacts, out)?;
+        if artifacts.join("plan.json").try_exists()? {
+            writeln!(out, "Execution plan  console plan {}", id.get())?;
+        }
+        writeln!(
+            out,
+            "Artifacts  {}",
+            printable(&artifacts.display().to_string())
+        )?;
+    }
+    if findings {
+        let path = artifacts.join("review-details.json");
+        if path.try_exists()? {
+            let review: Findings = serde_json::from_slice(&read_input(&path)?)?;
+            writeln!(out, "{}", printable(&review.summary))?;
+            for finding in review.findings {
+                writeln!(out, "- {}", printable(&finding))?;
+            }
+        } else {
+            writeln!(out, "Review text unavailable for this run.")?;
+        }
+    }
+    Ok(())
+}
+
+fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    for index in 0..256 {
+        let path = artifacts.join(format!("gate-{index}.json"));
+        if !path.try_exists()? {
+            break;
+        }
+        show_gate(&path, out)?;
+    }
+    let completion = artifacts.join("completion.json");
+    if completion.try_exists()? {
+        show_gate(&completion, out)?;
+    }
+    Ok(())
+}
+
+fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let receipt: GateRecord = serde_json::from_slice(&read_input(path)?)?;
+    writeln!(
+        out,
+        "Gate  {}  {}",
+        printable(&receipt.name),
+        serde_json::to_string(&receipt.outcome)?.trim_matches('"')
+    )?;
+    Ok(())
+}
+
+fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> {
+    let handoff = Handoff::decode(&read_input(&directory(config, id).join("handoff.json"))?)?;
+    let details = handoff.details();
+    anyhow::ensure!(
+        details.run_id == id.get(),
+        "handoff belongs to a different run"
+    );
+    let root = config
+        .state_dir()
+        .join("worktrees")
+        .join(format!("run-{}", id.get()));
+    let result = Command::new("git")
+        .args([
+            "--no-pager",
+            "show",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            details.tested.as_str(),
+            "--",
+        ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .current_dir(root)
+        .output()?;
+    anyhow::ensure!(
+        result.status.success(),
+        "could not read the tested Git patch"
+    );
+    writeln!(
+        out,
+        "{}",
+        printable(&String::from_utf8_lossy(&result.stdout))
+    )?;
+    Ok(())
+}
+
+fn confirm(
+    config: &Config,
+    id: RunId,
+    revision: &str,
+    operator: &str,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let audit = Store::open_for_read(&config.database_path())?.audit(id)?;
+    let review = audit
+        .review
+        .ok_or_else(|| anyhow::anyhow!("run has no review receipt"))?;
+    anyhow::ensure!(
+        review.revision == revision,
+        "revision does not match recorded review"
+    );
+    writeln!(
+        out,
+        "Approve run {} in {} as {}.",
+        id.get(),
+        printable(&review.environment),
+        printable(operator)
+    )?;
+    writeln!(out, "Type the tested revision to confirm: {revision}")?;
+    out.flush()?;
+    let mut answer = String::new();
+    io::BufReader::new(io::stdin().lock().take(128)).read_line(&mut answer)?;
+    anyhow::ensure!(answer.trim_end() == revision, "approval was not confirmed");
+    Ok(())
+}
+
+fn execute(args: &ExecuteArgs, config: &Config, out: impl Write) -> anyhow::Result<()> {
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let monitor = scope.spawn(|| watch(config, args.id, 0, &done, &mut io::stderr()));
+        let result = execute_workflow(args, config, out, true);
+        done.store(true, Ordering::Relaxed);
+        if let Ok(Err(error)) = monitor.join() {
+            eprintln!("Live view unavailable: {}", printable(&error.to_string()));
+        }
+        result
+    })
+}
+
+fn watch(
+    config: &Config,
+    id: RunId,
+    mut after: i64,
+    done: &AtomicBool,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let store = Store::open_for_read(&config.database_path())?;
+    let mut previous = None;
+    loop {
+        let status = store.audit(id)?.run.status;
+        if previous != Some(status) {
+            writeln!(out, "Run {}  {}", id.get(), status.as_str())?;
+            previous = Some(status);
+        }
+        let events = store.events_after(id, after)?;
+        let full_page = events.len() == 64;
+        for event in events {
+            writeln!(
+                out,
+                "{}  {}  attempt {}  {}",
+                event.id,
+                printable(&event.observed_at),
+                event.attempt,
+                printable(&event.name)
+            )?;
+            after = event.id;
+        }
+        out.flush()?;
+        if full_page {
+            continue;
+        }
+        let active = matches!(
+            status,
+            RunStatus::Registered
+                | RunStatus::Implementing
+                | RunStatus::Checking
+                | RunStatus::Reviewing
+        );
+        if done.load(Ordering::Relaxed) || !active {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(350));
+    }
+}
+
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}

@@ -1,0 +1,79 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use thiserror::Error;
+
+use crate::workspace::WorkspaceConfig;
+
+const VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Config {
+    pub(crate) version: u32,
+    state_dir: PathBuf,
+    #[serde(default)]
+    pub(crate) workspaces: BTreeMap<String, WorkspaceConfig>,
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum ConfigError {
+    #[error("could not resolve the configuration path: {0}")]
+    Resolve(#[source] std::io::Error),
+    #[error("could not read configuration {}: {source}", .path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid configuration {}: {source}", .path.display())]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("unsupported configuration version {0}; expected {VERSION}")]
+    Version(u32),
+    #[error("state_dir must be a nonempty path")]
+    EmptyStateDir,
+    #[error("configuration file must have a parent directory")]
+    MissingParent,
+}
+
+impl Config {
+    pub(crate) fn load(path: &Path) -> Result<Self, ConfigError> {
+        let path = std::path::absolute(path).map_err(ConfigError::Resolve)?;
+        let contents = fs::read(&path).map_err(|source| ConfigError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let mut config: Self =
+            serde_json::from_slice(&contents).map_err(|source| ConfigError::Parse {
+                path: path.clone(),
+                source,
+            })?;
+        if config.version != VERSION {
+            return Err(ConfigError::Version(config.version));
+        }
+        if config.state_dir.as_os_str().is_empty() {
+            return Err(ConfigError::EmptyStateDir);
+        }
+        let parent = path.parent().ok_or(ConfigError::MissingParent)?;
+        config.state_dir = parent.join(config.state_dir);
+        for workspace in config.workspaces.values_mut() {
+            workspace.root = parent.join(&workspace.root);
+        }
+        Ok(config)
+    }
+
+    pub(crate) fn database_path(&self) -> PathBuf {
+        self.state_dir.join("factory.sqlite3")
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+}

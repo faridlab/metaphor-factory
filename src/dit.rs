@@ -1,0 +1,345 @@
+//! Integrate with DIT's versioned readiness output and native write commands.
+
+use std::num::NonZeroU32;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
+
+use serde::Deserialize;
+use thiserror::Error;
+
+#[cfg(unix)]
+use crate::approval::Approval;
+use crate::run::RunId;
+
+pub enum Tracker<'a> {
+    Registered(&'a str),
+    Checkout(&'a Path),
+}
+
+pub struct Claim {
+    issue_id: String,
+    actor: String,
+}
+
+#[derive(Clone, Copy)]
+pub enum Disposition {
+    ReadyForReview,
+    Failed,
+}
+
+#[derive(Debug, Error)]
+pub enum DitError {
+    #[error("could not start the DIT CLI: {0}")]
+    Execute(#[from] std::io::Error),
+    #[error("DIT {command} failed: {status}")]
+    Failed {
+        command: &'static str,
+        status: ExitStatus,
+    },
+    #[error("could not read DIT readiness metadata: {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error("DIT readiness metadata is unsupported or its index is not current")]
+    Readiness,
+    #[error("DIT issue #{0} is not currently available for a new claim")]
+    NotReady(NonZeroU32),
+    #[error("the requested path is not a standalone DIT checkout")]
+    Checkout,
+    #[cfg(unix)]
+    #[error("DIT issue #{0} must be in review before it can be completed")]
+    NotInReview(NonZeroU32),
+    #[error("DIT resolved a different issue identity")]
+    IssueIdentity,
+    #[cfg(unix)]
+    #[error("DIT issue #{0} is already done without this approval receipt")]
+    DifferentApproval(NonZeroU32),
+    #[error("could not start claimed issue: {start}. Releasing its claim also failed: {release}")]
+    StartAndRelease {
+        start: Box<Self>,
+        release: Box<Self>,
+    },
+}
+
+#[derive(Deserialize)]
+struct Readiness {
+    schema: String,
+    version: u32,
+    actor: String,
+    index: Index,
+    ready: Entries,
+}
+
+#[derive(Deserialize)]
+struct Index {
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct Entries {
+    items: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    number: Option<NonZeroU32>,
+    pickable: bool,
+    locator: Locator,
+}
+
+#[derive(Deserialize)]
+struct Locator {
+    id: String,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct IssueContext {
+    schema: String,
+    version: u32,
+    issue: IssueIdentity,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct IssueIdentity {
+    id: String,
+    number: Option<NonZeroU32>,
+    status: String,
+}
+
+impl Claim {
+    #[cfg(unix)]
+    pub(crate) fn issue_id(&self) -> &str {
+        &self.issue_id
+    }
+}
+
+impl Tracker<'_> {
+    /// Read the issue detail produced by the native DIT CLI.
+    ///
+    /// # Errors
+    /// Returns an error if DIT cannot read the issue.
+    pub fn describe(&self, issue: NonZeroU32) -> Result<String, DitError> {
+        let output = self.invoke(None, "issue", &["show", &format!("#{issue}")])?;
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
+    /// Check prerequisites, acquire a DIT claim and move the issue to `in_progress`.
+    ///
+    /// # Errors
+    /// Returns an error if the issue is blocked, held, or the tracker command fails.
+    pub fn begin(&self, issue: NonZeroU32) -> Result<Claim, DitError> {
+        self.begin_bound(issue, None)
+    }
+
+    pub(crate) fn begin_bound(
+        &self,
+        issue: NonZeroU32,
+        expected_id: Option<&str>,
+    ) -> Result<Claim, DitError> {
+        let output = self.invoke(None, "ready", &["--format", "json", "--limit", "500"])?;
+        let readiness: Readiness = serde_json::from_slice(&output)?;
+        if readiness.schema != "dit.ready"
+            || readiness.version != 1
+            || readiness.index.state != "current"
+            || readiness.actor.is_empty()
+        {
+            return Err(DitError::Readiness);
+        }
+        let selected = readiness
+            .ready
+            .items
+            .into_iter()
+            .find(|entry| entry.number == Some(issue) && entry.pickable)
+            .ok_or(DitError::NotReady(issue))?;
+        let issue_id = selected.locator.id;
+        if issue_id.len() != 26
+            || !issue_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+        {
+            return Err(DitError::Readiness);
+        }
+        if expected_id.is_some_and(|expected| expected != issue_id) {
+            return Err(DitError::IssueIdentity);
+        }
+        let claim = Claim {
+            issue_id,
+            actor: readiness.actor,
+        };
+        self.invoke(Some(&claim.actor), "claim", &[&claim.issue_id])?;
+        if let Err(start) = self.status(&claim, "in_progress") {
+            if let Err(release) = self.release(&claim) {
+                return Err(DitError::StartAndRelease {
+                    start: Box::new(start),
+                    release: Box::new(release),
+                });
+            }
+            return Err(start);
+        }
+        Ok(claim)
+    }
+
+    /// Link a run without granting completion or exposing provider output.
+    ///
+    /// # Errors
+    /// Returns an error if evidence, status, or claim could not be recorded.
+    pub fn record(
+        &self,
+        claim: &Claim,
+        id: RunId,
+        disposition: Disposition,
+    ) -> Result<(), DitError> {
+        let (message, status) = match disposition {
+            Disposition::ReadyForReview => ("is ready for review", "review"),
+            Disposition::Failed => ("did not pass its required steps", "todo"),
+        };
+        let evidence = format!(
+            "Factory run {} {message}. Inspect the local run history with `metaphor-factory run attempts {}`.",
+            id.get(),
+            id.get()
+        );
+        self.invoke(
+            Some(&claim.actor),
+            "issue",
+            &["comment", &claim.issue_id, &evidence],
+        )?;
+        self.status(claim, status)?;
+        self.release(claim)
+    }
+
+    /// Attach a verified human approval and complete a DIT issue in review.
+    ///
+    /// # Errors
+    /// Returns an error if the issue is not in review or DIT cannot record the update.
+    #[cfg(unix)]
+    pub fn complete(&self, issue: NonZeroU32, approval: &Approval) -> Result<(), DitError> {
+        let identity = self.issue_context(&format!("#{issue}"))?;
+        self.publish_approval(issue, &identity.id, "legacy", approval)
+    }
+
+    /// Publish one approval receipt to a stable DIT issue. Resume after a partial write.
+    ///
+    /// # Errors
+    /// Returns an error for another issue, an unrelated completion, or a DIT failure.
+    #[cfg(unix)]
+    pub fn publish_approval(
+        &self,
+        issue: NonZeroU32,
+        reference: &str,
+        key: &str,
+        approval: &Approval,
+    ) -> Result<(), DitError> {
+        let current = self.issue_context(reference)?;
+        if current.id != reference || current.number != Some(issue) {
+            return Err(DitError::IssueIdentity);
+        }
+        let evidence = format!(
+            "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
+            approval.operator,
+            approval.run.get(),
+            approval.tested.as_str(),
+            approval.policy,
+            key
+        );
+        let output = self.invoke(None, "issue", &["show", reference])?;
+        let already_written = String::from_utf8_lossy(&output)
+            .lines()
+            .any(|line| line.trim() == evidence);
+        if current.status == "done" {
+            return if already_written {
+                Ok(())
+            } else {
+                Err(DitError::DifferentApproval(issue))
+            };
+        }
+        if current.status != "review" {
+            return Err(DitError::NotInReview(issue));
+        }
+        if !already_written {
+            self.invoke(None, "issue", &["comment", reference, &evidence])?;
+        }
+        self.invoke(None, "issue", &["set", reference, "status=done"])?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn issue_context(&self, reference: &str) -> Result<IssueIdentity, DitError> {
+        let output = self.invoke(
+            None,
+            "ai",
+            &["page", reference, "--format", "json", "--budget", "0"],
+        )?;
+        let context: IssueContext = serde_json::from_slice(&output)?;
+        if context.schema != "dit.issue-context" || context.version != 1 {
+            return Err(DitError::IssueIdentity);
+        }
+        Ok(context.issue)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn workspace_location(&self) -> Result<(String, PathBuf), DitError> {
+        let output = self.invoke(None, "workspace", &["current"])?;
+        let text = std::str::from_utf8(&output).map_err(|_| DitError::Checkout)?;
+        let (name, path) = text
+            .trim_end_matches(['\r', '\n'])
+            .split_once(' ')
+            .ok_or(DitError::Checkout)?;
+        let path = PathBuf::from(path.trim_start());
+        if !path.is_absolute() || !path.join(".dit/config.yaml").is_file() {
+            return Err(DitError::Checkout);
+        }
+        Ok((name.to_owned(), path))
+    }
+
+    fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {
+        self.invoke(
+            Some(&claim.actor),
+            "issue",
+            &["set", &claim.issue_id, &format!("status={status}")],
+        )?;
+        Ok(())
+    }
+
+    fn release(&self, claim: &Claim) -> Result<(), DitError> {
+        self.invoke(Some(&claim.actor), "claim", &[&claim.issue_id, "--release"])?;
+        Ok(())
+    }
+
+    fn invoke(
+        &self,
+        actor: Option<&str>,
+        command: &'static str,
+        args: &[&str],
+    ) -> Result<Vec<u8>, DitError> {
+        let mut child = Command::new("dit");
+        child
+            .env_remove("DIT_WORKSPACE")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR");
+        match self {
+            Self::Registered(name) => {
+                child.args(["-W", name]);
+            }
+            Self::Checkout(path) => {
+                if !path.join(".git").exists() || !path.join(".dit/config.yaml").is_file() {
+                    return Err(DitError::Checkout);
+                }
+                child.current_dir(path);
+            }
+        }
+        if let Some(actor) = actor {
+            child.arg(format!("--me={actor}"));
+        }
+        let output = child.arg(command).args(args).output()?;
+        if !output.status.success() {
+            return Err(DitError::Failed {
+                command,
+                status: output.status,
+            });
+        }
+        Ok(output.stdout)
+    }
+}
