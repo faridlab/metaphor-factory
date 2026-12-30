@@ -1,0 +1,33 @@
+# Install and upgrade Metaphor Factory
+
+The local release includes the `metaphor-factory` CLI and its terminal console. The verified binary target for this candidate is macOS ARM64. A source build requires Rust and Cargo 1.99 or later and the dependencies in `Cargo.lock`.
+
+## Install
+
+Verify the archive using the supplied SHA-256 checksums. Unpack it into an operator-controlled directory and run `bin/metaphor-factory --version`. Use that binary from the existing workspace, or add its `bin` directory to the shell path.
+
+To install from the source package, unpack the `.crate` archive, then build it with the pinned lockfile.
+
+```sh
+cargo install --locked --path "$FACTORY_SOURCE" --root "$FACTORY_INSTALL"
+"$FACTORY_INSTALL/bin/metaphor-factory" --version
+```
+
+Keep Git and DIT available on the command path. Use the Metaphor CLI for a manifest-backed workspace and Orcargo for an approved Compose check. Authenticate Codex and Claude Code through their own CLIs. `metaphor-factory console agents` shows which provider roles can currently run.
+
+## First workflow
+
+1. Prepare a version 1 Factory config for an existing workspace and a named environment. Run `check-config` and `resolve` to inspect it.
+2. Create or select a ready DIT issue. Register it with `run register` and prepare a task brief and policy with the approved base, write paths and native gates.
+3. Use `console execute` to run the worktree, checks and independent review. Inspect the patch, attempts, handoff and findings.
+4. Approve the exact tested revision with `console approve`. Use `--complete-issue` to record the approval in DIT and close the issue.
+
+The [runner documentation](../README.md) contains the full argument examples. Existing consumer workspaces can keep the operator's configuration and evidence in their ignored local Factory directory.
+
+## Upgrade or recover
+
+Wait for active runs to finish. Record the installed version and make a verified SQLite backup of the state database. Keep the current configuration, worktrees and artifact directory with the backup.
+
+Start with a separate install directory and a copy of the configuration and database. Check the config, reopen a known run with `run show`, inspect approval evidence with `run audit`, and verify a disposable workflow. Existing rows keep their DIT references. The runner applies supported SQLite migrations on its first write.
+
+Switch the executable in use after the checks pass. If testing a rollback, pair the older binary with a copy of the state it previously supported. Follow the [recovery procedure](recovery.md) when an interrupted attempt must be reconciled before restarting work.
