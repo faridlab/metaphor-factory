@@ -278,8 +278,31 @@ impl Tracker<'_> {
         Ok(context.issue)
     }
 
+    /// Resolve the stable issue identity without changing its status or claim.
+    ///
+    /// # Errors
+    /// Returns an error if DIT cannot verify the issue number and identifier.
     #[cfg(unix)]
-    pub(crate) fn workspace_location(&self) -> Result<(String, PathBuf), DitError> {
+    pub fn issue_id(&self, number: NonZeroU32) -> Result<String, DitError> {
+        let issue = self.issue_context(&format!("#{number}"))?;
+        if issue.number != Some(number)
+            || issue.id.len() != 26
+            || !issue
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+        {
+            return Err(DitError::IssueIdentity);
+        }
+        Ok(issue.id)
+    }
+
+    /// Read the effective registered workspace name and checkout path from DIT.
+    ///
+    /// # Errors
+    /// Returns an error if the active DIT workspace cannot be resolved.
+    #[cfg(unix)]
+    pub fn workspace_location(&self) -> Result<(String, PathBuf), DitError> {
         let output = self.invoke(None, "workspace", &["current"])?;
         let text = std::str::from_utf8(&output).map_err(|_| DitError::Checkout)?;
         let (name, path) = text

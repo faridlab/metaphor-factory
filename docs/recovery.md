@@ -42,3 +42,6 @@ The local drill restored a known-good configuration after a deliberate version r
 The Compose drill restarted the two disposable projects from their retained volumes. Orcargo reported the required services and addresses healthy. Morse returned HTTP 201 for the expected synthetic store and recorded proof at `8899407` in the isolated tracker.
 
 The DIT #29 checkpoint identifies the isolated local and Compose receipts.
+
+
+A `queue work` process reserves its dispatch before claiming the DIT issue. A queued run with `dispatched: true` and status `registered` may have stopped during that reservation. After confirming that the worker stopped, inspect the DIT issue's status and claim before using `run recover --confirmed-stopped`. Register a fresh run if the task should be retried. Queued entries that never reached dispatch stay eligible for the next pass, and revisions waiting for approval retain their review evidence.

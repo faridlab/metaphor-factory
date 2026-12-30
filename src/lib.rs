@@ -18,6 +18,8 @@ pub mod handoff;
 #[cfg(unix)]
 pub mod plan;
 pub mod provider;
+#[cfg(unix)]
+pub mod queue;
 pub mod run;
 pub mod store;
 #[cfg(unix)]

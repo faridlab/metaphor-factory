@@ -102,6 +102,22 @@ If a review leaves findings, return the DIT issue to the ready queue and registe
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
 
+## Local decision queue
+
+After registering each DIT task, enqueue its reviewed execution inputs. The queue stores their fingerprints and target identifiers in the same SQLite database as the run history.
+
+```sh
+metaphor-factory queue enqueue "$RUN" --workspace shop --project apps/storefront \
+  --environment local --base "$BASE_COMMIT" --policy policy.json --task task.md
+metaphor-factory queue work
+metaphor-factory queue list
+metaphor-factory queue decisions
+```
+
+One local worker processes the queued runs sequentially in registration order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Each invocation processes one pass. Run it again to pick up newly ready issues or resume after a restart. Use `run approve` or `console approve` with the exact revision reported by the decision view.
+
+A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
+
 ## Local operator console
 
 ```sh
