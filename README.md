@@ -114,9 +114,24 @@ metaphor-factory queue list
 metaphor-factory queue decisions
 ```
 
-One local worker processes the queued runs sequentially in registration order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Each invocation processes one pass. Run it again to pick up newly ready issues or resume after a restart. Use `run approve` or `console approve` with the exact revision reported by the decision view.
+One local worker processes a pass in registration order by default. Set `queue work --jobs 2` to allow two independent runs to overlap. Runs that share a Git repository are scheduled separately, including linked worktrees. The worker keeps one slot for runs with an Orcargo environment, and each run keeps implementation, gates, and review in order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Each invocation processes one pass. Run it again to pick up newly ready issues or resume after a restart. Use `run approve` or `console approve` with the exact revision reported by the decision view.
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
+
+## Shared DIT queue
+
+To coordinate several Factory runners, register a local clone of the same DIT workspace on each machine and add this object to each runner's Factory configuration.
+
+```json
+"shared_dit": {
+  "remote": "https://github.com/example/team-dit.git",
+  "branch": "main"
+}
+```
+
+Use the queue commands with a separate local state directory per runner. The shared branch must accept normal fast-forward pushes from the runner identities. Factory acquires the DIT claim on that branch before launching a provider. Competing updates are retried from a fresh remote snapshot. A stale Factory-owned claim can be taken over by a new queued run. Before publishing a result, the runner checks its current claim against the remote and binds the tested revision to that claim in DIT.
+
+Run approval on the machine that has the tested worktree and use `--complete-issue`. The remote receipt is tied to the reviewed revision and current run identity. Provider credentials, prompts, working files and detailed gate logs stay local. The shared queue uses the workspace's DIT lease duration. Keep each run within that duration. See the [three-laptop pilot runbook](docs/shared-pilot.md) for setup and verification.
 
 ## Local operator console
 

@@ -27,3 +27,6 @@ pub mod supervisor;
 #[cfg(unix)]
 pub mod workflow;
 pub mod worktree;
+
+#[cfg(unix)]
+pub mod shared_dit;

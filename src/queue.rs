@@ -175,10 +175,10 @@ impl Store {
             .ok_or(StoreError::QueueUnavailable(run.get()))
     }
 
-    pub(crate) fn defer_unclaimed(&self, run: RunId) -> Result<(), StoreError> {
+    pub(crate) fn defer_unclaimed(&self, run: RunId, reason: &str) -> Result<(), StoreError> {
         self.connection.execute(
-            "UPDATE queue_entries SET dispatched = 0, hold_reason = 'dit_not_ready' WHERE run_id = ?1",
-            [run.get()],
+            "UPDATE queue_entries SET dispatched = 0, hold_reason = ?2 WHERE run_id = ?1",
+            params![run.get(), reason],
         )?;
         Ok(())
     }

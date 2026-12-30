@@ -53,6 +53,20 @@ pub struct Changes {
     pub files: Vec<PathBuf>,
 }
 
+/// Resolve Git's common directory so linked worktrees share the same writer key.
+///
+/// # Errors
+/// Returns an error for an unreadable or invalid Git directory.
+pub fn common_directory(source: &Path) -> Result<PathBuf, WorktreeError> {
+    let common = git::text(
+        source,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    Path::new(common.trim_end_matches(['\r', '\n']))
+        .canonicalize()
+        .map_err(WorktreeError::Directory)
+}
+
 impl Worktree {
     /// Allocate a detached worktree from the current source revision and hold its writer lease.
     /// Keep the returned handle through implementation, verification, and review.
@@ -83,12 +97,7 @@ impl Worktree {
         if directory.starts_with(&source) {
             return Err(WorktreeError::InsideSource);
         }
-        let common = git::text(
-            &source,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        let lock_path =
-            Path::new(common.trim_end_matches(['\r', '\n'])).join("metaphor-factory-writer.lock");
+        let lock_path = common_directory(&source)?.join("metaphor-factory-writer.lock");
         let lock = OpenOptions::new()
             .write(true)
             .create(true)

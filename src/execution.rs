@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -61,13 +60,11 @@ impl<'a> Prepared<'a> {
         store: &Store,
         id: RunId,
         cancel: &AtomicBool,
-        queued_checkout: Option<&Path>,
+        queued_tracker: Option<&Tracker<'_>>,
     ) -> anyhow::Result<ReviewReady> {
         let record = store.run(id)?;
-        let tracker = match queued_checkout {
-            Some(path) => Tracker::Checkout(path),
-            None => Tracker::Registered(record.task.tracker()),
-        };
+        let registered = Tracker::Registered(record.task.tracker());
+        let tracker = queued_tracker.unwrap_or(&registered);
         let brief = if self.spec.with_metaphor_brief {
             Some(context::metaphor_brief(
                 &self.selected.workspace_root,
@@ -91,14 +88,14 @@ impl<'a> Prepared<'a> {
             policy: &self.policy,
             orcargo: self.selected.orcargo_target(),
         };
-        let execute = if queued_checkout.is_some() {
+        let execute = if queued_tracker.is_some() {
             workflow::execute_queued
         } else {
             workflow::execute
         };
         Ok(execute(
             store,
-            &tracker,
+            tracker,
             &inputs,
             &mut Codex::default(),
             &mut Claude,

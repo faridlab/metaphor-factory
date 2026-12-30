@@ -300,13 +300,17 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             let approval = if complete_issue {
                 use metaphor_factory::dit::Tracker;
 
-                let checkout = queue_cli::approval_checkout(&store, id)?;
+                let target = queue_cli::approval_target(&store, id)?;
+                let task = store.run(id)?.task;
+                if let Some(queue_cli::ApprovalTarget::Shared(shared)) = &target {
+                    shared.verify_approval(task.issue(), &revision)?;
+                }
                 let (approval, publication) =
                     store.approve_for_publication(id, revision, &operator)?;
-                let task = store.run(id)?.task;
                 if !publication.published {
-                    let tracker = match checkout.as_deref() {
-                        Some(path) => Tracker::Checkout(path),
+                    let tracker = match &target {
+                        Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
+                        Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
                         None => Tracker::Registered(task.tracker()),
                     };
                     tracker.publish_approval(
@@ -319,6 +323,10 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
                 }
                 approval
             } else {
+                anyhow::ensure!(
+                    !queue_cli::is_shared(&store, id)?,
+                    "shared queue approval requires --complete-issue"
+                );
                 store.approve(id, revision, &operator)?
             };
             write_json(stdout, &approval)
@@ -333,6 +341,10 @@ fn execute_workflow(
     stdout: impl Write,
     terminal: bool,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        config.shared_dit.is_none(),
+        "use queue enqueue and queue work with a shared DIT workspace"
+    );
     let prepared = execution::Prepared::read(&args.spec, config)?;
     let store = Store::open_for_write(&config.database_path())?;
     let cancel = execution::cancellation(terminal)?;

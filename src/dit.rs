@@ -16,11 +16,13 @@ use crate::run::RunId;
 pub enum Tracker<'a> {
     Registered(&'a str),
     Checkout(&'a Path),
+    #[cfg(unix)]
+    Shared(&'a crate::shared_dit::SharedTracker),
 }
 
 pub struct Claim {
-    issue_id: String,
-    actor: String,
+    pub(crate) issue_id: String,
+    pub(crate) actor: String,
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +51,18 @@ pub enum DitError {
     #[cfg(unix)]
     #[error("DIT issue #{0} must be in review before it can be completed")]
     NotInReview(NonZeroU32),
+    #[cfg(unix)]
+    #[error("shared DIT Git operation failed: {0}")]
+    SharedGit(&'static str),
+    #[cfg(unix)]
+    #[error("shared DIT remote is temporarily unavailable")]
+    SharedUnavailable,
+    #[cfg(unix)]
+    #[error("shared DIT claim or result is no longer current")]
+    StaleClaim,
+    #[cfg(unix)]
+    #[error("could not lock DIT checkout: {0}")]
+    MutationLock(#[from] crate::store::StoreError),
     #[error("DIT resolved a different issue identity")]
     IssueIdentity,
     #[cfg(unix)]
@@ -102,10 +116,18 @@ struct IssueContext {
 
 #[cfg(unix)]
 #[derive(Deserialize)]
-struct IssueIdentity {
-    id: String,
-    number: Option<NonZeroU32>,
-    status: String,
+pub(crate) struct IssueIdentity {
+    pub(crate) id: String,
+    pub(crate) number: Option<NonZeroU32>,
+    pub(crate) status: String,
+    pub(crate) claim: Option<ClaimMetadata>,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+pub(crate) struct ClaimMetadata {
+    pub(crate) by: Option<String>,
+    pub(crate) state: String,
 }
 
 impl Claim {
@@ -138,7 +160,22 @@ impl Tracker<'_> {
         issue: NonZeroU32,
         expected_id: Option<&str>,
     ) -> Result<Claim, DitError> {
-        let output = self.invoke(None, "ready", &["--format", "json", "--limit", "500"])?;
+        #[cfg(unix)]
+        if let Self::Shared(shared) = self {
+            return shared.begin(issue, expected_id);
+        }
+        #[cfg(unix)]
+        let _mutation = self.lock_mutation()?;
+        self.begin_as(issue, expected_id, None)
+    }
+
+    pub(crate) fn begin_as(
+        &self,
+        issue: NonZeroU32,
+        expected_id: Option<&str>,
+        actor: Option<&str>,
+    ) -> Result<Claim, DitError> {
+        let output = self.invoke(actor, "ready", &["--format", "json", "--limit", "500"])?;
         let readiness: Readiness = serde_json::from_slice(&output)?;
         if readiness.schema != "dit.ready"
             || readiness.version != 1
@@ -191,6 +228,8 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
     ) -> Result<(), DitError> {
+        #[cfg(unix)]
+        let _mutation = self.lock_mutation()?;
         let (message, status) = match disposition {
             Disposition::ReadyForReview => ("is ready for review", "review"),
             Disposition::Failed => ("did not pass its required steps", "todo"),
@@ -207,6 +246,20 @@ impl Tracker<'_> {
         )?;
         self.status(claim, status)?;
         self.release(claim)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn record_result(
+        &self,
+        claim: &Claim,
+        id: RunId,
+        disposition: Disposition,
+        tested: Option<&crate::handoff::Revision>,
+    ) -> Result<(), DitError> {
+        match self {
+            Self::Shared(shared) => shared.record(claim, id, disposition, tested),
+            _ => self.record(claim, id, disposition),
+        }
     }
 
     /// Attach a verified human approval and complete a DIT issue in review.
@@ -231,6 +284,10 @@ impl Tracker<'_> {
         key: &str,
         approval: &Approval,
     ) -> Result<(), DitError> {
+        if let Self::Shared(shared) = self {
+            return shared.publish_approval(issue, reference, key, approval);
+        }
+        let _mutation = self.lock_mutation()?;
         let current = self.issue_context(reference)?;
         if current.id != reference || current.number != Some(issue) {
             return Err(DitError::IssueIdentity);
@@ -265,7 +322,7 @@ impl Tracker<'_> {
     }
 
     #[cfg(unix)]
-    fn issue_context(&self, reference: &str) -> Result<IssueIdentity, DitError> {
+    pub(crate) fn issue_context(&self, reference: &str) -> Result<IssueIdentity, DitError> {
         let output = self.invoke(
             None,
             "ai",
@@ -303,6 +360,9 @@ impl Tracker<'_> {
     /// Returns an error if the active DIT workspace cannot be resolved.
     #[cfg(unix)]
     pub fn workspace_location(&self) -> Result<(String, PathBuf), DitError> {
+        if let Self::Shared(shared) = self {
+            return Ok((shared.name().to_owned(), shared.path().to_owned()));
+        }
         let output = self.invoke(None, "workspace", &["current"])?;
         let text = std::str::from_utf8(&output).map_err(|_| DitError::Checkout)?;
         let (name, path) = text
@@ -316,7 +376,19 @@ impl Tracker<'_> {
         Ok((name.to_owned(), path))
     }
 
-    fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {
+    #[cfg(unix)]
+    fn lock_mutation(&self) -> Result<crate::store::LocalLease, DitError> {
+        let path = match self {
+            Self::Checkout(path) => (*path).to_owned(),
+            Self::Registered(_) | Self::Shared(_) => self.workspace_location()?.1,
+        };
+        let git_dir = crate::worktree::common_directory(&path).map_err(|_| DitError::Checkout)?;
+        Ok(crate::store::LocalLease::wait(
+            &git_dir.join("metaphor-factory-dit.lock"),
+        )?)
+    }
+
+    pub(crate) fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {
         self.invoke(
             Some(&claim.actor),
             "issue",
@@ -330,7 +402,7 @@ impl Tracker<'_> {
         Ok(())
     }
 
-    fn invoke(
+    pub(crate) fn invoke(
         &self,
         actor: Option<&str>,
         command: &'static str,
@@ -345,6 +417,10 @@ impl Tracker<'_> {
         match self {
             Self::Registered(name) => {
                 child.args(["-W", name]);
+            }
+            #[cfg(unix)]
+            Self::Shared(shared) => {
+                child.current_dir(shared.path());
             }
             Self::Checkout(path) => {
                 if !path.join(".git").exists() || !path.join(".dit/config.yaml").is_file() {

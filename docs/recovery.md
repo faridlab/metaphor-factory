@@ -37,7 +37,7 @@ Use the exact approved target and existing project volumes. Run read-only `orcar
 
 ## Drill evidence
 
-The local drill restored a known-good configuration after a deliberate version rejection. A legacy database copy migrated from schema 1 to schema 3 and both copies passed SQLite integrity and foreign-key checks. A synthetic interrupted attempt retained its event and acquired a recovery timestamp. The former and replacement runs link to the same DIT issue, which was returned to the ready queue. The supervisor test separately verifies that a stale running attempt holds execution before operator recovery.
+The local drill restored a known-good configuration after a deliberate version rejection. A legacy database copy migrated from schema 1 to schema 3 and both copies passed SQLite integrity and foreign-key checks. A synthetic interrupted attempt retained its event and acquired a recovery timestamp. The former and replacement runs link to the same DIT issue, which was returned to the ready queue. The supervisor test separately verifies that a stale running attempt holds retries for its run before operator recovery. Independent queued runs retain their own attempt leases.
 
 The Compose drill restarted the two disposable projects from their retained volumes. Orcargo reported the required services and addresses healthy. Morse returned HTTP 201 for the expected synthetic store and recorded proof at `8899407` in the isolated tracker.
 

@@ -181,6 +181,16 @@ fn earlier_schema_survives_and_restart_holds_a_stale_attempt() -> anyhow::Result
             .map(|attempt| attempt.status.as_str()),
         Some("interrupted")
     );
+    let independent = store.register(TaskRef::new("metaphor-dit".to_owned(), 19.try_into()?)?)?;
+    adapter.script = r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"independent"}' '{"event":"completed","output":"ready"}'"#;
+    let result = store.execute(
+        independent.id,
+        &mut adapter,
+        &fixture_request(dir.path()),
+        Duration::from_secs(1),
+        &cancel,
+    )?;
+    assert_eq!(result.output(), "ready");
     let lease = store.lock_workflow(run.id)?;
     assert!(matches!(
         store.confirm_stopped(run.id),
