@@ -1,16 +1,28 @@
 use std::fs::DirBuilder;
 use std::path::Path;
 use std::time::Duration;
+#[cfg(unix)]
+use std::{
+    fs::{File, OpenOptions},
+    path::PathBuf,
+    sync::atomic::AtomicBool,
+};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::run::{Run, RunError, RunId, RunStatus, TaskRef};
+#[cfg(unix)]
+use crate::{
+    provider::{Adapter, Completion, Request},
+    supervisor::{self, ExecutionError},
+};
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Error)]
-pub(crate) enum StoreError {
+pub enum StoreError {
     #[error("database path must have a parent directory")]
     MissingParent,
     #[error("could not create the state directory: {0}")]
@@ -23,12 +35,41 @@ pub(crate) enum StoreError {
     Run(#[from] RunError),
     #[error("run {0} was not found")]
     NotFound(i64),
+    #[cfg(unix)]
+    #[error("could not open the execution lock: {0}")]
+    OpenLock(#[source] std::io::Error),
+    #[cfg(unix)]
+    #[error("could not acquire the execution lock: {0}")]
+    Lock(#[source] std::fs::TryLockError),
+    #[cfg(unix)]
+    #[error("an interrupted attempt needs operator recovery before another attempt can start")]
+    RecoveryRequired,
+    #[cfg(unix)]
+    #[error("provider execution: {0}")]
+    Execution(#[from] ExecutionError),
 }
 
-pub(crate) struct Store(Connection);
+pub struct Store {
+    connection: Connection,
+    #[cfg(unix)]
+    path: PathBuf,
+}
+
+#[derive(Serialize)]
+pub struct Attempt {
+    pub id: i64,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub events: Vec<String>,
+}
 
 impl Store {
-    pub(crate) fn open_for_write(path: &Path) -> Result<Self, StoreError> {
+    /// Open the database and apply pending schema migrations.
+    ///
+    /// # Errors
+    /// Returns an error for an inaccessible state directory or unsupported schema.
+    pub fn open_for_write(path: &Path) -> Result<Self, StoreError> {
         let parent = path.parent().ok_or(StoreError::MissingParent)?;
         let mut builder = DirBuilder::new();
         builder.recursive(true);
@@ -43,8 +84,10 @@ impl Store {
 
         let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "foreign_keys", true)?;
         let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match schema_version(&migration)? {
+        let version = schema_version(&migration)?;
+        match version {
             0 => {
                 migration.execute_batch(
                     "CREATE TABLE runs (
@@ -54,28 +97,65 @@ impl Store {
                         status TEXT NOT NULL
                     ) STRICT;",
                 )?;
-                migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
-            SCHEMA_VERSION => {}
+            1 | SCHEMA_VERSION => {}
             other => return Err(StoreError::Version(other)),
         }
+        if version < SCHEMA_VERSION {
+            migration.execute_batch(
+                "CREATE TABLE attempts (
+                    id INTEGER PRIMARY KEY,
+                    run_id INTEGER NOT NULL REFERENCES runs(id),
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    finished_at TEXT
+                ) STRICT;
+                CREATE INDEX attempts_by_run ON attempts (run_id);
+                CREATE TABLE attempt_events (
+                    id INTEGER PRIMARY KEY,
+                    attempt_id INTEGER NOT NULL REFERENCES attempts(id),
+                    name TEXT NOT NULL,
+                    observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ) STRICT;
+                CREATE INDEX events_by_attempt ON attempt_events (attempt_id);",
+            )?;
+            migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
         migration.commit()?;
-        Ok(Self(connection))
+        Ok(Self::new(connection, path))
     }
 
-    pub(crate) fn open_for_read(path: &Path) -> Result<Self, StoreError> {
+    /// Open existing run history without migrating or creating the database.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read or its version is unsupported.
+    pub fn open_for_read(path: &Path) -> Result<Self, StoreError> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version = schema_version(&connection)?;
-        if version != SCHEMA_VERSION {
+        if !matches!(version, 1 | SCHEMA_VERSION) {
             return Err(StoreError::Version(version));
         }
-        Ok(Self(connection))
+        Ok(Self::new(connection, path))
     }
 
-    pub(crate) fn register(&self, task: TaskRef) -> Result<Run, StoreError> {
+    fn new(connection: Connection, path: &Path) -> Self {
+        #[cfg(not(unix))]
+        let _ = path;
+        Self {
+            connection,
+            #[cfg(unix)]
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// Register a run linked to a DIT task.
+    ///
+    /// # Errors
+    /// Returns a database error if the run cannot be created.
+    pub fn register(&self, task: TaskRef) -> Result<Run, StoreError> {
         let status = RunStatus::Registered;
-        let id = self.0.query_row(
+        let id = self.connection.query_row(
             "INSERT INTO runs (tracker, issue, status) VALUES (?1, ?2, ?3) RETURNING id",
             params![task.tracker(), task.issue().get(), status.as_str()],
             |row| row.get(0),
@@ -87,9 +167,13 @@ impl Store {
         })
     }
 
-    pub(crate) fn run(&self, id: RunId) -> Result<Run, StoreError> {
+    /// Load a run and its DIT reference.
+    ///
+    /// # Errors
+    /// Returns an error if the run does not exist or its record cannot be read.
+    pub fn run(&self, id: RunId) -> Result<Run, StoreError> {
         let (tracker, issue, status): (String, _, String) = self
-            .0
+            .connection
             .query_row(
                 "SELECT tracker, issue, status FROM runs WHERE id = ?1",
                 [id.get()],
@@ -102,6 +186,124 @@ impl Store {
             task: TaskRef::new(tracker, issue)?,
             status: status.parse()?,
         })
+    }
+
+    /// Load attempt outcomes and normalized event names for an existing run.
+    ///
+    /// # Errors
+    /// Returns an error if the run or its attempt history cannot be read.
+    pub fn attempts(&self, id: RunId) -> Result<Vec<Attempt>, StoreError> {
+        self.run(id)?;
+        if schema_version(&self.connection)? == 1 {
+            return Ok(Vec::new());
+        }
+        let mut attempts = self.connection.prepare("SELECT id, status, started_at, finished_at FROM attempts WHERE run_id = ?1 ORDER BY id")?;
+        let mut events = self
+            .connection
+            .prepare("SELECT name FROM attempt_events WHERE attempt_id = ?1 ORDER BY id")?;
+        let mut rows = attempts.query([id.get()])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let attempt_id: i64 = row.get(0)?;
+            let names = events
+                .query_map([attempt_id], |event| event.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            result.push(Attempt {
+                id: attempt_id,
+                status: row.get(1)?,
+                started_at: row.get(2)?,
+                finished_at: row.get(3)?,
+                events: names,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Execute one provider attempt and persist its sanitized event history.
+    ///
+    /// # Errors
+    /// Returns an error for unavailable execution ownership, provider failure, or persistence failure.
+    #[cfg(unix)]
+    pub fn execute(
+        &self,
+        id: RunId,
+        adapter: &mut impl Adapter,
+        request: &Request<'_>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Completion, StoreError> {
+        self.run(id)?;
+        let _lock = self.lock_and_reconcile()?;
+        let interrupted: bool = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM attempts WHERE status = 'interrupted')",
+            [],
+            |row| row.get(0),
+        )?;
+        if interrupted {
+            return Err(StoreError::RecoveryRequired);
+        }
+        let attempt: i64 = self.connection.query_row(
+            "INSERT INTO attempts (run_id, status) VALUES (?1, 'running') RETURNING id",
+            [id.get()],
+            |row| row.get(0),
+        )?;
+        let outcome = adapter
+            .prepare(request)
+            .map_err(ExecutionError::from)
+            .and_then(|invocation| {
+                supervisor::execute(adapter, invocation, timeout, cancel, |event| {
+                    self.connection
+                        .execute(
+                            "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
+                            params![attempt, event],
+                        )
+                        .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                    Ok(())
+                })
+            });
+        let status = match &outcome {
+            Ok(_) => "completed",
+            Err(ExecutionError::TimedOut) => "timed_out",
+            Err(ExecutionError::Cancelled) => "cancelled",
+            Err(ExecutionError::Cleanup { .. }) => "interrupted",
+            Err(_) => "failed",
+        };
+        self.connection.execute(
+            "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
+            params![status, attempt],
+        )?;
+        Ok(outcome?)
+    }
+
+    /// Clear a run's restart hold after the operator has confirmed its processes stopped.
+    ///
+    /// # Errors
+    /// Returns an error if the run cannot be read, locked, or updated.
+    #[cfg(unix)]
+    pub fn confirm_stopped(&self, id: RunId) -> Result<usize, StoreError> {
+        self.run(id)?;
+        let _lock = self.lock_and_reconcile()?;
+        Ok(self.connection.execute(
+            "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
+            [id.get()],
+        )?)
+    }
+
+    #[cfg(unix)]
+    fn lock_and_reconcile(&self) -> Result<File, StoreError> {
+        let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))
+            .map_err(StoreError::OpenLock)?;
+        lock.try_lock().map_err(StoreError::Lock)?;
+        self.connection.execute(
+            "UPDATE attempts SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP WHERE status = 'running'",
+            [],
+        )?;
+        Ok(lock)
     }
 }
 

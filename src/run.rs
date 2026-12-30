@@ -5,7 +5,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub(crate) enum RunError {
+pub enum RunError {
     #[error("run ID must be a positive integer")]
     Id,
     #[error(
@@ -18,7 +18,7 @@ pub(crate) enum RunError {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(transparent)]
-pub(crate) struct RunId(NonZeroI64);
+pub struct RunId(NonZeroI64);
 
 impl RunId {
     pub(crate) fn new(value: i64) -> Result<Self, RunError> {
@@ -28,7 +28,8 @@ impl RunId {
             .ok_or(RunError::Id)
     }
 
-    pub(crate) fn get(self) -> i64 {
+    #[must_use]
+    pub fn get(self) -> i64 {
         self.0.get()
     }
 }
@@ -42,13 +43,17 @@ impl FromStr for RunId {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct TaskRef {
+pub struct TaskRef {
     tracker: String,
     issue: NonZeroU32,
 }
 
 impl TaskRef {
-    pub(crate) fn new(tracker: String, issue: NonZeroU32) -> Result<Self, RunError> {
+    /// Validate a tracker name and issue number.
+    ///
+    /// # Errors
+    /// Returns an error if the tracker name is invalid.
+    pub fn new(tracker: String, issue: NonZeroU32) -> Result<Self, RunError> {
         let mut chars = tracker.bytes();
         if tracker.len() > 64
             || !chars
@@ -72,7 +77,7 @@ impl TaskRef {
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RunStatus {
+pub enum RunStatus {
     Registered,
 }
 
@@ -96,8 +101,8 @@ impl FromStr for RunStatus {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Run {
-    pub(crate) id: RunId,
-    pub(crate) task: TaskRef,
-    pub(crate) status: RunStatus,
+pub struct Run {
+    pub id: RunId,
+    pub task: TaskRef,
+    pub status: RunStatus,
 }

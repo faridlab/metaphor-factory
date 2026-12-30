@@ -25,6 +25,8 @@ cargo run -- run show 1
 
 Registration stores a run linked to the supplied DIT reference in SQLite. It prints the assigned ID and emits a JSON event on stderr. Use the returned ID to reopen the record. Provider execution and DIT state updates are separate workflow steps.
 
+`run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. If the runner stopped before recording an outcome, check that its earlier provider processes have stopped before running `run recover <id> --confirmed-stopped`.
+
 ## Resolve a project and environment
 
 Extend the same configuration file with approved workspace roots and named environments. A `metaphor` workspace selects a project by name from its manifest through the Metaphor CLI. A `git` workspace selects a checkout by path relative to its approved root. Use `.` for the workspace checkout itself.

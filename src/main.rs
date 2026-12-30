@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod config;
-mod run;
-mod store;
 mod workspace;
 
 use std::io::{self, Write};
@@ -14,8 +12,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use config::Config;
-use run::{RunId, TaskRef};
-use store::Store;
+use metaphor_factory::run::{RunId, TaskRef};
+use metaphor_factory::store::Store;
 use workspace::WorkspaceError;
 
 #[derive(Parser)]
@@ -58,6 +56,15 @@ enum RunCommand {
     },
     /// Read a run from the local store.
     Show { id: RunId },
+    /// Read the attempt history for a run.
+    Attempts { id: RunId },
+    /// Clear a restart hold after checking that the earlier provider processes stopped.
+    #[cfg(unix)]
+    Recover {
+        id: RunId,
+        #[arg(long, required = true, action = clap::ArgAction::SetTrue)]
+        confirmed_stopped: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -94,6 +101,27 @@ fn main() -> anyhow::Result<()> {
         } => {
             let store = Store::open_for_read(&config.database_path())?;
             write_json(stdout, &store.run(id)?)
+        }
+        Command::Run {
+            command: RunCommand::Attempts { id },
+        } => {
+            let store = Store::open_for_read(&config.database_path())?;
+            write_json(stdout, &store.attempts(id)?)
+        }
+        #[cfg(unix)]
+        Command::Run {
+            command:
+                RunCommand::Recover {
+                    id,
+                    confirmed_stopped,
+                },
+        } => {
+            anyhow::ensure!(
+                confirmed_stopped,
+                "verify that the earlier provider processes stopped before recovery"
+            );
+            let store = Store::open_for_write(&config.database_path())?;
+            write_json(stdout, &json!({"recovered": store.confirm_stopped(id)?}))
         }
     }
 }
