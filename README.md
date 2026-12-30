@@ -86,6 +86,8 @@ metaphor-factory plan --policy policy.json
 
 The versioned JSON plan shows the write scope, timeout, implementation attempt limit and ordered dependencies from implementation through human approval. Gate steps show names and kinds. Run the preview before selecting a target or registering a DIT issue.
 
+For a Metaphor workspace with a configured `metaphor.done.json`, set `"metaphor_done": true` in the policy. Factory runs `metaphor done` from the workspace after independent review and the DIT transition to `review`. The check uses the detached checkout and approved base. Factory records the result in `completion.json` and requires a pass for the tested revision before approval.
+
 After registering the task, use the returned run ID and approved base commit. The workflow claims the DIT issue, creates a detached worktree, runs implementation and gates, and sends the tested patch and handoff to the independent reviewer. Use Ctrl-C to cancel an active run.
 
 ```sh

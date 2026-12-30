@@ -273,14 +273,23 @@ fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         if !path.try_exists()? {
             break;
         }
-        let receipt: GateRecord = serde_json::from_slice(&read_input(&path)?)?;
-        writeln!(
-            out,
-            "Gate  {}  {}",
-            printable(&receipt.name),
-            serde_json::to_string(&receipt.outcome)?.trim_matches('"')
-        )?;
+        show_gate(&path, out)?;
     }
+    let completion = artifacts.join("completion.json");
+    if completion.try_exists()? {
+        show_gate(&completion, out)?;
+    }
+    Ok(())
+}
+
+fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let receipt: GateRecord = serde_json::from_slice(&read_input(path)?)?;
+    writeln!(
+        out,
+        "Gate  {}  {}",
+        printable(&receipt.name),
+        serde_json::to_string(&receipt.outcome)?.trim_matches('"')
+    )?;
     Ok(())
 }
 

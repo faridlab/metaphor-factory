@@ -347,6 +347,7 @@ fn execute_workflow(
         &Inputs {
             run: args.id,
             source: &selected.project_root,
+            workspace_root: &selected.workspace_root,
             expected_base: &args.base.clone().try_into()?,
             scope: &args.scope,
             state_dir: config.state_dir(),

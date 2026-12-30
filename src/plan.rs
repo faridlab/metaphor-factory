@@ -23,6 +23,7 @@ pub(crate) enum StepKind {
     NativeGate,
     OrcargoGate,
     Review,
+    CompletionCheck,
     HumanApproval,
 }
 
@@ -41,6 +42,7 @@ impl<'a> Plan<'a> {
         timeout_seconds: u64,
         implementation_attempts: u8,
         gates: &'a [Gate],
+        metaphor_done: bool,
     ) -> Self {
         let mut steps = vec![Step {
             id: "implement".to_owned(),
@@ -62,6 +64,14 @@ impl<'a> Plan<'a> {
             StepKind::Review,
             "Review with Claude",
         );
+        if metaphor_done {
+            append(
+                &mut steps,
+                "completion".to_owned(),
+                StepKind::CompletionCheck,
+                "Metaphor completion",
+            );
+        }
         append(
             &mut steps,
             "approve".to_owned(),

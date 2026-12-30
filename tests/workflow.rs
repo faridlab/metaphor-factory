@@ -203,6 +203,7 @@ fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
             &Inputs {
                 run: record.id,
                 source: &source,
+                workspace_root: root,
                 expected_base: &base,
                 scope: Path::new("."),
                 state_dir: root,
@@ -248,6 +249,106 @@ fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires the installed Metaphor and DIT CLIs"]
+fn metaphor_completion_runs_after_review_and_blocks_approval_on_failure() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let source = root.join("source");
+    let issues = root.join("issues");
+    let base = initialize_source(&source)?;
+    command(
+        &source,
+        "git",
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/factory-fixture.git",
+        ],
+    )?;
+    fs::write(root.join("metaphor.yaml"), "version: 1\nprojects: []\n")?;
+    fs::create_dir(&issues)?;
+    command(&issues, "dit", &["init"])?;
+    let store = Store::open_for_write(&root.join("state.sqlite3"))?;
+    let tracker = Tracker::Checkout(&issues);
+    let policy = Policy::decode(&serde_json::to_vec(&json!({
+        "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 20, "attempts": 1,
+        "metaphor_done": true,
+        "gates": [{"name":"answer exists", "operation":{"kind":"native", "program":"test", "args":["-s", "answer.txt"]}}]
+    }))?)?;
+    for (index, (check, expected)) in [("true", "passed"), ("false", "failed")]
+        .into_iter()
+        .enumerate()
+    {
+        let number = u32::try_from(index + 1)?;
+        command(&issues, "dit", &["issue", "new", "Verify completion gate"])?;
+        fs::write(
+            root.join("metaphor.done.json"),
+            serde_json::to_vec(&json!({
+                "repos": {"factory-fixture": {"run": [[check]]}},
+                "phone_max_width": 500,
+                "desktop_min_width": 1000
+            }))?,
+        )?;
+        let run = store.register(TaskRef::new("fixture-dit".to_owned(), number.try_into()?)?)?;
+        let result = workflow::execute(
+            &store,
+            &tracker,
+            &Inputs {
+                run: run.id,
+                source: &source,
+                workspace_root: root,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: root,
+                environment: "fixture",
+                task: "Set answer.txt to changed",
+                brief: None,
+                policy: &policy,
+                orcargo: None,
+            },
+            &mut FixtureProvider {
+                script: CHANGE,
+                cancel_on_start: None,
+            },
+            &mut FixtureProvider {
+                script: REVIEW,
+                cancel_on_start: None,
+            },
+            &AtomicBool::new(false),
+        );
+        let artifact = root
+            .join("artifacts")
+            .join(format!("run-{}", run.id.get()))
+            .join("completion.json");
+        ensure!(
+            artifact.is_file(),
+            "missing completion receipt: {:?}",
+            result.as_ref().err()
+        );
+        let receipt: serde_json::Value = serde_json::from_slice(&fs::read(artifact)?)?;
+        assert_eq!(receipt["outcome"], expected);
+        let audit = store.audit(run.id)?;
+        let reviewed = audit
+            .review
+            .ok_or_else(|| anyhow::anyhow!("missing review"))?;
+        assert_eq!(receipt["revision"], reviewed.revision);
+        let approval = store.approve(run.id, reviewed.revision.try_into()?, "fixture operator");
+        if expected == "passed" {
+            result?;
+            approval?;
+        } else {
+            assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+            assert!(matches!(
+                approval,
+                Err(metaphor_factory::approval::ApprovalError::CompletionRequired)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires authenticated Codex and Claude Code plus network access"]
 fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<()> {
     use metaphor_factory::{claude::Claude, codex::Codex};
@@ -276,6 +377,7 @@ fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<(
         &Inputs {
             run: run.id,
             source: &source,
+            workspace_root: root,
             expected_base: &base,
             scope: Path::new("."),
             state_dir: root,

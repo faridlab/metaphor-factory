@@ -2,6 +2,8 @@
 
 use std::num::NonZeroU32;
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
 use serde::Deserialize;
@@ -274,6 +276,21 @@ impl Tracker<'_> {
             return Err(DitError::IssueIdentity);
         }
         Ok(context.issue)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn workspace_location(&self) -> Result<(String, PathBuf), DitError> {
+        let output = self.invoke(None, "workspace", &["current"])?;
+        let text = std::str::from_utf8(&output).map_err(|_| DitError::Checkout)?;
+        let (name, path) = text
+            .trim_end_matches(['\r', '\n'])
+            .split_once(' ')
+            .ok_or(DitError::Checkout)?;
+        let path = PathBuf::from(path.trim_start());
+        if !path.is_absolute() || !path.join(".dit/config.yaml").is_file() {
+            return Err(DitError::Checkout);
+        }
+        Ok((name.to_owned(), path))
     }
 
     fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {

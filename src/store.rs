@@ -19,7 +19,7 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -172,6 +172,12 @@ impl Store {
                     publication_key TEXT UNIQUE,
                     published_at TEXT
                 ) STRICT;",
+            )?;
+        }
+        if version < 5 {
+            migration.execute_batch(
+                "ALTER TABLE run_coordination ADD COLUMN completion_required INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE run_coordination ADD COLUMN completion_revision TEXT;",
             )?;
         }
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;

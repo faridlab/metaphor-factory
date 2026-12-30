@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use crate::{
     approval::{ApprovalError, Findings, ReviewInput},
+    completion,
     context::{self, ContextError},
     dit::{Disposition, DitError, Tracker},
     gates::{Gate, GateError},
@@ -37,6 +38,8 @@ struct PolicyDocument {
     timeout_seconds: u64,
     attempts: u8,
     gates: Vec<Gate>,
+    #[serde(default)]
+    metaphor_done: bool,
 }
 
 pub struct Policy {
@@ -96,6 +99,7 @@ impl Policy {
             self.document.timeout_seconds,
             self.document.attempts,
             &self.document.gates,
+            self.document.metaphor_done,
         )
     }
 }
@@ -103,6 +107,7 @@ impl Policy {
 pub struct Inputs<'a> {
     pub run: RunId,
     pub source: &'a Path,
+    pub workspace_root: &'a Path,
     pub expected_base: &'a Revision,
     pub scope: &'a Path,
     pub state_dir: &'a Path,
@@ -200,6 +205,12 @@ pub fn execute(
     let run = store
         .bind_issue(input.run, claim.issue_id())
         .and_then(|()| store.ensure_current(input.run))
+        .and_then(|()| {
+            if input.policy.document.metaphor_done {
+                store.require_completion(input.run)?;
+            }
+            Ok(())
+        })
         .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
         .map_err(WorkflowError::from)
         .and_then(|()| stages(store, &revision_input, implementation, reviewer, cancel));
@@ -209,6 +220,16 @@ pub fn execute(
         Disposition::Failed
     };
     let recorded = tracker.record(&claim, input.run, disposition);
+    let run = run.and_then(|ready| {
+        if recorded.is_ok()
+            && input.policy.document.metaphor_done
+            && ready.review.findings.is_empty()
+        {
+            store.set_status(input.run, RunStatus::Checking)?;
+            check_completion(store, tracker, item.task.issue(), input, &ready, cancel)?;
+        }
+        Ok(ready)
+    });
     let status = match (&run, &recorded) {
         (_, Err(_)) => RunStatus::TrackerHeld,
         (Ok(ready), Ok(())) if ready.review.findings.is_empty() => RunStatus::AwaitingApproval,
@@ -234,6 +255,37 @@ pub fn execute(
             tracker,
         }),
     }
+}
+
+fn check_completion(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    issue: std::num::NonZeroU32,
+    input: &Inputs<'_>,
+    ready: &ReviewReady,
+    cancel: &AtomicBool,
+) -> Result<(), WorkflowError> {
+    let record = completion::check(
+        tracker,
+        issue,
+        input.workspace_root,
+        &ready.worktree,
+        (input.expected_base, &ready.tested),
+        input.environment,
+        (
+            Duration::from_secs(input.policy.document.timeout_seconds),
+            cancel,
+        ),
+    )?;
+    let artifact = input
+        .state_dir
+        .join(format!("artifacts/run-{}/completion.json", input.run.get()));
+    write_record(&artifact, &record)?;
+    if record.outcome != GateOutcome::Passed {
+        return Err(WorkflowError::GateHeld(record.name));
+    }
+    store.record_completion(input.run, &ready.tested)?;
+    Ok(())
 }
 
 fn task_with_previous_findings(

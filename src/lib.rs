@@ -5,6 +5,8 @@ pub mod approval;
 pub mod audit;
 pub mod claude;
 pub mod codex;
+#[cfg(unix)]
+mod completion;
 pub mod context;
 #[cfg(unix)]
 pub mod coordination;

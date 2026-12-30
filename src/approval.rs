@@ -56,6 +56,8 @@ pub enum ApprovalError {
     FindingsCount,
     #[error("approval requires a named human operator")]
     MissingOperator,
+    #[error("the tested revision requires a passing Metaphor completion check")]
+    CompletionRequired,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("review worktree path cannot be recorded: {0}")]
@@ -167,6 +169,9 @@ impl Store {
         }
         if revision != tested.as_str() {
             return Err(ApprovalError::Stale);
+        }
+        if !self.completion_satisfied(run, &revision)? {
+            return Err(ApprovalError::CompletionRequired);
         }
         verify_checkout(Path::new(&checkout), &revision)?;
         self.connection.execute(

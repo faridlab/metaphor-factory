@@ -96,6 +96,21 @@ pub struct GateRecord {
 }
 
 impl GateRecord {
+    pub(crate) fn completion(
+        revision: Revision,
+        environment: &str,
+        outcome: GateOutcome,
+        exit_code: Option<i32>,
+    ) -> Self {
+        Self {
+            name: "Metaphor completion".to_owned(),
+            revision,
+            environment: environment.to_owned(),
+            outcome,
+            exit_code,
+            orcargo: None,
+        }
+    }
     #[must_use]
     pub fn evidence(&self, artifact: PathBuf) -> Evidence {
         Evidence {
@@ -317,7 +332,7 @@ fn orcargo_result(
     (outcome, Some(report.outcome))
 }
 
-fn verify_revision(root: &Path, revision: &Revision) -> Result<(), GateError> {
+pub(crate) fn verify_revision(root: &Path, revision: &Revision) -> Result<(), GateError> {
     let head = git::text(root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let status = git::output(
         root,
