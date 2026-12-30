@@ -8,7 +8,7 @@ Use the same tested Factory build, a dedicated private DIT Git remote and dispos
 4. For takeover, interrupt the runner after its claim appears on the shared branch. Confirm its processes stopped, then wait for the DIT lease to become stale. Enqueue the same issue on a second runner and confirm it can publish review under a fresh claim. The synthetic regression exercises the additional case where the old runner resumes and tries to publish after takeover.
 5. On the runner holding the tested worktree, inspect `queue decisions`, verify the revision and gates, then run `run approve --revision "$REVISION" --operator "$OPERATOR" --complete-issue "$RUN"`. Run the same approval again and confirm DIT has one approval receipt. Record issue IDs, worker outcomes, approved revision and durations in the pilot DIT issue.
 
-Keep the shared branch as the source of truth for coordination. Run a fresh queue pass after a transient fetch outage. A push whose outcome cannot be confirmed leaves the reservation held for inspection. Check the shared claim before recovery. Factory stores the reviewed revision in DIT and keeps the worktree and provider artifacts on the assigned laptop.
+Keep the shared branch as the source of truth for coordination. Run a fresh queue pass after a transient outage. Factory republishes an already completed review from its stored revision while its claim is current. It resumes any pending Metaphor completion check before approval. A push whose outcome cannot be confirmed leaves the reservation held for inspection. Check the shared claim before recovery. Factory stores the reviewed revision in DIT and keeps the worktree and provider artifacts on the assigned laptop.
 
 ## Run the synthetic regression
 
@@ -19,4 +19,6 @@ cargo build --locked --target-dir target
 python3 tests/shared_queue.py target/debug/metaphor-factory
 ```
 
-The script creates a disposable Git remote and three independent runner state directories. It checks a fetch outage, concurrent claims, independent review, one approval receipt, takeover, stale publication rejection, and local concurrency limits. Model responses are deterministic fixtures.
+The script creates a disposable Git remote and three independent runner state directories. It checks fetch outages before dispatch and after review, concurrent claims, independent review, one approval receipt, takeover, stale publication rejection, and local concurrency limits. It also verifies that a busy repository keeps work queued and that a free slot accepts the next independent run. Model responses are deterministic fixtures.
+
+Set `FACTORY_TEST_METAPHOR` to an absolute path to a Metaphor binary to exercise the real completion gate. Shared runs using `metaphor_done` require a Metaphor build that reads issue status from the explicit `--dit` checkout.

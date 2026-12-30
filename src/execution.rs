@@ -75,19 +75,7 @@ impl<'a> Prepared<'a> {
         } else {
             None
         };
-        let inputs = Inputs {
-            run: id,
-            source: &self.selected.project_root,
-            workspace_root: &self.selected.workspace_root,
-            expected_base: &self.base,
-            scope: &self.spec.scope,
-            state_dir: self.config.state_dir(),
-            environment: &self.spec.target.environment,
-            task: &self.task,
-            brief: brief.as_deref(),
-            policy: &self.policy,
-            orcargo: self.selected.orcargo_target(),
-        };
+        let inputs = self.inputs(id, brief.as_deref());
         let execute = if queued_tracker.is_some() {
             workflow::execute_queued
         } else {
@@ -101,6 +89,36 @@ impl<'a> Prepared<'a> {
             &mut Claude,
             cancel,
         )?)
+    }
+    pub(crate) fn resume_review(
+        &self,
+        store: &Store,
+        run: RunId,
+        shared: &metaphor_factory::shared_dit::SharedTracker,
+        cancel: &AtomicBool,
+    ) -> anyhow::Result<Revision> {
+        Ok(workflow::resume_shared_review(
+            store,
+            shared,
+            &self.inputs(run, None),
+            cancel,
+        )?)
+    }
+
+    fn inputs<'b>(&'b self, run: RunId, brief: Option<&'b str>) -> Inputs<'b> {
+        Inputs {
+            run,
+            source: &self.selected.project_root,
+            workspace_root: &self.selected.workspace_root,
+            expected_base: &self.base,
+            scope: &self.spec.scope,
+            state_dir: self.config.state_dir(),
+            environment: &self.spec.target.environment,
+            task: &self.task,
+            brief,
+            policy: &self.policy,
+            orcargo: self.selected.orcargo_target(),
+        }
     }
 }
 

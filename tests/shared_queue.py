@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -45,7 +46,9 @@ script("codex", f'''case "$1" in
 esac
 cat >/dev/null
 echo '{{"type":"thread.started","thread_id":"fixture"}}'
-if test -e {shlex.quote(str(root / 'pause'))}; then
+if test -e {shlex.quote(str(root / 'pause'))} &&
+   {{ test ! -e {shlex.quote(str(root / 'pause-run'))} ||
+      test "$(basename "$PWD")" = "$(cat {shlex.quote(str(root / 'pause-run'))})"; }}; then
   touch {shlex.quote(str(root / 'started'))}
   while test -e {shlex.quote(str(root / 'pause'))}; do sleep 0.1; done
 fi
@@ -84,7 +87,7 @@ remote = root / "shared.git"
 run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
 run(["git", "init", "--initial-branch=main"], cwd=tracker)
 run([real_dit, "init"], cwd=tracker)
-for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 12)]):
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 18)]):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 
@@ -123,8 +126,8 @@ def obj(member, *args):
 def enqueue(member, issue, workspace="example"):
     path, base = member
     id = str(obj(member, "run", "register", "--tracker", f"dit-{path.name}", "--issue", str(issue))["id"])
-    if workspace == "alternate":
-        base = run(["git", "rev-parse", "HEAD"], cwd=path / "alternate").stdout.strip()
+    if workspace != "example":
+        base = run(["git", "rev-parse", "HEAD"], cwd=path / workspace).stdout.strip()
     assert obj(member, "queue", "enqueue", id, "--workspace", workspace, "--project", ".",
         "--environment", "local", "--base", base, "--policy", str(policy), "--task", str(task))["enqueued"]
     return id
@@ -197,6 +200,8 @@ finally:
 assert status(third, expired_id) == "tracker_held"
 assert status(winner, replacement_id) == "awaiting_approval"
 assert remote_issue(3)["status"] == "review"
+assert obj(third, "queue", "work")["status"] == "dit_claim_lost"
+assert output(third, "queue", "work").stdout == ""
 print("Shared pilot: expired worker was fenced out; another runner took over and published review.")
 
 parallel_path, _ = winner
@@ -231,3 +236,138 @@ for workspace in ("example", "alternate"):
 parallel_config.write_text(json.dumps(settings))
 orcargo = measured_pair((10, 11), 2, "alternate", False)
 print(f"Capacity pilot: serial {serial:.2f}s; independent {parallel:.2f}s; same repo {same_repository:.2f}s; Orcargo {orcargo:.2f}s.")
+
+(root / "measure").unlink()
+(root / "started").unlink()
+original_policy = policy.read_text()
+policy.write_text(json.dumps({**json.loads(original_policy), "metaphor_done": True}))
+real_metaphor = env.get("FACTORY_TEST_METAPHOR")
+if real_metaphor:
+    source = third[0] / "source"
+    run(["git", "remote", "add", "origin", "https://example.invalid/factory-pilot.git"], cwd=source)
+    (source / "metaphor.yaml").write_text("version: 1\nprojects: []\n")
+    (source / "metaphor.done.json").write_text(json.dumps({
+        "repos": {"factory-pilot": {"run": [["true"]]}},
+        "phone_max_width": 500,
+        "desktop_min_width": 1000,
+    }))
+    script("metaphor", f'''{shlex.quote(str(Path(real_metaphor).resolve()))} "$@"
+printf '%s\\n' "$2" >> {shlex.quote(str(root / "completion-checks"))}
+''')
+else:
+    script("metaphor", f'''test "$1" = "done"
+    reference="$2"
+    shift 2
+    while test "$#" -gt 1; do
+      if test "$1" = "--dit"; then
+        cd "$2"
+        {shlex.quote(real_dit)} issue show "$reference" | grep -q "status: review"
+        printf '%s\\n' "$reference" >> {shlex.quote(str(root / "completion-checks"))}
+        exit 0
+      fi
+      shift
+    done
+    exit 2
+    ''')
+outage_id = enqueue(third, 12)
+(root / "pause").touch()
+with subprocess.Popen(cli(third, "queue", "work"), env=env, stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE, text=True) as worker:
+    try:
+        for _ in range(100):
+            if (root / "started").exists():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("outage worker never started")
+        assert remote_issue(12)["status"] == "in_progress"
+        remote.rename(disconnected)
+        (root / "pause").unlink()
+        _, stderr = worker.communicate(timeout=25)
+        assert "shared DIT Git operation failed: fetch" in stderr, stderr
+    finally:
+        (root / "pause").unlink(missing_ok=True)
+        if disconnected.exists():
+            disconnected.rename(remote)
+held = obj(third, "run", "audit", outage_id)
+assert held["run"]["status"] == "tracker_held" and len(held["attempts"]) == 2
+dirty = third[0] / "state" / "worktrees" / f"run-{outage_id}" / "dirty-marker"
+dirty.touch()
+assert obj(third, "queue", "work")["status"] == "inputs_changed"
+assert remote_issue(12)["status"] == "in_progress"
+dirty.unlink()
+resumed = obj(third, "queue", "work")
+assert resumed["resumed_review"] and resumed["status"] == "awaiting_approval"
+assert resumed["tested_revision"] == held["review"]["revision"]
+assert obj(third, "run", "audit", outage_id)["attempts"] == held["attempts"]
+assert remote_issue(12)["status"] == "review"
+completion = third[0] / "state" / "artifacts" / f"run-{outage_id}" / "completion.json"
+assert json.loads(completion.read_text())["outcome"] == "passed"
+assert output(third, "queue", "work").stdout == ""
+assert (root / "completion-checks").read_text().splitlines() == ["#12"]
+policy.write_text(original_policy)
+print("A reviewed run republished after the remote returned, verified its checkout and completion gate, and retained both original attempts.")
+
+@contextmanager
+def paused_queue(member, paused_run, jobs=1):
+    marker = root / "started"
+    pause = root / "pause"
+    selected_run = root / "pause-run"
+    marker.unlink(missing_ok=True)
+    selected_run.write_text(f"run-{paused_run}")
+    pause.touch()
+    with subprocess.Popen(cli(member, "queue", "work", "--jobs", str(jobs)),
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+        try:
+            for _ in range(100):
+                if marker.exists():
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("selected provider never started")
+            yield
+        finally:
+            pause.unlink(missing_ok=True)
+            _, stderr = worker.communicate(timeout=35)
+            selected_run.unlink(missing_ok=True)
+            assert worker.returncode == 0, stderr
+
+for workspace in settings["workspaces"].values():
+    workspace["environments"]["local"] = {}
+parallel_config.write_text(json.dumps(settings))
+contender_path, _ = member("contender")
+contender = (contender_path, winner[1])
+contender_config = contender_path / "factory.json"
+contender_settings = json.loads(contender_config.read_text())
+contender_settings["workspaces"]["example"]["root"] = str(parallel_path / "source")
+contender_config.write_text(json.dumps(contender_settings))
+writer_id = enqueue(winner, 13)
+contender_id = enqueue(contender, 14)
+with paused_queue(winner, writer_id):
+    held = obj(contender, "queue", "work")
+    assert held == {"run_id": int(contender_id), "status": "repository_busy"}
+    assert obj(contender, "queue", "list")[0]["dispatched"] is False
+    assert obj(contender, "run", "attempts", contender_id) == []
+    assert remote_issue(14)["status"] == "todo"
+output(contender, "queue", "work")
+assert status(contender, contender_id) == "awaiting_approval"
+assert len(obj(contender, "run", "attempts", contender_id)) == 2
+print("Different Factory state directories deferred a shared repository writer, then retried the queued task once.")
+
+initialize(parallel_path / "another")
+settings["workspaces"]["another"] = {"root": "another", "source": "git", "environments": {"local": {}}}
+parallel_config.write_text(json.dumps(settings))
+paused_id = enqueue(winner, 15)
+fast_id = enqueue(winner, 16, "alternate")
+third_id = enqueue(winner, 17, "another")
+with paused_queue(winner, paused_id, jobs=2):
+    for _ in range(100):
+        if status(winner, third_id) == "awaiting_approval":
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the third task did not use the free slot")
+    assert status(winner, paused_id) == "implementing"
+    assert status(winner, fast_id) == "awaiting_approval"
+    assert len(obj(winner, "run", "attempts", third_id)) == 2
+print("The third independent run reached review while the first still occupied its slot.")

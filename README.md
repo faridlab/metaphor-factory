@@ -114,7 +114,7 @@ metaphor-factory queue list
 metaphor-factory queue decisions
 ```
 
-One local worker processes a pass in registration order by default. Set `queue work --jobs 2` to allow two independent runs to overlap. Runs that share a Git repository are scheduled separately, including linked worktrees. The worker keeps one slot for runs with an Orcargo environment, and each run keeps implementation, gates, and review in order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Each invocation processes one pass. Run it again to pick up newly ready issues or resume after a restart. Use `run approve` or `console approve` with the exact revision reported by the decision view.
+One local worker processes a pass in registration order by default. Set `queue work --jobs 2` to allow two independent runs to overlap. The worker fills each slot as it becomes available. Runs that share a Git repository are scheduled separately, including linked worktrees. The worker keeps one slot for runs with an Orcargo environment, and each run keeps implementation, gates, and review in order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Each invocation processes one pass. Run it again to pick up newly ready issues or resume after a restart. Use `run approve` or `console approve` with the exact revision reported by the decision view.
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 
