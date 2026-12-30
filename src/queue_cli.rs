@@ -1,7 +1,9 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 
 use clap::Subcommand;
@@ -124,50 +126,90 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
     write_json(stdout, &json!({ "run_id": args.id, "enqueued": enqueued }))
 }
 
+#[derive(Default)]
+struct Resources {
+    repository: Option<PathBuf>,
+    orcargo: bool,
+}
+
+impl Resources {
+    fn for_request(config: &Config, request: &QueueRequest) -> Self {
+        let selected = serde_json::from_str::<Request>(&request.request)
+            .ok()
+            .and_then(|request| {
+                let selected = request.spec.target.resolve(config).ok()?;
+                Some(Self {
+                    repository: metaphor_factory::worktree::common_directory(
+                        &selected.project_root,
+                    )
+                    .ok(),
+                    orcargo: selected.orcargo_target().is_some(),
+                })
+            });
+        selected.unwrap_or_default()
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        (self.orcargo && other.orcargo)
+            || self
+                .repository
+                .as_ref()
+                .is_some_and(|repo| Some(repo) == other.repository.as_ref())
+    }
+}
+
 fn work(config: &Config, jobs: usize, mut stdout: impl Write) -> anyhow::Result<()> {
     let path = config.database_path();
     let store = Store::open_for_write(&path)?;
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
-    let mut pending = VecDeque::from(store.queued_requests()?);
-    let mut failures = 0;
-    while !pending.is_empty() && !cancel.load(Ordering::Relaxed) {
-        let batch = select_batch(config, &mut pending, jobs);
-        let results = thread::scope(|scope| {
-            let handles = batch
-                .iter()
-                .map(|entry| {
-                    let path = &path;
-                    let cancel = &cancel;
-                    scope.spawn(move || {
-                        let store = Store::open_for_write(path)?;
-                        dispatch(config, &store, entry, cancel)
-                    })
+    let mut pending = store
+        .queued_requests()?
+        .into_iter()
+        .map(|entry| {
+            let resources = Resources::for_request(config, &entry);
+            (entry, resources)
+        })
+        .collect::<VecDeque<_>>();
+
+    let failures = thread::scope(|scope| -> anyhow::Result<usize> {
+        let mut active: Vec<(RunId, Resources)> = Vec::new();
+        let mut failures = 0;
+        let (sender, receiver) = mpsc::channel();
+        loop {
+            while active.len() < jobs
+                && !cancel.load(Ordering::Relaxed)
+                && let Some(index) = pending.iter().position(|(_, resource)| {
+                    !active.iter().any(|(_, busy)| resource.conflicts(busy))
                 })
-                .collect::<Vec<_>>();
-            handles
-                .into_iter()
-                .map(thread::ScopedJoinHandle::join)
-                .collect::<Vec<_>>()
-        });
-        for (entry, result) in batch.into_iter().zip(results) {
-            let id = entry.run;
-            match result.unwrap_or_else(|_| Err(anyhow::anyhow!("queue worker thread stopped"))) {
-                Ok(event) => write_json(&mut stdout, &event)?,
-                Err(error) => {
-                    failures += 1;
-                    write_json(
-                        io::stderr().lock(),
-                        &json!({ "run_id": id, "error": error.to_string() }),
-                    )?;
-                    write_json(
-                        &mut stdout,
-                        &json!({ "run_id": id, "status": store.run(id)?.status, "error": true }),
-                    )?;
-                }
+            {
+                let Some((entry, resources)) = pending.remove(index) else {
+                    break;
+                };
+                let id = entry.run;
+                active.push((id, resources));
+                let sender = sender.clone();
+                let path = &path;
+                let cancel = &cancel;
+                scope.spawn(move || {
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        let store = Store::open_for_write(path)?;
+                        dispatch(config, &store, &entry, cancel)
+                    }))
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("queue worker thread stopped")));
+                    let _ = sender.send((id, result));
+                });
+            }
+            if active.is_empty() {
+                return Ok(failures);
+            }
+            let (id, result) = receiver.recv()?;
+            active.retain(|(running, _)| running.get() != id.get());
+            if !report_result(&store, &mut stdout, id, result)? {
+                failures += 1;
             }
         }
-    }
+    })?;
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "queue worker cancelled");
     anyhow::ensure!(
         failures == 0,
@@ -176,39 +218,29 @@ fn work(config: &Config, jobs: usize, mut stdout: impl Write) -> anyhow::Result<
     Ok(())
 }
 
-fn select_batch(
-    config: &Config,
-    pending: &mut VecDeque<QueueRequest>,
-    jobs: usize,
-) -> Vec<QueueRequest> {
-    let mut selected = Vec::new();
-    let mut repositories = HashSet::new();
-    let mut orcargo_busy = false;
-    let mut deferred = VecDeque::new();
-    while selected.len() < jobs
-        && let Some(entry) = pending.pop_front()
-    {
-        let resources = serde_json::from_str::<Request>(&entry.request)
-            .ok()
-            .and_then(|request| {
-                let selected = request.spec.target.resolve(config).ok()?;
-                let repository =
-                    metaphor_factory::worktree::common_directory(&selected.project_root).ok()?;
-                Some((repository, selected.orcargo_target().is_some()))
-            });
-        if let Some((repository, orcargo)) = resources {
-            if repositories.contains(&repository) || (orcargo_busy && orcargo) {
-                deferred.push_back(entry);
-                continue;
-            }
-            repositories.insert(repository);
-            orcargo_busy |= orcargo;
+fn report_result(
+    store: &Store,
+    mut stdout: impl Write,
+    id: RunId,
+    result: anyhow::Result<serde_json::Value>,
+) -> anyhow::Result<bool> {
+    match result {
+        Ok(event) => {
+            write_json(stdout, &event)?;
+            Ok(true)
         }
-        selected.push(entry);
+        Err(error) => {
+            write_json(
+                io::stderr().lock(),
+                &json!({ "run_id": id, "error": error.to_string() }),
+            )?;
+            write_json(
+                &mut stdout,
+                &json!({ "run_id": id, "status": store.run(id)?.status, "error": true }),
+            )?;
+            Ok(false)
+        }
     }
-    deferred.append(pending);
-    *pending = deferred;
-    selected
 }
 
 fn dispatch(
