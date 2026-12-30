@@ -30,6 +30,7 @@ pub enum QueueHold {
     InputsUnavailable,
     DitClaimLost,
     DitUnavailable,
+    RepositoryBusy,
 }
 
 impl QueueHold {
@@ -39,6 +40,7 @@ impl QueueHold {
             Self::InputsUnavailable => "inputs_unavailable",
             Self::DitClaimLost => "dit_claim_lost",
             Self::DitUnavailable => "dit_unavailable",
+            Self::RepositoryBusy => "repository_busy",
         }
     }
 }

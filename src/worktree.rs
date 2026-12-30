@@ -43,7 +43,37 @@ pub enum WorktreeError {
 pub struct Worktree {
     path: PathBuf,
     base: Revision,
-    _writer: File,
+    _writer: RepositoryWriter,
+}
+
+pub(crate) struct RepositoryWriter {
+    source: PathBuf,
+    file: File,
+}
+
+impl RepositoryWriter {
+    pub(crate) fn acquire(source: &Path) -> Result<Self, WorktreeError> {
+        let source = source.canonicalize().map_err(WorktreeError::Directory)?;
+        let root = git::text(&source, &["rev-parse", "--show-toplevel"])?;
+        if Path::new(root.trim_end_matches(['\r', '\n'])) != source {
+            return Err(WorktreeError::Source(source));
+        }
+        let lock_path = common_directory(&source)?.join("metaphor-factory-writer.lock");
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .map_err(WorktreeError::Directory)?;
+        file.try_lock().map_err(WorktreeError::Writer)?;
+        Ok(Self { source, file })
+    }
+}
+
+impl Drop for RepositoryWriter {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 #[derive(Serialize)]
@@ -74,12 +104,16 @@ impl Worktree {
     /// # Errors
     /// Returns an error if the source is not a Git root, allocation fails, or a writer already owns it.
     pub fn allocate(source: &Path, directory: &Path, id: RunId) -> Result<Self, WorktreeError> {
-        let source = source.canonicalize().map_err(WorktreeError::Directory)?;
-        let root = git::text(&source, &["rev-parse", "--show-toplevel"])?;
-        if Path::new(root.trim_end_matches(['\r', '\n'])) != source {
-            return Err(WorktreeError::Source(source));
-        }
+        let writer = RepositoryWriter::acquire(source)?;
+        Self::allocate_with_writer(writer, directory, id)
+    }
 
+    pub(crate) fn allocate_with_writer(
+        writer: RepositoryWriter,
+        directory: &Path,
+        id: RunId,
+    ) -> Result<Self, WorktreeError> {
+        let source = &writer.source;
         // Resolve the nearest existing ancestor before creation so a directory symlink
         // cannot redirect state writes inside the approved source checkout.
         let inside = directory
@@ -88,27 +122,19 @@ impl Worktree {
             .map(Path::canonicalize)
             .transpose()
             .map_err(WorktreeError::Directory)?
-            .is_some_and(|parent| parent.starts_with(&source));
+            .is_some_and(|parent| parent.starts_with(source));
         if inside {
             return Err(WorktreeError::InsideSource);
         }
         fs::create_dir_all(directory).map_err(WorktreeError::Directory)?;
         let directory = directory.canonicalize().map_err(WorktreeError::Directory)?;
-        if directory.starts_with(&source) {
+        if directory.starts_with(source) {
             return Err(WorktreeError::InsideSource);
         }
-        let lock_path = common_directory(&source)?.join("metaphor-factory-writer.lock");
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-            .map_err(WorktreeError::Directory)?;
-        lock.try_lock().map_err(WorktreeError::Writer)?;
-        let base = revision(&source)?;
+        let base = revision(source)?;
         let path = directory.join(format!("run-{}", id.get()));
         git::output(
-            &source,
+            source,
             &[
                 "worktree",
                 "add",
@@ -121,7 +147,7 @@ impl Worktree {
         Ok(Self {
             path,
             base,
-            _writer: lock,
+            _writer: writer,
         })
     }
 

@@ -24,7 +24,7 @@ use crate::{
     run::{RunId, RunStatus},
     store::{RecordedAttempt, Store, StoreError},
     supervisor::ExecutionError,
-    worktree::{Changes, Worktree, WorktreeError},
+    worktree::{Changes, RepositoryWriter, Worktree, WorktreeError},
 };
 
 const MAX_INPUT_BYTES: usize = 256 * 1024;
@@ -252,25 +252,8 @@ fn execute_with_dispatch(
         task: revision_task.as_deref().unwrap_or(input.task),
         ..*input
     };
-    let binding = match dispatch {
-        Dispatch::Direct => {
-            store.require_direct_run(input.run)?;
-            store.issue_binding(input.run)?
-        }
-        Dispatch::Queue => Some(store.dispatch_queued(input.run)?),
-    };
-    let claim = match tracker.begin_bound(item.task.issue(), binding.as_deref()) {
-        Ok(claim) => claim,
-        Err(error @ DitError::NotReady(_)) if dispatch == Dispatch::Queue => {
-            store.defer_unclaimed(input.run, "dit_not_ready")?;
-            return Err(error.into());
-        }
-        Err(error @ DitError::SharedUnavailable) if dispatch == Dispatch::Queue => {
-            store.defer_unclaimed(input.run, "dit_unavailable")?;
-            return Err(error.into());
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let writer = RepositoryWriter::acquire(input.source)?;
+    let claim = claim_for_dispatch(store, tracker, input.run, item.task.issue(), dispatch)?;
     let run = store
         .bind_issue(input.run, claim.issue_id())
         .and_then(|()| store.ensure_current(input.run))
@@ -282,7 +265,16 @@ fn execute_with_dispatch(
         })
         .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
         .map_err(WorkflowError::from)
-        .and_then(|()| stages(store, &revision_input, implementation, reviewer, cancel));
+        .and_then(|()| {
+            stages(
+                store,
+                &revision_input,
+                writer,
+                implementation,
+                reviewer,
+                cancel,
+            )
+        });
     let disposition = if run.is_ok() {
         Disposition::ReadyForReview
     } else {
@@ -331,6 +323,34 @@ fn execute_with_dispatch(
             run: Box::new(run),
             tracker,
         }),
+    }
+}
+
+fn claim_for_dispatch(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    run: RunId,
+    issue: std::num::NonZeroU32,
+    dispatch: Dispatch,
+) -> Result<crate::dit::Claim, WorkflowError> {
+    let binding = match dispatch {
+        Dispatch::Direct => {
+            store.require_direct_run(run)?;
+            store.issue_binding(run)?
+        }
+        Dispatch::Queue => Some(store.dispatch_queued(run)?),
+    };
+    match tracker.begin_bound(issue, binding.as_deref()) {
+        Ok(claim) => Ok(claim),
+        Err(error @ DitError::NotReady(_)) if dispatch == Dispatch::Queue => {
+            store.defer_unclaimed(run, "dit_not_ready")?;
+            Err(error.into())
+        }
+        Err(error @ DitError::SharedUnavailable) if dispatch == Dispatch::Queue => {
+            store.defer_unclaimed(run, "dit_unavailable")?;
+            Err(error.into())
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -473,11 +493,13 @@ fn task_with_previous_findings(
 fn stages(
     store: &Store,
     input: &Inputs<'_>,
+    writer: RepositoryWriter,
     implementation: &mut impl Adapter,
     reviewer: &mut impl Adapter,
     cancel: &AtomicBool,
 ) -> Result<ReviewReady, WorkflowError> {
-    let checkout = Worktree::allocate(input.source, &input.state_dir.join("worktrees"), input.run)?;
+    let checkout =
+        Worktree::allocate_with_writer(writer, &input.state_dir.join("worktrees"), input.run)?;
     if checkout.base() != input.expected_base {
         return Err(WorkflowError::Base);
     }

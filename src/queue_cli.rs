@@ -16,6 +16,7 @@ use metaphor_factory::{
     shared_dit::{SharedConfig, SharedTracker},
     store::Store,
     workflow::WorkflowError,
+    worktree::WorktreeError,
 };
 
 use crate::execution::{Prepared, cancellation};
@@ -273,6 +274,16 @@ fn dispatch(
             ) =>
         {
             Ok(json!({ "run_id": id, "status": "dit_unavailable" }))
+        }
+        Err(error)
+            if matches!(
+                error.downcast_ref::<WorkflowError>(),
+                Some(WorkflowError::Worktree(WorktreeError::Writer(
+                    std::fs::TryLockError::WouldBlock
+                )))
+            ) =>
+        {
+            hold(store, entry, QueueHold::RepositoryBusy)
         }
         Err(error) => Err(error),
     }
