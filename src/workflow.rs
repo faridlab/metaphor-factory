@@ -17,7 +17,7 @@ use crate::{
     completion,
     context::{self, ContextError},
     dit::{Disposition, DitError, Tracker},
-    gates::{Gate, GateError},
+    gates::{Gate, GateError, verify_revision},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
     plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
@@ -143,6 +143,8 @@ pub enum WorkflowError {
     Input,
     #[error("execution cancelled")]
     Cancelled,
+    #[error("the stored review does not match the current workflow inputs")]
+    ReviewMismatch,
     #[error("the run already started; register a new run to retry")]
     AlreadyStarted,
     #[error("retry budget exhausted: {0}")]
@@ -294,7 +296,14 @@ fn execute_with_dispatch(
             && ready.review.findings.is_empty()
         {
             store.set_status(input.run, RunStatus::Checking)?;
-            check_completion(store, tracker, item.task.issue(), input, &ready, cancel)?;
+            check_completion(
+                store,
+                tracker,
+                item.task.issue(),
+                input,
+                (&ready.worktree, &ready.tested),
+                cancel,
+            )?;
         }
         Ok(ready)
     });
@@ -325,20 +334,89 @@ fn execute_with_dispatch(
     }
 }
 
+/// Resume shared publication from durable review evidence without starting a provider.
+///
+/// # Errors
+/// Returns an error for stale or missing evidence, a lost DIT claim, or a failed completion gate.
+pub fn resume_shared_review(
+    store: &Store,
+    shared: &crate::shared_dit::SharedTracker,
+    input: &Inputs<'_>,
+    cancel: &AtomicBool,
+) -> Result<Revision, WorkflowError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(WorkflowError::Cancelled);
+    }
+    let _lease = store.lock_workflow(input.run)?;
+    let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
+    store.ensure_current(input.run)?;
+    let item = store.run(input.run)?;
+    if !matches!(
+        item.status,
+        RunStatus::Checking | RunStatus::Reviewing | RunStatus::TrackerHeld
+    ) {
+        return Err(WorkflowError::ReviewMismatch);
+    }
+    let (revision, checkout, findings): (String, String, u32) = store
+        .connection
+        .query_row(
+            "SELECT r.revision, r.worktree, r.findings FROM reviews r
+         JOIN attempts a ON a.id = r.attempt_id AND a.run_id = r.run_id
+         WHERE r.run_id = ?1 AND r.policy = ?2 AND r.environment = ?3
+         AND a.status = 'completed' AND a.role = 'review'
+         AND a.id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
+            rusqlite::params![input.run.get(), input.policy.digest, input.environment],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(StoreError::from)?;
+    let tested: Revision = revision.try_into()?;
+    let checkout = Path::new(&checkout);
+    verify_revision(checkout, &tested)?;
+    let identity = store
+        .issue_binding(input.run)?
+        .ok_or(StoreError::IssueBinding)?;
+    shared.resume_review(identity, input.run, &tested)?;
+    let status = if findings > 0 {
+        RunStatus::ChangesRequired
+    } else {
+        if input.policy.document.metaphor_done
+            && !store.completion_satisfied(input.run, tested.as_str())?
+        {
+            store.set_status(input.run, RunStatus::Checking)?;
+            if let Err(error) = check_completion(
+                store,
+                &Tracker::Shared(shared),
+                item.task.issue(),
+                input,
+                (checkout, &tested),
+                cancel,
+            ) {
+                if matches!(error, WorkflowError::GateHeld(_)) {
+                    store.set_status(input.run, RunStatus::GateHeld)?;
+                }
+                return Err(error);
+            }
+        }
+        RunStatus::AwaitingApproval
+    };
+    store.set_status(input.run, status)?;
+    Ok(tested)
+}
+
 fn check_completion(
     store: &Store,
     tracker: &Tracker<'_>,
     issue: std::num::NonZeroU32,
     input: &Inputs<'_>,
-    ready: &ReviewReady,
+    tested: (&Path, &Revision),
     cancel: &AtomicBool,
 ) -> Result<(), WorkflowError> {
     let record = completion::check(
         tracker,
         issue,
         input.workspace_root,
-        &ready.worktree,
-        (input.expected_base, &ready.tested),
+        tested.0,
+        (input.expected_base, tested.1),
         input.environment,
         (
             Duration::from_secs(input.policy.document.timeout_seconds),
@@ -348,11 +426,14 @@ fn check_completion(
     let artifact = input
         .state_dir
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
-    write_record(&artifact, &record)?;
+    let directory = artifact.parent().ok_or(WorkflowError::Input)?;
+    let mut receipt = tempfile::NamedTempFile::new_in(directory)?;
+    receipt.write_all(&serde_json::to_vec_pretty(&record)?)?;
+    receipt.persist(artifact).map_err(|error| error.error)?;
     if record.outcome != GateOutcome::Passed {
         return Err(WorkflowError::GateHeld(record.name));
     }
-    store.record_completion(input.run, &ready.tested)?;
+    store.record_completion(input.run, tested.1)?;
     Ok(())
 }
 

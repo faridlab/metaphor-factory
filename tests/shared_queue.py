@@ -84,7 +84,7 @@ remote = root / "shared.git"
 run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
 run(["git", "init", "--initial-branch=main"], cwd=tracker)
 run([real_dit, "init"], cwd=tracker)
-for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 12)]):
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 13)]):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 
@@ -197,6 +197,8 @@ finally:
 assert status(third, expired_id) == "tracker_held"
 assert status(winner, replacement_id) == "awaiting_approval"
 assert remote_issue(3)["status"] == "review"
+assert obj(third, "queue", "work")["status"] == "dit_claim_lost"
+assert output(third, "queue", "work").stdout == ""
 print("Shared pilot: expired worker was fenced out; another runner took over and published review.")
 
 parallel_path, _ = winner
@@ -231,3 +233,35 @@ for workspace in ("example", "alternate"):
 parallel_config.write_text(json.dumps(settings))
 orcargo = measured_pair((10, 11), 2, "alternate", False)
 print(f"Capacity pilot: serial {serial:.2f}s; independent {parallel:.2f}s; same repo {same_repository:.2f}s; Orcargo {orcargo:.2f}s.")
+
+(root / "measure").unlink()
+(root / "started").unlink()
+outage_id = enqueue(third, 12)
+(root / "pause").touch()
+with subprocess.Popen(cli(third, "queue", "work"), env=env, stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE, text=True) as worker:
+    try:
+        for _ in range(100):
+            if (root / "started").exists():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("outage worker never started")
+        assert remote_issue(12)["status"] == "in_progress"
+        remote.rename(disconnected)
+        (root / "pause").unlink()
+        _, stderr = worker.communicate(timeout=25)
+        assert "shared DIT Git operation failed: fetch" in stderr, stderr
+    finally:
+        (root / "pause").unlink(missing_ok=True)
+        if disconnected.exists():
+            disconnected.rename(remote)
+held = obj(third, "run", "audit", outage_id)
+assert held["run"]["status"] == "tracker_held" and len(held["attempts"]) == 2
+resumed = obj(third, "queue", "work")
+assert resumed["resumed_review"] and resumed["status"] == "awaiting_approval"
+assert resumed["tested_revision"] == held["review"]["revision"]
+assert obj(third, "run", "audit", outage_id)["attempts"] == held["attempts"]
+assert remote_issue(12)["status"] == "review"
+assert output(third, "queue", "work").stdout == ""
+print("A reviewed run republished after the remote returned, retaining its tested revision and both original attempts.")

@@ -129,6 +129,19 @@ impl SharedTracker {
         })
     }
 
+    pub(crate) fn resume_review(
+        &self,
+        issue: String,
+        run: RunId,
+        tested: &Revision,
+    ) -> Result<(), DitError> {
+        let claim = Claim {
+            issue_id: issue,
+            actor: self.actor.clone(),
+        };
+        self.record(&claim, run, Disposition::ReadyForReview, Some(tested))
+    }
+
     /// Check that the exact queued run still owns the remote review before approving it.
     ///
     /// # Errors

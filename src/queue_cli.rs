@@ -219,7 +219,7 @@ fn dispatch(
     let id = entry.run;
     let request: Request = serde_json::from_str(&entry.request)?;
     if require_shared_config(config, &request).is_err() {
-        return hold(store, id, QueueHold::InputsChanged);
+        return hold(store, entry, QueueHold::InputsChanged);
     }
     let record = store.run(id)?;
     let tracker = Tracker::Registered(record.task.tracker());
@@ -235,14 +235,20 @@ fn dispatch(
         {
             prepared
         }
-        (Ok(_), Some(_)) => return hold(store, id, QueueHold::InputsChanged),
-        _ => return hold(store, id, QueueHold::InputsUnavailable),
+        (Ok(_), Some(_)) => return hold(store, entry, QueueHold::InputsChanged),
+        _ => return hold(store, entry, QueueHold::InputsUnavailable),
     };
     let shared = request
         .shared
         .as_ref()
         .map(|request| request.open(record.task.tracker()))
         .transpose()?;
+    if entry.resume_review {
+        let shared = shared
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing shared DIT request"))?;
+        return resume_review(store, entry, &prepared, shared, cancel);
+    }
     let tracker = shared
         .as_ref()
         .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
@@ -272,9 +278,47 @@ fn dispatch(
     }
 }
 
-fn hold(store: &Store, id: RunId, reason: QueueHold) -> anyhow::Result<serde_json::Value> {
-    store.hold_queued(id, reason)?;
-    Ok(json!({ "run_id": id, "status": reason }))
+fn resume_review(
+    store: &Store,
+    entry: &QueueRequest,
+    prepared: &Prepared<'_>,
+    shared: &SharedTracker,
+    cancel: &AtomicBool,
+) -> anyhow::Result<serde_json::Value> {
+    let id = entry.run;
+    match prepared.resume_review(store, id, shared, cancel) {
+        Ok(tested) => {
+            store.record_review_hold(id, None)?;
+            Ok(json!({
+                "run_id": id,
+                "status": store.run(id)?.status,
+                "tested_revision": tested,
+                "resumed_review": true,
+            }))
+        }
+        Err(error) => match error.downcast_ref::<WorkflowError>() {
+            Some(WorkflowError::Dit(DitError::StaleClaim)) => {
+                hold(store, entry, QueueHold::DitClaimLost)
+            }
+            Some(WorkflowError::Dit(DitError::SharedGit(_))) => {
+                hold(store, entry, QueueHold::DitUnavailable)
+            }
+            _ => Err(error),
+        },
+    }
+}
+
+fn hold(
+    store: &Store,
+    entry: &QueueRequest,
+    reason: QueueHold,
+) -> anyhow::Result<serde_json::Value> {
+    if entry.resume_review {
+        store.record_review_hold(entry.run, Some(reason))?;
+    } else {
+        store.hold_queued(entry.run, reason)?;
+    }
+    Ok(json!({ "run_id": entry.run, "status": reason }))
 }
 
 fn require_shared_config(config: &Config, request: &Request) -> anyhow::Result<()> {

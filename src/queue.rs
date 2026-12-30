@@ -10,6 +10,7 @@ use crate::store::{Store, StoreError, schema_version};
 pub struct QueueRequest {
     pub run: RunId,
     pub request: String,
+    pub resume_review: bool,
 }
 
 #[derive(Serialize)]
@@ -27,6 +28,19 @@ pub struct QueueItem {
 pub enum QueueHold {
     InputsChanged,
     InputsUnavailable,
+    DitClaimLost,
+    DitUnavailable,
+}
+
+impl QueueHold {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::InputsChanged => "inputs_changed",
+            Self::InputsUnavailable => "inputs_unavailable",
+            Self::DitClaimLost => "dit_claim_lost",
+            Self::DitUnavailable => "dit_unavailable",
+        }
+    }
 }
 
 impl Store {
@@ -87,17 +101,41 @@ impl Store {
     /// Returns an error if the queue cannot be read.
     pub fn queued_requests(&self) -> Result<Vec<QueueRequest>, StoreError> {
         let mut query = self.connection.prepare(
-            "SELECT run_id, request FROM queue_entries WHERE dispatched = 0 ORDER BY run_id",
+            "SELECT q.run_id, q.request, q.dispatched
+             FROM queue_entries q JOIN runs r ON r.id = q.run_id
+             WHERE q.dispatched = 0 OR (
+                r.status IN ('reviewing', 'checking', 'tracker_held')
+                AND q.hold_reason IS NOT 'dit_claim_lost'
+                AND json_type(q.request, '$.shared') = 'object'
+                AND EXISTS (SELECT 1 FROM reviews WHERE run_id = q.run_id)
+             ) ORDER BY q.run_id",
         )?;
-        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.map(|row| {
-            let (id, request) = row?;
+            let (id, request, resume_review) = row?;
             Ok(QueueRequest {
                 run: RunId::new(id)?,
                 request,
+                resume_review,
             })
         })
         .collect()
+    }
+
+    /// Record a shared publication hold on a dispatched run.
+    ///
+    /// # Errors
+    /// Returns an error if queue state cannot be updated.
+    pub fn record_review_hold(
+        &self,
+        id: RunId,
+        reason: Option<QueueHold>,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE queue_entries SET hold_reason = ?2 WHERE run_id = ?1 AND dispatched = 1",
+            params![id.get(), reason.map(QueueHold::as_str)],
+        )?;
+        Ok(())
     }
 
     /// List queue entries with current review and approval state.
@@ -139,13 +177,9 @@ impl Store {
     /// # Errors
     /// Returns an error if queue history cannot be updated.
     pub fn hold_queued(&self, run: RunId, reason: QueueHold) -> Result<(), StoreError> {
-        let reason = match reason {
-            QueueHold::InputsChanged => "inputs_changed",
-            QueueHold::InputsUnavailable => "inputs_unavailable",
-        };
         self.connection.execute(
             "UPDATE queue_entries SET hold_reason = ?2 WHERE run_id = ?1 AND dispatched = 0",
-            params![run.get(), reason],
+            params![run.get(), reason.as_str()],
         )?;
         Ok(())
     }
