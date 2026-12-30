@@ -241,20 +241,34 @@ print(f"Capacity pilot: serial {serial:.2f}s; independent {parallel:.2f}s; same 
 (root / "started").unlink()
 original_policy = policy.read_text()
 policy.write_text(json.dumps({**json.loads(original_policy), "metaphor_done": True}))
-script("metaphor", f'''test "$1" = "done"
-reference="$2"
-shift 2
-while test "$#" -gt 1; do
-  if test "$1" = "--dit"; then
-    cd "$2"
-    {shlex.quote(real_dit)} issue show "$reference" | grep -q "status: review"
-    printf '%s\\n' "$reference" >> {shlex.quote(str(root / "completion-checks"))}
-    exit 0
-  fi
-  shift
-done
-exit 2
+real_metaphor = env.get("FACTORY_TEST_METAPHOR")
+if real_metaphor:
+    source = third[0] / "source"
+    run(["git", "remote", "add", "origin", "https://example.invalid/factory-pilot.git"], cwd=source)
+    (source / "metaphor.yaml").write_text("version: 1\nprojects: []\n")
+    (source / "metaphor.done.json").write_text(json.dumps({
+        "repos": {"factory-pilot": {"run": [["true"]]}},
+        "phone_max_width": 500,
+        "desktop_min_width": 1000,
+    }))
+    script("metaphor", f'''{shlex.quote(str(Path(real_metaphor).resolve()))} "$@"
+printf '%s\\n' "$2" >> {shlex.quote(str(root / "completion-checks"))}
 ''')
+else:
+    script("metaphor", f'''test "$1" = "done"
+    reference="$2"
+    shift 2
+    while test "$#" -gt 1; do
+      if test "$1" = "--dit"; then
+        cd "$2"
+        {shlex.quote(real_dit)} issue show "$reference" | grep -q "status: review"
+        printf '%s\\n' "$reference" >> {shlex.quote(str(root / "completion-checks"))}
+        exit 0
+      fi
+      shift
+    done
+    exit 2
+    ''')
 outage_id = enqueue(third, 12)
 (root / "pause").touch()
 with subprocess.Popen(cli(third, "queue", "work"), env=env, stdout=subprocess.PIPE,
@@ -287,6 +301,8 @@ assert resumed["resumed_review"] and resumed["status"] == "awaiting_approval"
 assert resumed["tested_revision"] == held["review"]["revision"]
 assert obj(third, "run", "audit", outage_id)["attempts"] == held["attempts"]
 assert remote_issue(12)["status"] == "review"
+completion = third[0] / "state" / "artifacts" / f"run-{outage_id}" / "completion.json"
+assert json.loads(completion.read_text())["outcome"] == "passed"
 assert output(third, "queue", "work").stdout == ""
 assert (root / "completion-checks").read_text().splitlines() == ["#12"]
 policy.write_text(original_policy)

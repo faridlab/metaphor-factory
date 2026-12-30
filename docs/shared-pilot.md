@@ -20,3 +20,5 @@ python3 tests/shared_queue.py target/debug/metaphor-factory
 ```
 
 The script creates a disposable Git remote and three independent runner state directories. It checks fetch outages before dispatch and after review, concurrent claims, independent review, one approval receipt, takeover, stale publication rejection, and local concurrency limits. It also verifies that a busy repository keeps work queued and that a free slot accepts the next independent run. Model responses are deterministic fixtures.
+
+Set `FACTORY_TEST_METAPHOR` to an absolute path to a Metaphor binary to exercise the real completion gate. Shared runs using `metaphor_done` require a Metaphor build that reads issue status from the explicit `--dit` checkout.
