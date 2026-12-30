@@ -30,6 +30,8 @@ pub enum WorktreeError {
     UnsupportedPath,
     #[error("worktree contains uncommitted changes")]
     Dirty,
+    #[error("worktree HEAD no longer matches the expected detached revision")]
+    UnexpectedHead,
     #[error("worktree contains a change outside the approved paths: {}", .0.display())]
     OutOfScope(PathBuf),
     #[error("the implementation produced no changed files")]
@@ -183,6 +185,7 @@ impl Worktree {
         allowed: &[PathBuf],
         subject: &str,
     ) -> Result<Changes, WorktreeError> {
+        self.require_detached_head(&self.base)?;
         let status = git::text(
             &self.path,
             &[
@@ -222,8 +225,32 @@ impl Worktree {
         for path in staged.split_terminator('\0') {
             approve_path(Path::new(path), allowed)?;
         }
+        self.require_detached_head(&self.base)?;
         git::output(&self.path, &["commit", "-m", subject, "--"])?;
-        self.capture()
+        let changes = self.capture()?;
+        self.require_detached_head(&changes.tested)?;
+        let parents = git::text(
+            &self.path,
+            &["show", "-s", "--format=%P", changes.tested.as_str()],
+        )?;
+        if parents.trim() != self.base.as_str() {
+            return Err(WorktreeError::UnexpectedHead);
+        }
+        if changes.files.is_empty() {
+            return Err(WorktreeError::NoChanges);
+        }
+        for path in &changes.files {
+            approve_path(path, allowed)?;
+        }
+        Ok(changes)
+    }
+
+    fn require_detached_head(&self, expected: &Revision) -> Result<(), WorktreeError> {
+        let name = git::text(&self.path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        if name.trim() != "HEAD" || &revision(&self.path)? != expected {
+            return Err(WorktreeError::UnexpectedHead);
+        }
+        Ok(())
     }
 
     /// Read the patch for an already captured worktree revision.

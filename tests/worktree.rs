@@ -49,6 +49,10 @@ fn writer_lease_and_capture_are_bound_to_a_detached_worktree() -> Result<()> {
     assert!(matches!(checkout.capture(), Err(WorktreeError::Dirty)));
     git(checkout.path(), &["add", "answer.txt"])?;
     git(checkout.path(), &["commit", "-qm", "Change fixture"])?;
+    assert!(matches!(
+        checkout.commit(&["answer.txt".into()]),
+        Err(WorktreeError::UnexpectedHead)
+    ));
     let actual = checkout.capture()?;
     assert_eq!(actual.base.as_str(), base.trim());
     assert_ne!(actual.tested.as_str(), base.trim());
@@ -59,5 +63,15 @@ fn writer_lease_and_capture_are_bound_to_a_detached_worktree() -> Result<()> {
     drop(checkout);
     let next = Worktree::allocate(&original, &detached, "2".parse()?)?;
     assert_eq!(next.capture()?.files.len(), 0);
+    git(next.path(), &["switch", "-qc", "fixture-branch"])?;
+    fs::write(next.path().join("answer.txt"), "next\n")?;
+    assert!(matches!(
+        next.commit(&["answer.txt".into()]),
+        Err(WorktreeError::UnexpectedHead)
+    ));
+    git(next.path(), &["switch", "-q", "--detach"])?;
+    let changes = next.commit(&["answer.txt".into()])?;
+    assert_eq!(changes.files, [Path::new("answer.txt")]);
+    assert_eq!(changes.base.as_str(), base.trim());
     Ok(())
 }
