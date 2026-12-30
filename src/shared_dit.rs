@@ -1,17 +1,19 @@
 //! Coordinate DIT writes through fast-forward updates from a fresh remote snapshot.
 
 use std::fs;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::approval::Approval;
-use crate::dit::{Claim, Disposition, DitError, Tracker};
+use crate::dit::{Claim, Disposition, DitError, IssueIdentity, Tracker};
 use crate::handoff::Revision;
 use crate::run::RunId;
 use crate::supervisor::{self, Capture};
@@ -21,6 +23,8 @@ use crate::supervisor::{self, Capture};
 pub struct SharedConfig {
     pub remote: String,
     pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_interval_seconds: Option<NonZeroU16>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -34,6 +38,7 @@ pub struct SharedTracker {
     config: SharedConfig,
     name: String,
     actor: String,
+    interrupt: Arc<AtomicBool>,
 }
 
 impl SharedTracker {
@@ -47,6 +52,7 @@ impl SharedTracker {
             config,
             name,
             actor,
+            interrupt: Arc::new(AtomicBool::new(false)),
         };
         checkout.git("init", &["init", "--quiet"])?;
         let branch = checkout.branch_ref();
@@ -104,6 +110,73 @@ impl SharedTracker {
         Err(DitError::SharedGit("claim publication"))
     }
 
+    pub(crate) fn with_renewal<T>(
+        &self,
+        claim: &Claim,
+        cancel: &AtomicBool,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let seconds = self
+            .config
+            .renew_interval_seconds
+            .map_or(30, NonZeroU16::get);
+        let interval = Duration::from_secs(u64::from(seconds));
+        let (finish, stop) = mpsc::channel::<()>();
+        let interrupt = Arc::new(AtomicBool::new(false));
+        thread::scope(|scope| {
+            let renewal_interrupt = Arc::clone(&interrupt);
+            scope.spawn(move || {
+                let mut renewal = None;
+                while matches!(
+                    stop.recv_timeout(interval),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if renewal.is_none() {
+                        renewal =
+                            Self::open(self.config.clone(), self.name.clone(), self.actor.clone())
+                                .ok()
+                                .map(|mut tracker| {
+                                    tracker.interrupt = Arc::clone(&renewal_interrupt);
+                                    tracker
+                                });
+                    }
+                    if let Some(tracker) = &renewal
+                        && matches!(tracker.renew(claim), Err(DitError::StaleClaim))
+                    {
+                        break;
+                    }
+                }
+            });
+            let result = run();
+            interrupt.store(true, Ordering::Relaxed);
+            drop(finish);
+            result
+        })
+    }
+
+    fn renew(&self, claim: &Claim) -> Result<(), DitError> {
+        self.update(|snapshot| {
+            self.require_receipt(&claim.issue_id)?;
+            self.check_live_claim(&snapshot.issue_context(&claim.issue_id)?)?;
+            snapshot.invoke(Some(&self.actor), "claim", &[&claim.issue_id, "--renew"])?;
+            Ok(())
+        })
+    }
+
+    fn check_live_claim(&self, current: &IssueIdentity) -> Result<(), DitError> {
+        if current.status != "in_progress"
+            || current.claim.as_ref().is_none_or(|lease| {
+                lease.state != "live" || lease.by.as_deref() != Some(self.actor.as_str())
+            })
+        {
+            return Err(DitError::StaleClaim);
+        }
+        Ok(())
+    }
+
     pub(crate) fn record(
         &self,
         claim: &Claim,
@@ -117,13 +190,7 @@ impl SharedTracker {
             if receipt.tested.as_ref() == tested && tested.is_some() && current.status == "review" {
                 return Ok(());
             }
-            if current.status != "in_progress"
-                || current.claim.is_none_or(|lease| {
-                    lease.state != "live" || lease.by.as_deref() != Some(self.actor.as_str())
-                })
-            {
-                return Err(DitError::StaleClaim);
-            }
+            self.check_live_claim(&current)?;
             snapshot.record(claim, run, disposition)?;
             self.save_receipt(&claim.issue_id, tested)
         })
@@ -295,7 +362,7 @@ impl SharedTracker {
                 "core.fsmonitor=false",
             ])
             .args(args);
-        let output = supervisor::capture(command, Duration::from_secs(25), &AtomicBool::new(false))
+        let output = supervisor::capture(command, Duration::from_secs(25), &self.interrupt)
             .map_err(|_| DitError::SharedGit(action))?;
         if !output.status.success() {
             return Err(DitError::SharedGit(action));
