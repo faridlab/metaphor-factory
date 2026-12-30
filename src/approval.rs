@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
+    coordination::Publication,
     gates::GateRecord,
     git::{self, GitError},
     handoff::{EvidenceSource, GateOutcome, Handoff, Revision},
     run::RunId,
-    store::{RecordedAttempt, Store},
+    store::{RecordedAttempt, Store, StoreError},
 };
 
 pub struct ReviewInput<'a> {
@@ -55,6 +56,8 @@ pub enum ApprovalError {
     FindingsCount,
     #[error("approval requires a named human operator")]
     MissingOperator,
+    #[error(transparent)]
+    Store(#[from] StoreError),
     #[error("review worktree path cannot be recorded: {0}")]
     Worktree(#[source] std::io::Error),
     #[error("review worktree has a non-UTF-8 path")]
@@ -147,8 +150,9 @@ impl Store {
         tested: Revision,
         operator: &str,
     ) -> Result<Approval, ApprovalError> {
+        self.ensure_current(run)?;
         let operator = operator.trim();
-        if operator.is_empty() {
+        if operator.is_empty() || operator.chars().any(char::is_control) {
             return Err(ApprovalError::MissingOperator);
         }
         let review: Option<(i64, String, String, String, u32)> = self.connection.query_row(
@@ -182,6 +186,23 @@ impl Store {
             operator,
             recorded_at,
         })
+    }
+
+    /// Record local approval and reserve DIT publication in one transaction.
+    ///
+    /// # Errors
+    /// Returns an error if approval is stale or the run cannot be published.
+    pub fn approve_for_publication(
+        &self,
+        run: RunId,
+        tested: Revision,
+        operator: &str,
+    ) -> Result<(Approval, Publication), ApprovalError> {
+        let tx = self.connection.unchecked_transaction()?;
+        let approval = self.approve(run, tested, operator)?;
+        let publication = self.prepare_publication(run)?;
+        tx.commit()?;
+        Ok((approval, publication))
     }
 }
 

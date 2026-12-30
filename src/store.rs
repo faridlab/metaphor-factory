@@ -19,7 +19,7 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -44,6 +44,12 @@ pub enum StoreError {
     #[cfg(unix)]
     #[error("an interrupted attempt needs operator recovery before another attempt can start")]
     RecoveryRequired,
+    #[error("run {0} has been superseded")]
+    Superseded(i64),
+    #[error("replacement requires the same task and a completed review with open findings")]
+    InvalidReplacement,
+    #[error("the run is not bound to this DIT issue identity")]
+    IssueBinding,
     #[cfg(unix)]
     #[error("provider execution: {0}")]
     Execution(#[from] ExecutionError),
@@ -154,6 +160,17 @@ impl Store {
                     operator TEXT NOT NULL,
                     recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (run_id, attempt_id)
+                ) STRICT;",
+            )?;
+        }
+        if version < 4 {
+            migration.execute_batch(
+                "CREATE TABLE run_coordination (
+                    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+                    issue_id TEXT,
+                    predecessor INTEGER UNIQUE REFERENCES runs(id),
+                    publication_key TEXT UNIQUE,
+                    published_at TEXT
                 ) STRICT;",
             )?;
         }
@@ -334,11 +351,35 @@ impl Store {
     #[cfg(unix)]
     pub fn confirm_stopped(&self, id: RunId) -> Result<usize, StoreError> {
         self.run(id)?;
+        let _workflow = self.lock_workflow(id)?;
         let _lock = self.lock_and_reconcile()?;
-        Ok(self.connection.execute(
+        let attempts = self.connection.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
             [id.get()],
-        )?)
+        )?;
+        let phase = self.connection.execute(
+            "UPDATE runs SET status = 'recovered' WHERE id = ?1
+             AND status IN ('implementing', 'checking', 'reviewing')",
+            [id.get()],
+        )?;
+        Ok(attempts.max(phase))
+    }
+
+    /// Hold the run's local lease across the full workflow or publication.
+    ///
+    /// # Errors
+    /// Returns an error if another operation owns the lease or the lock cannot be opened.
+    #[cfg(unix)]
+    pub fn lock_workflow(&self, id: RunId) -> Result<File, StoreError> {
+        let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(db.with_extension(format!("run-{}.lock", id.get())))
+            .map_err(StoreError::OpenLock)?;
+        lock.try_lock().map_err(StoreError::Lock)?;
+        Ok(lock)
     }
 
     #[cfg(unix)]

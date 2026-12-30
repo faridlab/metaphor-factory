@@ -13,9 +13,18 @@ pub struct RunAudit {
     pub attempts: Vec<AttemptAudit>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
+    pub predecessor_run: Option<i64>,
+    pub dit_publication: Option<PublicationStatus>,
     pub token_usage: Option<u64>,
     pub cost: Option<u64>,
     pub remaining_quota: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationStatus {
+    Pending,
+    Published,
 }
 
 #[derive(Serialize)]
@@ -106,6 +115,8 @@ impl Store {
             attempts: Vec::new(),
             review: None,
             approvals: Vec::new(),
+            predecessor_run: None,
+            dit_publication: None,
             token_usage: None,
             cost: None,
             remaining_quota: None,
@@ -163,6 +174,25 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
+        }
+        if version >= 4
+            && let Some((predecessor, has_key, published)) = db
+                .query_row(
+                    "SELECT predecessor, publication_key IS NOT NULL, published_at IS NOT NULL
+                 FROM run_coordination WHERE run_id = ?1",
+                    [id.get()],
+                    |row| Ok((row.get(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
+                )
+                .optional()?
+        {
+            report.predecessor_run = predecessor;
+            if has_key {
+                report.dit_publication = Some(if published {
+                    PublicationStatus::Published
+                } else {
+                    PublicationStatus::Pending
+                });
+            }
         }
         report.run.status = report.status();
         db.commit()?;

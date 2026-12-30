@@ -47,6 +47,11 @@ pub enum DitError {
     #[cfg(unix)]
     #[error("DIT issue #{0} must be in review before it can be completed")]
     NotInReview(NonZeroU32),
+    #[error("DIT resolved a different issue identity")]
+    IssueIdentity,
+    #[cfg(unix)]
+    #[error("DIT issue #{0} is already done without this approval receipt")]
+    DifferentApproval(NonZeroU32),
     #[error("could not start claimed issue: {start}. Releasing its claim also failed: {release}")]
     StartAndRelease {
         start: Box<Self>,
@@ -85,6 +90,29 @@ struct Locator {
     id: String,
 }
 
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct IssueContext {
+    schema: String,
+    version: u32,
+    issue: IssueIdentity,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct IssueIdentity {
+    id: String,
+    number: Option<NonZeroU32>,
+    status: String,
+}
+
+impl Claim {
+    #[cfg(unix)]
+    pub(crate) fn issue_id(&self) -> &str {
+        &self.issue_id
+    }
+}
+
 impl Tracker<'_> {
     /// Read the issue detail produced by the native DIT CLI.
     ///
@@ -100,6 +128,14 @@ impl Tracker<'_> {
     /// # Errors
     /// Returns an error if the issue is blocked, held, or the tracker command fails.
     pub fn begin(&self, issue: NonZeroU32) -> Result<Claim, DitError> {
+        self.begin_bound(issue, None)
+    }
+
+    pub(crate) fn begin_bound(
+        &self,
+        issue: NonZeroU32,
+        expected_id: Option<&str>,
+    ) -> Result<Claim, DitError> {
         let output = self.invoke(None, "ready", &["--format", "json", "--limit", "500"])?;
         let readiness: Readiness = serde_json::from_slice(&output)?;
         if readiness.schema != "dit.ready"
@@ -122,6 +158,9 @@ impl Tracker<'_> {
                 .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
         {
             return Err(DitError::Readiness);
+        }
+        if expected_id.is_some_and(|expected| expected != issue_id) {
+            return Err(DitError::IssueIdentity);
         }
         let claim = Claim {
             issue_id,
@@ -174,31 +213,67 @@ impl Tracker<'_> {
     /// Returns an error if the issue is not in review or DIT cannot record the update.
     #[cfg(unix)]
     pub fn complete(&self, issue: NonZeroU32, approval: &Approval) -> Result<(), DitError> {
-        let reference = format!("#{issue}");
-        if self.has_status(&reference, "done")? {
-            return Ok(());
-        }
-        if !self.has_status(&reference, "review")? {
-            return Err(DitError::NotInReview(issue));
+        let identity = self.issue_context(&format!("#{issue}"))?;
+        self.publish_approval(issue, &identity.id, "legacy", approval)
+    }
+
+    /// Publish one approval receipt to a stable DIT issue. Resume after a partial write.
+    ///
+    /// # Errors
+    /// Returns an error for another issue, an unrelated completion, or a DIT failure.
+    #[cfg(unix)]
+    pub fn publish_approval(
+        &self,
+        issue: NonZeroU32,
+        reference: &str,
+        key: &str,
+        approval: &Approval,
+    ) -> Result<(), DitError> {
+        let current = self.issue_context(reference)?;
+        if current.id != reference || current.number != Some(issue) {
+            return Err(DitError::IssueIdentity);
         }
         let evidence = format!(
-            "Human approval by {} for Factory run {} at {}. Policy digest: {}.",
+            "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
             approval.operator,
             approval.run.get(),
             approval.tested.as_str(),
-            approval.policy
+            approval.policy,
+            key
         );
-        self.invoke(None, "issue", &["comment", &reference, &evidence])?;
-        self.invoke(None, "issue", &["set", &reference, "status=done"])?;
+        let output = self.invoke(None, "issue", &["show", reference])?;
+        let already_written = String::from_utf8_lossy(&output)
+            .lines()
+            .any(|line| line.trim() == evidence);
+        if current.status == "done" {
+            return if already_written {
+                Ok(())
+            } else {
+                Err(DitError::DifferentApproval(issue))
+            };
+        }
+        if current.status != "review" {
+            return Err(DitError::NotInReview(issue));
+        }
+        if !already_written {
+            self.invoke(None, "issue", &["comment", reference, &evidence])?;
+        }
+        self.invoke(None, "issue", &["set", reference, "status=done"])?;
         Ok(())
     }
 
     #[cfg(unix)]
-    fn has_status(&self, reference: &str, status: &str) -> Result<bool, DitError> {
-        let output = self.invoke(None, "list", &[&format!("status = {status}")])?;
-        Ok(String::from_utf8_lossy(&output)
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some(reference)))
+    fn issue_context(&self, reference: &str) -> Result<IssueIdentity, DitError> {
+        let output = self.invoke(
+            None,
+            "ai",
+            &["page", reference, "--format", "json", "--budget", "0"],
+        )?;
+        let context: IssueContext = serde_json::from_slice(&output)?;
+        if context.schema != "dit.issue-context" || context.version != 1 {
+            return Err(DitError::IssueIdentity);
+        }
+        Ok(context.issue)
     }
 
     fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {

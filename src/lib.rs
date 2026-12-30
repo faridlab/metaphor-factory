@@ -6,6 +6,8 @@ pub mod audit;
 pub mod claude;
 pub mod codex;
 pub mod context;
+#[cfg(unix)]
+pub mod coordination;
 pub mod dit;
 #[cfg(unix)]
 pub mod gates;

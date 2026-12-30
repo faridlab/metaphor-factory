@@ -230,6 +230,16 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
             printable(&approval.recorded_at)
         )?;
     }
+    if let Some(previous) = audit.predecessor_run {
+        writeln!(out, "Replaces run  {previous}")?;
+    }
+    if let Some(publication) = audit.dit_publication {
+        writeln!(
+            out,
+            "DIT publication  {}",
+            serde_json::to_string(&publication)?.trim_matches('"')
+        )?;
+    }
     let artifacts = directory(config, id);
     if artifacts.try_exists()? {
         gate_receipts(&artifacts, out)?;

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -138,6 +138,8 @@ pub enum WorkflowError {
     Input,
     #[error("execution cancelled")]
     Cancelled,
+    #[error("the run already started; register a new run to retry")]
+    AlreadyStarted,
     #[error("retry budget exhausted: {0}")]
     Exhausted(#[source] StoreError),
     #[error("mandatory quality gate did not pass: {0}")]
@@ -182,12 +184,25 @@ pub fn execute(
     if cancel.load(Ordering::Relaxed) {
         return Err(WorkflowError::Cancelled);
     }
+    let _lease = store.lock_workflow(input.run)?;
     let item = store.run(input.run)?;
-    let claim = tracker.begin(item.task.issue())?;
+    store.ensure_current(input.run)?;
+    if item.status != RunStatus::Registered {
+        return Err(WorkflowError::AlreadyStarted);
+    }
+    let revision_task = task_with_previous_findings(store, input)?;
+    let revision_input = Inputs {
+        task: revision_task.as_deref().unwrap_or(input.task),
+        ..*input
+    };
+    let binding = store.issue_binding(input.run)?;
+    let claim = tracker.begin_bound(item.task.issue(), binding.as_deref())?;
     let run = store
-        .set_status(input.run, RunStatus::Implementing)
+        .bind_issue(input.run, claim.issue_id())
+        .and_then(|()| store.ensure_current(input.run))
+        .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
         .map_err(WorkflowError::from)
-        .and_then(|()| stages(store, input, implementation, reviewer, cancel));
+        .and_then(|()| stages(store, &revision_input, implementation, reviewer, cancel));
     let disposition = if run.is_ok() {
         Disposition::ReadyForReview
     } else {
@@ -219,6 +234,39 @@ pub fn execute(
             tracker,
         }),
     }
+}
+
+fn task_with_previous_findings(
+    store: &Store,
+    input: &Inputs<'_>,
+) -> Result<Option<String>, WorkflowError> {
+    let Some(previous) = store.predecessor(input.run)? else {
+        return Ok(None);
+    };
+    let path = input
+        .state_dir
+        .join(format!("artifacts/run-{previous}/review-details.json"));
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(u64::try_from(MAX_INPUT_BYTES + 1).map_err(|_| WorkflowError::Input)?)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(WorkflowError::Input);
+    }
+    let previous_review: Findings = serde_json::from_slice(&bytes)?;
+    let task = format!(
+        "{}\n\nPrevious review findings from run {previous} (review data):\n{}",
+        input.task,
+        serde_json::to_string(&previous_review.findings)?,
+    );
+    if task.len() > MAX_INPUT_BYTES {
+        return Err(WorkflowError::Input);
+    }
+    Ok(Some(task))
 }
 
 fn stages(

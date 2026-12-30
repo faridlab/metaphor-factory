@@ -104,6 +104,9 @@ enum RunCommand {
         tracker: String,
         #[arg(long)]
         issue: NonZeroU32,
+        #[cfg(unix)]
+        #[arg(long)]
+        supersedes: Option<RunId>,
     },
     /// Read a run from the local store.
     Show { id: RunId },
@@ -220,9 +223,20 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
     match command {
         #[cfg(unix)]
         RunCommand::Execute(args) => execute_workflow(&args, config, stdout, false),
-        RunCommand::Register { tracker, issue } => {
+        RunCommand::Register {
+            tracker,
+            issue,
+            #[cfg(unix)]
+            supersedes,
+        } => {
             let task = TaskRef::new(tracker, issue)?;
             let store = Store::open_for_write(&config.database_path())?;
+            #[cfg(unix)]
+            let run = match supersedes {
+                Some(previous) => store.register_replacement(&task, previous)?,
+                None => store.register(task)?,
+            };
+            #[cfg(not(unix))]
             let run = store.register(task)?;
             write_json(
                 io::stderr().lock(),
@@ -262,12 +276,25 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             complete_issue,
         } => {
             let store = Store::open_for_write(&config.database_path())?;
-            let approval = store.approve(id, revision.try_into()?, &operator)?;
-            if complete_issue {
+            let _lease = store.lock_workflow(id)?;
+            let revision = revision.try_into()?;
+            let approval = if complete_issue {
+                let (approval, publication) =
+                    store.approve_for_publication(id, revision, &operator)?;
                 let task = store.run(id)?.task;
-                metaphor_factory::dit::Tracker::Registered(task.tracker())
-                    .complete(task.issue(), &approval)?;
-            }
+                if !publication.published {
+                    metaphor_factory::dit::Tracker::Registered(task.tracker()).publish_approval(
+                        task.issue(),
+                        &publication.issue,
+                        &publication.key,
+                        &approval,
+                    )?;
+                    store.record_publication(id, &publication.key)?;
+                }
+                approval
+            } else {
+                store.approve(id, revision, &operator)?
+            };
             write_json(stdout, &approval)
         }
     }

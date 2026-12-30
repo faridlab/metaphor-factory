@@ -96,6 +96,10 @@ metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR
 
 Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
 
+If a review leaves findings, return the DIT issue to the ready queue and register the new run with `--supersedes "$PREVIOUS_RUN"` against the same tracker and issue. Factory links the runs and includes the recorded findings with the new task. Execute the replacement with its own reviewed task, policy and base.
+
+With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
+
 ## Local operator console
 
 ```sh

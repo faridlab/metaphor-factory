@@ -105,6 +105,7 @@ fn confirm_review(
     result: Result<workflow::ReviewReady, WorkflowError>,
     store: &Store,
     tracker: &Tracker<'_>,
+    issues: &Path,
     issue: u32,
 ) -> Result<()> {
     let ready = result?;
@@ -114,9 +115,46 @@ fn confirm_review(
         command(&ready.worktree, "git", &["log", "-1", "--format=%s"])?.trim(),
         "Update the fixture answer"
     );
-    let approval = store.approve(ready.run, ready.tested, "fixture operator")?;
+    let (approval, publication) =
+        store.approve_for_publication(ready.run, ready.tested, "fixture operator")?;
     assert_eq!(approval.operator, "fixture operator");
-    tracker.complete(issue.try_into()?, &approval)?;
+    assert!(matches!(
+        store.audit(ready.run)?.dit_publication,
+        Some(metaphor_factory::audit::PublicationStatus::Pending)
+    ));
+    let evidence = format!(
+        "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
+        approval.operator,
+        approval.run.get(),
+        approval.tested.as_str(),
+        approval.policy,
+        publication.key
+    );
+    // Simulate the DIT comment succeeding before the process can close the issue.
+    command(
+        issues,
+        "dit",
+        &["issue", "comment", &publication.issue, &evidence],
+    )?;
+    tracker.publish_approval(
+        issue.try_into()?,
+        &publication.issue,
+        &publication.key,
+        &approval,
+    )?;
+    tracker.publish_approval(
+        issue.try_into()?,
+        &publication.issue,
+        &publication.key,
+        &approval,
+    )?;
+    let details = command(issues, "dit", &["issue", "show", &publication.issue])?;
+    assert_eq!(details.matches(&publication.key).count(), 1);
+    store.record_publication(ready.run, &publication.key)?;
+    assert!(matches!(
+        store.audit(ready.run)?.dit_publication,
+        Some(metaphor_factory::audit::PublicationStatus::Published)
+    ));
     Ok(())
 }
 
@@ -185,7 +223,7 @@ fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
         let recorded_plan: serde_json::Value = serde_json::from_slice(&fs::read(saved_plan)?)?;
         assert_eq!(recorded_plan, serde_json::to_value(policy.plan())?);
         match expected {
-            "review" => confirm_review(result, &store, &tracker, number)?,
+            "review" => confirm_review(result, &store, &tracker, &issues, number)?,
             "gate" => assert!(matches!(result, Err(WorkflowError::GateHeld(_)))),
             "retry" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
             "cancel" => assert!(matches!(result, Err(WorkflowError::Cancelled))),
