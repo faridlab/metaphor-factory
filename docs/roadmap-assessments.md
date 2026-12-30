@@ -30,3 +30,18 @@ DIT #33 · Keep native command gates and existing integration contracts. Assess 
 | CI | Native checks already yield revision-bound receipts. Serpa has its own release workflow. Factory's browser and Morse checks use a local disposable fixture. | Accept a receipt from an operator-approved CI project and job. Verify repository, job identity, commit, policy, gate, outcome and artifact provenance. Keep a separate status for unavailable or stale evidence. Revisit when multiple branches require the same CI check before review or local execution becomes a repeated bottleneck. |
 
 CI and MCP data remain inputs to the workflow. DIT completion still requires the current review and the operator's approval of the exact revision.
+
+## Repository knowledge retrieval
+
+DIT #34 · Keep repository search, DIT context and approved briefs as the retrieval baseline.
+
+| Question | Result from the existing tools |
+| --- | --- |
+| What must the Etalase walkthrough prove? | Search in the approved Reelay widget guide found the CSP directives and the expected guest HTTP 201 with the fixture store. DIT #5 connects that guide to the tested revision and approval. |
+| Which runtime and test command does Serpa require? | Its package manifest names the Node floor, pinned pnpm and Vitest script. The DIT #6 context page returned the versioned issue and readiness envelope, which leads to the run and rerun evidence. |
+| Which code records approval, and who calls it? | DIT symbol search located `Store::approve`. DIT users returned no result for the bare method name. A repository text search found its CLI caller and the workflow and supervisor tests. |
+| Where is the reason for requiring Orcargo in the pilot? | The MVP decision names the preflight and health requirements. DIT #26 records the acceptance evidence. The Reelay brief map also passed its check for seven apps, so a brief can continue to link the relevant rules and project context. |
+
+Use exact search for identifiers, paths and configuration. Use DIT for ownership and decision history, the code index for relationships it can resolve, the brief for task context, and architecture decisions for rationale. Keep revision and path references with any answer.
+
+Revisit semantic retrieval when repeated questions span repositories and the baseline fails to find the right decision or takes appreciable operator time. Collect real questions and expected source locations, then compare source accuracy, time to a usable answer, and scope leakage. Index only approved roots at identified revisions. Exclude credentials and local artifacts by default and expire results when the indexed revision changes.
