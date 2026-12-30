@@ -266,14 +266,20 @@ fn execute_with_dispatch(
         .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
         .map_err(WorkflowError::from)
         .and_then(|()| {
-            stages(
-                store,
-                &revision_input,
-                writer,
-                implementation,
-                reviewer,
-                cancel,
-            )
+            let run = || {
+                stages(
+                    store,
+                    &revision_input,
+                    writer,
+                    implementation,
+                    reviewer,
+                    cancel,
+                )
+            };
+            match tracker {
+                Tracker::Shared(shared) => shared.with_renewal(&claim, cancel, run),
+                _ => run(),
+            }
         });
     let disposition = if run.is_ok() {
         Disposition::ReadyForReview

@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -87,7 +88,7 @@ remote = root / "shared.git"
 run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
 run(["git", "init", "--initial-branch=main"], cwd=tracker)
 run([real_dit, "init"], cwd=tracker)
-for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 18)]):
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 20)]):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 
@@ -309,7 +310,7 @@ policy.write_text(original_policy)
 print("A reviewed run republished after the remote returned, verified its checkout and completion gate, and retained both original attempts.")
 
 @contextmanager
-def paused_queue(member, paused_run, jobs=1):
+def paused_queue(member, paused_run, jobs=1, expect_success=True):
     marker = root / "started"
     pause = root / "pause"
     selected_run = root / "pause-run"
@@ -330,7 +331,7 @@ def paused_queue(member, paused_run, jobs=1):
             pause.unlink(missing_ok=True)
             _, stderr = worker.communicate(timeout=35)
             selected_run.unlink(missing_ok=True)
-            assert worker.returncode == 0, stderr
+            assert (worker.returncode == 0) == expect_success, stderr
 
 for workspace in settings["workspaces"].values():
     workspace["environments"]["local"] = {}
@@ -371,3 +372,42 @@ with paused_queue(winner, paused_id, jobs=2):
     assert status(winner, fast_id) == "awaiting_approval"
     assert len(obj(winner, "run", "attempts", third_id)) == 2
 print("The third independent run reached review while the first still occupied its slot.")
+
+settings["shared_dit"]["renew_interval_seconds"] = 1
+parallel_config.write_text(json.dumps(settings))
+long_run = enqueue(winner, 18)
+with paused_queue(winner, long_run):
+    claim = remote_issue(18)
+    original = claim["claim"]
+    aged_at = (datetime.fromisoformat(original["at"].replace("Z", "+00:00")) - timedelta(minutes=12)).isoformat().replace("+00:00", "Z")
+    issue_file = next(path for path in (tracker / "issues").rglob("*.md") if claim["id"] in path.read_text())
+    before = issue_file.read_text()
+    issue_file.write_text(before.replace(f"claimed_at: {original['at']}", f"claimed_at: {aged_at}"))
+    run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-am", "Simulate an aging live claim"], cwd=tracker)
+    run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+    for _ in range(60):
+        renewed = remote_issue(18)["claim"]
+        if renewed["at"] != aged_at:
+            assert renewed["by"] == original["by"] and renewed["state"] == "live"
+            assert renewed["expires_at"] >= original["expires_at"]
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the live lease was not renewed")
+assert status(winner, long_run) == "awaiting_approval"
+completed = remote_issue(18)
+assert completed["status"] == "review"
+assert (completed.get("claim") or {}).get("state") != "live"
+
+losing_run = enqueue(winner, 19)
+with paused_queue(winner, losing_run, expect_success=False):
+    remote_issue(19)
+    run([real_dit, "claim", "#19", "--takeover", "--me", "peer-fixture"], cwd=tracker)
+    run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+    peer = remote_issue(19)["claim"]
+    time.sleep(2.5)
+    assert remote_issue(19)["claim"] == peer
+assert status(winner, losing_run) == "tracker_held"
+assert remote_issue(19)["claim"]["by"] == "peer-fixture"
+print("The worker renewed an aging live lease, stopped at review, and left a replacement owner's claim untouched.")
