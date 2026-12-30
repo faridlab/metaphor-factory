@@ -1,6 +1,8 @@
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -24,7 +26,11 @@ pub(crate) enum View {
     /// Enqueue the scoped inputs for a registered run.
     Enqueue(ExecuteArgs),
     /// Process one local pass over queued runs.
-    Work,
+    Work {
+        /// Maximum independent runs per local pass.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=16))]
+        jobs: u8,
+    },
     /// Display queue entries and their current state.
     List,
     /// Display revisions awaiting approval, requested changes, or DIT publication.
@@ -55,7 +61,7 @@ impl SharedRequest {
 pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match view {
         View::Enqueue(args) => enqueue(args, config, stdout),
-        View::Work => work(config, stdout),
+        View::Work { jobs } => work(config, usize::from(jobs), stdout),
         View::List | View::Decisions => {
             let path = config.database_path();
             let mut entries = if path.try_exists()? {
@@ -117,28 +123,47 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
     write_json(stdout, &json!({ "run_id": args.id, "enqueued": enqueued }))
 }
 
-fn work(config: &Config, mut stdout: impl Write) -> anyhow::Result<()> {
-    let store = Store::open_for_write(&config.database_path())?;
+fn work(config: &Config, jobs: usize, mut stdout: impl Write) -> anyhow::Result<()> {
+    let path = config.database_path();
+    let store = Store::open_for_write(&path)?;
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
+    let mut pending = VecDeque::from(store.queued_requests()?);
     let mut failures = 0;
-    for entry in store.queued_requests()? {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let id = entry.run;
-        match dispatch(config, &store, &entry, &cancel) {
-            Ok(event) => write_json(&mut stdout, &event)?,
-            Err(error) => {
-                failures += 1;
-                write_json(
-                    io::stderr().lock(),
-                    &json!({ "run_id": id, "error": error.to_string() }),
-                )?;
-                write_json(
-                    &mut stdout,
-                    &json!({ "run_id": id, "status": store.run(id)?.status, "error": true }),
-                )?;
+    while !pending.is_empty() && !cancel.load(Ordering::Relaxed) {
+        let batch = select_batch(config, &mut pending, jobs);
+        let results = thread::scope(|scope| {
+            let handles = batch
+                .iter()
+                .map(|entry| {
+                    let path = &path;
+                    let cancel = &cancel;
+                    scope.spawn(move || {
+                        let store = Store::open_for_write(path)?;
+                        dispatch(config, &store, entry, cancel)
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(thread::ScopedJoinHandle::join)
+                .collect::<Vec<_>>()
+        });
+        for (entry, result) in batch.into_iter().zip(results) {
+            let id = entry.run;
+            match result.unwrap_or_else(|_| Err(anyhow::anyhow!("queue worker thread stopped"))) {
+                Ok(event) => write_json(&mut stdout, &event)?,
+                Err(error) => {
+                    failures += 1;
+                    write_json(
+                        io::stderr().lock(),
+                        &json!({ "run_id": id, "error": error.to_string() }),
+                    )?;
+                    write_json(
+                        &mut stdout,
+                        &json!({ "run_id": id, "status": store.run(id)?.status, "error": true }),
+                    )?;
+                }
             }
         }
     }
@@ -148,6 +173,41 @@ fn work(config: &Config, mut stdout: impl Write) -> anyhow::Result<()> {
         "{failures} queued workflow(s) reported an error"
     );
     Ok(())
+}
+
+fn select_batch(
+    config: &Config,
+    pending: &mut VecDeque<QueueRequest>,
+    jobs: usize,
+) -> Vec<QueueRequest> {
+    let mut selected = Vec::new();
+    let mut repositories = HashSet::new();
+    let mut orcargo_busy = false;
+    let mut deferred = VecDeque::new();
+    while selected.len() < jobs
+        && let Some(entry) = pending.pop_front()
+    {
+        let resources = serde_json::from_str::<Request>(&entry.request)
+            .ok()
+            .and_then(|request| {
+                let selected = request.spec.target.resolve(config).ok()?;
+                let repository =
+                    metaphor_factory::worktree::common_directory(&selected.project_root).ok()?;
+                Some((repository, selected.orcargo_target().is_some()))
+            });
+        if let Some((repository, orcargo)) = resources {
+            if repositories.contains(&repository) || (orcargo_busy && orcargo) {
+                deferred.push_back(entry);
+                continue;
+            }
+            repositories.insert(repository);
+            orcargo_busy |= orcargo;
+        }
+        selected.push(entry);
+    }
+    deferred.append(pending);
+    *pending = deferred;
+    selected
 }
 
 fn dispatch(

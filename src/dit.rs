@@ -57,6 +57,9 @@ pub enum DitError {
     #[cfg(unix)]
     #[error("shared DIT claim or result is no longer current")]
     StaleClaim,
+    #[cfg(unix)]
+    #[error("could not lock DIT checkout: {0}")]
+    MutationLock(#[from] crate::store::StoreError),
     #[error("DIT resolved a different issue identity")]
     IssueIdentity,
     #[cfg(unix)]
@@ -158,6 +161,8 @@ impl Tracker<'_> {
         if let Self::Shared(shared) = self {
             return shared.begin(issue, expected_id);
         }
+        #[cfg(unix)]
+        let _mutation = self.lock_mutation()?;
         self.begin_as(issue, expected_id, None)
     }
 
@@ -220,6 +225,8 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
     ) -> Result<(), DitError> {
+        #[cfg(unix)]
+        let _mutation = self.lock_mutation()?;
         let (message, status) = match disposition {
             Disposition::ReadyForReview => ("is ready for review", "review"),
             Disposition::Failed => ("did not pass its required steps", "todo"),
@@ -277,6 +284,7 @@ impl Tracker<'_> {
         if let Self::Shared(shared) = self {
             return shared.publish_approval(issue, reference, key, approval);
         }
+        let _mutation = self.lock_mutation()?;
         let current = self.issue_context(reference)?;
         if current.id != reference || current.number != Some(issue) {
             return Err(DitError::IssueIdentity);
@@ -363,6 +371,17 @@ impl Tracker<'_> {
             return Err(DitError::Checkout);
         }
         Ok((name.to_owned(), path))
+    }
+
+    #[cfg(unix)]
+    fn lock_mutation(&self) -> Result<crate::store::LocalLease, DitError> {
+        let path = match self {
+            Self::Checkout(path) => (*path).to_owned(),
+            Self::Registered(_) | Self::Shared(_) => self.workspace_location()?.1,
+        };
+        Ok(crate::store::LocalLease::wait(
+            &path.join(".git/metaphor-factory-dit.lock"),
+        )?)
     }
 
     pub(crate) fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {

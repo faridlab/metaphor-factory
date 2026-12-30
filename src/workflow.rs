@@ -239,6 +239,7 @@ fn execute_with_dispatch(
         return Err(WorkflowError::Cancelled);
     }
     let _lease = store.lock_workflow(input.run)?;
+    let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let item = store.run(input.run)?;
     store.ensure_current(input.run)?;
     if item.status != RunStatus::Registered {

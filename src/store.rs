@@ -82,14 +82,24 @@ pub struct LocalLease(File);
 #[cfg(unix)]
 impl LocalLease {
     pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
-        let file = OpenOptions::new()
+        let file = Self::file(path)?;
+        file.try_lock().map_err(StoreError::Lock)?;
+        Ok(Self(file))
+    }
+
+    pub(crate) fn wait(path: &Path) -> Result<Self, StoreError> {
+        let file = Self::file(path)?;
+        file.lock().map_err(StoreError::OpenLock)?;
+        Ok(Self(file))
+    }
+
+    fn file(path: &Path) -> Result<File, StoreError> {
+        OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .open(path)
-            .map_err(StoreError::OpenLock)?;
-        file.try_lock().map_err(StoreError::Lock)?;
-        Ok(Self(file))
+            .map_err(StoreError::OpenLock)
     }
 }
 
@@ -349,10 +359,10 @@ impl Store {
         cancel: &AtomicBool,
     ) -> Result<RecordedAttempt, StoreError> {
         self.run(id)?;
-        let _lock = self.lock_and_reconcile()?;
+        let _lock = self.lock_and_reconcile(id)?;
         let interrupted: bool = self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM attempts WHERE status = 'interrupted')",
-            [],
+            "SELECT EXISTS (SELECT 1 FROM attempts WHERE run_id = ?1 AND status = 'interrupted')",
+            [id.get()],
             |row| row.get(0),
         )?;
         if interrupted {
@@ -402,7 +412,7 @@ impl Store {
     pub fn confirm_stopped(&self, id: RunId) -> Result<usize, StoreError> {
         self.run(id)?;
         let _workflow = self.lock_workflow(id)?;
-        let _lock = self.lock_and_reconcile()?;
+        let _lock = self.lock_and_reconcile(id)?;
         let attempts = self.connection.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
             [id.get()],
@@ -439,14 +449,20 @@ impl Store {
     }
 
     #[cfg(unix)]
-    fn lock_and_reconcile(&self) -> Result<LocalLease, StoreError> {
+    fn lock_and_reconcile(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
-        let lock = LocalLease::open(&path.with_extension("lock"))?;
+        let lock = LocalLease::open(&path.with_extension(format!("attempt-{}.lock", id.get())))?;
         self.connection.execute(
-            "UPDATE attempts SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP WHERE status = 'running'",
-            [],
+            "UPDATE attempts SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP
+             WHERE run_id = ?1 AND status = 'running'",
+            [id.get()],
         )?;
         Ok(lock)
+    }
+
+    pub(crate) fn lock_orcargo(&self) -> Result<LocalLease, StoreError> {
+        let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
+        LocalLease::open(&path.with_extension("orcargo.lock"))
     }
 }
 
