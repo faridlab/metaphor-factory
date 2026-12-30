@@ -11,6 +11,8 @@ pub mod dit;
 pub mod gates;
 mod git;
 pub mod handoff;
+#[cfg(unix)]
+pub mod plan;
 pub mod provider;
 pub mod run;
 pub mod store;

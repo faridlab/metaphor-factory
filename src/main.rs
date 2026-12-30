@@ -37,6 +37,12 @@ struct Cli {
 enum Command {
     /// Validate the configuration file.
     CheckConfig,
+    /// Validate a policy and preview its execution plan.
+    #[cfg(unix)]
+    Plan {
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
@@ -148,11 +154,17 @@ struct ExecuteArgs {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let config = Config::load(&cli.config)?;
+    let config = || Config::load(&cli.config);
     let stdout = io::stdout().lock();
     match cli.command {
-        Command::CheckConfig => write_json(stdout, &json!({ "version": config.version })),
+        Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
+        #[cfg(unix)]
+        Command::Plan { policy } => {
+            let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
+            write_json(stdout, &policy.plan())
+        }
         Command::CheckHandoff { file } => {
+            config()?;
             let mut contents = Vec::new();
             File::open(file)?
                 .take(u64::try_from(MAX_HANDOFF_BYTES)? + 1)
@@ -163,9 +175,9 @@ fn main() -> anyhow::Result<()> {
                 &json!({ "version": handoff.details().version, "run_id": handoff.details().run_id, "tested": handoff.details().tested }),
             )
         }
-        Command::Resolve(target) => write_json(stdout, &target.resolve(&config)?),
+        Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
-        Command::Console { view } => console::run(view, &config, stdout),
+        Command::Console { view } => console::run(view, &config()?, stdout),
         Command::Context {
             target,
             run,
@@ -173,6 +185,7 @@ fn main() -> anyhow::Result<()> {
             scope,
             with_metaphor_brief,
         } => {
+            let config = config()?;
             let selected = target.resolve(&config)?;
             let record = Store::open_for_read(&config.database_path())?.run(run)?;
             let description = format!(
@@ -199,7 +212,7 @@ fn main() -> anyhow::Result<()> {
             )?;
             write_json(stdout, &prepared.snapshot)
         }
-        Command::Run { command } => run_command(command, &config, stdout),
+        Command::Run { command } => run_command(command, &config()?, stdout),
     }
 }
 

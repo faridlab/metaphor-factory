@@ -13,6 +13,61 @@ fn factory(config: &Path, args: &[&str]) -> Result<Output> {
         .output()?)
 }
 
+#[cfg(unix)]
+#[test]
+fn plan_checks_policy_and_shows_gate_order_without_loading_config() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("absent.json");
+    let policy_path = dir.path().join("policy.json");
+    let policy_arg = policy_path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("policy path"))?;
+    let mut policy = json!({
+        "version": 1,
+        "write_paths": ["docs/"],
+        "attempts": 2,
+        "timeout_seconds": 90,
+        "gates": [
+            {"name": "Native tests", "operation": {"kind": "native", "program": "cargo", "args": ["opaque-argument"]}},
+            {"name": "Fixture health", "operation": {"kind": "orcargo", "command": "status", "config": "/fixture/orcargo.yaml", "target": "local"}}
+        ]
+    });
+    fs::write(&policy_path, serde_json::to_vec(&policy)?)?;
+    let result = factory(&config, &["plan", "--policy", policy_arg])?;
+    ensure!(
+        result.status.success(),
+        "plan failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("opaque-argument"));
+    let plan: Value = serde_json::from_slice(&result.stdout)?;
+    let steps = plan["steps"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("plan steps"))?;
+    assert_eq!(steps.len(), 5);
+    assert_eq!(steps[0]["kind"], "implement");
+    assert_eq!(steps[1]["kind"], "native_gate");
+    assert_eq!(steps[2]["kind"], "orcargo_gate");
+    assert_eq!(steps[2]["depends_on"], "gate-0");
+    assert_eq!(steps[3]["depends_on"], "gate-1");
+    assert_eq!(steps[4]["kind"], "human_approval");
+    assert_eq!(steps[4]["depends_on"], "review");
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+
+    policy["gates"][1]["name"] = json!(" Native tests ");
+    fs::write(&policy_path, serde_json::to_vec(&policy)?)?;
+    let result = factory(&config, &["plan", "--policy", policy_arg])?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("duplicate quality gate name"));
+
+    policy["gates"][0]["operation"]["program"] = json!(" ");
+    fs::write(&policy_path, serde_json::to_vec(&policy)?)?;
+    let result = factory(&config, &["plan", "--policy", policy_arg])?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("must be explicitly named"));
+    Ok(())
+}
+
 #[test]
 fn run_can_be_read_by_a_new_process() -> Result<()> {
     let dir = tempfile::tempdir()?;

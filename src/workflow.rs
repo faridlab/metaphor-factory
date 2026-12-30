@@ -1,5 +1,6 @@
 //! The sequential MVP workflow for an explicitly scoped task.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -17,6 +18,7 @@ use crate::{
     dit::{Disposition, DitError, Tracker},
     gates::{Gate, GateError},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
+    plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
     run::{RunId, RunStatus},
     store::{RecordedAttempt, Store, StoreError},
@@ -71,11 +73,30 @@ impl Policy {
         }) {
             return Err(WorkflowError::CommitSubject);
         }
+        let mut gate_names = BTreeSet::new();
+        for gate in &document.gates {
+            gate.validate_definition()?;
+            if !gate_names.insert(gate.name().trim()) {
+                return Err(WorkflowError::DuplicateGate(gate.name().to_owned()));
+            }
+        }
         let mut digest = String::with_capacity(64);
         for byte in Sha256::digest(bytes) {
             write!(digest, "{byte:02x}").map_err(|_| WorkflowError::Policy)?;
         }
         Ok(Self { document, digest })
+    }
+
+    /// Preview the same policy used for execution without starting it.
+    #[must_use]
+    pub fn plan(&self) -> Plan<'_> {
+        Plan::sequential(
+            &self.digest,
+            &self.document.write_paths,
+            self.document.timeout_seconds,
+            self.document.attempts,
+            &self.document.gates,
+        )
     }
 }
 
@@ -109,6 +130,8 @@ pub enum WorkflowError {
     Policy,
     #[error("commit_subject must be a nonempty single line without leading or trailing whitespace")]
     CommitSubject,
+    #[error("duplicate quality gate name: {0}")]
+    DuplicateGate(String),
     #[error("the source checkout differs from the approved base revision")]
     Base,
     #[error("implementation task, diff, or handoff exceeds the allowed size")]

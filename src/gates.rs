@@ -113,6 +113,8 @@ impl GateRecord {
 pub enum GateError {
     #[error("gate, executable, and environment must be explicitly named")]
     MissingName,
+    #[error("quality gate contains an invalid executable or argument")]
+    InvalidCommand,
     #[error("Orcargo configuration is unavailable: {}", .0.display())]
     MissingOrcargoConfig(PathBuf),
     #[error("Orcargo gate does not match the approved configuration and environment")]
@@ -126,6 +128,44 @@ pub enum GateError {
 }
 
 impl Gate {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn step_kind(&self) -> crate::plan::StepKind {
+        use crate::plan::StepKind;
+
+        match self.operation {
+            Operation::Native { .. } => StepKind::NativeGate,
+            Operation::Orcargo { .. } => StepKind::OrcargoGate,
+        }
+    }
+
+    pub(crate) fn validate_definition(&self) -> Result<(), GateError> {
+        if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
+            return Err(GateError::MissingName);
+        }
+        match &self.operation {
+            Operation::Native { program, args } => {
+                if program.trim().is_empty() {
+                    return Err(GateError::MissingName);
+                }
+                if program.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
+                    return Err(GateError::InvalidCommand);
+                }
+            }
+            Operation::Orcargo { config, target, .. } => {
+                if config.as_os_str().is_empty()
+                    || target.trim().is_empty()
+                    || target.chars().any(char::is_control)
+                {
+                    return Err(GateError::MissingName);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Verify that an Orcargo gate uses the configured environment and file.
     ///
     /// # Errors
