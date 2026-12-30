@@ -19,6 +19,12 @@ pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
         .arg("--literal-pathspecs")
         .args(args)
         .output()?;

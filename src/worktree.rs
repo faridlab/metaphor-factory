@@ -1,0 +1,166 @@
+//! Allocate a single writer for a repository and inspect its actual changes.
+
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::{
+    git::{self, GitError},
+    handoff::{HandoffError, Revision},
+    run::RunId,
+};
+
+#[derive(Debug, Error)]
+pub enum WorktreeError {
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error(transparent)]
+    Revision(#[from] HandoffError),
+    #[error("could not prepare the Factory worktree directory: {0}")]
+    Directory(#[source] std::io::Error),
+    #[error("another local Factory writer holds this repository: {0}")]
+    Writer(#[source] std::fs::TryLockError),
+    #[error("Factory worktrees must live outside the source checkout")]
+    InsideSource,
+    #[error("expected a Git checkout root at {}", .0.display())]
+    Source(PathBuf),
+    #[error("worktree paths must be valid UTF-8")]
+    UnsupportedPath,
+    #[error("worktree contains uncommitted changes")]
+    Dirty,
+}
+
+pub struct Worktree {
+    path: PathBuf,
+    base: Revision,
+    _writer: File,
+}
+
+#[derive(Serialize)]
+pub struct Changes {
+    pub base: Revision,
+    pub tested: Revision,
+    pub files: Vec<PathBuf>,
+}
+
+impl Worktree {
+    /// Allocate a detached worktree from the current source revision and hold its writer lease.
+    /// Keep the returned handle through implementation, verification, and review.
+    ///
+    /// # Errors
+    /// Returns an error if the source is not a Git root, allocation fails, or a writer already owns it.
+    pub fn allocate(source: &Path, directory: &Path, id: RunId) -> Result<Self, WorktreeError> {
+        let source = source.canonicalize().map_err(WorktreeError::Directory)?;
+        let root = git::text(&source, &["rev-parse", "--show-toplevel"])?;
+        if Path::new(root.trim_end_matches(['\r', '\n'])) != source {
+            return Err(WorktreeError::Source(source));
+        }
+
+        // Resolve the nearest existing ancestor before creation so a directory symlink
+        // cannot redirect state writes inside the approved source checkout.
+        let inside = directory
+            .ancestors()
+            .find(|parent| parent.exists())
+            .map(Path::canonicalize)
+            .transpose()
+            .map_err(WorktreeError::Directory)?
+            .is_some_and(|parent| parent.starts_with(&source));
+        if inside {
+            return Err(WorktreeError::InsideSource);
+        }
+        fs::create_dir_all(directory).map_err(WorktreeError::Directory)?;
+        let directory = directory.canonicalize().map_err(WorktreeError::Directory)?;
+        if directory.starts_with(&source) {
+            return Err(WorktreeError::InsideSource);
+        }
+        let common = git::text(
+            &source,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        let lock_path =
+            Path::new(common.trim_end_matches(['\r', '\n'])).join("metaphor-factory-writer.lock");
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .map_err(WorktreeError::Directory)?;
+        lock.try_lock().map_err(WorktreeError::Writer)?;
+        let base = revision(&source)?;
+        let path = directory.join(format!("run-{}", id.get()));
+        git::output(
+            &source,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                "--",
+                path.to_str().ok_or(WorktreeError::UnsupportedPath)?,
+                base.as_str(),
+            ],
+        )?;
+        Ok(Self {
+            path,
+            base,
+            _writer: lock,
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Read the tested commit and changed paths from a clean worktree.
+    ///
+    /// # Errors
+    /// Returns an error for an uncommitted or unrelated revision or if Git cannot inspect it.
+    pub fn capture(&self) -> Result<Changes, WorktreeError> {
+        let dirty = git::output(
+            &self.path,
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        )?;
+        if !dirty.is_empty() {
+            return Err(WorktreeError::Dirty);
+        }
+        let tested = revision(&self.path)?;
+        git::output(
+            &self.path,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                self.base.as_str(),
+                tested.as_str(),
+            ],
+        )?;
+        let names = git::text(
+            &self.path,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                self.base.as_str(),
+                tested.as_str(),
+                "--",
+            ],
+        )?;
+        Ok(Changes {
+            base: self.base.clone(),
+            tested,
+            files: names.split_terminator('\0').map(PathBuf::from).collect(),
+        })
+    }
+}
+
+fn revision(root: &Path) -> Result<Revision, WorktreeError> {
+    Ok(
+        git::text(root, &["rev-parse", "--verify", "HEAD^{commit}"])?
+            .trim()
+            .to_owned()
+            .try_into()?,
+    )
+}
