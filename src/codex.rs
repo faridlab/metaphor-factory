@@ -6,9 +6,11 @@ use serde_json::Value;
 
 use crate::provider::{
     Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
+    provider_process,
 };
 
 const EXECUTABLE: &str = "codex";
+const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"];
 
 /// Construct a fresh adapter for each provider run.
 #[derive(Default)]
@@ -18,17 +20,14 @@ pub struct Codex {
 
 impl Adapter for Codex {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
-        let version = Command::new(EXECUTABLE)
-            .arg("--version")
-            .output()
-            .map_err(unavailable)?;
+        let version = command().arg("--version").output().map_err(unavailable)?;
         let label = String::from_utf8_lossy(&version.stdout);
         let version = label
             .trim()
             .strip_prefix("codex-cli ")
             .filter(|value| version.status.success() && !value.is_empty())
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
-        let status = Command::new(EXECUTABLE)
+        let status = command()
             .args(["login", "status"])
             .output()
             .map_err(unavailable)?;
@@ -46,7 +45,7 @@ impl Adapter for Codex {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        let mut command = Command::new(EXECUTABLE);
+        let mut command = command();
         command
             .args([
                 "--ask-for-approval",
@@ -105,6 +104,10 @@ impl Adapter for Codex {
         };
         Ok(Some(normalized))
     }
+}
+
+fn command() -> Command {
+    provider_process(EXECUTABLE, PROVIDER_ENV)
 }
 
 fn field<'a>(value: &'a Value, name: &'static str) -> Result<&'a str, ProviderError> {

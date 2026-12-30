@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 pub mod approval;
+pub mod audit;
 pub mod claude;
 pub mod codex;
 pub mod context;

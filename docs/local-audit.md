@@ -1,0 +1,23 @@
+# Local audit and permissions
+
+Use the read-only audit command with the same configuration as the run.
+
+```sh
+umask 077
+metaphor-factory --config "$CONFIG" run audit "$RUN" > "$AUDIT_FILE"
+```
+
+The export identifies the run and DIT reference. It includes attempt roles, outcomes, timestamps, elapsed seconds and event counts. It includes the tested Git revision, environment name, policy digest, count of review findings and the recorded approval timestamp. These fields are read in one SQLite snapshot. Durations are based on the recorded wall-clock timestamps. Missing token, cost and quota values are JSON `null`.
+
+The allowlist excludes prompts, provider output, findings text, local checkout and artifact paths, environment variable values and operator aliases. The operator identity remains in the local approval record. Treat a tracker name, environment, or Git revision as internal project metadata when sharing the export.
+
+## Execution boundaries
+
+- Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and a single provider execution lock per state database.
+- Claude review uses its restricted mode with tools disabled. Its input is the scoped guidance, patch and validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
+- The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Operator-defined native check commands use the operator's environment, so configure them with the credentials and access needed for the selected fixture.
+- Factory consumes native checks and read-only Orcargo health or readiness checks. A project release or production operation follows its existing owner-controlled procedure.
+
+## Verification
+
+The locked Rust suite covers foreign paths, stale revisions, failed gates, subprocess cancellation, output redaction and the audit allowlist. The audit output was also verified against approved Reelay × Etalase and Serpa runs. Both contain two completed attempts and one matching approval receipt.

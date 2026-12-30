@@ -27,6 +27,8 @@ Registration stores a run linked to the supplied DIT reference in SQLite. It pri
 
 `run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. If the runner stopped before recording an outcome, check that its earlier provider processes have stopped before running `run recover <id> --confirmed-stopped`.
 
+`run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures.
+
 ## Resolve a project and environment
 
 Extend the same configuration file with approved workspace roots and named environments. A `metaphor` workspace selects a project by name from its manifest through the Metaphor CLI. A `git` workspace selects a checkout by path relative to its approved root. Use `.` for the workspace checkout itself.

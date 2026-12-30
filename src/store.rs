@@ -347,6 +347,6 @@ impl Store {
     }
 }
 
-fn schema_version(connection: &Connection) -> rusqlite::Result<u32> {
+pub(crate) fn schema_version(connection: &Connection) -> rusqlite::Result<u32> {
     connection.pragma_query_value(None, "user_version", |row| row.get(0))
 }

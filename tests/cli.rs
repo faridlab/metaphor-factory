@@ -61,6 +61,42 @@ fn run_can_be_read_by_a_new_process() -> Result<()> {
 }
 
 #[test]
+fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    fs::write(&config, r#"{"version":1,"state_dir":"state"}"#)?;
+    let registered = factory(
+        &config,
+        &["run", "register", "--tracker", "test-dit", "--issue", "42"],
+    )?;
+    ensure!(
+        registered.status.success(),
+        "could not register fixture run"
+    );
+    let db = rusqlite::Connection::open(dir.path().join("state/factory.sqlite3"))?;
+    db.execute_batch(
+        "INSERT INTO attempts(id, run_id, status, role, started_at, finished_at)
+         VALUES (1, 1, 'completed', 'review', '2026-01-01 00:00:00', '2026-01-01 00:00:12');
+         INSERT INTO attempt_events(attempt_id, name) VALUES (1, 'provider_completed');
+         INSERT INTO reviews(run_id, attempt_id, revision, environment, policy, worktree, findings)
+         VALUES (1, 1, 'tested-revision', 'fixture', 'policy-digest', '/private-path-canary', 0);
+         INSERT INTO approvals(run_id, attempt_id, revision, policy, operator)
+         VALUES (1, 1, 'tested-revision', 'policy-digest', 'private-operator-canary');",
+    )?;
+    let output = factory(&config, &["run", "audit", "1"])?;
+    ensure!(output.status.success(), "could not export fixture audit");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("canary"));
+    let audit: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(audit["run"]["task"]["issue"], 42);
+    assert_eq!(audit["attempts"][0]["duration_seconds"], 12);
+    assert_eq!(audit["attempts"][0]["event_count"], 1);
+    assert_eq!(audit["review"]["environment"], "fixture");
+    assert_eq!(audit["approvals"][0]["revision"], "tested-revision");
+    assert_eq!(audit["remaining_quota"], Value::Null);
+    Ok(())
+}
+
+#[test]
 fn configuration_validation_does_not_create_state() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let config = dir.path().join("factory.json");

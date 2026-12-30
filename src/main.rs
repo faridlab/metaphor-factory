@@ -95,6 +95,8 @@ enum RunCommand {
     Show { id: RunId },
     /// Read the attempt history for a run.
     Attempts { id: RunId },
+    /// Export redacted audit and resource metadata for a run.
+    Audit { id: RunId },
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
@@ -212,6 +214,10 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         RunCommand::Attempts { id } => {
             let store = Store::open_for_read(&config.database_path())?;
             write_json(stdout, &store.attempts(id)?)
+        }
+        RunCommand::Audit { id } => {
+            let store = Store::open_for_read(&config.database_path())?;
+            write_json(stdout, &store.audit(id)?)
         }
         #[cfg(unix)]
         RunCommand::Recover {

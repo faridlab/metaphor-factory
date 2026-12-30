@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::provider::{
     Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
+    provider_process,
 };
 
 const EXECUTABLE: &str = "claude";
@@ -37,20 +38,14 @@ struct Review {
 
 impl Adapter for Claude {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
-        let output = Command::new(EXECUTABLE)
-            .arg("--version")
-            .output()
-            .map_err(unavailable)?;
+        let output = command().arg("--version").output().map_err(unavailable)?;
         let label = String::from_utf8_lossy(&output.stdout);
         let version = label
             .trim()
             .strip_suffix(" (Claude Code)")
             .filter(|label| output.status.success() && !label.is_empty())
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
-        let output = Command::new(EXECUTABLE)
-            .arg("--help")
-            .output()
-            .map_err(unavailable)?;
+        let output = command().arg("--help").output().map_err(unavailable)?;
         if !output.status.success() {
             return Err(ProviderError::ProbeFailed(EXECUTABLE));
         }
@@ -66,7 +61,7 @@ impl Adapter for Claude {
         ]
         .iter()
         .all(|flag| help.contains(flag));
-        let status = Command::new(EXECUTABLE)
+        let status = command()
             .args(["auth", "status", "--json"])
             .output()
             .map_err(unavailable)?;
@@ -92,7 +87,7 @@ impl Adapter for Claude {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        let mut command = Command::new(EXECUTABLE);
+        let mut command = command();
         command
             .args([
                 "--print",
@@ -152,6 +147,18 @@ impl Adapter for Claude {
         };
         Ok(Some(normalized))
     }
+}
+
+fn command() -> Command {
+    provider_process(
+        EXECUTABLE,
+        &[
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+        ],
+    )
 }
 
 fn unavailable(source: std::io::Error) -> ProviderError {
