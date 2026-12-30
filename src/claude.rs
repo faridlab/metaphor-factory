@@ -1,0 +1,162 @@
+//! Claude Code tool-free review adapter.
+
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::provider::{
+    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
+};
+
+const EXECUTABLE: &str = "claude";
+const REVIEW_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "findings": {"type": "array", "items": {"type": "string"}}
+    },
+    "required": ["summary", "findings"],
+    "additionalProperties": false
+}"#;
+
+pub struct Claude;
+
+#[derive(Deserialize)]
+struct LoginStatus {
+    #[serde(rename = "loggedIn")]
+    logged_in: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    summary: String,
+    findings: Vec<String>,
+}
+
+impl Adapter for Claude {
+    fn probe(&self) -> Result<Capabilities, ProviderError> {
+        let output = Command::new(EXECUTABLE)
+            .arg("--version")
+            .output()
+            .map_err(unavailable)?;
+        let label = String::from_utf8_lossy(&output.stdout);
+        let version = label
+            .trim()
+            .strip_suffix(" (Claude Code)")
+            .filter(|label| output.status.success() && !label.is_empty())
+            .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
+        let output = Command::new(EXECUTABLE)
+            .arg("--help")
+            .output()
+            .map_err(unavailable)?;
+        if !output.status.success() {
+            return Err(ProviderError::ProbeFailed(EXECUTABLE));
+        }
+        let help = String::from_utf8_lossy(&output.stdout);
+        let available = [
+            "--restricted",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--json-schema",
+            "--tools",
+            "stream-json",
+        ]
+        .iter()
+        .all(|flag| help.contains(flag));
+        let status = Command::new(EXECUTABLE)
+            .args(["auth", "status", "--json"])
+            .output()
+            .map_err(unavailable)?;
+        let authentication = match (
+            status.status.code(),
+            serde_json::from_slice::<LoginStatus>(&status.stdout),
+        ) {
+            (Some(0), Ok(LoginStatus { logged_in: true })) => AuthStatus::ReportedAvailable,
+            (Some(0 | 1), Ok(LoginStatus { logged_in: false })) => AuthStatus::ReportedUnavailable,
+            _ => AuthStatus::Unknown,
+        };
+        let roles = if available {
+            vec![Role::Review]
+        } else {
+            Vec::new()
+        };
+        Ok(Capabilities {
+            version: version.to_owned(),
+            roles,
+            authentication,
+        })
+    }
+
+    fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
+        self.probe()?.require(request.role)?;
+        let mut command = Command::new(EXECUTABLE);
+        command
+            .args([
+                "--print",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--json-schema",
+                REVIEW_SCHEMA,
+                "--restricted",
+                "--safe-mode",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--permission-mode",
+                "dontAsk",
+                "--no-chrome",
+            ])
+            .current_dir(request.checkout);
+        Ok(Invocation {
+            command,
+            stdin: request.prompt.as_bytes().to_vec(),
+        })
+    }
+
+    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        let event: Value = serde_json::from_str(line)?;
+        let subtype = event.get("subtype").and_then(Value::as_str);
+        let normalized = match event
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or(ProviderError::InvalidField("type"))?
+        {
+            "system" if subtype == Some("init") => Event::Started {
+                session: event
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .ok_or(ProviderError::InvalidField("session_id"))?
+                    .to_owned(),
+            },
+            "assistant" | "stream_event" => Event::Progress,
+            "result"
+                if subtype == Some("success")
+                    && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
+            {
+                let review = Review::deserialize(
+                    event
+                        .get("structured_output")
+                        .ok_or(ProviderError::InvalidField("structured_output"))?,
+                )?;
+                Event::Completed {
+                    output: serde_json::to_string(&review)?,
+                }
+            }
+            "result" => Event::Failed,
+            _ => return Ok(None),
+        };
+        Ok(Some(normalized))
+    }
+}
+
+fn unavailable(source: std::io::Error) -> ProviderError {
+    ProviderError::Unavailable {
+        name: EXECUTABLE,
+        source,
+    }
+}
