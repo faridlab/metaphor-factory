@@ -13,6 +13,7 @@ use serde_json::json;
 use metaphor_factory::{
     audit::PublicationStatus,
     dit::{DitError, Tracker},
+    gates::GateError,
     queue::{QueueHold, QueueRequest},
     run::{RunId, RunStatus},
     shared_dit::{SharedConfig, SharedTracker},
@@ -345,6 +346,9 @@ fn resume_review(
             }
             Some(WorkflowError::Dit(DitError::SharedGit(_))) => {
                 hold(store, entry, QueueHold::DitUnavailable)
+            }
+            Some(WorkflowError::Gate(GateError::StaleRevision)) => {
+                hold(store, entry, QueueHold::InputsChanged)
             }
             _ => Err(error),
         },

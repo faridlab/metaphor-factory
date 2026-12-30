@@ -19,4 +19,4 @@ cargo build --locked --target-dir target
 python3 tests/shared_queue.py target/debug/metaphor-factory
 ```
 
-The script creates a disposable Git remote and three independent runner state directories. It checks a fetch outage, concurrent claims, independent review, one approval receipt, takeover, stale publication rejection, and local concurrency limits. Model responses are deterministic fixtures.
+The script creates a disposable Git remote and three independent runner state directories. It checks fetch outages before dispatch and after review, concurrent claims, independent review, one approval receipt, takeover, stale publication rejection, and local concurrency limits. It also verifies that a busy repository keeps work queued and that a free slot accepts the next independent run. Model responses are deterministic fixtures.
