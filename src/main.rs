@@ -3,6 +3,7 @@
 mod config;
 mod run;
 mod store;
+mod workspace;
 
 use std::io::{self, Write};
 use std::num::NonZeroU32;
@@ -15,6 +16,7 @@ use serde_json::json;
 use config::Config;
 use run::{RunId, TaskRef};
 use store::Store;
+use workspace::WorkspaceError;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -29,6 +31,15 @@ struct Cli {
 enum Command {
     /// Validate the configuration file.
     CheckConfig,
+    /// Resolve an existing project and a named environment without starting it.
+    Resolve {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        environment: String,
+    },
     /// Work with the local run history.
     Run {
         #[command(subcommand)]
@@ -55,6 +66,17 @@ fn main() -> anyhow::Result<()> {
     let stdout = io::stdout().lock();
     match cli.command {
         Command::CheckConfig => write_json(stdout, &json!({ "version": config.version })),
+        Command::Resolve {
+            workspace,
+            project,
+            environment,
+        } => {
+            let workspace = config
+                .workspaces
+                .get(&workspace)
+                .ok_or(WorkspaceError::UnknownWorkspace(workspace))?;
+            write_json(stdout, &workspace.select(&project, &environment)?)
+        }
         Command::Run {
             command: RunCommand::Register { tracker, issue },
         } => {

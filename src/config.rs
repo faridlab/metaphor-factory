@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use thiserror::Error;
+
+use crate::workspace::WorkspaceConfig;
 
 const VERSION: u32 = 1;
 
@@ -11,6 +14,8 @@ const VERSION: u32 = 1;
 pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
+    #[serde(default)]
+    pub(crate) workspaces: BTreeMap<String, WorkspaceConfig>,
 }
 
 #[derive(Debug, Error)]
@@ -57,6 +62,9 @@ impl Config {
         }
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
+        for workspace in config.workspaces.values_mut() {
+            workspace.root = parent.join(&workspace.root);
+        }
         Ok(config)
     }
 

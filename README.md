@@ -24,3 +24,31 @@ cargo run -- run show 1
 ```
 
 Registration stores a run linked to the supplied DIT reference in SQLite. It prints the assigned ID and emits a JSON event on stderr. Use the returned ID to reopen the record. Provider execution and DIT state updates are separate workflow steps.
+
+## Resolve a project and environment
+
+Extend the same configuration file with approved workspace roots and named environments. A `metaphor` workspace selects a project by name from its manifest through the Metaphor CLI. A `git` workspace selects a checkout by path relative to its approved root. Use `.` for the workspace checkout itself.
+
+```json
+{
+  "version": 1,
+  "state_dir": ".metaphor-factory",
+  "workspaces": {
+    "shop": {
+      "root": "./shop-workspace",
+      "source": "git",
+      "environments": {
+        "local": {
+          "orcargo": { "config": "deployment/orcargo.yaml", "environment": "dev" }
+        }
+      }
+    }
+  }
+}
+```
+
+```sh
+cargo run -- resolve --workspace shop --project apps/storefront --environment local
+```
+
+Resolution checks the checkout roots and reports whether an Orcargo configuration is available. It reads project metadata without starting the environment or running operational checks.
