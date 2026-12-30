@@ -2,6 +2,7 @@
 name = "metaphor-factory"
 version = "0.1.0"
 description = "Local software delivery orchestration for Metaphor workspaces"
+repository = "https://github.com/faridlab/metaphor-factory"
 edition = "2024"
 rust-version = "1.99"
 publish = false
