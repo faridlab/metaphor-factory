@@ -113,15 +113,21 @@ impl Store {
              ) ORDER BY q.run_id",
         )?;
         let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        rows.map(|row| {
+        let mut requests = Vec::new();
+        for row in rows {
             let (id, request, resume_review) = row?;
-            Ok(QueueRequest {
-                run: RunId::new(id)?,
-                request,
-                resume_review,
-            })
-        })
-        .collect()
+            let run = RunId::new(id)?;
+            match self.ensure_current(run) {
+                Ok(()) => requests.push(QueueRequest {
+                    run,
+                    request,
+                    resume_review,
+                }),
+                Err(StoreError::Superseded(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(requests)
     }
 
     /// Record a shared publication hold on a dispatched run.
@@ -267,6 +273,27 @@ mod tests {
         assert!(entries[0].hold_reason.is_none());
         assert_eq!(entries[0].run.status.as_str(), "recovered");
         assert!(reopened.queued_requests()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_superseded_run_does_not_reenter_the_queue() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("factory.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let issue_number = 1.try_into()?;
+        let task = || TaskRef::new("fixture".to_owned(), issue_number);
+        let old = store.register(task()?)?.id;
+        let issue = "00000000000000000000000001";
+        store.enqueue_run(old, issue, "{}")?;
+        store.bind_issue(old, issue)?;
+        let successor = store.register(task()?)?.id;
+        store.bind_issue(successor, issue)?;
+        store.enqueue_run(successor, issue, "{}")?;
+        let entries = store.queued_requests()?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].run.get(), successor.get());
+        assert!(!store.queue_items()?[0].current);
         Ok(())
     }
 }
