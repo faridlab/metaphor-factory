@@ -178,6 +178,12 @@ fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
             &mut review,
             &cancellation,
         );
+        let saved_plan = root
+            .join("artifacts")
+            .join(format!("run-{}", record.id.get()))
+            .join("plan.json");
+        let recorded_plan: serde_json::Value = serde_json::from_slice(&fs::read(saved_plan)?)?;
+        assert_eq!(recorded_plan, serde_json::to_value(policy.plan())?);
         match expected {
             "review" => confirm_review(result, &store, &tracker, number)?,
             "gate" => assert!(matches!(result, Err(WorkflowError::GateHeld(_)))),

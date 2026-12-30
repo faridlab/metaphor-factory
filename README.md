@@ -101,11 +101,14 @@ Approval requires clean, current review evidence and an explicit operator action
 ```sh
 metaphor-factory console
 metaphor-factory console show "$RUN"
+metaphor-factory console plan "$RUN"
 metaphor-factory console task "$RUN"
 metaphor-factory console patch "$RUN"
 metaphor-factory console follow "$RUN" --after "$LAST_EVENT"
 ```
 
 `console project`, `console agents` and `console settings` show project resolution, installed provider capabilities, and configured workspaces. `console show` shows the run lifecycle, gate results and review receipts. Add `--findings` to read the local findings record when available. `run show` reports the same lifecycle.
+
+Factory saves the validated execution plan before invoking the implementer. `console plan` shows that snapshot for runs that recorded one.
 
 Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.

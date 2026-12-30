@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,6 +33,8 @@ pub(super) enum View {
         #[arg(long)]
         findings: bool,
     },
+    /// Display the validated execution plan recorded for a run.
+    Plan { id: RunId },
     /// Display the recorded patch of a tested revision.
     Patch { id: RunId },
     /// Follow a local run from an event cursor.
@@ -68,6 +71,7 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
         Some(View::Agents) => agents(&mut out),
         Some(View::Settings) => settings(config, &mut out),
         Some(View::Show { id, findings }) => show(config, id, findings, &mut out),
+        Some(View::Plan { id }) => plan(config, id, &mut out),
         Some(View::Patch { id }) => patch(config, id, &mut out),
         Some(View::Follow { id, after }) => {
             watch(config, id, after, &AtomicBool::new(false), &mut out)
@@ -172,6 +176,21 @@ fn directory(config: &Config, id: RunId) -> PathBuf {
         .join(format!("run-{}", id.get()))
 }
 
+fn plan(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> {
+    Store::open_for_read(&config.database_path())?.run(id)?;
+    let path = directory(config, id).join("plan.json");
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            anyhow::bail!("no execution plan recorded for run {}", id.get());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    io::copy(&mut file, out)?;
+    writeln!(out)?;
+    Ok(())
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
@@ -214,6 +233,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
     let artifacts = directory(config, id);
     if artifacts.try_exists()? {
         gate_receipts(&artifacts, out)?;
+        if artifacts.join("plan.json").try_exists()? {
+            writeln!(out, "Execution plan  console plan {}", id.get())?;
+        }
         writeln!(
             out,
             "Artifacts  {}",

@@ -160,6 +160,9 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
         assert!(lines.contains("Review findings  0"));
         assert!(lines.contains("12s"));
         assert!(!lines.contains("canary"));
+        let legacy = factory(&config, &["console", "plan", "1"])?;
+        assert!(!legacy.status.success());
+        assert!(String::from_utf8_lossy(&legacy.stderr).contains("no execution plan recorded"));
     }
     Ok(())
 }

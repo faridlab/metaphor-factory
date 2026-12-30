@@ -236,8 +236,12 @@ fn stages(
         gate.verify_target(checkout.path(), input.orcargo)?;
     }
     let artifacts = PathBuf::from(format!("artifacts/run-{}", input.run.get()));
+    let artifact_dir = input.state_dir.join(&artifacts);
     fs::create_dir_all(input.state_dir.join("artifacts"))?;
-    fs::create_dir(input.state_dir.join(&artifacts))?;
+    fs::create_dir(&artifact_dir)?;
+    let pending_plan = artifact_dir.join("plan.pending");
+    write_record(&pending_plan, &input.policy.plan())?;
+    fs::rename(pending_plan, artifact_dir.join("plan.json"))?;
     let project = context::assemble(
         checkout.path(),
         input.scope,
@@ -246,10 +250,7 @@ fn stages(
         input.brief,
     )?;
     write_record(
-        &input
-            .state_dir
-            .join(&artifacts)
-            .join("implementation-context.json"),
+        &artifact_dir.join("implementation-context.json"),
         &project.snapshot,
     )?;
     implement(
