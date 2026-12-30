@@ -171,6 +171,18 @@ impl Worktree {
     /// # Errors
     /// Returns an error for out-of-scope paths, no changes, or a Git failure.
     pub fn commit(&self, allowed: &[PathBuf]) -> Result<Changes, WorktreeError> {
+        self.commit_with_subject(allowed, "Apply scoped Factory task")
+    }
+
+    /// Commit the approved paths with the operator's subject and capture the result.
+    ///
+    /// # Errors
+    /// Returns an error for out-of-scope paths, no changes, or a Git failure.
+    pub(crate) fn commit_with_subject(
+        &self,
+        allowed: &[PathBuf],
+        subject: &str,
+    ) -> Result<Changes, WorktreeError> {
         let status = git::text(
             &self.path,
             &[
@@ -210,10 +222,7 @@ impl Worktree {
         for path in staged.split_terminator('\0') {
             approve_path(Path::new(path), allowed)?;
         }
-        git::output(
-            &self.path,
-            &["commit", "-m", "Apply scoped Factory task", "--"],
-        )?;
+        git::output(&self.path, &["commit", "-m", subject, "--"])?;
         self.capture()
     }
 

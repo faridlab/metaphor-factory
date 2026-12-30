@@ -31,6 +31,7 @@ const MAX_INPUT_BYTES: usize = 256 * 1024;
 struct PolicyDocument {
     version: u32,
     write_paths: Vec<PathBuf>,
+    commit_subject: Option<String>,
     timeout_seconds: u64,
     attempts: u8,
     gates: Vec<Gate>,
@@ -64,6 +65,11 @@ impl Policy {
             })
         {
             return Err(WorkflowError::Policy);
+        }
+        if document.commit_subject.as_deref().is_some_and(|subject| {
+            subject.is_empty() || subject.trim() != subject || subject.chars().any(char::is_control)
+        }) {
+            return Err(WorkflowError::CommitSubject);
         }
         let mut digest = String::with_capacity(64);
         for byte in Sha256::digest(bytes) {
@@ -101,6 +107,8 @@ pub enum WorkflowError {
         "workflow policy requires approved write paths, gates, a timeout and one to three attempts"
     )]
     Policy,
+    #[error("commit_subject must be a nonempty single line without leading or trailing whitespace")]
+    CommitSubject,
     #[error("the source checkout differs from the approved base revision")]
     Base,
     #[error("implementation task, diff, or handoff exceeds the allowed size")]
@@ -212,7 +220,11 @@ fn stages(
     if cancel.load(Ordering::Relaxed) {
         return Err(WorkflowError::Cancelled);
     }
-    let changes = checkout.commit(&input.policy.document.write_paths)?;
+    let allowed = &input.policy.document.write_paths;
+    let changes = match &input.policy.document.commit_subject {
+        Some(subject) => checkout.commit_with_subject(allowed, subject)?,
+        None => checkout.commit(allowed)?,
+    };
     verify_and_review(
         store, input, &checkout, &changes, &artifacts, reviewer, cancel,
     )

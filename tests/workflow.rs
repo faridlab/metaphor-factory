@@ -96,6 +96,7 @@ fn initialize_source(source: &Path) -> Result<Revision> {
 fn policy(gate: &str) -> Result<Policy> {
     Ok(Policy::decode(&serde_json::to_vec(&json!({
         "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 3,
+        "commit_subject": "Update the fixture answer",
         "attempts": 2, "gates": [{"name":"required check", "operation":{"kind":"native", "program":gate, "args":[]}}]
     }))?)?)
 }
@@ -109,6 +110,10 @@ fn confirm_review(
     let ready = result?;
     assert!(ready.handoff.is_file());
     assert_eq!(ready.review.findings.len(), 0);
+    assert_eq!(
+        command(&ready.worktree, "git", &["log", "-1", "--format=%s"])?.trim(),
+        "Update the fixture answer"
+    );
     let approval = store.approve(ready.run, ready.tested, "fixture operator")?;
     assert_eq!(approval.operator, "fixture operator");
     tracker.complete(issue.try_into()?, &approval)?;
