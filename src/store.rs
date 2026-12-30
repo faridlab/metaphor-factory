@@ -61,6 +61,32 @@ pub struct Store {
     path: PathBuf,
 }
 
+#[cfg(unix)]
+pub struct LocalLease(File);
+
+#[cfg(unix)]
+impl LocalLease {
+    fn open(path: &Path) -> Result<Self, StoreError> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(StoreError::OpenLock)?;
+        file.try_lock().map_err(StoreError::Lock)?;
+        Ok(Self(file))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LocalLease {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a copy of the descriptor until exec.
+        // Unlock now; closing the file remains the fallback if unlocking fails.
+        let _ = self.0.unlock();
+    }
+}
+
 #[derive(Serialize)]
 pub struct Attempt {
     pub id: i64,
@@ -376,28 +402,15 @@ impl Store {
     /// # Errors
     /// Returns an error if another operation owns the lease or the lock cannot be opened.
     #[cfg(unix)]
-    pub fn lock_workflow(&self, id: RunId) -> Result<File, StoreError> {
+    pub fn lock_workflow(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(db.with_extension(format!("run-{}.lock", id.get())))
-            .map_err(StoreError::OpenLock)?;
-        lock.try_lock().map_err(StoreError::Lock)?;
-        Ok(lock)
+        LocalLease::open(&db.with_extension(format!("run-{}.lock", id.get())))
     }
 
     #[cfg(unix)]
-    fn lock_and_reconcile(&self) -> Result<File, StoreError> {
+    fn lock_and_reconcile(&self) -> Result<LocalLease, StoreError> {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.with_extension("lock"))
-            .map_err(StoreError::OpenLock)?;
-        lock.try_lock().map_err(StoreError::Lock)?;
+        let lock = LocalLease::open(&path.with_extension("lock"))?;
         self.connection.execute(
             "UPDATE attempts SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP WHERE status = 'running'",
             [],

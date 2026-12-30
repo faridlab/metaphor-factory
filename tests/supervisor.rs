@@ -181,6 +181,12 @@ fn earlier_schema_survives_and_restart_holds_a_stale_attempt() -> anyhow::Result
             .map(|attempt| attempt.status.as_str()),
         Some("interrupted")
     );
+    let lease = store.lock_workflow(run.id)?;
+    assert!(matches!(
+        store.confirm_stopped(run.id),
+        Err(StoreError::Lock(_))
+    ));
+    drop(lease);
     assert_eq!(store.confirm_stopped(run.id)?, 1);
     assert_eq!(
         store
