@@ -7,6 +7,7 @@ Planning lives in the Metaphora workspace under `docs/proposals/ADCC.md` and `do
 The MVP decision and implementation scope are tracked in DIT issue #2.
 
 See [installation and upgrades](docs/install.md) for the packaged runner and terminal console.
+See [roadmap assessments](docs/roadmap-assessments.md) for decisions on optional capabilities after the local release.
 
 ## Local run history
 

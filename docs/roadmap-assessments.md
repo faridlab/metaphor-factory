@@ -57,3 +57,15 @@ DIT #35 · Adopt shared task coordination when a team needs it. Keep Factory exe
 | Distributed workers and self-hosted control plane | A central scheduler adds routing, identity management, worker upgrades, audit retention, backups and tenant isolation. Use project-scoped access and separate permissions for task editors, runners, reviewers and approvers. Keep human approval bound to a revision and make every worker and target explicit. | Multiple teams have sustained queue contention and a single worker cannot meet the measured need. Require a funded operator, an access and recovery drill, and an accepted isolation design. |
 
 The approved Reelay and Serpa runs used local worktrees and different checks. Both returned evidence and approvals without sending work to another host. A remotely viewed task board and remote execution have different access requirements. Keep the terminal console local while team demand is limited to coordination and shared evidence.
+
+## Visual workflow builder
+
+DIT #36 · Keep versioned policy files and the terminal console. Consider a read-only workflow view before authoring.
+
+Reelay × Etalase used two environment health checks followed by native widget checks and a browser and Morse walkthrough. Serpa used native lint, build and test gates. Both used the same implementation, checks, independent review and approval sequence. The differences fit the current policy file and do not establish a demand for editing graphs.
+
+An operator could use a workflow view to explain why a gate is holding the run, compare gate sets for two environments, or show a reviewer the path from a tested commit to approval. The console already displays run phases, gate receipts and approval. Trial a read-only graph for explaining dependencies once there is a real workflow that the console cannot describe clearly.
+
+A future edit model needs versioned definitions with stable step IDs, typed inputs and outputs, dependencies, declared permissions, timeouts and retries. Runtime records need to identify the exact definition and policy digest, revision, environment, gate receipts and actor. Validate cycles, missing references, incompatible inputs and unauthorized steps before execution. Require mandatory gates and independent review on each path to approval. An editor should preview the policy diff and validate it through the same entry point as a file change.
+
+Revisit visual authoring when operators repeatedly maintain materially different dependency graphs. Measure time to author and review a change, errors detected before execution and whether operators can reproduce the resulting definition from Git. Establish the graph contract and exercise it through the CLI first.
