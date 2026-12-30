@@ -118,6 +118,21 @@ One local worker processes the queued runs sequentially in registration order. I
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 
+## Shared DIT queue
+
+To coordinate several Factory runners, register a local clone of the same DIT workspace on each machine and add this object to each runner's Factory configuration.
+
+```json
+"shared_dit": {
+  "remote": "https://github.com/example/team-dit.git",
+  "branch": "main"
+}
+```
+
+Use the queue commands with a separate local state directory per runner. The shared branch must accept normal fast-forward pushes from the runner identities. Factory acquires the DIT claim on that branch before launching a provider. Competing updates are retried from a fresh remote snapshot. A stale Factory-owned claim can be taken over by a new queued run. Before publishing a result, the runner checks its current claim against the remote and binds the tested revision to that claim in DIT.
+
+Run approval on the machine that has the tested worktree and use `--complete-issue`. The remote receipt is tied to the reviewed revision and current run identity. Provider credentials, prompts, working files and detailed gate logs stay local. The shared queue uses the workspace's DIT lease duration. Set workflow timeouts and relay tasks to fit that duration.
+
 ## Local operator console
 
 ```sh

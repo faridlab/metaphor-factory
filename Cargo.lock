@@ -294,6 +294,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "getrandom",
  "nix",
  "rusqlite",
  "serde",

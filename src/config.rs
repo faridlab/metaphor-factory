@@ -14,6 +14,8 @@ const VERSION: u32 = 1;
 pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
+    #[cfg(unix)]
+    pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,
     #[serde(default)]
     pub(crate) workspaces: BTreeMap<String, WorkspaceConfig>,
 }

@@ -1,0 +1,289 @@
+//! Coordinate DIT writes through fast-forward updates from a fresh remote snapshot.
+
+use std::fs;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
+
+use crate::approval::Approval;
+use crate::dit::{Claim, Disposition, DitError, Tracker};
+use crate::handoff::Revision;
+use crate::run::RunId;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedConfig {
+    pub remote: String,
+    pub branch: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Receipt {
+    actor: String,
+    tested: Option<Revision>,
+}
+
+pub struct SharedTracker {
+    directory: TempDir,
+    config: SharedConfig,
+    name: String,
+    actor: String,
+}
+
+impl SharedTracker {
+    /// Prepare a private, disposable checkout for a queued run.
+    ///
+    /// # Errors
+    /// Returns an error when the checkout or remote configuration is invalid.
+    pub fn open(config: SharedConfig, name: String, actor: String) -> Result<Self, DitError> {
+        let checkout = Self {
+            directory: tempfile::tempdir()?,
+            config,
+            name,
+            actor,
+        };
+        checkout.git("init", &["init", "--quiet"])?;
+        let branch = checkout.branch_ref();
+        checkout.git("validate branch", &["check-ref-format", &branch])?;
+        Ok(checkout)
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    pub(crate) fn begin(
+        &self,
+        issue: NonZeroU32,
+        identity: Option<&str>,
+    ) -> Result<Claim, DitError> {
+        let reference = identity.ok_or(DitError::IssueIdentity)?;
+        for _ in 0..3 {
+            self.refresh()?;
+            let snapshot = Tracker::Checkout(self.path());
+            let current = snapshot.issue_context(reference)?;
+            if current.id != reference || current.number != Some(issue) {
+                return Err(DitError::IssueIdentity);
+            }
+            let claim = Claim {
+                issue_id: current.id,
+                actor: self.actor.clone(),
+            };
+            if current.status == "in_progress"
+                && let Some(lease) = current.claim
+            {
+                if lease.state == "live" && lease.by.as_deref() == Some(self.actor.as_str()) {
+                    self.require_receipt(reference)?;
+                    return Ok(claim);
+                }
+                if lease.state == "stale"
+                    && lease.by.is_some_and(|actor| actor.starts_with("factory-"))
+                {
+                    snapshot.status(&claim, "todo")?;
+                }
+            }
+            let claim = snapshot.begin_as(issue, identity, Some(&self.actor))?;
+            self.save_receipt(&claim.issue_id, None)?;
+            if self.push().is_ok() {
+                return Ok(claim);
+            }
+        }
+        Err(DitError::SharedGit("claim publication"))
+    }
+
+    pub(crate) fn record(
+        &self,
+        claim: &Claim,
+        run: RunId,
+        disposition: Disposition,
+        tested: Option<&Revision>,
+    ) -> Result<(), DitError> {
+        self.update(|snapshot| {
+            let receipt = self.require_receipt(&claim.issue_id)?;
+            let current = snapshot.issue_context(&claim.issue_id)?;
+            if receipt.tested.as_ref() == tested && tested.is_some() && current.status == "review" {
+                return Ok(());
+            }
+            if current.status != "in_progress"
+                || current.claim.is_none_or(|lease| {
+                    lease.state != "live" || lease.by.as_deref() != Some(self.actor.as_str())
+                })
+            {
+                return Err(DitError::StaleClaim);
+            }
+            snapshot.record(claim, run, disposition)?;
+            self.save_receipt(&claim.issue_id, tested)
+        })
+    }
+
+    /// Check that the exact queued run still owns the remote review before approving it.
+    ///
+    /// # Errors
+    /// Returns an error if DIT cannot confirm the current review.
+    pub fn verify_approval(&self, issue: NonZeroU32, revision: &Revision) -> Result<(), DitError> {
+        self.refresh()?;
+        let snapshot = Tracker::Checkout(self.path());
+        let id = snapshot.issue_id(issue)?;
+        self.require_review(&snapshot, &id, revision)
+    }
+
+    pub(crate) fn publish_approval(
+        &self,
+        issue: NonZeroU32,
+        reference: &str,
+        key: &str,
+        approval: &Approval,
+    ) -> Result<(), DitError> {
+        self.update(|snapshot| {
+            self.require_review(snapshot, reference, &approval.tested)?;
+            snapshot.publish_approval(issue, reference, key, approval)
+        })
+    }
+
+    fn require_review(
+        &self,
+        snapshot: &Tracker<'_>,
+        reference: &str,
+        tested: &Revision,
+    ) -> Result<(), DitError> {
+        let receipt = self.require_receipt(reference)?;
+        let current = snapshot.issue_context(reference)?;
+        if receipt.tested.as_ref() != Some(tested)
+            || !matches!(current.status.as_str(), "review" | "done")
+        {
+            return Err(DitError::StaleClaim);
+        }
+        Ok(())
+    }
+
+    fn require_receipt(&self, issue: &str) -> Result<Receipt, DitError> {
+        let file = self.path().join(receipt_path(issue)?);
+        let bytes = fs::read(file).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                DitError::StaleClaim
+            } else {
+                error.into()
+            }
+        })?;
+        let receipt: Receipt = serde_json::from_slice(&bytes)?;
+        if receipt.actor != self.actor {
+            return Err(DitError::StaleClaim);
+        }
+        Ok(receipt)
+    }
+
+    fn save_receipt(&self, issue: &str, tested: Option<&Revision>) -> Result<(), DitError> {
+        let relative = receipt_path(issue)?;
+        let file = self.path().join(&relative);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let receipt = Receipt {
+            actor: self.actor.clone(),
+            tested: tested.cloned(),
+        };
+        fs::write(&file, serde_json::to_vec(&receipt)?)?;
+        let relative = relative.to_str().ok_or(DitError::IssueIdentity)?;
+        self.git("stage receipt", &["add", "--", relative])?;
+        let diff = self.git("inspect receipt", &["diff", "--cached", "--name-only"])?;
+        if !diff.stdout.is_empty() {
+            self.git(
+                "commit receipt",
+                &[
+                    "-c",
+                    "user.name=Metaphor Factory",
+                    "-c",
+                    "user.email=factory@metaphor.invalid",
+                    "commit",
+                    "--quiet",
+                    "-m",
+                    "Record Factory DIT lease evidence",
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn update(
+        &self,
+        operation: impl Fn(&Tracker<'_>) -> Result<(), DitError>,
+    ) -> Result<(), DitError> {
+        for _ in 0..3 {
+            let previous = self.refresh()?;
+            operation(&Tracker::Checkout(self.path()))?;
+            if self.git("read revision", &["rev-parse", "HEAD"])?.stdout == previous {
+                return Ok(());
+            }
+            if self.push().is_ok() {
+                return Ok(());
+            }
+        }
+        Err(DitError::SharedGit("publish"))
+    }
+
+    fn branch_ref(&self) -> String {
+        format!("refs/heads/{}", self.config.branch)
+    }
+
+    fn refresh(&self) -> Result<Vec<u8>, DitError> {
+        let reference = self.branch_ref();
+        self.git(
+            "fetch",
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--",
+                &self.config.remote,
+                &reference,
+            ],
+        )?;
+        self.git(
+            "checkout",
+            &["checkout", "--quiet", "--detach", "--force", "FETCH_HEAD"],
+        )?;
+        Ok(self.git("read revision", &["rev-parse", "HEAD"])?.stdout)
+    }
+
+    fn push(&self) -> Result<(), DitError> {
+        let refspec = format!("HEAD:{}", self.branch_ref());
+        self.git(
+            "publish",
+            &["push", "--quiet", "--", &self.config.remote, &refspec],
+        )?;
+        Ok(())
+    }
+
+    fn git(&self, action: &'static str, args: &[&str]) -> Result<Output, DitError> {
+        let result = Command::new("git")
+            .current_dir(self.path())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .output()?;
+        if !result.status.success() {
+            return Err(DitError::SharedGit(action));
+        }
+        Ok(result)
+    }
+}
+
+fn receipt_path(issue: &str) -> Result<PathBuf, DitError> {
+    if issue.len() != 26
+        || !issue
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+    {
+        return Err(DitError::IssueIdentity);
+    }
+    Ok(Path::new(".dit/factory").join(format!("{issue}.json")))
+}

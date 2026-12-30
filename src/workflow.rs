@@ -281,7 +281,8 @@ fn execute_with_dispatch(
     } else {
         Disposition::Failed
     };
-    let recorded = tracker.record(&claim, input.run, disposition);
+    let tested = run.as_ref().ok().map(|ready| &ready.tested);
+    let recorded = tracker.record_result(&claim, input.run, disposition, tested);
     let run = run.and_then(|ready| {
         if recorded.is_ok()
             && input.policy.document.metaphor_done

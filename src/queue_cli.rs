@@ -11,6 +11,7 @@ use metaphor_factory::{
     dit::{DitError, Tracker},
     queue::{QueueHold, QueueRequest},
     run::{RunId, RunStatus},
+    shared_dit::{SharedConfig, SharedTracker},
     store::Store,
     workflow::WorkflowError,
 };
@@ -35,6 +36,20 @@ struct Request {
     spec: ExecutionSpec,
     fingerprint: [u8; 32],
     tracker_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<SharedRequest>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SharedRequest {
+    config: SharedConfig,
+    actor: String,
+}
+
+impl SharedRequest {
+    fn open(&self, name: &str) -> Result<SharedTracker, DitError> {
+        SharedTracker::open(self.config.clone(), name.to_owned(), self.actor.clone())
+    }
 }
 
 pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -73,10 +88,30 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
     let (_, path) = tracker.workspace_location()?;
     let tracker_path = path.canonicalize()?;
     let issue = Tracker::Checkout(&tracker_path).issue_id(record.task.issue())?;
+    let prior = store.queue_request(args.id)?;
+    let shared = match (prior.as_deref(), &config.shared_dit) {
+        (Some(prior), _) => {
+            let prior: Request = serde_json::from_str(prior)?;
+            require_shared_config(config, &prior)?;
+            prior.shared
+        }
+        (None, Some(config)) => {
+            let mut nonce = [0_u8; 16];
+            getrandom::fill(&mut nonce)
+                .map_err(|error| anyhow::anyhow!("cannot assign a claim identity: {error}"))?;
+            let actor = format!("factory-{:032x}", u128::from_be_bytes(nonce));
+            Some(SharedRequest {
+                config: config.clone(),
+                actor,
+            })
+        }
+        (None, None) => None,
+    };
     let request = Request {
         spec: args.spec,
         fingerprint,
         tracker_path,
+        shared,
     };
     let enqueued = store.enqueue_run(args.id, &issue, &serde_json::to_string(&request)?)?;
     write_json(stdout, &json!({ "run_id": args.id, "enqueued": enqueued }))
@@ -123,6 +158,9 @@ fn dispatch(
 ) -> anyhow::Result<serde_json::Value> {
     let id = entry.run;
     let request: Request = serde_json::from_str(&entry.request)?;
+    if require_shared_config(config, &request).is_err() {
+        return hold(store, id, QueueHold::InputsChanged);
+    }
     let record = store.run(id)?;
     let tracker = Tracker::Registered(record.task.tracker());
     let current_path = tracker
@@ -140,7 +178,15 @@ fn dispatch(
         (Ok(_), Some(_)) => return hold(store, id, QueueHold::InputsChanged),
         _ => return hold(store, id, QueueHold::InputsUnavailable),
     };
-    match prepared.execute(store, id, cancel, Some(&request.tracker_path)) {
+    let shared = request
+        .shared
+        .as_ref()
+        .map(|request| request.open(record.task.tracker()))
+        .transpose()?;
+    let tracker = shared
+        .as_ref()
+        .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
+    match prepared.execute(store, id, cancel, Some(&tracker)) {
         Ok(ready) => Ok(json!({
             "run_id": id,
             "status": store.run(id)?.status,
@@ -163,7 +209,20 @@ fn hold(store: &Store, id: RunId, reason: QueueHold) -> anyhow::Result<serde_jso
     Ok(json!({ "run_id": id, "status": reason }))
 }
 
-pub(crate) fn approval_checkout(store: &Store, id: RunId) -> anyhow::Result<Option<PathBuf>> {
+fn require_shared_config(config: &Config, request: &Request) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        request.shared.as_ref().map(|shared| &shared.config) == config.shared_dit.as_ref(),
+        "shared DIT configuration differs from the queued run"
+    );
+    Ok(())
+}
+
+pub(crate) enum ApprovalTarget {
+    Local(PathBuf),
+    Shared(SharedTracker),
+}
+
+pub(crate) fn approval_target(store: &Store, id: RunId) -> anyhow::Result<Option<ApprovalTarget>> {
     let Some(request) = store.queue_request(id)? else {
         return Ok(None);
     };
@@ -174,5 +233,16 @@ pub(crate) fn approval_checkout(store: &Store, id: RunId) -> anyhow::Result<Opti
         path.canonicalize()? == request.tracker_path,
         "the registered DIT workspace differs from the queued checkout"
     );
-    Ok(Some(request.tracker_path))
+    let target = match request.shared {
+        Some(shared) => ApprovalTarget::Shared(shared.open(record.task.tracker())?),
+        None => ApprovalTarget::Local(request.tracker_path),
+    };
+    Ok(Some(target))
+}
+
+pub(crate) fn is_shared(store: &Store, id: RunId) -> anyhow::Result<bool> {
+    let Some(request) = store.queue_request(id)? else {
+        return Ok(false);
+    };
+    Ok(serde_json::from_str::<Request>(&request)?.shared.is_some())
 }
