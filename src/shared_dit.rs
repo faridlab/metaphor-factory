@@ -3,7 +3,9 @@
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -12,6 +14,7 @@ use crate::approval::Approval;
 use crate::dit::{Claim, Disposition, DitError, Tracker};
 use crate::handoff::Revision;
 use crate::run::RunId;
+use crate::supervisor::{self, Capture};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -65,8 +68,11 @@ impl SharedTracker {
         identity: Option<&str>,
     ) -> Result<Claim, DitError> {
         let reference = identity.ok_or(DitError::IssueIdentity)?;
-        for _ in 0..3 {
-            self.refresh()?;
+        for attempt in 0..3 {
+            self.refresh().map_err(|error| match error {
+                DitError::SharedGit("fetch") if attempt == 0 => DitError::SharedUnavailable,
+                other => other,
+            })?;
             let snapshot = Tracker::Checkout(self.path());
             let current = snapshot.issue_context(reference)?;
             if current.id != reference || current.number != Some(issue) {
@@ -261,19 +267,27 @@ impl SharedTracker {
         Ok(())
     }
 
-    fn git(&self, action: &'static str, args: &[&str]) -> Result<Output, DitError> {
-        let result = Command::new("git")
+    fn git(&self, action: &'static str, args: &[&str]) -> Result<Capture, DitError> {
+        let mut command = Command::new("git");
+        command
             .current_dir(self.path())
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_COMMON_DIR")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .args(args)
-            .output()?;
-        if !result.status.success() {
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+            ])
+            .args(args);
+        let output = supervisor::capture(command, Duration::from_secs(25), &AtomicBool::new(false))
+            .map_err(|_| DitError::SharedGit(action))?;
+        if !output.status.success() {
             return Err(DitError::SharedGit(action));
         }
-        Ok(result)
+        Ok(output)
     }
 }
 

@@ -131,7 +131,7 @@ To coordinate several Factory runners, register a local clone of the same DIT wo
 
 Use the queue commands with a separate local state directory per runner. The shared branch must accept normal fast-forward pushes from the runner identities. Factory acquires the DIT claim on that branch before launching a provider. Competing updates are retried from a fresh remote snapshot. A stale Factory-owned claim can be taken over by a new queued run. Before publishing a result, the runner checks its current claim against the remote and binds the tested revision to that claim in DIT.
 
-Run approval on the machine that has the tested worktree and use `--complete-issue`. The remote receipt is tied to the reviewed revision and current run identity. Provider credentials, prompts, working files and detailed gate logs stay local. The shared queue uses the workspace's DIT lease duration. Set workflow timeouts and relay tasks to fit that duration.
+Run approval on the machine that has the tested worktree and use `--complete-issue`. The remote receipt is tied to the reviewed revision and current run identity. Provider credentials, prompts, working files and detailed gate logs stay local. The shared queue uses the workspace's DIT lease duration. Keep each run within that duration. See the [three-laptop pilot runbook](docs/shared-pilot.md) for setup and verification.
 
 ## Local operator console
 

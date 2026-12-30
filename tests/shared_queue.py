@@ -1,0 +1,233 @@
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sqlite3
+import sys
+import tempfile
+import time
+
+if len(sys.argv) != 2:
+    raise SystemExit("usage: python3 tests/shared_queue.py <factory-binary>")
+sandbox = tempfile.TemporaryDirectory(prefix="factory-shared-queue-")
+root = Path(sandbox.name).resolve()
+factory = Path(sys.argv[1]).resolve()
+source = root / "source"
+tracker = root / "tracker"
+bin_dir = root / "bin"
+for directory in (source, tracker, bin_dir):
+    directory.mkdir()
+env = os.environ.copy()
+env["XDG_CONFIG_HOME"] = str(root / "xdg")
+(root / "xdg").mkdir()
+env["PATH"] = f"{bin_dir}:{env['PATH']}"
+real_dit = shutil.which("dit")
+assert real_dit
+
+def run(args, *, cwd=None, input=None, expected=0):
+    output = subprocess.run(args, cwd=cwd, env=env, input=input, capture_output=True, text=True, timeout=60)
+    assert (output.returncode == 0) == (expected == 0), (args, output.stderr)
+    return output
+
+def script(name, contents):
+    path = bin_dir / name
+    path.write_text("#!/bin/sh\nset -e\n" + contents)
+    path.chmod(0o700)
+
+script("dit", f'''printf '%s %s\\n' "$PWD" "$*" >> {shlex.quote(str(root / 'dit-debug'))}
+exec {shlex.quote(real_dit)} "$@" 2>> {shlex.quote(str(root / 'dit-debug'))}
+''')
+script("codex", f'''case "$1" in
+  --version) echo "codex-cli 0.0.1"; exit 0;;
+  login) exit 0;;
+esac
+cat >/dev/null
+echo '{{"type":"thread.started","thread_id":"fixture"}}'
+if test -e {shlex.quote(str(root / 'pause'))}; then
+  touch {shlex.quote(str(root / 'started'))}
+  while test -e {shlex.quote(str(root / 'pause'))}; do sleep 0.1; done
+fi
+if test -e {shlex.quote(str(root / 'measure'))}; then
+  python3 -c 'import os, time; print(os.path.basename(os.getcwd()), "start", time.monotonic_ns())' >> {shlex.quote(str(root / 'timeline'))}
+  sleep 2
+  python3 -c 'import os, time; print(os.path.basename(os.getcwd()), "finish", time.monotonic_ns())' >> {shlex.quote(str(root / 'timeline'))}
+fi
+printf 'changed\\n' > answer.txt
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"fixture changed"}}}}'
+echo '{{"type":"turn.completed"}}'
+''')
+script("claude", f'''case "$1" in
+  --version) echo "0.0.1 (Claude Code)"; exit 0;;
+  --help) echo "--restricted --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json"; exit 0;;
+  auth) echo '{{"loggedIn":true}}'; exit 0;;
+esac
+cat >/dev/null
+echo '{{"type":"system","subtype":"init","session_id":"fixture"}}'
+if test -e {shlex.quote(str(root / 'findings'))}; then
+  echo '{{"type":"result","subtype":"success","is_error":false,"structured_output":{{"summary":"fixture review","findings":["Fixture note"]}}}}'
+else
+  echo '{{"type":"result","subtype":"success","is_error":false,"structured_output":{{"summary":"fixture review","findings":[]}}}}'
+fi
+''')
+def initialize(path):
+    path.mkdir(exist_ok=True)
+    run(["git", "init", "-q"], cwd=path)
+    (path / "answer.txt").write_text("original\n")
+    run(["git", "add", "answer.txt"], cwd=path)
+    run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-qm", "Create fixture"], cwd=path)
+    return run(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
+
+remote = root / "shared.git"
+run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
+run(["git", "init", "--initial-branch=main"], cwd=tracker)
+run([real_dit, "init"], cwd=tracker)
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 12)]):
+    run([real_dit, "issue", "new", title], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+
+def member(name):
+    path = root / name
+    path.mkdir()
+    checkout = path / "source"
+    base = initialize(checkout)
+    ditpath = path / f"dit-{name}"
+    run(["git", "clone", str(remote), str(ditpath)])
+    run([real_dit, "workspace", "add", str(ditpath)])
+    config = path / "factory.json"
+    config.write_text(json.dumps({"version": 1, "state_dir": "state",
+        "shared_dit": {"remote": str(remote), "branch": "main"},
+        "workspaces": {"example": {"root": "source", "source": "git", "environments": {"local": {}}}}}))
+    return (path, base)
+
+policy = root / "policy.json"
+policy.write_text(json.dumps({"version": 1, "write_paths": ["answer.txt"],
+    "commit_subject": "Update fixture evidence", "attempts": 1, "timeout_seconds": 40,
+    "gates": [{"name": "Check the fixture", "operation": {"kind": "native", "program": "grep",
+        "args": ["-qx", "changed", "answer.txt"]}}]}))
+task = root / "task.md"
+task.write_text("Write changed to answer.txt in the fixture.")
+
+def cli(member, *args):
+    path, _ = member
+    return [str(factory), "--config", str(path / "factory.json"), *args]
+
+def output(member, *args, **kwargs):
+    return run(cli(member, *args), **kwargs)
+
+def obj(member, *args):
+    return json.loads(output(member, *args).stdout)
+
+def enqueue(member, issue, workspace="example"):
+    path, base = member
+    id = str(obj(member, "run", "register", "--tracker", f"dit-{path.name}", "--issue", str(issue))["id"])
+    if workspace == "alternate":
+        base = run(["git", "rev-parse", "HEAD"], cwd=path / "alternate").stdout.strip()
+    assert obj(member, "queue", "enqueue", id, "--workspace", workspace, "--project", ".",
+        "--environment", "local", "--base", base, "--policy", str(policy), "--task", str(task))["enqueued"]
+    return id
+
+def status(member, id):
+    return obj(member, "run", "show", id)["status"]
+
+def remote_issue(issue):
+    run(["git", "fetch", str(remote), "main"], cwd=tracker)
+    run(["git", "checkout", "--detach", "FETCH_HEAD"], cwd=tracker)
+    return json.loads(run([real_dit, "ai", "page", f"#{issue}", "--format", "json", "--budget", "0"], cwd=tracker).stdout)["issue"]
+
+first, second, third = [member(name) for name in ("first", "second", "third")]
+first_id, second_id, third_id = enqueue(first, 1), enqueue(second, 1), enqueue(third, 2)
+disconnected = root / "disconnected.git"
+remote.rename(disconnected)
+try:
+    outage = obj(first, "queue", "work")
+    assert outage == {"run_id": int(first_id), "status": "dit_unavailable"}
+    assert len(obj(first, "run", "attempts", first_id)) == 0
+    assert obj(first, "queue", "list")[0]["dispatched"] is False
+finally:
+    disconnected.rename(remote)
+
+with subprocess.Popen(cli(first, "queue", "work"), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as a:
+    b = subprocess.run(cli(second, "queue", "work"), env=env, capture_output=True, text=True, timeout=30)
+    a_out, a_error = a.communicate(timeout=30)
+assert status(first, first_id) == "awaiting_approval" or status(second, second_id) == "awaiting_approval", (a_out, a_error, b.stdout, b.stderr)
+assert sum(status(member, id) == "awaiting_approval" for member, id in ((first, first_id), (second, second_id))) == 1
+winner, winner_id, loser, loser_id = ((first, first_id, second, second_id)
+    if status(first, first_id) == "awaiting_approval" else (second, second_id, first, first_id))
+assert len(obj(loser, "run", "attempts", loser_id)) == 0
+assert remote_issue(1)["status"] == "review"
+output(third, "queue", "work")
+assert status(third, third_id) == "awaiting_approval" and remote_issue(2)["status"] == "review"
+revision = obj(winner, "queue", "decisions")[0]["tested_revision"]
+approval = ("run", "approve", winner_id, "--revision", revision, "--operator", "Pilot Operator", "--complete-issue")
+output(winner, *approval)
+output(winner, *approval)
+assert remote_issue(1)["status"] == "done" and remote_issue(2)["status"] == "review"
+assert run([real_dit, "issue", "show", "#1"], cwd=tracker).stdout.count("Factory receipt:") == 1
+print("Shared pilot: one dispatch under contention; the third runner progressed; retry published one approval.")
+expired_id = enqueue(third, 3)
+replacement_id = enqueue(winner, 3)
+(root / "pause").touch()
+try:
+    with subprocess.Popen(cli(third, "queue", "work"), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as old:
+        for _ in range(60):
+            if (root / "started").exists():
+                break
+            time.sleep(0.1)
+        else:
+            old.terminate()
+            raise AssertionError("old worker never started")
+        claim = remote_issue(3)
+        issue_file = next(p for p in (tracker / "issues").rglob("*.md") if claim["id"] in p.read_text())
+        before = issue_file.read_text()
+        issue_file.write_text(before.replace(claim["claim"]["at"], "2000-01-01T00:00:00Z"))
+        run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-am", "Simulate lease expiry"], cwd=tracker)
+        run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+        assert remote_issue(3)["claim"]["state"] == "stale"
+        # Let both providers return. The old worker can no longer publish.
+        (root / "pause").unlink()
+        output(winner, "queue", "work")
+        _, stderr = old.communicate(timeout=20)
+        assert "claim or result is no longer current" in stderr, stderr
+finally:
+    (root / "pause").unlink(missing_ok=True)
+assert status(third, expired_id) == "tracker_held"
+assert status(winner, replacement_id) == "awaiting_approval"
+assert remote_issue(3)["status"] == "review"
+print("Shared pilot: expired worker was fenced out; another runner took over and published review.")
+
+parallel_path, _ = winner
+initialize(parallel_path / "alternate")
+parallel_config = parallel_path / "factory.json"
+settings = json.loads(parallel_config.read_text())
+settings["workspaces"]["alternate"] = {"root": "alternate", "source": "git", "environments": {"local": {}}}
+parallel_config.write_text(json.dumps(settings))
+(root / "measure").touch()
+
+def measured_pair(issues, jobs, second_workspace, must_overlap):
+    timeline = root / "timeline"
+    timeline.write_text("")
+    first_id, second_id = enqueue(winner, issues[0]), enqueue(winner, issues[1], second_workspace)
+    start = time.monotonic()
+    output(winner, "queue", "work", "--jobs", str(jobs))
+    elapsed = time.monotonic() - start
+    assert all(status(winner, id) == "awaiting_approval" for id in (first_id, second_id))
+    events = [line.split() for line in timeline.read_text().splitlines()]
+    assert len(events) == 4, events
+    assert all([event for job, event, _ in events if job == f"run-{id}"] == ["start", "finish"]
+        for id in (first_id, second_id)), events
+    assert (events[1][1] == "start") == must_overlap, events
+    return elapsed
+
+serial = measured_pair((4, 5), 1, "alternate", False)
+parallel = measured_pair((6, 7), 2, "alternate", True)
+same_repository = measured_pair((8, 9), 2, "example", False)
+for workspace in ("example", "alternate"):
+    (parallel_path / settings["workspaces"][workspace]["root"] / "orcargo.yml").write_text("{}")
+    settings["workspaces"][workspace]["environments"]["local"] = {"orcargo": {"config": "orcargo.yml", "environment": "local"}}
+parallel_config.write_text(json.dumps(settings))
+orcargo = measured_pair((10, 11), 2, "alternate", False)
+print(f"Capacity pilot: serial {serial:.2f}s; independent {parallel:.2f}s; same repo {same_repository:.2f}s; Orcargo {orcargo:.2f}s.")

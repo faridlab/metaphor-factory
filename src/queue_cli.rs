@@ -260,6 +260,14 @@ fn dispatch(
         {
             Ok(json!({ "run_id": id, "status": "dit_not_ready" }))
         }
+        Err(error)
+            if matches!(
+                error.downcast_ref::<WorkflowError>(),
+                Some(WorkflowError::Dit(DitError::SharedUnavailable))
+            ) =>
+        {
+            Ok(json!({ "run_id": id, "status": "dit_unavailable" }))
+        }
         Err(error) => Err(error),
     }
 }

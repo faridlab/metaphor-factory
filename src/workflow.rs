@@ -260,7 +260,11 @@ fn execute_with_dispatch(
     let claim = match tracker.begin_bound(item.task.issue(), binding.as_deref()) {
         Ok(claim) => claim,
         Err(error @ DitError::NotReady(_)) if dispatch == Dispatch::Queue => {
-            store.defer_unclaimed(input.run)?;
+            store.defer_unclaimed(input.run, "dit_not_ready")?;
+            return Err(error.into());
+        }
+        Err(error @ DitError::SharedUnavailable) if dispatch == Dispatch::Queue => {
+            store.defer_unclaimed(input.run, "dit_unavailable")?;
             return Err(error.into());
         }
         Err(error) => return Err(error.into()),

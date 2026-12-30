@@ -55,6 +55,9 @@ pub enum DitError {
     #[error("shared DIT Git operation failed: {0}")]
     SharedGit(&'static str),
     #[cfg(unix)]
+    #[error("shared DIT remote is temporarily unavailable")]
+    SharedUnavailable,
+    #[cfg(unix)]
     #[error("shared DIT claim or result is no longer current")]
     StaleClaim,
     #[cfg(unix)]
@@ -379,8 +382,9 @@ impl Tracker<'_> {
             Self::Checkout(path) => (*path).to_owned(),
             Self::Registered(_) | Self::Shared(_) => self.workspace_location()?.1,
         };
+        let git_dir = crate::worktree::common_directory(&path).map_err(|_| DitError::Checkout)?;
         Ok(crate::store::LocalLease::wait(
-            &path.join(".git/metaphor-factory-dit.lock"),
+            &git_dir.join("metaphor-factory-dit.lock"),
         )?)
     }
 
