@@ -5,7 +5,7 @@ use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ pub enum ExecutionError {
     Protocol(#[from] ProviderError),
     #[error("provider event is not UTF-8: {0}")]
     Encoding(#[from] std::str::Utf8Error),
-    #[error("provider event exceeds the output line limit")]
+    #[error("process output exceeds the configured limit")]
     OutputLimit,
     #[error("provider ended with an unterminated event")]
     PartialEvent,
@@ -54,11 +54,79 @@ pub enum ExecutionError {
 /// Returns an error when the process or stream fails, or execution times out or is cancelled.
 pub fn execute(
     adapter: &mut impl Adapter,
-    mut invocation: Invocation,
+    invocation: Invocation,
     timeout: Duration,
     cancel: &AtomicBool,
     mut observe: impl FnMut(&'static str) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
+    manage(invocation, cancel, |child, pipe| {
+        supervise(
+            child,
+            pipe,
+            adapter,
+            Instant::now(),
+            timeout,
+            cancel,
+            &mut observe,
+        )
+    })
+}
+
+pub(crate) struct Capture {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: Vec<u8>,
+}
+
+pub(crate) fn capture(
+    command: Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Capture, ExecutionError> {
+    manage(
+        Invocation {
+            command,
+            stdin: Vec::new(),
+        },
+        cancel,
+        |child, pipe| {
+            let started = Instant::now();
+            let mut stdout = Vec::new();
+            loop {
+                check_limit(started, timeout, cancel)?;
+                pipe.send()?;
+                let mut buffer = [0; 8192];
+                match pipe.output.read(&mut buffer) {
+                    Ok(0) => {
+                        if let Some(status) = child.try_wait()? {
+                            return Ok(Capture { status, stdout });
+                        }
+                    }
+                    Ok(size) => {
+                        if stdout.len() + size > LINE_LIMIT {
+                            return Err(ExecutionError::OutputLimit);
+                        }
+                        stdout.extend_from_slice(
+                            buffer.get(..size).ok_or(ExecutionError::OutputLimit)?,
+                        );
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+        },
+    )
+}
+
+fn manage<T>(
+    mut invocation: Invocation,
+    cancel: &AtomicBool,
+    run: impl FnOnce(&mut Child, &mut Pipe) -> Result<T, ExecutionError>,
+) -> Result<T, ExecutionError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(ExecutionError::Cancelled);
     }
@@ -76,16 +144,7 @@ pub fn execute(
     // Dropping the invocation closes the parent's duplicate child-side descriptors.
     let mut pipe = Pipe::new(input, output, invocation.stdin);
     drop(invocation.command);
-    let started = Instant::now();
-    let result = supervise(
-        &mut child,
-        &mut pipe,
-        adapter,
-        started,
-        timeout,
-        cancel,
-        &mut observe,
-    );
+    let result = run(&mut child, &mut pipe);
     if let Err(outcome) = result {
         let group = i32::try_from(child.id()).map_err(io::Error::other)?;
         let group = Pid::from_raw(group);
@@ -214,12 +273,7 @@ fn supervise(
 ) -> Result<Completion, ExecutionError> {
     let mut stream = Stream::default();
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(ExecutionError::Cancelled);
-        }
-        if started.elapsed() >= timeout {
-            return Err(ExecutionError::TimedOut);
-        }
+        check_limit(started, timeout, cancel)?;
         pipe.send()?;
         if pipe.receive(adapter, &mut stream, observe)?
             && let Some(exit) = child.try_wait()?
@@ -231,4 +285,18 @@ fn supervise(
         }
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+fn check_limit(
+    started: Instant,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<(), ExecutionError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ExecutionError::Cancelled);
+    }
+    if started.elapsed() >= timeout {
+        return Err(ExecutionError::TimedOut);
+    }
+    Ok(())
 }
