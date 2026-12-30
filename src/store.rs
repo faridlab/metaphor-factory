@@ -19,7 +19,14 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
+const QUEUE_SCHEMA: &str = "CREATE TABLE queue_entries (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    issue_id TEXT NOT NULL,
+    request TEXT NOT NULL,
+    hold_reason TEXT,
+    dispatched INTEGER NOT NULL DEFAULT 0 CHECK(dispatched IN (0, 1))
+) STRICT;";
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -50,6 +57,14 @@ pub enum StoreError {
     InvalidReplacement,
     #[error("the run is not bound to this DIT issue identity")]
     IssueBinding,
+    #[error("run {0} already has a different queue entry; register a new run")]
+    QueueMismatch(i64),
+    #[error("run {0} already started and cannot be enqueued")]
+    QueueStarted(i64),
+    #[error("run {0} is managed by the queue; use queue work")]
+    QueueManaged(i64),
+    #[error("run {0} is not available for dispatch")]
+    QueueUnavailable(i64),
     #[cfg(unix)]
     #[error("provider execution: {0}")]
     Execution(#[from] ExecutionError),
@@ -66,7 +81,7 @@ pub struct LocalLease(File);
 
 #[cfg(unix)]
 impl LocalLease {
-    fn open(path: &Path) -> Result<Self, StoreError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -205,6 +220,9 @@ impl Store {
                 "ALTER TABLE run_coordination ADD COLUMN completion_required INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE run_coordination ADD COLUMN completion_revision TEXT;",
             )?;
+        }
+        if version < 6 {
+            migration.execute_batch(QUEUE_SCHEMA)?;
         }
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
@@ -391,7 +409,10 @@ impl Store {
         )?;
         let phase = self.connection.execute(
             "UPDATE runs SET status = 'recovered' WHERE id = ?1
-             AND status IN ('implementing', 'checking', 'reviewing')",
+             AND (status IN ('implementing', 'checking', 'reviewing') OR
+                  (status = 'registered' AND EXISTS (
+                     SELECT 1 FROM queue_entries WHERE run_id = ?1 AND dispatched = 1
+                  )))",
             [id.get()],
         )?;
         Ok(attempts.max(phase))
@@ -405,6 +426,16 @@ impl Store {
     pub fn lock_workflow(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         LocalLease::open(&db.with_extension(format!("run-{}.lock", id.get())))
+    }
+
+    /// Hold the local worker lease for one queue pass.
+    ///
+    /// # Errors
+    /// Returns an error if another worker owns the queue or the lease cannot be opened.
+    #[cfg(unix)]
+    pub fn lock_queue(&self) -> Result<LocalLease, StoreError> {
+        let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
+        LocalLease::open(&db.with_extension("queue.lock"))
     }
 
     #[cfg(unix)]

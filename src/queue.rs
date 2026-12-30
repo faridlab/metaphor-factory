@@ -1,0 +1,214 @@
+//! Durable local dispatch entries. Review and approval remain properties of runs.
+
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::Serialize;
+
+use crate::audit::PublicationStatus;
+use crate::run::{Run, RunId, RunStatus};
+use crate::store::{Store, StoreError, schema_version};
+
+pub struct QueueRequest {
+    pub run: RunId,
+    pub request: String,
+}
+
+#[derive(Serialize)]
+pub struct QueueItem {
+    pub run: Run,
+    pub dispatched: bool,
+    pub hold_reason: Option<String>,
+    pub tested_revision: Option<String>,
+    pub dit_publication: Option<PublicationStatus>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueHold {
+    InputsChanged,
+    InputsUnavailable,
+}
+
+impl Store {
+    /// Enqueue one registered run with a stable DIT identity and an immutable request.
+    ///
+    /// # Errors
+    /// Returns an error for a changed request, a started run, or an invalid issue binding.
+    pub fn enqueue_run(&self, run: RunId, issue: &str, request: &str) -> Result<bool, StoreError> {
+        let _lease = self.lock_workflow(run)?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let item = self.run(run)?;
+        let existing = tx
+            .query_row(
+                "SELECT issue_id, request FROM queue_entries WHERE run_id = ?1",
+                [run.get()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((existing_issue, existing_request)) = existing {
+            if existing_request != request || existing_issue != issue {
+                return Err(StoreError::QueueMismatch(run.get()));
+            }
+            return Ok(false);
+        }
+        if item.status != RunStatus::Registered {
+            return Err(StoreError::QueueStarted(run.get()));
+        }
+        self.ensure_current(run)?;
+        if self.issue_binding(run)?.is_some_and(|bound| bound != issue) {
+            return Err(StoreError::IssueBinding);
+        }
+        tx.execute(
+            "INSERT INTO queue_entries (run_id, issue_id, request) VALUES (?1, ?2, ?3)",
+            params![run.get(), issue, request],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Read the queued requests for this worker pass in registration order.
+    ///
+    /// # Errors
+    /// Returns an error if the queue cannot be read.
+    pub fn queued_requests(&self) -> Result<Vec<QueueRequest>, StoreError> {
+        let mut query = self.connection.prepare(
+            "SELECT run_id, request FROM queue_entries WHERE dispatched = 0 ORDER BY run_id",
+        )?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| {
+            let (id, request) = row?;
+            Ok(QueueRequest {
+                run: RunId::new(id)?,
+                request,
+            })
+        })
+        .collect()
+    }
+
+    /// List queue entries with current review and approval state.
+    ///
+    /// # Errors
+    /// Returns an error if the queue or run evidence cannot be read.
+    pub fn queue_items(&self) -> Result<Vec<QueueItem>, StoreError> {
+        if schema_version(&self.connection)? < 6 {
+            return Ok(Vec::new());
+        }
+        let mut query = self
+            .connection
+            .prepare("SELECT run_id, dispatched, hold_reason FROM queue_entries ORDER BY run_id")?;
+        let rows: Vec<(i64, bool, Option<String>)> = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(id, dispatched, hold_reason)| {
+                let audit = self.audit(RunId::new(id)?)?;
+                Ok(QueueItem {
+                    run: audit.run,
+                    dispatched,
+                    hold_reason,
+                    tested_revision: audit.review.map(|review| review.revision),
+                    dit_publication: audit.dit_publication,
+                })
+            })
+            .collect()
+    }
+
+    /// Record why a worker skipped a queued request before dispatch.
+    ///
+    /// # Errors
+    /// Returns an error if queue history cannot be updated.
+    pub fn hold_queued(&self, run: RunId, reason: QueueHold) -> Result<(), StoreError> {
+        let reason = match reason {
+            QueueHold::InputsChanged => "inputs_changed",
+            QueueHold::InputsUnavailable => "inputs_unavailable",
+        };
+        self.connection.execute(
+            "UPDATE queue_entries SET hold_reason = ?2 WHERE run_id = ?1 AND dispatched = 0",
+            params![run.get(), reason],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn require_direct_run(&self, run: RunId) -> Result<(), StoreError> {
+        let exists: bool = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM queue_entries WHERE run_id = ?1)",
+            [run.get()],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Err(StoreError::QueueManaged(run.get()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn dispatch_queued(&self, run: RunId) -> Result<String, StoreError> {
+        self.connection
+            .query_row(
+                "UPDATE queue_entries SET dispatched = 1, hold_reason = NULL
+             WHERE run_id = ?1 AND dispatched = 0
+             RETURNING issue_id",
+                [run.get()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::QueueUnavailable(run.get()))
+    }
+
+    pub(crate) fn defer_unclaimed(&self, run: RunId) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE queue_entries SET dispatched = 0, hold_reason = 'dit_not_ready' WHERE run_id = ?1",
+            [run.get()],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run::TaskRef;
+
+    #[test]
+    fn repeated_submission_and_restart_preserve_one_dispatch() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("factory.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let run = store
+            .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+            .id;
+        let issue = "00000000000000000000000001";
+        assert!(store.enqueue_run(run, issue, "request")?);
+        assert!(!store.enqueue_run(run, issue, "request")?);
+        assert!(matches!(
+            store.enqueue_run(run, issue, "other"),
+            Err(StoreError::QueueMismatch(_))
+        ));
+        assert!(matches!(
+            store.require_direct_run(run),
+            Err(StoreError::QueueManaged(_))
+        ));
+        store.hold_queued(run, QueueHold::InputsChanged)?;
+        assert_eq!(
+            store.queue_items()?[0].hold_reason.as_deref(),
+            Some("inputs_changed")
+        );
+        let worker = store.lock_queue()?;
+        assert!(matches!(store.lock_queue(), Err(StoreError::Lock(_))));
+        assert_eq!(store.dispatch_queued(run)?, issue);
+        assert!(matches!(
+            store.dispatch_queued(run),
+            Err(StoreError::QueueUnavailable(_))
+        ));
+        drop(worker);
+        drop(store);
+
+        let reopened = Store::open_for_write(&path)?;
+        assert!(reopened.queued_requests()?.is_empty());
+        assert_eq!(reopened.confirm_stopped(run)?, 1);
+        let entries = reopened.queue_items()?;
+        assert!(entries[0].dispatched);
+        assert!(entries[0].hold_reason.is_none());
+        assert_eq!(entries[0].run.status.as_str(), "recovered");
+        assert!(reopened.queued_requests()?.is_empty());
+        Ok(())
+    }
+}

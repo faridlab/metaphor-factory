@@ -183,6 +183,55 @@ pub fn execute(
     reviewer: &mut impl Adapter,
     cancel: &AtomicBool,
 ) -> Result<ReviewReady, WorkflowError> {
+    execute_with_dispatch(
+        store,
+        tracker,
+        input,
+        implementation,
+        reviewer,
+        cancel,
+        Dispatch::Direct,
+    )
+}
+
+/// Execute one queued run through the same gates and review as a direct run.
+///
+/// # Errors
+/// Returns an error when the queue entry cannot be dispatched or a workflow stage fails.
+pub fn execute_queued(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+    cancel: &AtomicBool,
+) -> Result<ReviewReady, WorkflowError> {
+    execute_with_dispatch(
+        store,
+        tracker,
+        input,
+        implementation,
+        reviewer,
+        cancel,
+        Dispatch::Queue,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dispatch {
+    Direct,
+    Queue,
+}
+
+fn execute_with_dispatch(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+    cancel: &AtomicBool,
+    dispatch: Dispatch,
+) -> Result<ReviewReady, WorkflowError> {
     if input.task.trim().is_empty() || input.task.len() > MAX_INPUT_BYTES {
         return Err(WorkflowError::Input);
     }
@@ -200,8 +249,21 @@ pub fn execute(
         task: revision_task.as_deref().unwrap_or(input.task),
         ..*input
     };
-    let binding = store.issue_binding(input.run)?;
-    let claim = tracker.begin_bound(item.task.issue(), binding.as_deref())?;
+    let binding = match dispatch {
+        Dispatch::Direct => {
+            store.require_direct_run(input.run)?;
+            store.issue_binding(input.run)?
+        }
+        Dispatch::Queue => Some(store.dispatch_queued(input.run)?),
+    };
+    let claim = match tracker.begin_bound(item.task.issue(), binding.as_deref()) {
+        Ok(claim) => claim,
+        Err(error @ DitError::NotReady(_)) if dispatch == Dispatch::Queue => {
+            store.defer_unclaimed(input.run)?;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let run = store
         .bind_issue(input.run, claim.issue_id())
         .and_then(|()| store.ensure_current(input.run))
