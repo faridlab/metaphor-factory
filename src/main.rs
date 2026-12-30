@@ -14,6 +14,7 @@ use serde_json::json;
 use config::Config;
 use metaphor_factory::run::{RunId, TaskRef};
 use metaphor_factory::store::Store;
+use metaphor_factory::{context, provider::Role};
 use workspace::WorkspaceError;
 
 #[derive(Parser)]
@@ -30,19 +31,48 @@ enum Command {
     /// Validate the configuration file.
     CheckConfig,
     /// Resolve an existing project and a named environment without starting it.
-    Resolve {
+    Resolve(Target),
+    /// Describe the context for a role without printing the prompt.
+    Context {
+        #[command(flatten)]
+        target: Target,
         #[arg(long)]
-        workspace: String,
+        run: RunId,
+        #[arg(long, value_enum)]
+        role: Role,
+        #[arg(long, default_value = ".")]
+        scope: PathBuf,
         #[arg(long)]
-        project: String,
-        #[arg(long)]
-        environment: String,
+        with_metaphor_brief: bool,
     },
     /// Work with the local run history.
     Run {
         #[command(subcommand)]
         command: RunCommand,
     },
+}
+
+#[derive(clap::Args)]
+struct Target {
+    #[arg(long)]
+    workspace: String,
+    #[arg(long)]
+    project: String,
+    #[arg(long)]
+    environment: String,
+}
+
+impl Target {
+    fn resolve<'a>(
+        &'a self,
+        config: &'a Config,
+    ) -> Result<workspace::Selection<'a>, WorkspaceError> {
+        let workspace = config
+            .workspaces
+            .get(&self.workspace)
+            .ok_or_else(|| WorkspaceError::UnknownWorkspace(self.workspace.clone()))?;
+        workspace.select(&self.project, &self.environment)
+    }
 }
 
 #[derive(Subcommand)]
@@ -73,16 +103,39 @@ fn main() -> anyhow::Result<()> {
     let stdout = io::stdout().lock();
     match cli.command {
         Command::CheckConfig => write_json(stdout, &json!({ "version": config.version })),
-        Command::Resolve {
-            workspace,
-            project,
-            environment,
+        Command::Resolve(target) => write_json(stdout, &target.resolve(&config)?),
+        Command::Context {
+            target,
+            run,
+            role,
+            scope,
+            with_metaphor_brief,
         } => {
-            let workspace = config
-                .workspaces
-                .get(&workspace)
-                .ok_or(WorkspaceError::UnknownWorkspace(workspace))?;
-            write_json(stdout, &workspace.select(&project, &environment)?)
+            let selected = target.resolve(&config)?;
+            let record = Store::open_for_read(&config.database_path())?.run(run)?;
+            let description = format!(
+                "DIT {} issue #{}",
+                record.task.tracker(),
+                record.task.issue()
+            );
+            let brief = if with_metaphor_brief {
+                Some(context::metaphor_brief(
+                    &selected.workspace_root,
+                    &target.project,
+                    record.task.tracker(),
+                    record.task.issue(),
+                )?)
+            } else {
+                None
+            };
+            let prepared = context::assemble(
+                &selected.project_root,
+                &scope,
+                role,
+                &description,
+                brief.as_deref(),
+            )?;
+            write_json(stdout, &prepared.snapshot)
         }
         Command::Run {
             command: RunCommand::Register { tracker, issue },

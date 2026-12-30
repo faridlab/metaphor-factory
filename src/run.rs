@@ -66,11 +66,13 @@ impl TaskRef {
         Ok(Self { tracker, issue })
     }
 
-    pub(crate) fn tracker(&self) -> &str {
+    #[must_use]
+    pub fn tracker(&self) -> &str {
         &self.tracker
     }
 
-    pub(crate) fn issue(&self) -> NonZeroU32 {
+    #[must_use]
+    pub fn issue(&self) -> NonZeroU32 {
         self.issue
     }
 }

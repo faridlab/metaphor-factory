@@ -52,8 +52,8 @@ struct MetaphorProject {
 
 #[derive(Serialize)]
 pub(crate) struct Selection<'a> {
-    workspace_root: PathBuf,
-    project_root: PathBuf,
+    pub(crate) workspace_root: PathBuf,
+    pub(crate) project_root: PathBuf,
     environment: &'a str,
     orcargo: OrcargoCapability<'a>,
 }
