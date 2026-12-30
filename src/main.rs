@@ -3,6 +3,10 @@
 mod config;
 #[cfg(unix)]
 mod console;
+#[cfg(unix)]
+mod execution;
+#[cfg(unix)]
+mod queue_cli;
 mod workspace;
 
 use std::fs::File;
@@ -11,7 +15,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use config::Config;
@@ -66,6 +70,12 @@ enum Command {
         #[command(subcommand)]
         view: Option<console::View>,
     },
+    /// Dispatch scoped runs and inspect pending decisions.
+    #[cfg(unix)]
+    Queue {
+        #[command(subcommand)]
+        view: queue_cli::View,
+    },
     /// Work with the local run history.
     Run {
         #[command(subcommand)]
@@ -73,7 +83,7 @@ enum Command {
     },
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Deserialize, Serialize)]
 struct Target {
     #[arg(long)]
     workspace: String,
@@ -141,6 +151,13 @@ enum RunCommand {
 #[derive(clap::Args)]
 struct ExecuteArgs {
     id: RunId,
+    #[command(flatten)]
+    spec: ExecutionSpec,
+}
+
+#[cfg(unix)]
+#[derive(clap::Args, Deserialize, Serialize)]
+struct ExecutionSpec {
     #[command(flatten)]
     target: Target,
     #[arg(long)]
@@ -215,6 +232,8 @@ fn main() -> anyhow::Result<()> {
             )?;
             write_json(stdout, &prepared.snapshot)
         }
+        #[cfg(unix)]
+        Command::Queue { view } => queue_cli::run(view, &config()?, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
 }
@@ -279,11 +298,18 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             let _lease = store.lock_workflow(id)?;
             let revision = revision.try_into()?;
             let approval = if complete_issue {
+                use metaphor_factory::dit::Tracker;
+
+                let checkout = queue_cli::approval_checkout(&store, id)?;
                 let (approval, publication) =
                     store.approve_for_publication(id, revision, &operator)?;
                 let task = store.run(id)?.task;
                 if !publication.published {
-                    metaphor_factory::dit::Tracker::Registered(task.tracker()).publish_approval(
+                    let tracker = match checkout.as_deref() {
+                        Some(path) => Tracker::Checkout(path),
+                        None => Tracker::Registered(task.tracker()),
+                    };
+                    tracker.publish_approval(
                         task.issue(),
                         &publication.issue,
                         &publication.key,
@@ -307,60 +333,10 @@ fn execute_workflow(
     stdout: impl Write,
     terminal: bool,
 ) -> anyhow::Result<()> {
-    use metaphor_factory::{
-        claude::Claude,
-        codex::Codex,
-        dit::Tracker,
-        workflow::{self, Inputs, Policy},
-    };
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    let selected = args.target.resolve(config)?;
-    let policy = Policy::decode(&read_input(&args.policy)?)?;
-    let task = String::from_utf8(read_input(&args.task)?)?;
+    let prepared = execution::Prepared::read(&args.spec, config)?;
     let store = Store::open_for_write(&config.database_path())?;
-    let record = store.run(args.id)?;
-    let tracker = Tracker::Registered(record.task.tracker());
-    let brief = if args.with_metaphor_brief {
-        Some(context::metaphor_brief(
-            &selected.workspace_root,
-            &args.target.project,
-            record.task.tracker(),
-            record.task.issue(),
-        )?)
-    } else {
-        None
-    };
-    let cancellation = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&cancellation);
-    ctrlc::set_handler(move || {
-        if !signal.swap(true, Ordering::Relaxed) && terminal {
-            eprintln!("Cancellation requested. Waiting for the runner to stop.");
-        }
-    })?;
-    let result = workflow::execute(
-        &store,
-        &tracker,
-        &Inputs {
-            run: args.id,
-            source: &selected.project_root,
-            workspace_root: &selected.workspace_root,
-            expected_base: &args.base.clone().try_into()?,
-            scope: &args.scope,
-            state_dir: config.state_dir(),
-            environment: &args.target.environment,
-            task: &task,
-            brief: brief.as_deref(),
-            policy: &policy,
-            orcargo: selected.orcargo_target(),
-        },
-        &mut Codex::default(),
-        &mut Claude,
-        &cancellation,
-    )?;
+    let cancel = execution::cancellation(terminal)?;
+    let result = prepared.execute(&store, args.id, &cancel, None)?;
     write_json(stdout, &result)
 }
 

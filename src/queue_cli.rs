@@ -1,0 +1,178 @@
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use clap::Subcommand;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use metaphor_factory::{
+    audit::PublicationStatus,
+    dit::{DitError, Tracker},
+    queue::{QueueHold, QueueRequest},
+    run::{RunId, RunStatus},
+    store::Store,
+    workflow::WorkflowError,
+};
+
+use crate::execution::{Prepared, cancellation};
+use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
+
+#[derive(Subcommand)]
+pub(crate) enum View {
+    /// Enqueue the scoped inputs for a registered run.
+    Enqueue(ExecuteArgs),
+    /// Process one local pass over queued runs.
+    Work,
+    /// Display queue entries and their current state.
+    List,
+    /// Display revisions awaiting approval, requested changes, or DIT publication.
+    Decisions,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Request {
+    spec: ExecutionSpec,
+    fingerprint: [u8; 32],
+    tracker_path: PathBuf,
+}
+
+pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    match view {
+        View::Enqueue(args) => enqueue(args, config, stdout),
+        View::Work => work(config, stdout),
+        View::List | View::Decisions => {
+            let path = config.database_path();
+            let mut entries = if path.try_exists()? {
+                Store::open_for_read(&path)?.queue_items()?
+            } else {
+                Vec::new()
+            };
+            if matches!(view, View::Decisions) {
+                entries.retain(|item| {
+                    item.current
+                        && (matches!(
+                            item.run.status,
+                            RunStatus::AwaitingApproval | RunStatus::ChangesRequired
+                        ) || matches!(item.dit_publication, Some(PublicationStatus::Pending)))
+                });
+            }
+            write_json(stdout, &entries)
+        }
+    }
+}
+
+fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    args.spec.policy = args.spec.policy.canonicalize()?;
+    args.spec.task = args.spec.task.canonicalize()?;
+    let prepared = Prepared::read(&args.spec, config)?;
+    let fingerprint = prepared.fingerprint()?;
+    let store = Store::open_for_write(&config.database_path())?;
+    let record = store.run(args.id)?;
+    let tracker = Tracker::Registered(record.task.tracker());
+    let (_, path) = tracker.workspace_location()?;
+    let tracker_path = path.canonicalize()?;
+    let issue = Tracker::Checkout(&tracker_path).issue_id(record.task.issue())?;
+    let request = Request {
+        spec: args.spec,
+        fingerprint,
+        tracker_path,
+    };
+    let enqueued = store.enqueue_run(args.id, &issue, &serde_json::to_string(&request)?)?;
+    write_json(stdout, &json!({ "run_id": args.id, "enqueued": enqueued }))
+}
+
+fn work(config: &Config, mut stdout: impl Write) -> anyhow::Result<()> {
+    let store = Store::open_for_write(&config.database_path())?;
+    let _worker = store.lock_queue()?;
+    let cancel = cancellation(true)?;
+    let mut failures = 0;
+    for entry in store.queued_requests()? {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let id = entry.run;
+        match dispatch(config, &store, &entry, &cancel) {
+            Ok(event) => write_json(&mut stdout, &event)?,
+            Err(error) => {
+                failures += 1;
+                write_json(
+                    io::stderr().lock(),
+                    &json!({ "run_id": id, "error": error.to_string() }),
+                )?;
+                write_json(
+                    &mut stdout,
+                    &json!({ "run_id": id, "status": store.run(id)?.status, "error": true }),
+                )?;
+            }
+        }
+    }
+    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "queue worker cancelled");
+    anyhow::ensure!(
+        failures == 0,
+        "{failures} queued workflow(s) reported an error"
+    );
+    Ok(())
+}
+
+fn dispatch(
+    config: &Config,
+    store: &Store,
+    entry: &QueueRequest,
+    cancel: &AtomicBool,
+) -> anyhow::Result<serde_json::Value> {
+    let id = entry.run;
+    let request: Request = serde_json::from_str(&entry.request)?;
+    let record = store.run(id)?;
+    let tracker = Tracker::Registered(record.task.tracker());
+    let current_path = tracker
+        .workspace_location()
+        .ok()
+        .and_then(|(_, path)| path.canonicalize().ok());
+    let prepared = Prepared::read(&request.spec, config)
+        .and_then(|prepared| Ok((prepared.fingerprint()?, prepared)));
+    let prepared = match (prepared, current_path) {
+        (Ok((fingerprint, prepared)), Some(path))
+            if fingerprint == request.fingerprint && path == request.tracker_path =>
+        {
+            prepared
+        }
+        (Ok(_), Some(_)) => return hold(store, id, QueueHold::InputsChanged),
+        _ => return hold(store, id, QueueHold::InputsUnavailable),
+    };
+    match prepared.execute(store, id, cancel, Some(&request.tracker_path)) {
+        Ok(ready) => Ok(json!({
+            "run_id": id,
+            "status": store.run(id)?.status,
+            "tested_revision": ready.tested,
+        })),
+        Err(error)
+            if matches!(
+                error.downcast_ref::<WorkflowError>(),
+                Some(WorkflowError::Dit(DitError::NotReady(_)))
+            ) =>
+        {
+            Ok(json!({ "run_id": id, "status": "dit_not_ready" }))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn hold(store: &Store, id: RunId, reason: QueueHold) -> anyhow::Result<serde_json::Value> {
+    store.hold_queued(id, reason)?;
+    Ok(json!({ "run_id": id, "status": reason }))
+}
+
+pub(crate) fn approval_checkout(store: &Store, id: RunId) -> anyhow::Result<Option<PathBuf>> {
+    let Some(request) = store.queue_request(id)? else {
+        return Ok(None);
+    };
+    let request: Request = serde_json::from_str(&request)?;
+    let record = store.run(id)?;
+    let (_, path) = Tracker::Registered(record.task.tracker()).workspace_location()?;
+    anyhow::ensure!(
+        path.canonicalize()? == request.tracker_path,
+        "the registered DIT workspace differs from the queued checkout"
+    );
+    Ok(Some(request.tracker_path))
+}

@@ -16,6 +16,7 @@ pub struct QueueRequest {
 pub struct QueueItem {
     pub run: Run,
     pub dispatched: bool,
+    pub current: bool,
     pub hold_reason: Option<String>,
     pub tested_revision: Option<String>,
     pub dit_publication: Option<PublicationStatus>,
@@ -65,6 +66,21 @@ impl Store {
         Ok(true)
     }
 
+    /// Read the persisted execution request for a queued run.
+    ///
+    /// # Errors
+    /// Returns an error if the queue cannot be read.
+    pub fn queue_request(&self, id: RunId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT request FROM queue_entries WHERE run_id = ?1",
+                [id.get()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Read the queued requests for this worker pass in registration order.
     ///
     /// # Errors
@@ -101,9 +117,15 @@ impl Store {
         rows.into_iter()
             .map(|(id, dispatched, hold_reason)| {
                 let audit = self.audit(RunId::new(id)?)?;
+                let current = match self.ensure_current(audit.run.id) {
+                    Ok(()) => true,
+                    Err(StoreError::Superseded(_)) => false,
+                    Err(error) => return Err(error),
+                };
                 Ok(QueueItem {
                     run: audit.run,
                     dispatched,
+                    current,
                     hold_reason,
                     tested_revision: audit.review.map(|review| review.revision),
                     dit_publication: audit.dit_publication,
