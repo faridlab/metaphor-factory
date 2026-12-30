@@ -19,7 +19,7 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -50,7 +50,7 @@ pub enum StoreError {
 }
 
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
     #[cfg(unix)]
     path: PathBuf,
 }
@@ -62,6 +62,20 @@ pub struct Attempt {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub events: Vec<String>,
+}
+
+#[cfg(unix)]
+pub struct RecordedAttempt {
+    pub(crate) id: i64,
+    completion: Completion,
+}
+
+#[cfg(unix)]
+impl RecordedAttempt {
+    #[must_use]
+    pub fn output(&self) -> &str {
+        &self.completion.output
+    }
 }
 
 impl Store {
@@ -98,10 +112,10 @@ impl Store {
                     ) STRICT;",
                 )?;
             }
-            1 | SCHEMA_VERSION => {}
+            1..=SCHEMA_VERSION => {}
             other => return Err(StoreError::Version(other)),
         }
-        if version < SCHEMA_VERSION {
+        if version < 2 {
             migration.execute_batch(
                 "CREATE TABLE attempts (
                     id INTEGER PRIMARY KEY,
@@ -119,8 +133,31 @@ impl Store {
                 ) STRICT;
                 CREATE INDEX events_by_attempt ON attempt_events (attempt_id);",
             )?;
-            migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        if version < 3 {
+            migration.execute_batch(
+                "ALTER TABLE attempts ADD COLUMN role TEXT;
+                CREATE TABLE reviews (
+                    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+                    attempt_id INTEGER NOT NULL UNIQUE REFERENCES attempts(id),
+                    revision TEXT NOT NULL,
+                    environment TEXT NOT NULL,
+                    policy TEXT NOT NULL,
+                    worktree TEXT NOT NULL,
+                    findings INTEGER NOT NULL CHECK(findings >= 0)
+                ) STRICT;
+                CREATE TABLE approvals (
+                    run_id INTEGER NOT NULL REFERENCES runs(id),
+                    attempt_id INTEGER NOT NULL REFERENCES attempts(id),
+                    revision TEXT NOT NULL,
+                    policy TEXT NOT NULL,
+                    operator TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (run_id, attempt_id)
+                ) STRICT;",
+            )?;
+        }
+        migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
         Ok(Self::new(connection, path))
     }
@@ -133,7 +170,7 @@ impl Store {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version = schema_version(&connection)?;
-        if !matches!(version, 1 | SCHEMA_VERSION) {
+        if !(1..=SCHEMA_VERSION).contains(&version) {
             return Err(StoreError::Version(version));
         }
         Ok(Self::new(connection, path))
@@ -231,7 +268,7 @@ impl Store {
         request: &Request<'_>,
         timeout: Duration,
         cancel: &AtomicBool,
-    ) -> Result<Completion, StoreError> {
+    ) -> Result<RecordedAttempt, StoreError> {
         self.run(id)?;
         let _lock = self.lock_and_reconcile()?;
         let interrupted: bool = self.connection.query_row(
@@ -243,8 +280,8 @@ impl Store {
             return Err(StoreError::RecoveryRequired);
         }
         let attempt: i64 = self.connection.query_row(
-            "INSERT INTO attempts (run_id, status) VALUES (?1, 'running') RETURNING id",
-            [id.get()],
+            "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
+            params![id.get(), request.role.as_str()],
             |row| row.get(0),
         )?;
         let outcome = adapter
@@ -272,7 +309,10 @@ impl Store {
             "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![status, attempt],
         )?;
-        Ok(outcome?)
+        Ok(RecordedAttempt {
+            id: attempt,
+            completion: outcome?,
+        })
     }
 
     /// Clear a run's restart hold after the operator has confirmed its processes stopped.

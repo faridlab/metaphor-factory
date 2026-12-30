@@ -13,6 +13,15 @@ pub enum Role {
     Review,
 }
 
+impl Role {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Implement => "implement",
+            Self::Review => "review",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthStatus {

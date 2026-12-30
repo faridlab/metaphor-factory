@@ -102,6 +102,15 @@ enum RunCommand {
         #[arg(long, required = true, action = clap::ArgAction::SetTrue)]
         confirmed_stopped: bool,
     },
+    /// Record a human approval for the exact reviewed revision.
+    #[cfg(unix)]
+    Approve {
+        id: RunId,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        operator: String,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -155,9 +164,13 @@ fn main() -> anyhow::Result<()> {
             )?;
             write_json(stdout, &prepared.snapshot)
         }
-        Command::Run {
-            command: RunCommand::Register { tracker, issue },
-        } => {
+        Command::Run { command } => run_command(command, &config, stdout),
+    }
+}
+
+fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    match command {
+        RunCommand::Register { tracker, issue } => {
             let task = TaskRef::new(tracker, issue)?;
             let store = Store::open_for_write(&config.database_path())?;
             let run = store.register(task)?;
@@ -167,25 +180,18 @@ fn main() -> anyhow::Result<()> {
             )?;
             write_json(stdout, &run)
         }
-        Command::Run {
-            command: RunCommand::Show { id },
-        } => {
+        RunCommand::Show { id } => {
             let store = Store::open_for_read(&config.database_path())?;
             write_json(stdout, &store.run(id)?)
         }
-        Command::Run {
-            command: RunCommand::Attempts { id },
-        } => {
+        RunCommand::Attempts { id } => {
             let store = Store::open_for_read(&config.database_path())?;
             write_json(stdout, &store.attempts(id)?)
         }
         #[cfg(unix)]
-        Command::Run {
-            command:
-                RunCommand::Recover {
-                    id,
-                    confirmed_stopped,
-                },
+        RunCommand::Recover {
+            id,
+            confirmed_stopped,
         } => {
             anyhow::ensure!(
                 confirmed_stopped,
@@ -193,6 +199,15 @@ fn main() -> anyhow::Result<()> {
             );
             let store = Store::open_for_write(&config.database_path())?;
             write_json(stdout, &json!({"recovered": store.confirm_stopped(id)?}))
+        }
+        #[cfg(unix)]
+        RunCommand::Approve {
+            id,
+            revision,
+            operator,
+        } => {
+            let store = Store::open_for_write(&config.database_path())?;
+            write_json(stdout, &store.approve(id, revision.try_into()?, &operator)?)
         }
     }
 }

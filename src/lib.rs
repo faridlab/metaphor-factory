@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+pub mod approval;
 pub mod claude;
 pub mod codex;
 pub mod context;

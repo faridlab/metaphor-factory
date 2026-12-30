@@ -1,0 +1,198 @@
+//! Store a review receipt and accept human approval only for its exact tested revision.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    gates::GateRecord,
+    git::{self, GitError},
+    handoff::{EvidenceSource, GateOutcome, Handoff, Revision},
+    run::RunId,
+    store::{RecordedAttempt, Store},
+};
+
+pub struct ReviewInput<'a> {
+    pub checkout: &'a Path,
+    pub policy: &'a str,
+    pub handoff: &'a Handoff,
+    pub gates: &'a [GateRecord],
+    pub result: &'a RecordedAttempt,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Findings {
+    pub summary: String,
+    pub findings: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct Approval {
+    pub run: RunId,
+    pub tested: Revision,
+    pub policy: String,
+    pub operator: String,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Error)]
+pub enum ApprovalError {
+    #[error("the revision or clean worktree no longer matches the review")]
+    Stale,
+    #[error("the review policy, handoff, or mandatory gate evidence does not match this run")]
+    Evidence,
+    #[error("the latest attempt is not a successful review")]
+    ReviewAttempt,
+    #[error("the run lacks a recorded review receipt")]
+    MissingReview,
+    #[error("the review has {0} unresolved finding(s)")]
+    Unresolved(u32),
+    #[error("too many review findings to record")]
+    FindingsCount,
+    #[error("approval requires a named human operator")]
+    MissingOperator,
+    #[error("review worktree path cannot be recorded: {0}")]
+    Worktree(#[source] std::io::Error),
+    #[error("review worktree has a non-UTF-8 path")]
+    Path,
+    #[error("the reviewer returned an invalid findings document: {0}")]
+    Findings(#[from] serde_json::Error),
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error("approval state: {0}")]
+    Database(#[from] rusqlite::Error),
+}
+
+impl Store {
+    /// Record a review receipt from a successful review attempt and independently run gates.
+    ///
+    /// # Errors
+    /// Returns an error for stale checkouts, absent or failed gate evidence, or a missing review attempt.
+    pub fn record_review(
+        &self,
+        run: RunId,
+        input: &ReviewInput<'_>,
+    ) -> Result<Findings, ApprovalError> {
+        let handoff = input.handoff.details();
+        if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
+            return Err(ApprovalError::Evidence);
+        }
+        let expected: BTreeSet<_> = handoff
+            .evidence
+            .iter()
+            .filter(|item| item.source == EvidenceSource::Runner)
+            .map(|item| item.gate.as_str())
+            .collect();
+        let actual: BTreeSet<_> = input.gates.iter().map(|gate| gate.name.as_str()).collect();
+        if expected != actual
+            || actual.len() != input.gates.len()
+            || handoff.evidence.iter().any(|item| {
+                item.source == EvidenceSource::Runner && item.outcome != GateOutcome::Passed
+            })
+            || input.gates.iter().any(|gate| {
+                gate.outcome != GateOutcome::Passed
+                    || gate.environment != handoff.environment
+                    || gate.revision != handoff.tested
+            })
+        {
+            return Err(ApprovalError::Evidence);
+        }
+
+        let checkout = input
+            .checkout
+            .canonicalize()
+            .map_err(ApprovalError::Worktree)?;
+        verify_checkout(&checkout, handoff.tested.as_str())?;
+        let checkout = checkout.to_str().ok_or(ApprovalError::Path)?;
+        let attempt: Option<(i64, String, Option<String>)> = self
+            .connection
+            .query_row(
+                "SELECT id, status, role FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
+                [run.get()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (attempt, status, role) = attempt.ok_or(ApprovalError::ReviewAttempt)?;
+        if attempt != input.result.id || status != "completed" || role.as_deref() != Some("review")
+        {
+            return Err(ApprovalError::ReviewAttempt);
+        }
+
+        let report: Findings = serde_json::from_str(input.result.output())?;
+        let count =
+            u32::try_from(report.findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
+        self.connection.execute(
+            "INSERT INTO reviews (run_id, attempt_id, revision, environment, policy, worktree, findings)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(run_id) DO UPDATE SET attempt_id=excluded.attempt_id,
+                   revision=excluded.revision, environment=excluded.environment, policy=excluded.policy,
+                   worktree=excluded.worktree, findings=excluded.findings
+             WHERE excluded.attempt_id > reviews.attempt_id",
+            params![run.get(), attempt, handoff.tested.as_str(), handoff.environment, input.policy, checkout, count],
+        )?;
+        Ok(report)
+    }
+
+    /// Record explicit human approval of the current reviewed revision.
+    ///
+    /// # Errors
+    /// Returns an error for stale revisions, unresolved findings, or missing review/approval data.
+    pub fn approve(
+        &self,
+        run: RunId,
+        tested: Revision,
+        operator: &str,
+    ) -> Result<Approval, ApprovalError> {
+        let operator = operator.trim();
+        if operator.is_empty() {
+            return Err(ApprovalError::MissingOperator);
+        }
+        let review: Option<(i64, String, String, String, u32)> = self.connection.query_row(
+            "SELECT r.attempt_id, r.revision, r.policy, r.worktree, r.findings FROM reviews r
+             WHERE r.run_id = ?1 AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
+            [run.get()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional()?;
+        let (attempt, revision, policy, checkout, findings) =
+            review.ok_or(ApprovalError::MissingReview)?;
+        if findings > 0 {
+            return Err(ApprovalError::Unresolved(findings));
+        }
+        if revision != tested.as_str() {
+            return Err(ApprovalError::Stale);
+        }
+        verify_checkout(Path::new(&checkout), &revision)?;
+        self.connection.execute(
+            "INSERT INTO approvals (run_id, attempt_id, revision, policy, operator) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(run_id, attempt_id) DO NOTHING",
+            params![run.get(), attempt, revision, policy, operator],
+        )?;
+        let (operator, recorded_at) = self.connection.query_row(
+            "SELECT operator, recorded_at FROM approvals WHERE run_id = ?1 AND attempt_id = ?2",
+            params![run.get(), attempt],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(Approval {
+            run,
+            tested,
+            policy,
+            operator,
+            recorded_at,
+        })
+    }
+}
+
+fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), ApprovalError> {
+    let head = git::text(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let dirty = git::output(
+        checkout,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )?;
+    if head.trim() != revision || !dirty.is_empty() {
+        return Err(ApprovalError::Stale);
+    }
+    Ok(())
+}

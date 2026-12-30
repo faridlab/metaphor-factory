@@ -6,6 +6,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use metaphor_factory::approval::{ApprovalError, ReviewInput};
+use metaphor_factory::gates::Gate;
+use metaphor_factory::handoff::{Handoff, Revision};
 use metaphor_factory::provider::{
     Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
 };
@@ -73,7 +76,7 @@ fn records_success_timeout_cancel_and_failure_without_raw_provider_content() -> 
     assert_eq!(
         store
             .execute(run.id, &mut adapter, &request, budget, &cancel)?
-            .output,
+            .output(),
         "synthetic-output-secret"
     );
 
@@ -186,5 +189,90 @@ fn earlier_schema_survives_and_restart_holds_a_stale_attempt() -> anyhow::Result
             .map(|attempt| attempt.status.as_str()),
         Some("recovered")
     );
+    Ok(())
+}
+
+#[test]
+fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo)?;
+    let git = |args: &[&str]| -> anyhow::Result<String> {
+        let result = Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        Ok(String::from_utf8(result.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    git(&["commit", "--allow-empty", "-qm", "Create test revision"])?;
+    let revision: Revision = git(&["rev-parse", "HEAD"])?.trim().to_owned().try_into()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?;
+    let run = store.register(TaskRef::new("metaphor-dit".to_owned(), 24.try_into()?)?)?;
+    assert!(matches!(
+        store.approve(run.id, revision.clone(), "owner"),
+        Err(ApprovalError::MissingReview)
+    ));
+    let gate: Gate = serde_json::from_value(
+        serde_json::json!({"name":"native","operation":{"kind":"native","program":"true","args":[]}}),
+    )?;
+    let cancel = AtomicBool::new(false);
+    let budget = Duration::from_secs(2);
+    let gates = [gate.run(&repo, &revision, "fixture", budget, &cancel)?];
+    let draft = serde_json::json!({
+        "version": 1, "run_id": run.id.get(), "source": "codex", "reviewer": "claude",
+        "base": revision, "tested": revision, "environment": "fixture", "changed_files": [], "remaining_work": [],
+        "evidence": [{"gate":"native", "revision":revision, "environment":"fixture", "outcome":"passed", "source":"runner", "artifact":"native.json"}]
+    });
+    let handoff = Handoff::decode(&serde_json::to_vec(&draft)?)?;
+
+    let mut reviewer = OfflineProvider {
+        script: r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"{\"summary\":\"reviewed\",\"findings\":[]}"}'"#,
+        cancel_after_start: None,
+    };
+    let result = store.execute(
+        run.id,
+        &mut reviewer,
+        &Request {
+            role: Role::Review,
+            checkout: &repo,
+            prompt: "synthetic",
+        },
+        budget,
+        &cancel,
+    )?;
+    let receipt = ReviewInput {
+        checkout: &repo,
+        policy: "fixture-policy",
+        handoff: &handoff,
+        gates: &gates,
+        result: &result,
+    };
+    assert_eq!(store.record_review(run.id, &receipt)?.summary, "reviewed");
+    assert_eq!(
+        store.approve(run.id, revision.clone(), "owner")?.operator,
+        "owner"
+    );
+    git(&[
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "Move past the reviewed revision",
+    ])?;
+    assert!(matches!(
+        store.approve(run.id, revision, "owner"),
+        Err(ApprovalError::Stale)
+    ));
     Ok(())
 }
