@@ -97,11 +97,11 @@ pub struct GateRecord {
 
 impl GateRecord {
     #[must_use]
-    pub fn evidence(self, artifact: PathBuf) -> Evidence {
+    pub fn evidence(&self, artifact: PathBuf) -> Evidence {
         Evidence {
-            gate: self.name,
-            revision: self.revision,
-            environment: self.environment,
+            gate: self.name.clone(),
+            revision: self.revision.clone(),
+            environment: self.environment.clone(),
             outcome: self.outcome,
             source: EvidenceSource::Runner,
             artifact,
@@ -115,6 +115,8 @@ pub enum GateError {
     MissingName,
     #[error("Orcargo configuration is unavailable: {}", .0.display())]
     MissingOrcargoConfig(PathBuf),
+    #[error("Orcargo gate does not match the approved configuration and environment")]
+    Target,
     #[error("the worktree does not match the clean tested revision")]
     StaleRevision,
     #[error(transparent)]
@@ -124,6 +126,27 @@ pub enum GateError {
 }
 
 impl Gate {
+    /// Verify that an Orcargo gate uses the configured environment and file.
+    ///
+    /// # Errors
+    /// Returns an error if the declared Orcargo target is missing or differs from the selected target.
+    pub fn verify_target(
+        &self,
+        root: &Path,
+        approved: Option<(&Path, &str)>,
+    ) -> Result<(), GateError> {
+        if let Operation::Orcargo { config, target, .. } = &self.operation {
+            let file = root.join(config);
+            let actual = file
+                .canonicalize()
+                .map_err(|_| GateError::MissingOrcargoConfig(file))?;
+            if !approved.is_some_and(|(file, name)| file == actual && name == target) {
+                return Err(GateError::Target);
+            }
+        }
+        Ok(())
+    }
+
     /// Run the configured check, and verify that it tested the intended clean Git revision.
     ///
     /// # Errors

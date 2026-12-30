@@ -1,0 +1,250 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Result, ensure};
+use metaphor_factory::{
+    dit::Tracker,
+    handoff::Revision,
+    provider::{
+        Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
+    },
+    run::TaskRef,
+    store::Store,
+    workflow::{self, Inputs, Policy, WorkflowError},
+};
+use serde_json::json;
+
+struct FixtureProvider<'a> {
+    script: &'static str,
+    cancel_on_start: Option<&'a AtomicBool>,
+}
+
+impl Adapter for FixtureProvider<'_> {
+    fn probe(&self) -> Result<Capabilities, ProviderError> {
+        Ok(Capabilities {
+            version: "fixture".to_owned(),
+            roles: vec![Role::Implement, Role::Review],
+            authentication: AuthStatus::Unknown,
+        })
+    }
+
+    fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", self.script])
+            .current_dir(request.checkout);
+        Ok(Invocation {
+            command,
+            stdin: request.prompt.as_bytes().to_vec(),
+        })
+    }
+
+    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        let event = serde_json::from_str(line)?;
+        if matches!(event, Event::Started { .. })
+            && let Some(cancel) = self.cancel_on_start
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        Ok(Some(event))
+    }
+}
+
+const CHANGE: &str = r#"cat >/dev/null; echo changed > answer.txt; printf '%s\n' '{"event":"started","session":"implementation"}' '{"event":"completed","output":"updated"}'"#;
+const REVIEW: &str = r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","output":"{\"summary\":\"checked\",\"findings\":[]}"}'"#;
+const CANCEL: &str =
+    r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"waiting"}'; sleep 10"#;
+
+fn command(path: &Path, tool: &str, args: &[&str]) -> Result<String> {
+    let result = Command::new(tool)
+        .env_remove("DIT_WORKSPACE")
+        .current_dir(path)
+        .args(args)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{tool}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(String::from_utf8(result.stdout)?)
+}
+
+fn initialize_source(source: &Path) -> Result<Revision> {
+    fs::create_dir(source)?;
+    command(source, "git", &["init", "-q"])?;
+    command(source, "git", &["config", "user.name", "Factory Fixture"])?;
+    command(
+        source,
+        "git",
+        &["config", "user.email", "fixture@example.invalid"],
+    )?;
+    command(
+        source,
+        "git",
+        &["commit", "--allow-empty", "-qm", "Create fixture"],
+    )?;
+    Ok(command(source, "git", &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?)
+}
+
+fn policy(gate: &str) -> Result<Policy> {
+    Ok(Policy::decode(&serde_json::to_vec(&json!({
+        "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 3,
+        "attempts": 2, "gates": [{"name":"required check", "operation":{"kind":"native", "program":gate, "args":[]}}]
+    }))?)?)
+}
+
+fn confirm_review(
+    result: Result<workflow::ReviewReady, WorkflowError>,
+    store: &Store,
+    tracker: &Tracker<'_>,
+    issue: u32,
+) -> Result<()> {
+    let ready = result?;
+    assert!(ready.handoff.is_file());
+    assert_eq!(ready.review.findings.len(), 0);
+    let approval = store.approve(ready.run, ready.tested, "fixture operator")?;
+    assert_eq!(approval.operator, "fixture operator");
+    tracker.complete(issue.try_into()?, &approval)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Git and the installed DIT CLI"]
+fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let source = root.join("source");
+    let issues = root.join("issues");
+    fs::create_dir(&issues)?;
+    let base = initialize_source(&source)?;
+    command(&issues, "dit", &["init"])?;
+    let tracker = Tracker::Checkout(&issues);
+    let store = Store::open_for_write(&root.join("state.sqlite3"))?;
+
+    for (number, (script, gate, expected)) in [
+        (CHANGE, "true", "review"),
+        (CHANGE, "false", "gate"),
+        ("cat >/dev/null; exit 1", "true", "retry"),
+        (CANCEL, "true", "cancel"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let number = u32::try_from(number + 1)?;
+        command(
+            &issues,
+            "dit",
+            &["issue", "new", &format!("Fixture case {number}")],
+        )?;
+        let record = store.register(TaskRef::new("fixture-dit".to_owned(), number.try_into()?)?)?;
+        let policy = policy(gate)?;
+        let cancellation = AtomicBool::new(false);
+        let mut implement = FixtureProvider {
+            script,
+            cancel_on_start: (expected == "cancel").then_some(&cancellation),
+        };
+        let mut review = FixtureProvider {
+            script: REVIEW,
+            cancel_on_start: None,
+        };
+        let result = workflow::execute(
+            &store,
+            &tracker,
+            &Inputs {
+                run: record.id,
+                source: &source,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: root,
+                environment: "fixture",
+                task: "Set answer.txt to changed",
+                brief: None,
+                policy: &policy,
+                orcargo: None,
+            },
+            &mut implement,
+            &mut review,
+            &cancellation,
+        );
+        match expected {
+            "review" => confirm_review(result, &store, &tracker, number)?,
+            "gate" => assert!(matches!(result, Err(WorkflowError::GateHeld(_)))),
+            "retry" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
+            "cancel" => assert!(matches!(result, Err(WorkflowError::Cancelled))),
+            _ => anyhow::bail!("unexpected fixture case"),
+        }
+        let status = command(&issues, "dit", &["issue", "show", &format!("#{number}")])?;
+        assert!(status.contains(if expected == "review" {
+            "status: done"
+        } else {
+            "status: todo"
+        }));
+        if expected == "retry" {
+            assert_eq!(store.attempts(record.id)?.len(), 2);
+        }
+    }
+    assert_eq!(
+        command(&source, "git", &["rev-parse", "HEAD"])?.trim(),
+        base.as_str()
+    );
+    assert!(!source.join("answer.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires authenticated Codex and Claude Code plus network access"]
+fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<()> {
+    use metaphor_factory::{claude::Claude, codex::Codex};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let source = root.join("source");
+    let issues = root.join("issues");
+    let base = initialize_source(&source)?;
+    fs::create_dir(&issues)?;
+    command(&issues, "dit", &["init"])?;
+    command(
+        &issues,
+        "dit",
+        &["issue", "new", "Synthetic implementation and review"],
+    )?;
+    let store = Store::open_for_write(&root.join("state.sqlite3"))?;
+    let run = store.register(TaskRef::new("fixture-dit".to_owned(), 1.try_into()?)?)?;
+    let policy = Policy::decode(&serde_json::to_vec(&json!({
+        "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 90, "attempts": 1,
+        "gates": [{"name":"answer exists", "operation":{"kind":"native", "program":"test", "args":["-s", "answer.txt"]}}]
+    }))?)?;
+    let result = workflow::execute(
+        &store,
+        &Tracker::Checkout(&issues),
+        &Inputs {
+            run: run.id,
+            source: &source,
+            expected_base: &base,
+            scope: Path::new("."),
+            state_dir: root,
+            environment: "synthetic",
+            task: "Create answer.txt containing the single line factory-smoke followed by a newline, as the only change.",
+            brief: None,
+            policy: &policy,
+            orcargo: None,
+        },
+        &mut Codex::default(),
+        &mut Claude,
+        &AtomicBool::new(false),
+    )?;
+    assert_eq!(
+        fs::read_to_string(result.worktree.join("answer.txt"))?,
+        "factory-smoke\n"
+    );
+    assert!(result.handoff.is_file());
+    assert!(command(&issues, "dit", &["issue", "show", "#1"])?.contains("status: review"));
+    Ok(())
+}

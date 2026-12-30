@@ -1,0 +1,361 @@
+//! The sequential MVP workflow for an explicitly scoped task.
+
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::{
+    approval::{ApprovalError, Findings, ReviewInput},
+    context::{self, ContextError},
+    dit::{Disposition, DitError, Tracker},
+    gates::{Gate, GateError},
+    handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
+    provider::{Adapter, ProviderError, Request, Role},
+    run::RunId,
+    store::{RecordedAttempt, Store, StoreError},
+    supervisor::ExecutionError,
+    worktree::{Changes, Worktree, WorktreeError},
+};
+
+const MAX_INPUT_BYTES: usize = 256 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyDocument {
+    version: u32,
+    write_paths: Vec<PathBuf>,
+    timeout_seconds: u64,
+    attempts: u8,
+    gates: Vec<Gate>,
+}
+
+pub struct Policy {
+    document: PolicyDocument,
+    digest: String,
+}
+
+impl Policy {
+    /// Parse a versioned, operator-owned workflow policy.
+    ///
+    /// # Errors
+    /// Returns an error if the policy cannot bound paths, runtime, attempts, and mandatory checks.
+    pub fn decode(bytes: &[u8]) -> Result<Self, WorkflowError> {
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err(WorkflowError::Policy);
+        }
+        let document: PolicyDocument = serde_json::from_slice(bytes)?;
+        if document.version != 1
+            || !(1..=3600).contains(&document.timeout_seconds)
+            || !(1..=3).contains(&document.attempts)
+            || document.gates.is_empty()
+            || document.write_paths.is_empty()
+            || document.write_paths.iter().any(|path| {
+                path.as_os_str().is_empty()
+                    || path
+                        .components()
+                        .any(|part| !matches!(part, Component::Normal(_)))
+            })
+        {
+            return Err(WorkflowError::Policy);
+        }
+        let mut digest = String::with_capacity(64);
+        for byte in Sha256::digest(bytes) {
+            write!(digest, "{byte:02x}").map_err(|_| WorkflowError::Policy)?;
+        }
+        Ok(Self { document, digest })
+    }
+}
+
+pub struct Inputs<'a> {
+    pub run: RunId,
+    pub source: &'a Path,
+    pub expected_base: &'a Revision,
+    pub scope: &'a Path,
+    pub state_dir: &'a Path,
+    pub environment: &'a str,
+    pub task: &'a str,
+    pub brief: Option<&'a str>,
+    pub policy: &'a Policy,
+    pub orcargo: Option<(&'a Path, &'a str)>,
+}
+
+#[derive(Serialize)]
+pub struct ReviewReady {
+    pub run: RunId,
+    pub tested: Revision,
+    pub worktree: PathBuf,
+    pub handoff: PathBuf,
+    pub review: Findings,
+}
+
+#[derive(Debug, Error)]
+pub enum WorkflowError {
+    #[error(
+        "workflow policy requires approved write paths, gates, a timeout and one to three attempts"
+    )]
+    Policy,
+    #[error("the source checkout differs from the approved base revision")]
+    Base,
+    #[error("implementation task, diff, or handoff exceeds the allowed size")]
+    Input,
+    #[error("execution cancelled")]
+    Cancelled,
+    #[error("retry budget exhausted: {0}")]
+    Exhausted(#[source] StoreError),
+    #[error("mandatory quality gate did not pass: {0}")]
+    GateHeld(String),
+    #[error("workflow failed: {run}. DIT update also failed: {tracker}")]
+    TrackerUpdate { run: Box<Self>, tracker: DitError },
+    #[error("could not store evidence: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("workflow JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Approval(#[from] ApprovalError),
+    #[error(transparent)]
+    Context(#[from] ContextError),
+    #[error(transparent)]
+    Dit(#[from] DitError),
+    #[error(transparent)]
+    Gate(#[from] GateError),
+    #[error(transparent)]
+    Handoff(#[from] HandoffError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Worktree(#[from] WorktreeError),
+}
+
+/// Execute one implementation and independent review workflow.
+///
+/// # Errors
+/// Returns an error when the issue cannot be claimed or a scoped stage fails or is cancelled.
+pub fn execute(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+    cancel: &AtomicBool,
+) -> Result<ReviewReady, WorkflowError> {
+    if input.task.trim().is_empty() || input.task.len() > MAX_INPUT_BYTES {
+        return Err(WorkflowError::Input);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(WorkflowError::Cancelled);
+    }
+    let item = store.run(input.run)?;
+    let claim = tracker.begin(item.task.issue())?;
+    let run = stages(store, input, implementation, reviewer, cancel);
+    let disposition = if run.is_ok() {
+        Disposition::ReadyForReview
+    } else {
+        Disposition::Failed
+    };
+    match (run, tracker.record(&claim, input.run, disposition)) {
+        (Ok(ready), Ok(())) => Ok(ready),
+        (Err(run), Ok(())) => Err(run),
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Err(run), Err(tracker)) => Err(WorkflowError::TrackerUpdate {
+            run: Box::new(run),
+            tracker,
+        }),
+    }
+}
+
+fn stages(
+    store: &Store,
+    input: &Inputs<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+    cancel: &AtomicBool,
+) -> Result<ReviewReady, WorkflowError> {
+    let checkout = Worktree::allocate(input.source, &input.state_dir.join("worktrees"), input.run)?;
+    if checkout.base() != input.expected_base {
+        return Err(WorkflowError::Base);
+    }
+    for gate in &input.policy.document.gates {
+        gate.verify_target(checkout.path(), input.orcargo)?;
+    }
+    let artifacts = PathBuf::from(format!("artifacts/run-{}", input.run.get()));
+    fs::create_dir_all(input.state_dir.join("artifacts"))?;
+    fs::create_dir(input.state_dir.join(&artifacts))?;
+    let project = context::assemble(
+        checkout.path(),
+        input.scope,
+        Role::Implement,
+        input.task,
+        input.brief,
+    )?;
+    write_record(
+        &input
+            .state_dir
+            .join(&artifacts)
+            .join("implementation-context.json"),
+        &project.snapshot,
+    )?;
+    implement(
+        store,
+        input,
+        &checkout,
+        implementation,
+        &project.prompt,
+        cancel,
+    )?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(WorkflowError::Cancelled);
+    }
+    let changes = checkout.commit(&input.policy.document.write_paths)?;
+    verify_and_review(
+        store, input, &checkout, &changes, &artifacts, reviewer, cancel,
+    )
+}
+
+fn implement(
+    store: &Store,
+    input: &Inputs<'_>,
+    checkout: &Worktree,
+    adapter: &mut impl Adapter,
+    prompt: &str,
+    cancel: &AtomicBool,
+) -> Result<RecordedAttempt, WorkflowError> {
+    let request = Request {
+        role: Role::Implement,
+        checkout: checkout.path(),
+        prompt,
+    };
+    let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
+    let limit = input.policy.document.attempts;
+    for attempt in 1..=limit {
+        match store.execute(input.run, adapter, &request, timeout, cancel) {
+            Ok(result) => return Ok(result),
+            Err(StoreError::Execution(ExecutionError::Cancelled)) => {
+                return Err(WorkflowError::Cancelled);
+            }
+            Err(
+                error @ StoreError::Execution(
+                    ExecutionError::TimedOut | ExecutionError::Protocol(ProviderError::Failed),
+                ),
+            ) => {
+                if attempt == limit {
+                    return Err(WorkflowError::Exhausted(error));
+                }
+                if !checkout
+                    .capture()
+                    .is_ok_and(|changes| &changes.tested == checkout.base())
+                {
+                    return Err(error.into());
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(WorkflowError::Policy)
+}
+
+fn verify_and_review(
+    store: &Store,
+    input: &Inputs<'_>,
+    checkout: &Worktree,
+    changes: &Changes,
+    artifacts: &Path,
+    reviewer: &mut impl Adapter,
+    cancel: &AtomicBool,
+) -> Result<ReviewReady, WorkflowError> {
+    let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
+    let mut records = Vec::new();
+    let mut evidence = Vec::new();
+    for (index, gate) in input.policy.document.gates.iter().enumerate() {
+        let artifact = artifacts.join(format!("gate-{index}.json"));
+        let record = gate.run(
+            checkout.path(),
+            &changes.tested,
+            input.environment,
+            timeout,
+            cancel,
+        )?;
+        write_record(&input.state_dir.join(&artifact), &record)?;
+        if record.outcome != GateOutcome::Passed {
+            return Err(WorkflowError::GateHeld(record.name));
+        }
+        evidence.push(record.evidence(artifact));
+        records.push(record);
+    }
+    let handoff = Handoff::try_from(Draft {
+        version: 1,
+        run_id: input.run.get(),
+        source: ProviderName::Codex,
+        reviewer: ProviderName::Claude,
+        base: changes.base.clone(),
+        tested: changes.tested.clone(),
+        environment: input.environment.to_owned(),
+        changed_files: changes.files.clone(),
+        evidence,
+        remaining_work: Vec::new(),
+    })?;
+    let handoff_path = input.state_dir.join(artifacts).join("handoff.json");
+    write_record(&handoff_path, &handoff)?;
+    let patch = checkout.patch(&changes.tested)?;
+    let body = format!(
+        "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nGit patch:\n{patch}",
+        input.task,
+        serde_json::to_string(&handoff)?
+    );
+    if body.len() > MAX_INPUT_BYTES {
+        return Err(WorkflowError::Input);
+    }
+    let review = context::assemble(checkout.path(), input.scope, Role::Review, &body, None)?;
+    write_record(
+        &input.state_dir.join(artifacts).join("review-context.json"),
+        &review.snapshot,
+    )?;
+    let result = store.execute(
+        input.run,
+        reviewer,
+        &Request {
+            role: Role::Review,
+            checkout: checkout.path(),
+            prompt: &review.prompt,
+        },
+        timeout,
+        cancel,
+    )?;
+    let review = store.record_review(
+        input.run,
+        &ReviewInput {
+            checkout: checkout.path(),
+            policy: &input.policy.digest,
+            handoff: &handoff,
+            gates: &records,
+            result: &result,
+        },
+    )?;
+    write_record(
+        &input.state_dir.join(artifacts).join("review-status.json"),
+        &serde_json::json!({"findings": review.findings.len()}),
+    )?;
+    Ok(ReviewReady {
+        run: input.run,
+        tested: changes.tested.clone(),
+        worktree: checkout.path().to_path_buf(),
+        handoff: handoff_path,
+        review,
+    })
+}
+
+fn write_record(path: &Path, record: &impl Serialize) -> Result<(), WorkflowError> {
+    let bytes = serde_json::to_vec_pretty(record)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(&bytes)?;
+    Ok(())
+}

@@ -71,4 +71,9 @@ impl Config {
     pub(crate) fn database_path(&self) -> PathBuf {
         self.state_dir.join("factory.sqlite3")
     }
+
+    #[cfg(unix)]
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
 }

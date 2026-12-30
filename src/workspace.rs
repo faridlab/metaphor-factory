@@ -68,6 +68,19 @@ enum OrcargoCapability<'a> {
     Unsupported,
 }
 
+impl Selection<'_> {
+    #[cfg(unix)]
+    pub(crate) fn orcargo_target(&self) -> Option<(&Path, &str)> {
+        match &self.orcargo {
+            OrcargoCapability::Configured {
+                config,
+                environment,
+            } => Some((config, environment)),
+            OrcargoCapability::Unsupported => None,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub(crate) enum WorkspaceError {
     #[error("unknown workspace: {0}")]

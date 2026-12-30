@@ -54,3 +54,30 @@ cargo run -- resolve --workspace shop --project apps/storefront --environment lo
 ```
 
 Resolution checks the checkout roots and reports whether an Orcargo configuration is available. It reads project metadata without starting the environment or running operational checks.
+
+## Run one approved DIT task
+
+Keep the task brief and policy under operator control. The policy names the paths Factory can commit and contains the mandatory commands. For an Orcargo gate use the `orcargo` operation with `command` set to `check` or `status`, the configured `config` path and `target` environment, and any explicitly `required` report labels or services.
+
+```json
+{
+  "version": 1,
+  "write_paths": ["src/"],
+  "timeout_seconds": 180,
+  "attempts": 2,
+  "gates": [{
+    "name": "tests",
+    "operation": { "kind": "native", "program": "cargo", "args": ["test", "--locked"] }
+  }]
+}
+```
+
+After registering the task, use the returned run ID and approved base commit. The workflow claims the DIT issue, creates a detached worktree, runs implementation and gates, and sends the tested patch and handoff to the independent reviewer. Use Ctrl-C to cancel an active run.
+
+```sh
+metaphor-factory run execute 1 --workspace shop --project apps/storefront \
+  --environment local --base "$BASE_COMMIT" --policy policy.json --task task.md
+metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR" --complete-issue
+```
+
+Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.

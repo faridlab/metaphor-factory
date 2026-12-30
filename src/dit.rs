@@ -7,6 +7,8 @@ use std::process::{Command, ExitStatus};
 use serde::Deserialize;
 use thiserror::Error;
 
+#[cfg(unix)]
+use crate::approval::Approval;
 use crate::run::RunId;
 
 pub enum Tracker<'a> {
@@ -42,6 +44,9 @@ pub enum DitError {
     NotReady(NonZeroU32),
     #[error("the requested path is not a standalone DIT checkout")]
     Checkout,
+    #[cfg(unix)]
+    #[error("DIT issue #{0} must be in review before it can be completed")]
+    NotInReview(NonZeroU32),
     #[error("could not start claimed issue: {start}. Releasing its claim also failed: {release}")]
     StartAndRelease {
         start: Box<Self>,
@@ -152,6 +157,39 @@ impl Tracker<'_> {
         )?;
         self.status(claim, status)?;
         self.release(claim)
+    }
+
+    /// Attach a verified human approval and complete a DIT issue in review.
+    ///
+    /// # Errors
+    /// Returns an error if the issue is not in review or DIT cannot record the update.
+    #[cfg(unix)]
+    pub fn complete(&self, issue: NonZeroU32, approval: &Approval) -> Result<(), DitError> {
+        let reference = format!("#{issue}");
+        if self.has_status(&reference, "done")? {
+            return Ok(());
+        }
+        if !self.has_status(&reference, "review")? {
+            return Err(DitError::NotInReview(issue));
+        }
+        let evidence = format!(
+            "Human approval by {} for Factory run {} at {}. Policy digest: {}.",
+            approval.operator,
+            approval.run.get(),
+            approval.tested.as_str(),
+            approval.policy
+        );
+        self.invoke(None, "issue", &["comment", &reference, &evidence])?;
+        self.invoke(None, "issue", &["set", &reference, "status=done"])?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn has_status(&self, reference: &str, status: &str) -> Result<bool, DitError> {
+        let output = self.invoke(None, "list", &[&format!("status = {status}")])?;
+        Ok(String::from_utf8_lossy(&output)
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(reference)))
     }
 
     fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {

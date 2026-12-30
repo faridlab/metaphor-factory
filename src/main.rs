@@ -95,6 +95,9 @@ enum RunCommand {
     Show { id: RunId },
     /// Read the attempt history for a run.
     Attempts { id: RunId },
+    /// Implement and review one approved task in a dedicated worktree.
+    #[cfg(unix)]
+    Execute(ExecuteArgs),
     /// Clear a restart hold after checking that the earlier provider processes stopped.
     #[cfg(unix)]
     Recover {
@@ -110,7 +113,27 @@ enum RunCommand {
         revision: String,
         #[arg(long)]
         operator: String,
+        #[arg(long)]
+        complete_issue: bool,
     },
+}
+
+#[cfg(unix)]
+#[derive(clap::Args)]
+struct ExecuteArgs {
+    id: RunId,
+    #[command(flatten)]
+    target: Target,
+    #[arg(long)]
+    base: String,
+    #[arg(long, default_value = ".")]
+    scope: PathBuf,
+    #[arg(long)]
+    policy: PathBuf,
+    #[arg(long)]
+    task: PathBuf,
+    #[arg(long)]
+    with_metaphor_brief: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -170,6 +193,8 @@ fn main() -> anyhow::Result<()> {
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match command {
+        #[cfg(unix)]
+        RunCommand::Execute(args) => execute_workflow(&args, config, stdout),
         RunCommand::Register { tracker, issue } => {
             let task = TaskRef::new(tracker, issue)?;
             let store = Store::open_for_write(&config.database_path())?;
@@ -205,11 +230,84 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             id,
             revision,
             operator,
+            complete_issue,
         } => {
             let store = Store::open_for_write(&config.database_path())?;
-            write_json(stdout, &store.approve(id, revision.try_into()?, &operator)?)
+            let approval = store.approve(id, revision.try_into()?, &operator)?;
+            if complete_issue {
+                let task = store.run(id)?.task;
+                metaphor_factory::dit::Tracker::Registered(task.tracker())
+                    .complete(task.issue(), &approval)?;
+            }
+            write_json(stdout, &approval)
         }
     }
+}
+
+#[cfg(unix)]
+fn execute_workflow(args: &ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    use metaphor_factory::{
+        claude::Claude,
+        codex::Codex,
+        dit::Tracker,
+        workflow::{self, Inputs, Policy},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let selected = args.target.resolve(config)?;
+    let policy = Policy::decode(&read_input(&args.policy)?)?;
+    let task = String::from_utf8(read_input(&args.task)?)?;
+    let store = Store::open_for_write(&config.database_path())?;
+    let record = store.run(args.id)?;
+    let tracker = Tracker::Registered(record.task.tracker());
+    let brief = if args.with_metaphor_brief {
+        Some(context::metaphor_brief(
+            &selected.workspace_root,
+            &args.target.project,
+            record.task.tracker(),
+            record.task.issue(),
+        )?)
+    } else {
+        None
+    };
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&cancellation);
+    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
+    let result = workflow::execute(
+        &store,
+        &tracker,
+        &Inputs {
+            run: args.id,
+            source: &selected.project_root,
+            expected_base: &args.base.clone().try_into()?,
+            scope: &args.scope,
+            state_dir: config.state_dir(),
+            environment: &args.target.environment,
+            task: &task,
+            brief: brief.as_deref(),
+            policy: &policy,
+            orcargo: selected.orcargo_target(),
+        },
+        &mut Codex::default(),
+        &mut Claude,
+        &cancellation,
+    )?;
+    write_json(stdout, &result)
+}
+
+#[cfg(unix)]
+fn read_input(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    const MAX: u64 = 256 * 1024;
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        u64::try_from(bytes.len())? <= MAX,
+        "workflow input exceeds the size limit"
+    );
+    Ok(bytes)
 }
 
 fn write_json(mut writer: impl Write, value: &impl Serialize) -> anyhow::Result<()> {

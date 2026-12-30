@@ -15,4 +15,6 @@ pub mod run;
 pub mod store;
 #[cfg(unix)]
 pub mod supervisor;
+#[cfg(unix)]
+pub mod workflow;
 pub mod worktree;

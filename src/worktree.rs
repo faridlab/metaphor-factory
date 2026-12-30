@@ -1,7 +1,7 @@
 //! Allocate a single writer for a repository and inspect its actual changes.
 
 use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use thiserror::Error;
@@ -30,6 +30,12 @@ pub enum WorktreeError {
     UnsupportedPath,
     #[error("worktree contains uncommitted changes")]
     Dirty,
+    #[error("worktree contains a change outside the approved paths: {}", .0.display())]
+    OutOfScope(PathBuf),
+    #[error("the implementation produced no changed files")]
+    NoChanges,
+    #[error("the Git status response was invalid")]
+    InvalidStatus,
 }
 
 pub struct Worktree {
@@ -113,6 +119,11 @@ impl Worktree {
         &self.path
     }
 
+    #[must_use]
+    pub fn base(&self) -> &Revision {
+        &self.base
+    }
+
     /// Read the tested commit and changed paths from a clean worktree.
     ///
     /// # Errors
@@ -154,6 +165,91 @@ impl Worktree {
             files: names.split_terminator('\0').map(PathBuf::from).collect(),
         })
     }
+
+    /// Commit exactly the worktree's current approved paths and capture the result.
+    ///
+    /// # Errors
+    /// Returns an error for out-of-scope paths, no changes, or a Git failure.
+    pub fn commit(&self, allowed: &[PathBuf]) -> Result<Changes, WorktreeError> {
+        let status = git::text(
+            &self.path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+            ],
+        )?;
+        let mut paths = Vec::new();
+        for entry in status.split_terminator('\0') {
+            let path = entry
+                .get(3..)
+                .filter(|value| !value.is_empty())
+                .ok_or(WorktreeError::InvalidStatus)?;
+            approve_path(Path::new(path), allowed)?;
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            return Err(WorktreeError::NoChanges);
+        }
+        let mut args = vec!["add", "--"];
+        args.extend(paths);
+        git::output(&self.path, &args)?;
+        let staged = git::text(
+            &self.path,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "--",
+            ],
+        )?;
+        for path in staged.split_terminator('\0') {
+            approve_path(Path::new(path), allowed)?;
+        }
+        git::output(
+            &self.path,
+            &["commit", "-m", "Apply scoped Factory task", "--"],
+        )?;
+        self.capture()
+    }
+
+    /// Read the patch for an already captured worktree revision.
+    ///
+    /// # Errors
+    /// Returns a Git error if the revisions cannot be read.
+    pub fn patch(&self, tested: &Revision) -> Result<String, WorktreeError> {
+        Ok(git::text(
+            &self.path,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                self.base.as_str(),
+                tested.as_str(),
+                "--",
+            ],
+        )?)
+    }
+}
+
+fn approve_path(path: &Path, allowed: &[PathBuf]) -> Result<(), WorktreeError> {
+    let safe = path.components().all(|part| match part {
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            !matches!(name.as_ref(), ".git" | ".aws" | ".codex" | ".ssh")
+                && !name.starts_with(".env")
+        }
+        _ => false,
+    });
+    if !safe || !allowed.iter().any(|root| path.starts_with(root)) {
+        return Err(WorktreeError::OutOfScope(path.to_path_buf()));
+    }
+    Ok(())
 }
 
 fn revision(root: &Path) -> Result<Revision, WorktreeError> {
