@@ -72,12 +72,16 @@ pub enum ProviderError {
         #[source]
         source: std::io::Error,
     },
+    #[error("could not identify the installed {0} provider")]
+    ProbeFailed(&'static str),
     #[error("provider does not support role {0:?}")]
     UnsupportedRole(Role),
     #[error("provider reports that authentication is unavailable")]
     AuthenticationUnavailable,
     #[error("malformed provider event: {0}")]
     Malformed(#[from] serde_json::Error),
+    #[error("missing or invalid provider event field: {0}")]
+    InvalidField(&'static str),
     #[error("provider output did not follow the expected event order")]
     EventOrder,
     #[error("provider process failed or reported failure")]
@@ -103,7 +107,7 @@ pub trait Adapter {
     ///
     /// # Errors
     /// Returns an error for malformed events or invalid required event fields.
-    fn decode(&self, line: &str) -> Result<Option<Event>, ProviderError>;
+    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError>;
 }
 
 #[derive(Debug, Default)]

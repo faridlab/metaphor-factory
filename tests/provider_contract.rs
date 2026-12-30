@@ -35,14 +35,14 @@ impl Adapter for FakeProvider {
         })
     }
 
-    fn decode(&self, line: &str) -> Result<Option<Event>, ProviderError> {
+    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         Ok(Some(serde_json::from_str(line)?))
     }
 }
 
 #[test]
 fn run_contract_combines_events_and_exit_status() -> anyhow::Result<()> {
-    let adapter = FakeProvider {
+    let mut adapter = FakeProvider {
         available: true,
         authentication: AuthStatus::ReportedAvailable,
     };
