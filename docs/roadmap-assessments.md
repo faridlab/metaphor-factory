@@ -45,3 +45,15 @@ DIT #34 · Keep repository search, DIT context and approved briefs as the retrie
 Use exact search for identifiers, paths and configuration. Use DIT for ownership and decision history, the code index for relationships it can resolve, the brief for task context, and architecture decisions for rationale. Keep revision and path references with any answer.
 
 Revisit semantic retrieval when repeated questions span repositories and the baseline fails to find the right decision or takes appreciable operator time. Collect real questions and expected source locations, then compare source accuracy, time to a usable answer, and scope leakage. Index only approved roots at identified revisions. Exclude credentials and local artifacts by default and expire results when the indexed revision changes.
+
+## Team collaboration and remote execution
+
+DIT #35 · Adopt shared task coordination when a team needs it. Keep Factory execution local for the current workloads.
+
+| Option | Deployment and access tradeoffs | Revisit when |
+| --- | --- | --- |
+| Local Factory and team DIT | One operator retains the checkout, provider credentials, worktree and local evidence. DIT can coordinate ownership and comments across people. The installed DIT supports a team server behind a reverse proxy, with signed-in aliases and changes attributed to those aliases. A shared tracker needs its own access decisions and owners should share redacted receipts from local runs. | A second operator needs shared claims or approvals across the same tracker. Trial a shared DIT workspace before adding remote execution. |
+| One remote worker | A dedicated host can provide an isolated test runtime and stable network. It introduces a worker identity, an access-controlled queue, a separate credential store, artifact transfer, and failure modes when the worker disconnects. Bind each lease to a checkout, revision, target and policy. Require idempotent dispatch, cancellation acknowledgement and a verified return path for evidence. | A recurring gate needs a dedicated environment, a local host cannot keep up, or work is repeatedly lost during operator handoff. Measure the delay or failure rate on a single-worker trial. |
+| Distributed workers and self-hosted control plane | A central scheduler adds routing, identity management, worker upgrades, audit retention, backups and tenant isolation. Use project-scoped access and separate permissions for task editors, runners, reviewers and approvers. Keep human approval bound to a revision and make every worker and target explicit. | Multiple teams have sustained queue contention and a single worker cannot meet the measured need. Require a funded operator, an access and recovery drill, and an accepted isolation design. |
+
+The approved Reelay and Serpa runs used local worktrees and different checks. Both returned evidence and approvals without sending work to another host. A remotely viewed task board and remote execution have different access requirements. Keep the terminal console local while team demand is limited to coordination and shared evidence.
