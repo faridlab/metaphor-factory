@@ -385,6 +385,42 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
 }
 
 #[cfg(unix)]
+fn execute_workflow(
+    args: &ExecuteArgs,
+    config: &Config,
+    stdout: impl Write,
+    terminal: bool,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        config.shared_dit.is_none(),
+        "use queue enqueue and queue work with a shared DIT workspace"
+    );
+    let prepared = execution::Prepared::read(&args.spec, config)?;
+    let store = Store::open_for_write(&config.database_path())?;
+    let cancel = execution::cancellation(terminal)?;
+    let result = prepared.execute(&store, args.id, &cancel, None)?;
+    write_json(stdout, &result)
+}
+
+#[cfg(unix)]
+fn read_input(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    const MAX: u64 = 256 * 1024;
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        u64::try_from(bytes.len())? <= MAX,
+        "workflow input exceeds the size limit"
+    );
+    Ok(bytes)
+}
+
+fn write_json(mut writer: impl Write, value: &impl Serialize) -> anyhow::Result<()> {
+    serde_json::to_writer(&mut writer, value)?;
+    writeln!(writer)?;
+    Ok(())
+}
+
+#[cfg(unix)]
 fn approve(
     id: RunId,
     revision: String,
@@ -483,40 +519,4 @@ fn integrate(
         )?;
     }
     write_json(stdout, &receipt)
-}
-
-#[cfg(unix)]
-fn execute_workflow(
-    args: &ExecuteArgs,
-    config: &Config,
-    stdout: impl Write,
-    terminal: bool,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        config.shared_dit.is_none(),
-        "use queue enqueue and queue work with a shared DIT workspace"
-    );
-    let prepared = execution::Prepared::read(&args.spec, config)?;
-    let store = Store::open_for_write(&config.database_path())?;
-    let cancel = execution::cancellation(terminal)?;
-    let result = prepared.execute(&store, args.id, &cancel, None)?;
-    write_json(stdout, &result)
-}
-
-#[cfg(unix)]
-fn read_input(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
-    const MAX: u64 = 256 * 1024;
-    let mut bytes = Vec::new();
-    File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        u64::try_from(bytes.len())? <= MAX,
-        "workflow input exceeds the size limit"
-    );
-    Ok(bytes)
-}
-
-fn write_json(mut writer: impl Write, value: &impl Serialize) -> anyhow::Result<()> {
-    serde_json::to_writer(&mut writer, value)?;
-    writeln!(writer)?;
-    Ok(())
 }
