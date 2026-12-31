@@ -49,6 +49,9 @@ pub(crate) enum View {
         /// Import approved tasks from this catalog before each pass.
         #[arg(long)]
         intake: Option<PathBuf>,
+        /// Run one serial pass for the continuation supervisor.
+        #[arg(long, requires = "intake", conflicts_with = "watch")]
+        scheduled: bool,
     },
     /// Pause an undispatched queued run.
     Pause { id: RunId },
@@ -117,7 +120,12 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
             watch,
             every,
             intake,
+            scheduled,
         } => {
+            anyhow::ensure!(
+                !scheduled || jobs == 1,
+                "scheduled queue work must be serial"
+            );
             let interval =
                 watch.then(|| Duration::from_secs(u64::from(every.map_or(15, NonZeroU16::get))));
             work(

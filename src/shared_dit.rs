@@ -191,7 +191,7 @@ impl SharedTracker {
                 return Ok(());
             }
             self.check_live_claim(&current)?;
-            snapshot.record(claim, run, disposition)?;
+            snapshot.record_with_revision(claim, run, disposition, tested)?;
             self.save_receipt(&claim.issue_id, tested)
         })
     }

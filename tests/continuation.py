@@ -1,4 +1,4 @@
-"""Exercise a prepared schedule with a disposable tracker and fake Codex executable."""
+"""Exercise a prepared schedule with a disposable tracker and fake Factory executable."""
 
 import json
 import os
@@ -33,13 +33,14 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     (factory / "docs/roadmap-assessments.md").write_text("Approved synthetic milestone\n")
     commit(factory, "Factory fixture")
     commit(tracker, "DIT fixture")
-    codex = root / "codex-fixture"
-    codex.write_text(
+    queue_runner = root / "queue_runner-fixture"
+    queue_runner.write_text(
         f"#!{sys.executable}\n"
         "import os, pathlib, sys, time\n"
-        "assert 'workspace-write' in sys.argv and 'never' in sys.argv\n"
-        "assert 'DIT queue' in sys.stdin.read()\n"
-        "pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text('Fixture checked')\n"
+        "assert sys.argv[1::2][:1] == ['--config']\n"
+        "assert sys.argv[3:9] == ['queue', 'work', '--scheduled', '--jobs', '1', '--intake']\n"
+        "assert os.environ['DIT_ME'] == 'factory-continuation'\n"
+        "print('Fixture checked', end='', flush=True)\n"
         "with open(os.environ['COUNTER'], 'a') as out: out.write('checked\\n')\n"
         "if 'FIXTURE_RELEASE' in os.environ:\n"
         "    deadline = time.monotonic() + 10\n"
@@ -47,14 +48,14 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         "        assert time.monotonic() < deadline\n"
         "        time.sleep(0.01)\n"
     )
-    codex.chmod(0o700)
+    queue_runner.chmod(0o700)
     env = {**os.environ, "COUNTER": str(counter)}
     command = [sys.executable, str(script)]
     options = ["--workspace", str(root), "--state-dir", str(state)]
 
-    def run(mode, *flags, executable=codex):
+    def run(mode, *flags, executable=queue_runner):
         return subprocess.run(
-            [*command, mode, *options, "--codex", str(executable), *flags],
+            [*command, mode, *options, "--factory", str(executable), *flags],
             env=env, text=True, capture_output=True, timeout=6,
         )
 
@@ -64,6 +65,11 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         return json.loads(result.stdout)
 
     assert call("status") == {"outcome": "no_runs"} and not state.exists()
+    config = root / "factory.json"
+    catalog = root / "approved.json"
+    config.write_text("{}")
+    catalog.write_text("{}")
+    options.extend(["--config", str(config), "--catalog", str(catalog), "--daily-limit", "20"])
     prepared = call("prepare")
     with Path(prepared["plist"]).open("rb") as source:
         plist = plistlib.load(source)
@@ -94,43 +100,43 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert call("status")["outcome"] == "completed"
     assert response.read_text() == "Fixture checked"
     assert counter.read_text().splitlines() == ["checked", "checked"]
+    commit(tracker, "Queue receipt\n\nDit-Author: factory-continuation")
+    assert call("tick") == {"outcome": "already_checked"}
 
-    failed = run("tick", "--retry", executable=root / "missing-codex")
+    failed = run("tick", "--retry", executable=root / "missing-queue_runner")
     assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == "failed"
     status = run("status")
     assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == "failed"
     assert not response.exists(), "failed launch left the previous pass's response"
 
     for handoff in (None, " \n"):
-        empty_codex = root / "empty-codex"
-        empty_codex.write_text(
+        empty_queue_runner = root / "empty-queue_runner"
+        empty_queue_runner.write_text(
             f"#!{sys.executable}\n"
-            "import pathlib, sys\n"
-            "sys.stdin.read()\n"
+            "import sys\n"
             f"handoff = {handoff!r}\n"
             "if handoff is not None:\n"
-            "    pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text(handoff)\n"
+            "    print(handoff)\n"
         )
-        empty_codex.chmod(0o700)
-        failed = run("tick", "--retry", executable=empty_codex)
+        empty_queue_runner.chmod(0o700)
+        failed = run("tick", "--retry", executable=empty_queue_runner)
         assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == "failed"
         status = run("status")
         assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == "failed"
-        assert "without a handoff" in (state / "last-run.log").read_text()
+        assert "did not return an idle queue status" in (state / "last-run.log").read_text()
         assert not response.exists()
 
-    interrupted_codex = root / "interrupted-codex"
+    interrupted_queue_runner = root / "interrupted-queue_runner"
     for outcome, ending in (("failed", "sys.exit(7)"), ("timed_out", "time.sleep(10)")):
-        interrupted_codex.write_text(
+        interrupted_queue_runner.write_text(
             f"#!{sys.executable}\n"
-            "import pathlib, sys, time\n"
-            "sys.stdin.read()\n"
-            "pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text('Unverified')\n"
-            "print('Wrote the candidate handoff', flush=True)\n"
+            "import sys, time\n"
+            "print('Unverified', flush=True)\n"
+            "print('Wrote the candidate handoff', file=sys.stderr, flush=True)\n"
             f"{ending}\n"
         )
-        interrupted_codex.chmod(0o700)
-        failed = run("tick", "--retry", "--timeout", "1", executable=interrupted_codex)
+        interrupted_queue_runner.chmod(0o700)
+        failed = run("tick", "--retry", "--timeout", "1", executable=interrupted_queue_runner)
         assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == outcome
         status = run("status")
         assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == outcome
@@ -173,4 +179,30 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert call("tick")["outcome"] == "completed"
     assert call("tick") == {"outcome": "already_checked"}
     assert counter.read_text().splitlines() == ["checked"] * 6
+    assert call("tick", "--retry", "--daily-limit", "1") == {"outcome": "daily_limit"}
+    assert counter.read_text().splitlines() == ["checked"] * 6
+    # Waiting for a task to become ready must leave the daily limit for real work.
+    (state / "budget.json").unlink()
+    waiting_queue = root / "waiting-queue"
+    events = root / "queue-events"
+    waiting_queue.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        f"print('{{\"pending\": 1}}' if sys.argv[-1] == 'status' else pathlib.Path({str(events)!r}).read_text(), end='')\n"
+    )
+    waiting_queue.chmod(0o700)
+    waiting = json.dumps({"run_id": 1, "status": "dit_not_ready"}) + "\n"
+    imported = json.dumps({"source": "intake", "run_id": 1, "issue": 1, "enqueued": True}) + "\n"
+    started = json.dumps({"run_id": 1, "status": "awaiting_approval"}) + "\n"
+
+    def limited(output):
+        events.write_text(output)
+        result = run("tick", "--retry", "--daily-limit", "1", executable=waiting_queue)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["outcome"]
+
+    for output in ("", waiting, imported + waiting):
+        assert limited(output) == "completed", output
+    assert limited(waiting + started) == "completed"
+    assert limited(waiting) == "daily_limit"
     print("Continuation fixture passed overlap, wakeup, retry, fresh handoff, snapshot recovery, and integrated roadmap checks.")

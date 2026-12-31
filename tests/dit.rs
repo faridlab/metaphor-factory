@@ -27,7 +27,15 @@ fn blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open() -> Resul
     dit(root, &["issue", "new", "Blocking issue"])?;
     dit(root, &["issue", "new", "Pilot issue"])?;
     dit(root, &["issue", "set", "#2", "blocked_by=#1"])?;
+    dit(
+        root,
+        &["issue", "new", "--status", "backlog", "Unreleased task"],
+    )?;
     let adapter = Tracker::Checkout(root);
+    assert!(matches!(
+        adapter.begin(3.try_into()?),
+        Err(DitError::NotReady(_))
+    ));
     let issue = 2.try_into()?;
     assert!(matches!(adapter.begin(issue), Err(DitError::NotReady(_))));
     dit(root, &["issue", "set", "#1", "status=done"])?;
