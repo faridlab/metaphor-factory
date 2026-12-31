@@ -12,6 +12,10 @@ pub mod context;
 pub mod coordination;
 pub mod dit;
 #[cfg(unix)]
+mod gate_diagnostics;
+#[cfg(unix)]
+mod gate_environment;
+#[cfg(unix)]
 pub mod gates;
 mod git;
 pub mod handoff;

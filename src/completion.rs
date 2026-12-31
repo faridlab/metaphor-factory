@@ -9,11 +9,13 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, params};
 
 use crate::dit::Tracker;
-use crate::gates::{GateError, GateRecord, verify_revision};
+use crate::gate_diagnostics::GateCheck;
+use crate::gate_environment::GateEnvironment;
+use crate::gates::{GateFailure, GateRecord, verify_revision};
 use crate::handoff::{GateOutcome, Revision};
 use crate::run::RunId;
 use crate::store::{Store, StoreError};
-use crate::supervisor;
+use crate::supervisor::ExecutionError;
 use crate::workflow::WorkflowError;
 
 pub(crate) fn check(
@@ -22,7 +24,7 @@ pub(crate) fn check(
     workspace: &Path,
     checkout: &Path,
     revision: (&Revision, &Revision),
-    environment: &str,
+    environment: (&str, &GateEnvironment),
     limits: (Duration, &AtomicBool),
 ) -> Result<GateRecord, WorkflowError> {
     let (base, tested) = revision;
@@ -43,25 +45,29 @@ pub(crate) fn check(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
-    let code = match supervisor::capture(command, limits.0, limits.1) {
-        Ok(capture) => capture.status.code(),
-        Err(error @ supervisor::ExecutionError::Cancelled) => {
-            return Err(GateError::from(error).into());
+    let environment_variables = environment.1.apply(&mut command);
+    let check = GateCheck::run(command, limits.0, limits.1);
+    if !matches!(check.status, Err(ExecutionError::Cancelled)) {
+        verify_revision(checkout, tested)?;
+    }
+    let (outcome, reason) = match &check.status {
+        Ok(status) if status.success() => (GateOutcome::Passed, None),
+        Ok(status) if status.code() == Some(1) => {
+            (GateOutcome::Failed, Some(GateFailure::ExitNonzero))
         }
-        Err(_) => None,
+        Ok(_) => (GateOutcome::Unavailable, Some(GateFailure::ExitNonzero)),
+        Err(error) => (GateOutcome::Unavailable, Some(GateFailure::from(error))),
     };
-    verify_revision(checkout, tested)?;
-    let outcome = match code {
-        Some(0) => GateOutcome::Passed,
-        Some(1) => GateOutcome::Failed,
-        _ => GateOutcome::Unavailable,
-    };
-    Ok(GateRecord::completion(
+    Ok(GateRecord::from_check(
+        "Metaphor completion".to_owned(),
         tested.clone(),
-        environment,
+        environment.0,
         outcome,
-        code,
-    ))
+        None,
+        reason,
+        check,
+    )
+    .with_environment_variables(environment_variables))
 }
 
 impl Store {

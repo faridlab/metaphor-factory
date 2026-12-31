@@ -349,6 +349,63 @@ fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         printable(&receipt.name),
         serde_json::to_string(&receipt.outcome)?.trim_matches('"')
     )?;
+    if let Some(details) = receipt.diagnostics {
+        writeln!(
+            out,
+            "  Command  {}",
+            printable(&serde_json::to_string(&details.command)?)
+        )?;
+        writeln!(out, "  Duration  {} ms", details.duration_ms)?;
+        if let Some(reason) = details.failure_reason {
+            writeln!(
+                out,
+                "  Reason  {}",
+                serde_json::to_string(&reason)?.trim_matches('"')
+            )?;
+            if let Some(name) = details.output_artifact.as_deref() {
+                show_gate_output(path, name, out)?;
+            }
+        }
+        if details.output_truncated {
+            writeln!(out, "  Output truncated")?;
+        }
+    }
+    Ok(())
+}
+
+fn show_gate_output(receipt: &Path, name: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    const LIMIT: u64 = 256 * 1024;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let stem = receipt.file_stem().and_then(std::ffi::OsStr::to_str);
+    let filename = name.file_name().and_then(std::ffi::OsStr::to_str);
+    let valid_name = stem.zip(filename).is_some_and(|(stem, filename)| {
+        name.as_os_str() == filename
+            && filename
+                .strip_prefix(stem)
+                .is_some_and(|suffix| suffix.starts_with('-'))
+            && name.extension().is_some_and(|extension| extension == "log")
+    });
+    anyhow::ensure!(valid_name, "invalid gate output artifact name");
+    let log = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(receipt.with_file_name(name))?;
+    anyhow::ensure!(
+        log.metadata()?.is_file(),
+        "gate output is not a regular file"
+    );
+    let mut bytes = Vec::new();
+    log.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        u64::try_from(bytes.len())? <= LIMIT,
+        "gate output exceeds the size limit"
+    );
+    let output = String::from_utf8_lossy(&bytes);
+    let lines: Vec<_> = output.lines().rev().take(8).collect();
+    for line in lines.into_iter().rev() {
+        writeln!(out, "  {}", printable(line))?;
+    }
     Ok(())
 }
 

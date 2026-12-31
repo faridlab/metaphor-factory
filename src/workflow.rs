@@ -17,6 +17,7 @@ use crate::{
     completion,
     context::{self, ContextError},
     dit::{Disposition, DitError, Tracker},
+    gate_environment::GateEnvironment,
     gates::{Gate, GateError, verify_revision},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
     model_policy::{ModelSelection, ProviderPolicy},
@@ -45,6 +46,8 @@ struct PolicyDocument {
     providers: Option<ProviderPolicy>,
     #[serde(default)]
     review: ReviewPolicy,
+    #[serde(default)]
+    completion_environment_variables: GateEnvironment,
 }
 
 pub struct Policy {
@@ -87,6 +90,9 @@ impl Policy {
             subject.is_empty() || subject.trim() != subject || subject.chars().any(char::is_control)
         }) {
             return Err(WorkflowError::CommitSubject);
+        }
+        if !document.completion_environment_variables.valid() {
+            return Err(GateError::EnvironmentVariables.into());
         }
         let mut gate_names = BTreeSet::new();
         for gate in &document.gates {
@@ -151,13 +157,21 @@ impl Policy {
     /// Preview the same policy used for execution without starting it.
     #[must_use]
     pub fn plan(&self) -> Plan<'_> {
+        self.plan_with_environment(false)
+    }
+
+    #[must_use]
+    pub fn plan_with_environment(&self, check_shell: bool) -> Plan<'_> {
         Plan::sequential(
             &self.digest,
             &self.document.write_paths,
             self.document.timeout_seconds,
             self.document.attempts,
             &self.document.gates,
-            self.document.metaphor_done,
+            self.document
+                .metaphor_done
+                .then_some(&self.document.completion_environment_variables),
+            check_shell,
         )
     }
 }
@@ -508,13 +522,16 @@ fn check_completion(
     tested: (&Path, &Revision),
     cancel: &AtomicBool,
 ) -> Result<(), WorkflowError> {
-    let record = completion::check(
+    let mut record = completion::check(
         tracker,
         issue,
         input.workspace_root,
         tested.0,
         (input.expected_base, tested.1),
-        input.environment,
+        (
+            input.environment,
+            &input.policy.document.completion_environment_variables,
+        ),
         (
             Duration::from_secs(input.policy.document.timeout_seconds),
             cancel,
@@ -523,10 +540,11 @@ fn check_completion(
     let artifact = input
         .state_dir
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
-    let directory = artifact.parent().ok_or(WorkflowError::Input)?;
-    let mut receipt = tempfile::NamedTempFile::new_in(directory)?;
-    receipt.write_all(&serde_json::to_vec_pretty(&record)?)?;
-    receipt.persist(artifact).map_err(|error| error.error)?;
+    record.bind_policy(&input.policy.digest);
+    record.persist(&artifact)?;
+    if record.cancelled() {
+        return Err(WorkflowError::Cancelled);
+    }
     if record.outcome != GateOutcome::Passed {
         return Err(WorkflowError::GateHeld(record.name));
     }
@@ -686,14 +704,18 @@ fn verify_and_review(
     let mut evidence = Vec::new();
     for (index, gate) in input.policy.document.gates.iter().enumerate() {
         let artifact = artifacts.join(format!("gate-{index}.json"));
-        let record = gate.run(
+        let mut record = gate.run(
             checkout.path(),
             &changes.tested,
             input.environment,
             timeout,
             cancel,
         )?;
-        write_record(&input.state_dir.join(&artifact), &record)?;
+        record.bind_policy(&input.policy.digest);
+        record.persist(&input.state_dir.join(&artifact))?;
+        if record.cancelled() {
+            return Err(WorkflowError::Cancelled);
+        }
         if record.outcome != GateOutcome::Passed {
             return Err(WorkflowError::GateHeld(record.name));
         }
