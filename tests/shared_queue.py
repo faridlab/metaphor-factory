@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sqlite3
 import sys
@@ -88,7 +89,7 @@ remote = root / "shared.git"
 run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
 run(["git", "init", "--initial-branch=main"], cwd=tracker)
 run([real_dit, "init"], cwd=tracker)
-for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 20)]):
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 23)]):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 
@@ -124,13 +125,14 @@ def output(member, *args, **kwargs):
 def obj(member, *args):
     return json.loads(output(member, *args).stdout)
 
-def enqueue(member, issue, workspace="example"):
+def enqueue(member, issue, workspace="example", execution_policy=None, task_file=None):
     path, base = member
     id = str(obj(member, "run", "register", "--tracker", f"dit-{path.name}", "--issue", str(issue))["id"])
     if workspace != "example":
         base = run(["git", "rev-parse", "HEAD"], cwd=path / workspace).stdout.strip()
     assert obj(member, "queue", "enqueue", id, "--workspace", workspace, "--project", ".",
-        "--environment", "local", "--base", base, "--policy", str(policy), "--task", str(task))["enqueued"]
+        "--environment", "local", "--base", base, "--policy", str(execution_policy or policy),
+        "--task", str(task_file or task))["enqueued"]
     return id
 
 def status(member, id):
@@ -411,3 +413,47 @@ with paused_queue(winner, losing_run, expect_success=False):
 assert status(winner, losing_run) == "tracker_held"
 assert remote_issue(19)["claim"]["by"] == "peer-fixture"
 print("The worker renewed an aging live lease, stopped at review, and left a replacement owner's claim untouched.")
+
+def wait_for(condition, label):
+    for _ in range(140):
+        if condition():
+            return
+        time.sleep(0.1)
+    raise AssertionError(label)
+
+watcher = member("watcher")
+failing_policy = root / "failing-policy.json"
+failing = json.loads(policy.read_text())
+failing["gates"][0]["operation"] = {"kind": "native", "program": "false", "args": []}
+failing_policy.write_text(json.dumps(failing))
+blocked_task = root / "watch-task.md"
+original_brief = task.read_text()
+blocked_task.write_text(original_brief)
+bad_id = enqueue(watcher, 20, execution_policy=failing_policy)
+held_id = enqueue(watcher, 22, task_file=blocked_task)
+blocked_task.write_text("Changed after enqueue")
+shutting_down = False
+with subprocess.Popen(cli(watcher, "queue", "work", "--watch", "--every", "1"), env=env,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+    try:
+        wait_for(lambda: status(watcher, bad_id) == "gate_held", "watcher did not process failed gate")
+        wait_for(lambda: any(item["run"]["id"] == int(held_id) and item["hold_reason"] == "inputs_changed"
+                             for item in obj(watcher, "queue", "list")), "watcher did not report held input")
+        assert worker.poll() is None
+        assert "could not acquire the execution lock" in output(watcher, "queue", "work", expected=1).stderr
+        ready_id = enqueue(watcher, 21)
+        blocked_task.write_text(original_brief)
+        wait_for(lambda: status(watcher, ready_id) == status(watcher, held_id) == "awaiting_approval",
+                 "watcher did not pick up new work and retry the restored input")
+        assert len(obj(watcher, "run", "attempts", ready_id)) == 2
+        assert len(obj(watcher, "run", "attempts", held_id)) == 2
+        shutting_down = True
+    finally:
+        if worker.poll() is None:
+            worker.send_signal(signal.SIGINT)
+        stdout, stderr = worker.communicate(timeout=3)
+        if shutting_down:
+            assert worker.returncode == 0, stderr
+assert len([event for event in map(json.loads, stdout.splitlines())
+            if event.get("status") == "awaiting_approval"]) == 2
+print("Watch mode continued past a failed gate, picked up newly queued work, retried a restored input, and stopped on SIGINT.")
