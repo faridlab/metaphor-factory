@@ -22,6 +22,8 @@ pub mod gates;
 mod git;
 pub mod handoff;
 #[cfg(unix)]
+pub mod integration;
+#[cfg(unix)]
 pub mod isolation;
 pub mod model_policy;
 #[cfg(unix)]

@@ -118,6 +118,23 @@ metaphor-factory queue decisions
 
 One local worker processes a pass in registration order by default. Set `queue work --jobs 2` to allow two independent runs to overlap. The worker fills each slot as it becomes available. Runs that share a Git repository are scheduled separately, including linked worktrees. The worker keeps one slot for runs with an Orcargo environment, and each run keeps implementation, gates, and review in order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Run `queue work --watch` to pick up new entries automatically and retry holds when conditions change. Watch mode polls every 15 seconds by default. Use `--every` to set the interval and Ctrl-C to stop. A single pass remains the default. Use `run approve` or `console approve` with the exact revision reported by the decision view.
 
+### Publish an approved revision
+
+For delivery, add an `integration` section to the execution policy before review.
+Choose `mode` as `local_branch`, `push` or `pull_request`, select the `target`
+branch and use a `branch_prefix` starting with `factory/`. Remote modes require
+the Git `remote` name and its exact `approved_push_url`. Pull request mode also
+requires the GitHub `repository` as `owner/name`. Set `complete_on_merge` if DIT
+should close the issue after GitHub reports the matching PR merged.
+
+Approve the run without `--complete-issue`, then invoke
+`run integrate <run> --policy <execution-policy.json>`. Use the same command
+to retry or refresh PR state. Integration binds the exact policy bytes and
+approved SHA, uses a new delivery branch, records `integration.json`, and
+publishes PR state to DIT. Open and closed PRs stay in review. Integration
+never merges a pull request.
+
+
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 
 Use `queue status` to see whether a worker is active for this local state directory and how many runs are running, pending, paused, held, or awaiting a decision.

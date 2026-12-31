@@ -157,6 +157,13 @@ enum RunCommand {
         #[arg(long, required = true, action = clap::ArgAction::SetTrue)]
         confirmed_stopped: bool,
     },
+    /// Publish the branch or pull request for an approved revision.
+    #[cfg(unix)]
+    Integrate {
+        id: RunId,
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Record a human approval for the exact reviewed revision.
     #[cfg(unix)]
     Approve {
@@ -366,50 +373,116 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             write_json(stdout, &json!({"recovered": store.confirm_stopped(id)?}))
         }
         #[cfg(unix)]
+        RunCommand::Integrate { id, policy } => integrate(id, &policy, config, stdout),
+        #[cfg(unix)]
         RunCommand::Approve {
             id,
             revision,
             operator,
             complete_issue,
-        } => {
-            let store = Store::open_for_write(&config.database_path())?;
-            let _lease = store.lock_workflow(id)?;
-            let revision = revision.try_into()?;
-            let approval = if complete_issue {
-                use metaphor_factory::dit::Tracker;
-
-                let target = queue_cli::approval_target(&store, id)?;
-                let task = store.run(id)?.task;
-                if let Some(queue_cli::ApprovalTarget::Shared(shared)) = &target {
-                    shared.verify_approval(task.issue(), &revision)?;
-                }
-                let (approval, publication) =
-                    store.approve_for_publication(id, revision, &operator)?;
-                if !publication.published {
-                    let tracker = match &target {
-                        Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
-                        Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
-                        None => Tracker::Registered(task.tracker()),
-                    };
-                    tracker.publish_approval(
-                        task.issue(),
-                        &publication.issue,
-                        &publication.key,
-                        &approval,
-                    )?;
-                    store.record_publication(id, &publication.key)?;
-                }
-                approval
-            } else {
-                anyhow::ensure!(
-                    !queue_cli::is_shared(&store, id)?,
-                    "shared queue approval requires --complete-issue"
-                );
-                store.approve(id, revision, &operator)?
-            };
-            write_json(stdout, &approval)
-        }
+        } => approve(id, revision, &operator, complete_issue, config, stdout),
     }
+}
+
+#[cfg(unix)]
+fn approve(
+    id: RunId,
+    revision: String,
+    operator: &str,
+    complete_issue: bool,
+    config: &Config,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let store = Store::open_for_write(&config.database_path())?;
+    let _lease = store.lock_workflow(id)?;
+    let revision = revision.try_into()?;
+    let integration_required = integration_artifacts(config, id)
+        .join("integration-required.json")
+        .try_exists()?;
+    let approval = if integration_required {
+        anyhow::ensure!(
+            !complete_issue,
+            "this run completes DIT through run integrate"
+        );
+        if let Some(queue_cli::ApprovalTarget::Shared(shared)) =
+            queue_cli::approval_target(&store, id)?
+        {
+            shared.verify_approval(store.run(id)?.task.issue(), &revision)?;
+        }
+        store.approve(id, revision, operator)?
+    } else if complete_issue {
+        use metaphor_factory::dit::Tracker;
+
+        let target = queue_cli::approval_target(&store, id)?;
+        let task = store.run(id)?.task;
+        if let Some(queue_cli::ApprovalTarget::Shared(shared)) = &target {
+            shared.verify_approval(task.issue(), &revision)?;
+        }
+        let (approval, publication) = store.approve_for_publication(id, revision, operator)?;
+        if !publication.published {
+            let tracker = match &target {
+                Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
+                Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
+                None => Tracker::Registered(task.tracker()),
+            };
+            tracker.publish_approval(
+                task.issue(),
+                &publication.issue,
+                &publication.key,
+                &approval,
+            )?;
+            store.record_publication(id, &publication.key)?;
+        }
+        approval
+    } else {
+        anyhow::ensure!(
+            !queue_cli::is_shared(&store, id)?,
+            "shared queue approval requires --complete-issue"
+        );
+        store.approve(id, revision, operator)?
+    };
+    write_json(stdout, &approval)
+}
+
+#[cfg(unix)]
+fn integration_artifacts(config: &Config, id: RunId) -> PathBuf {
+    config
+        .state_dir()
+        .join("artifacts")
+        .join(format!("run-{}", id.get()))
+}
+
+#[cfg(unix)]
+fn integrate(
+    id: RunId,
+    path: &std::path::Path,
+    config: &Config,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    use metaphor_factory::{dit::Tracker, integration::PullRequestState, workflow::Policy};
+
+    let document = Policy::decode(&read_input(path)?)?;
+    let (policy, _) = document
+        .integration()
+        .ok_or_else(|| anyhow::anyhow!("policy does not authorize integration"))?;
+    let store = Store::open_for_write(&config.database_path())?;
+    let _lease = store.lock_workflow(id)?;
+    let receipt = store.integrate(id, &document, &integration_artifacts(config, id))?;
+    if let Some(pr) = &receipt.pull_request {
+        let task = store.run(id)?.task;
+        let target = queue_cli::approval_target(&store, id)?;
+        let tracker = match &target {
+            Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
+            Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
+            None => Tracker::Registered(task.tracker()),
+        };
+        tracker.publish_integration(
+            task.issue(),
+            &receipt,
+            policy.complete_on_merge && matches!(pr.state, PullRequestState::Merged),
+        )?;
+    }
+    write_json(stdout, &receipt)
 }
 
 #[cfg(unix)]

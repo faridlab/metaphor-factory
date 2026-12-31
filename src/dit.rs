@@ -335,6 +335,56 @@ impl Tracker<'_> {
         Ok(())
     }
 
+    /// Publish the remotely verified pull request state to the original DIT issue.
+    /// # Errors
+    /// Returns an error when the issue identity or state is incompatible or publication fails.
+    #[cfg(unix)]
+    pub fn publish_integration(
+        &self,
+        issue: NonZeroU32,
+        receipt: &crate::integration::IntegrationReceipt,
+        complete: bool,
+    ) -> Result<(), DitError> {
+        if let Self::Shared(shared) = self {
+            return shared.publish_integration(issue, receipt, complete);
+        }
+        let Some(pr) = &receipt.pull_request else {
+            return Ok(());
+        };
+        let _mutation = self.lock_mutation()?;
+        let current = self.issue_context(&receipt.issue)?;
+        if current.id != receipt.issue || current.number != Some(issue) {
+            return Err(DitError::IssueIdentity);
+        }
+        let evidence = format!(
+            "Factory pull request {} for revision {} is {}.",
+            pr.url,
+            receipt.revision.as_str(),
+            match pr.state {
+                crate::integration::PullRequestState::Open => "open",
+                crate::integration::PullRequestState::Closed => "closed",
+                crate::integration::PullRequestState::Merged => "merged",
+            }
+        );
+        let output = self.invoke(None, "issue", &["show", &receipt.issue])?;
+        let recorded = String::from_utf8_lossy(&output)
+            .lines()
+            .any(|line| line.trim() == evidence);
+        if current.status == "done" && recorded {
+            return Ok(());
+        }
+        if current.status != "review" {
+            return Err(DitError::NotInReview(issue));
+        }
+        if !recorded {
+            self.invoke(None, "issue", &["comment", &receipt.issue, &evidence])?;
+        }
+        if complete {
+            self.invoke(None, "issue", &["set", &receipt.issue, "status=done"])?;
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     pub(crate) fn issue_context(&self, reference: &str) -> Result<IssueIdentity, DitError> {
         let output = self.invoke(

@@ -45,6 +45,7 @@ struct PolicyDocument {
     #[serde(default)]
     metaphor_done: bool,
     providers: Option<ProviderPolicy>,
+    integration: Option<crate::integration::IntegrationPolicy>,
     #[serde(default)]
     review: ReviewPolicy,
     #[serde(default)]
@@ -107,6 +108,15 @@ impl Policy {
             write!(digest, "{byte:02x}").map_err(|_| WorkflowError::Policy)?;
         }
         Ok(Self { document, digest })
+    }
+
+    /// Return the integration policy and digest of the tested execution policy.
+    #[must_use]
+    pub fn integration(&self) -> Option<(&crate::integration::IntegrationPolicy, &str)> {
+        self.document
+            .integration
+            .as_ref()
+            .map(|policy| (policy, self.digest.as_str()))
     }
 
     /// Reject host-dependent gates before an isolated run can claim the task.
@@ -626,6 +636,12 @@ fn stages(
     let pending_plan = artifact_dir.join("plan.pending");
     write_record(&pending_plan, &input.policy.plan())?;
     fs::rename(pending_plan, artifact_dir.join("plan.json"))?;
+    if input.policy.integration().is_some() {
+        write_record(
+            &artifact_dir.join("integration-required.json"),
+            &input.policy.digest,
+        )?;
+    }
     let project = context::assemble(
         checkout.path(),
         input.scope,

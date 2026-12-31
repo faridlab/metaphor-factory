@@ -297,6 +297,15 @@ impl SharedTracker {
         Ok(())
     }
 
+    pub(crate) fn publish_integration(
+        &self,
+        issue: NonZeroU32,
+        receipt: &crate::integration::IntegrationReceipt,
+        complete: bool,
+    ) -> Result<(), DitError> {
+        self.update(|tracker| tracker.publish_integration(issue, receipt, complete))
+    }
+
     fn update(
         &self,
         operation: impl Fn(&Tracker<'_>) -> Result<(), DitError>,
