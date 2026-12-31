@@ -12,7 +12,7 @@ Run the script from the Factory checkout. The workspace argument is the parent c
 python3 scripts/continue-local.py prepare --workspace "$WORKSPACE" --notify
 ```
 
-Preparation prints the path to a launch agent plist. A local administrator or the operator can use it to activate the 15-minute schedule in their GUI session.
+Run `prepare` again after each supervisor update to refresh the installed script. Preparation copies the script and prints the path to a launch agent plist. A local administrator or the operator can use it to activate the 15-minute schedule in their GUI session.
 
 ```sh
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
