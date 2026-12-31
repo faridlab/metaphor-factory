@@ -200,3 +200,58 @@ fn gates_filter_parent_credentials_in_a_synthetic_environment() -> Result<()> {
     assert!(!receipt.to_string().contains("4321"));
     Ok(())
 }
+
+#[test]
+fn large_native_gate_output_preserves_exit_status_and_tail() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    let git = |args: &[&str]| -> Result<String> {
+        let result = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(result.status.success(), "fixture Git command failed");
+        Ok(String::from_utf8(result.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    git(&["commit", "--allow-empty", "-qm", "Create test revision"])?;
+    let revision = git(&["rev-parse", "HEAD"])?.trim().to_owned().try_into()?;
+    for (code, expected) in [(0, GateOutcome::Passed), (1, GateOutcome::Failed)] {
+        let script = format!(
+            "printf 'first-fixture-line\\n'; head -c 5242880 /dev/zero | tr '\\000' x; printf '\\nlast-fixture-line\\n'; exit {code}"
+        );
+        let gate: Gate = serde_json::from_value(json!({
+            "name": "noisy fixture",
+            "operation": {"kind": "native", "program": "/bin/sh", "args": ["-c", script]},
+        }))?;
+        let mut receipt = gate.run(
+            root,
+            &revision,
+            "fixture",
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        )?;
+        assert!(receipt.outcome == expected);
+        assert_eq!(receipt.exit_code, Some(code));
+        let artifacts = tempfile::tempdir()?;
+        receipt.persist(&artifacts.path().join("gate-0.json"))?;
+        let details = receipt
+            .diagnostics
+            .ok_or_else(|| anyhow::anyhow!("missing diagnostics"))?;
+        assert!(details.output_truncated);
+        let name = details
+            .output_artifact
+            .ok_or_else(|| anyhow::anyhow!("missing log"))?;
+        let log = fs::read_to_string(artifacts.path().join(name))?;
+        assert!(log.contains("first-fixture-line"));
+        assert!(log.contains("last-fixture-line"));
+        assert!(log.len() <= 100 * 1024);
+    }
+    Ok(())
+}

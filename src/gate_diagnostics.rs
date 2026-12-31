@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read};
 
-const LIMIT: usize = 1024 * 1024;
+const REPORT_LIMIT: usize = 1024 * 1024;
 const EDGE: usize = 24 * 1024;
 
 pub(crate) enum ReadState {
@@ -12,10 +12,21 @@ pub(crate) enum ReadState {
     Pending,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StdoutKind {
+    Diagnostic,
+    OrcargoReport,
+}
+
 #[derive(Default)]
-pub(crate) struct Output {
+struct ReportBuffer {
     bytes: Vec<u8>,
     overflow: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Output {
+    report: Option<ReportBuffer>,
     log: Excerpt,
     pending: Vec<u8>,
     overlong: bool,
@@ -35,10 +46,12 @@ impl Output {
                 let bytes = chunk
                     .get(..size)
                     .ok_or_else(|| io::Error::other("invalid read size"))?;
-                let room = LIMIT.saturating_sub(self.bytes.len());
-                let (head, rest) = bytes.split_at(room.min(bytes.len()));
-                self.bytes.extend_from_slice(head);
-                self.overflow |= !rest.is_empty();
+                if let Some(report) = &mut self.report {
+                    let room = REPORT_LIMIT.saturating_sub(report.bytes.len());
+                    let (head, rest) = bytes.split_at(room.min(bytes.len()));
+                    report.bytes.extend_from_slice(head);
+                    report.overflow |= !rest.is_empty();
+                }
                 for part in bytes.split_inclusive(|byte| *byte == b'\n') {
                     self.append_bytes(part);
                     if part.ends_with(b"\n") {
@@ -65,10 +78,9 @@ impl Output {
         if self.overlong || self.pending.len() > EDGE {
             self.overlong = true;
             // A possible PEM header keeps following lines masked until an end marker.
-            self.inside_key |= self
-                .pending
-                .windows(KEY_HEADER.len())
-                .any(|window| window.eq_ignore_ascii_case(KEY_HEADER));
+            self.inside_key |= self.pending.windows(KEY_HEADER.len()).any(|window| {
+                window.first() == Some(&b'-') && window.eq_ignore_ascii_case(KEY_HEADER)
+            });
             let discard = self.pending.len().saturating_sub(KEY_HEADER.len() - 1);
             self.pending.drain(..discard);
         }
@@ -89,11 +101,13 @@ impl Output {
     }
 
     pub(crate) fn complete(&self) -> &[u8] {
-        &self.bytes
+        self.report
+            .as_ref()
+            .map_or(&[], |report| report.bytes.as_slice())
     }
 
     pub(crate) fn exceeds_limit(&self) -> bool {
-        self.overflow
+        self.report.as_ref().is_some_and(|report| report.overflow)
     }
 
     fn excerpt(mut self, redactor: &Redactor) -> (String, bool) {
@@ -227,6 +241,7 @@ pub(crate) struct GateCheck {
 impl GateCheck {
     pub(crate) fn run(
         command: std::process::Command,
+        stdout_kind: StdoutKind,
         timeout: std::time::Duration,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Self {
@@ -246,9 +261,16 @@ impl GateCheck {
             .collect();
         let started_at = timestamp();
         let start = Instant::now();
-        let mut stdout = Output::default();
+        let report = match stdout_kind {
+            StdoutKind::Diagnostic => None,
+            StdoutKind::OrcargoReport => Some(ReportBuffer::default()),
+        };
+        let mut stdout = Output {
+            report,
+            ..Output::default()
+        };
         let mut stderr = Output::default();
-        let mut status = crate::supervisor::capture_gate(
+        let status = crate::supervisor::capture_gate(
             command,
             timeout,
             cancel,
@@ -256,9 +278,6 @@ impl GateCheck {
             &mut stdout,
             &mut stderr,
         );
-        if status.is_ok() && stdout.exceeds_limit() {
-            status = Err(crate::supervisor::ExecutionError::OutputLimit);
-        }
         Self {
             command: argv,
             started_at,
@@ -272,11 +291,12 @@ impl GateCheck {
     }
 
     pub(crate) fn diagnostics(&mut self) -> (String, bool) {
+        let report_cut = self.stdout.exceeds_limit();
         let (stdout, stdout_truncated) = std::mem::take(&mut self.stdout).excerpt(&self.redactor);
         let (stderr, stderr_truncated) = std::mem::take(&mut self.stderr).excerpt(&self.redactor);
         (
             format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
-            stdout_truncated || stderr_truncated,
+            report_cut || stdout_truncated || stderr_truncated,
         )
     }
 }
@@ -301,5 +321,42 @@ mod tests {
         assert!(log.contains("failed_test_name"));
         assert!(!log.contains("fixture-key-value"));
         Ok(())
+    }
+    #[test]
+    fn diagnostic_output_retains_only_bounded_excerpts() -> std::io::Result<()> {
+        let redactor = Redactor { values: Vec::new() };
+        let mut output = Output::default();
+        let line = "fixture message with regular output\n";
+        let fixture = line.repeat(5 * 1024 * 1024 / line.len());
+        let mut input = fixture.as_bytes();
+        while !matches!(output.read(&mut input, &redactor)?, ReadState::End) {
+            assert!(output.report.is_none());
+            assert!(output.log.head.len() <= EDGE);
+            assert!(output.log.tail_bytes <= EDGE);
+            assert!(output.pending.len() <= EDGE);
+        }
+        assert!(output.excerpt(&redactor).1);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_structured_report_is_unavailable() {
+        use super::{GateCheck, StdoutKind};
+        use crate::supervisor::ExecutionError;
+        use std::process::Command;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c", "printf '{\"format\":1,\"outcome\":\"ok\"}'; head -c 5242880 /dev/zero | tr '\\000' ' '",
+        ]);
+        let check = GateCheck::run(
+            command,
+            StdoutKind::OrcargoReport,
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(check.status, Err(ExecutionError::OutputLimit)));
     }
 }
