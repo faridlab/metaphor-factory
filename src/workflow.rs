@@ -17,6 +17,7 @@ use crate::{
     completion,
     context::{self, ContextError},
     dit::{Disposition, DitError, Tracker},
+    gate_environment::GateEnvironment,
     gates::{Gate, GateError, verify_revision},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
     plan::Plan,
@@ -40,6 +41,8 @@ struct PolicyDocument {
     gates: Vec<Gate>,
     #[serde(default)]
     metaphor_done: bool,
+    #[serde(default)]
+    completion_environment_variables: GateEnvironment,
 }
 
 pub struct Policy {
@@ -76,6 +79,9 @@ impl Policy {
         }) {
             return Err(WorkflowError::CommitSubject);
         }
+        if !document.completion_environment_variables.valid() {
+            return Err(GateError::EnvironmentVariables.into());
+        }
         let mut gate_names = BTreeSet::new();
         for gate in &document.gates {
             gate.validate_definition()?;
@@ -93,13 +99,21 @@ impl Policy {
     /// Preview the same policy used for execution without starting it.
     #[must_use]
     pub fn plan(&self) -> Plan<'_> {
+        self.plan_with_environment(false)
+    }
+
+    #[must_use]
+    pub fn plan_with_environment(&self, check_shell: bool) -> Plan<'_> {
         Plan::sequential(
             &self.digest,
             &self.document.write_paths,
             self.document.timeout_seconds,
             self.document.attempts,
             &self.document.gates,
-            self.document.metaphor_done,
+            self.document
+                .metaphor_done
+                .then_some(&self.document.completion_environment_variables),
+            check_shell,
         )
     }
 }
@@ -443,7 +457,10 @@ fn check_completion(
         input.workspace_root,
         tested.0,
         (input.expected_base, tested.1),
-        input.environment,
+        (
+            input.environment,
+            &input.policy.document.completion_environment_variables,
+        ),
         (
             Duration::from_secs(input.policy.document.timeout_seconds),
             cancel,

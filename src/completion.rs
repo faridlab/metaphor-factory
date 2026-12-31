@@ -9,6 +9,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, params};
 
 use crate::dit::Tracker;
+use crate::gate_environment::GateEnvironment;
 use crate::gates::{GateError, GateRecord, verify_revision};
 use crate::handoff::{GateOutcome, Revision};
 use crate::run::RunId;
@@ -22,7 +23,7 @@ pub(crate) fn check(
     workspace: &Path,
     checkout: &Path,
     revision: (&Revision, &Revision),
-    environment: &str,
+    environment: (&str, &GateEnvironment),
     limits: (Duration, &AtomicBool),
 ) -> Result<GateRecord, WorkflowError> {
     let (base, tested) = revision;
@@ -43,6 +44,7 @@ pub(crate) fn check(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
+    let environment_variables = environment.1.apply(&mut command);
     let code = match supervisor::capture(command, limits.0, limits.1) {
         Ok(capture) => capture.status.code(),
         Err(error @ supervisor::ExecutionError::Cancelled) => {
@@ -58,9 +60,10 @@ pub(crate) fn check(
     };
     Ok(GateRecord::completion(
         tested.clone(),
-        environment,
+        environment.0,
         outcome,
         code,
+        environment_variables,
     ))
 }
 

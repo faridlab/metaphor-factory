@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
+    gate_environment::GateEnvironment,
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
     supervisor::{self, ExecutionError},
@@ -51,6 +52,8 @@ pub enum Operation {
 pub struct Gate {
     name: String,
     operation: Operation,
+    #[serde(default)]
+    environment_variables: GateEnvironment,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -93,6 +96,8 @@ pub struct GateRecord {
     pub outcome: GateOutcome,
     pub exit_code: Option<i32>,
     orcargo: Option<OrcargoOutcome>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    environment_variables: Vec<String>,
 }
 
 impl GateRecord {
@@ -101,6 +106,7 @@ impl GateRecord {
         environment: &str,
         outcome: GateOutcome,
         exit_code: Option<i32>,
+        environment_variables: Vec<String>,
     ) -> Self {
         Self {
             name: "Metaphor completion".to_owned(),
@@ -109,6 +115,7 @@ impl GateRecord {
             outcome,
             exit_code,
             orcargo: None,
+            environment_variables,
         }
     }
     #[must_use]
@@ -130,6 +137,8 @@ pub enum GateError {
     MissingName,
     #[error("quality gate contains an invalid executable or argument")]
     InvalidCommand,
+    #[error("gate environment variables must be distinct shell variable names")]
+    EnvironmentVariables,
     #[error("Orcargo configuration is unavailable: {}", .0.display())]
     MissingOrcargoConfig(PathBuf),
     #[error("Orcargo gate does not match the approved configuration and environment")]
@@ -156,9 +165,16 @@ impl Gate {
         }
     }
 
+    pub(crate) fn environment_variables(&self) -> &GateEnvironment {
+        &self.environment_variables
+    }
+
     pub(crate) fn validate_definition(&self) -> Result<(), GateError> {
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(GateError::MissingName);
+        }
+        if !self.environment_variables.valid() {
+            return Err(GateError::EnvironmentVariables);
         }
         match &self.operation {
             Operation::Native { program, args } => {
@@ -218,7 +234,8 @@ impl Gate {
             return Err(GateError::MissingName);
         }
         verify_revision(root, revision)?;
-        let command = self.command(root)?;
+        let mut command = self.command(root)?;
+        let environment_variables = self.environment_variables.apply(&mut command);
         let captured = supervisor::capture(command, timeout, cancel)?;
         verify_revision(root, revision)?;
         let exit_code = captured.status.code();
@@ -245,6 +262,7 @@ impl Gate {
             outcome,
             exit_code,
             orcargo,
+            environment_variables,
         })
     }
 

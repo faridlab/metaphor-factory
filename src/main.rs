@@ -48,6 +48,9 @@ enum Command {
     Plan {
         #[arg(long)]
         policy: PathBuf,
+        /// Show variable names filtered from the current shell for each check.
+        #[arg(long)]
+        check_environment: bool,
     },
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
@@ -189,9 +192,12 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
-        Command::Plan { policy } => {
+        Command::Plan {
+            policy,
+            check_environment,
+        } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            write_json(stdout, &policy.plan())
+            write_json(stdout, &policy.plan_with_environment(check_environment))
         }
         Command::CheckHandoff { file } => {
             config()?;

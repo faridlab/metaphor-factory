@@ -6,7 +6,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub(crate) fn provider_process(program: &str, provider_keys: &[&str]) -> Command {
+pub(crate) fn host_environment_key(key: &str) -> bool {
     const HOST_KEYS: &[&str] = &[
         "PATH",
         "HOME",
@@ -27,6 +27,15 @@ pub(crate) fn provider_process(program: &str, provider_keys: &[&str]) -> Command
         "APPDATA",
         "LOCALAPPDATA",
         "PATHEXT",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    ];
+    HOST_KEYS.contains(&key) || key.starts_with("LC_")
+}
+
+pub(crate) fn provider_process(program: &str, provider_keys: &[&str]) -> Command {
+    const PROXY_KEYS: &[&str] = &[
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "ALL_PROXY",
@@ -35,13 +44,10 @@ pub(crate) fn provider_process(program: &str, provider_keys: &[&str]) -> Command
         "https_proxy",
         "all_proxy",
         "no_proxy",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "NODE_EXTRA_CA_CERTS",
     ];
     let allowed = std::env::vars_os().filter(|(key, _)| {
         key.to_str().is_some_and(|key| {
-            HOST_KEYS.contains(&key) || provider_keys.contains(&key) || key.starts_with("LC_")
+            host_environment_key(key) || provider_keys.contains(&key) || PROXY_KEYS.contains(&key)
         })
     });
     let mut command = Command::new(program);
