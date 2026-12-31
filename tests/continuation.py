@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     factory = root / "metaphor-factory"
     state = root / "state"
     counter = root / "calls"
+    release = root / "release"
     response = state / "last-response.txt"
     for repo in (tracker, factory):
         repo.mkdir()
@@ -40,7 +41,11 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         "assert 'DIT queue' in sys.stdin.read()\n"
         "pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text('Fixture checked')\n"
         "with open(os.environ['COUNTER'], 'a') as out: out.write('checked\\n')\n"
-        "time.sleep(0.5)\n"
+        "if 'FIXTURE_RELEASE' in os.environ:\n"
+        "    deadline = time.monotonic() + 10\n"
+        "    while not pathlib.Path(os.environ['FIXTURE_RELEASE']).exists():\n"
+        "        assert time.monotonic() < deadline\n"
+        "        time.sleep(0.01)\n"
     )
     codex.chmod(0o700)
     env = {**os.environ, "COUNTER": str(counter)}
@@ -65,15 +70,22 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert plist["StartInterval"] == 900
     assert plist["ProgramArguments"][2] == "tick"
 
-    with subprocess.Popen(plist["ProgramArguments"], stdout=subprocess.PIPE, env=env, text=True) as worker:
-        deadline = time.monotonic() + 4
-        while not counter.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert counter.exists()
-        assert call("tick") == {"outcome": "busy"}
-        assert response.read_text() == "Fixture checked"
+    with subprocess.Popen(
+        plist["ProgramArguments"], stdout=subprocess.PIPE,
+        env={**env, "FIXTURE_RELEASE": str(release)}, text=True,
+    ) as worker:
+        try:
+            deadline = time.monotonic() + 4
+            while not counter.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert counter.exists()
+            assert call("tick") == {"outcome": "busy"}
+            published_early = response.exists()
+        finally:
+            release.touch()
         output, _ = worker.communicate(timeout=6)
         assert worker.returncode == 0 and json.loads(output)["outcome"] == "completed"
+        assert not published_early, "an active pass published its handoff early"
 
     assert call("tick") == {"outcome": "already_checked"}
     assert response.read_text() == "Fixture checked"
@@ -105,6 +117,26 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         status = run("status")
         assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == "failed"
         assert "without a handoff" in (state / "last-run.log").read_text()
+        assert not response.exists()
+
+    interrupted_codex = root / "interrupted-codex"
+    for outcome, ending in (("failed", "sys.exit(7)"), ("timed_out", "time.sleep(10)")):
+        interrupted_codex.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys, time\n"
+            "sys.stdin.read()\n"
+            "pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text('Unverified')\n"
+            "print('Wrote the candidate handoff', flush=True)\n"
+            f"{ending}\n"
+        )
+        interrupted_codex.chmod(0o700)
+        failed = run("tick", "--retry", "--timeout", "1", executable=interrupted_codex)
+        assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == outcome
+        status = run("status")
+        assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == outcome
+        assert "Wrote the candidate handoff" in (state / "last-run.log").read_text()
+        assert not response.exists(), f"{outcome} pass published an unverified handoff"
+        assert not list(state.glob(".handoff-*")), f"{outcome} pass left a staged handoff"
 
     assert call("tick", "--retry")["outcome"] == "completed"
     assert call("status")["outcome"] == "completed"

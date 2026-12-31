@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 LABEL = "com.metaphor.factory-continuation"
@@ -88,12 +89,14 @@ def write_result(state, result):
 def model_pass(args, factory, tracker, state, lease):
     response = state / "last-response.txt"
     response.unlink(missing_ok=True)
-    command = [
-        args.codex, "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write",
-        "--no-subagents", "--cd", str(factory), "--add-dir", str(tracker),
-        "--output-last-message", str(response), "-",
-    ]
-    with (state / "last-run.log").open("w") as log:
+    log_path = state / "last-run.log"
+    with tempfile.TemporaryDirectory(dir=state, prefix=".handoff-") as staging, log_path.open("w") as log:
+        candidate = Path(staging) / response.name
+        command = [
+            args.codex, "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write",
+            "--no-subagents", "--cd", str(factory), "--add-dir", str(tracker),
+            "--output-last-message", str(candidate), "-",
+        ]
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
             text=True, start_new_session=True, pass_fds=(lease.fileno(),),
@@ -110,12 +113,13 @@ def model_pass(args, factory, tracker, state, lease):
         if process.returncode != 0:
             return "failed"
         try:
-            handoff = response.read_bytes()
+            handoff = candidate.read_bytes()
         except FileNotFoundError:
             handoff = b""
         if not handoff.strip():
             print("Codex exited successfully without a handoff in last-response.txt.", file=log)
             return "failed"
+        candidate.replace(response)
     return "completed"
 
 
