@@ -79,10 +79,12 @@ def write_result(state, result):
 
 
 def model_pass(args, factory, tracker, state, lease):
+    response = state / "last-response.txt"
+    response.unlink(missing_ok=True)
     command = [
         args.codex, "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write",
         "--no-subagents", "--cd", str(factory), "--add-dir", str(tracker),
-        "--output-last-message", str(state / "last-response.txt"), "-",
+        "--output-last-message", str(response), "-",
     ]
     with (state / "last-run.log").open("w") as log:
         process = subprocess.Popen(
