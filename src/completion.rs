@@ -9,7 +9,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, params};
 
 use crate::dit::Tracker;
-use crate::gate_diagnostics::GateCheck;
+use crate::gate_diagnostics::{GateCheck, StdoutKind};
 use crate::gate_environment::GateEnvironment;
 use crate::gates::{GateFailure, GateRecord, verify_revision};
 use crate::handoff::{GateOutcome, Revision};
@@ -46,7 +46,7 @@ pub(crate) fn check(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
     let environment_variables = environment.1.apply(&mut command);
-    let check = GateCheck::run(command, limits.0, limits.1);
+    let check = GateCheck::run(command, StdoutKind::Diagnostic, limits.0, limits.1);
     if !matches!(check.status, Err(ExecutionError::Cancelled)) {
         verify_revision(checkout, tested)?;
     }

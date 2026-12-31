@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    gate_diagnostics::GateCheck,
+    gate_diagnostics::{GateCheck, StdoutKind},
     gate_environment::GateEnvironment,
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
@@ -356,7 +356,11 @@ impl Gate {
         verify_revision(root, revision)?;
         let mut command = self.command(root)?;
         let environment_variables = self.environment_variables.apply(&mut command);
-        let check = GateCheck::run(command, timeout, cancel);
+        let stdout = match &self.operation {
+            Operation::Native { .. } => StdoutKind::Diagnostic,
+            Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
+        };
+        let check = GateCheck::run(command, stdout, timeout, cancel);
         let (mut outcome, orcargo, mut failure) = match &check.status {
             Err(error) => (
                 GateOutcome::Unavailable,
