@@ -118,6 +118,8 @@ One local worker processes a pass in registration order by default. Set `queue w
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 
+Use `queue pause "$RUN"` to hold a queued run before dispatch. Its pause persists across restarts and catalog imports. Use `queue resume "$RUN"` to make the same approved run eligible again. Use the running process's cancellation control once dispatch has started.
+
 ## Intake from an approved catalog
 
 A trusted operator can authorize several scoped tasks in a version 1 local catalog. Each entry pins the stable DIT issue ID, Git base, target, and the SHA-256 checksums of the task and policy files. Relative file paths are resolved against the catalog folder. Policy and task data come from the operator's files.

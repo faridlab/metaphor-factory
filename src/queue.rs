@@ -31,6 +31,7 @@ pub enum QueueHold {
     DitClaimLost,
     DitUnavailable,
     RepositoryBusy,
+    OperatorPaused,
 }
 
 impl QueueHold {
@@ -41,6 +42,7 @@ impl QueueHold {
             Self::DitClaimLost => "dit_claim_lost",
             Self::DitUnavailable => "dit_unavailable",
             Self::RepositoryBusy => "repository_busy",
+            Self::OperatorPaused => "operator_paused",
         }
     }
 }
@@ -175,7 +177,7 @@ impl Store {
         let mut query = self.connection.prepare(
             "SELECT q.run_id, q.request, q.dispatched
              FROM queue_entries q JOIN runs r ON r.id = q.run_id
-             WHERE q.dispatched = 0 OR (
+             WHERE (q.dispatched = 0 AND q.hold_reason IS NOT 'operator_paused') OR (
                 r.status IN ('reviewing', 'checking', 'tracker_held')
                 AND q.hold_reason IS NOT 'dit_claim_lost'
                 AND json_type(q.request, '$.shared') = 'object'
@@ -256,9 +258,31 @@ impl Store {
     /// Returns an error if queue history cannot be updated.
     pub fn hold_queued(&self, run: RunId, reason: QueueHold) -> Result<(), StoreError> {
         self.connection.execute(
-            "UPDATE queue_entries SET hold_reason = ?2 WHERE run_id = ?1 AND dispatched = 0",
+            "UPDATE queue_entries SET hold_reason = ?2
+             WHERE run_id = ?1 AND dispatched = 0 AND hold_reason IS NOT 'operator_paused'",
             params![run.get(), reason.as_str()],
         )?;
+        Ok(())
+    }
+
+    /// Pause or resume a queued run before dispatch reserves it.
+    ///
+    /// # Errors
+    /// Returns an error if the run is already dispatched or another operation owns its lease.
+    pub fn set_queue_paused(&self, run: RunId, paused: bool) -> Result<(), StoreError> {
+        let _lease = self.lock_workflow(run)?;
+        self.ensure_current(run)?;
+        let updated = self.connection.execute(
+            "UPDATE queue_entries SET hold_reason = CASE
+                WHEN ?2 THEN 'operator_paused'
+                WHEN hold_reason = 'operator_paused' THEN NULL
+                ELSE hold_reason END
+             WHERE run_id = ?1 AND dispatched = 0",
+            params![run.get(), paused],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::QueuePauseUnavailable(run.get()));
+        }
         Ok(())
     }
 
@@ -275,16 +299,30 @@ impl Store {
     }
 
     pub(crate) fn dispatch_queued(&self, run: RunId) -> Result<String, StoreError> {
-        self.connection
+        let reserved = self
+            .connection
             .query_row(
                 "UPDATE queue_entries SET dispatched = 1, hold_reason = NULL
-             WHERE run_id = ?1 AND dispatched = 0
+             WHERE run_id = ?1 AND dispatched = 0 AND hold_reason IS NOT 'operator_paused'
              RETURNING issue_id",
                 [run.get()],
                 |row| row.get(0),
             )
-            .optional()?
-            .ok_or(StoreError::QueueUnavailable(run.get()))
+            .optional()?;
+        if let Some(issue) = reserved {
+            return Ok(issue);
+        }
+        let paused: bool = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM queue_entries
+             WHERE run_id = ?1 AND dispatched = 0 AND hold_reason = 'operator_paused')",
+            [run.get()],
+            |row| row.get(0),
+        )?;
+        Err(if paused {
+            StoreError::QueuePaused(run.get())
+        } else {
+            StoreError::QueueUnavailable(run.get())
+        })
     }
 
     pub(crate) fn defer_unclaimed(&self, run: RunId, reason: &str) -> Result<(), StoreError> {
@@ -325,9 +363,26 @@ mod tests {
             store.queue_items()?[0].hold_reason.as_deref(),
             Some("inputs_changed")
         );
+        store.set_queue_paused(run, true)?;
+        store.hold_queued(run, QueueHold::InputsChanged)?;
+        assert_eq!(
+            store.queue_items()?[0].hold_reason.as_deref(),
+            Some("operator_paused")
+        );
+        assert!(store.queued_requests()?.is_empty());
+        assert!(matches!(
+            store.dispatch_queued(run),
+            Err(StoreError::QueuePaused(_))
+        ));
+        store.set_queue_paused(run, false)?;
+        assert_eq!(store.queued_requests()?.len(), 1);
         let worker = store.lock_queue()?;
         assert!(matches!(store.lock_queue(), Err(StoreError::Lock(_))));
         assert_eq!(store.dispatch_queued(run)?, issue);
+        assert!(matches!(
+            store.set_queue_paused(run, true),
+            Err(StoreError::QueuePauseUnavailable(_))
+        ));
         assert!(matches!(
             store.dispatch_queued(run),
             Err(StoreError::QueueUnavailable(_))
