@@ -10,6 +10,7 @@ use thiserror::Error;
 use crate::{
     check_changes::{self, Assessment, CheckChangesError},
     coordination::Publication,
+    finding_decisions,
     gates::GateRecord,
     git::{self, GitError},
     handoff::{EvidenceSource, GateOutcome, Handoff, Revision},
@@ -37,6 +38,8 @@ pub struct Approval {
     pub policy: String,
     pub operator: String,
     pub recorded_at: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub accepted_findings: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Error)]
@@ -51,6 +54,14 @@ pub enum ApprovalError {
     MissingReview,
     #[error("the review has {0} unresolved finding(s)")]
     Unresolved(u32),
+    #[error("a finding decision requires a reason")]
+    MissingReason,
+    #[error("the finding is unavailable in the current unapproved review for this revision")]
+    FindingUnavailable,
+    #[error("repeat the critical finding summary verbatim with --confirm-finding")]
+    FindingConfirmation,
+    #[error("the finding already has a different recorded decision")]
+    FindingDecided,
     #[error("too many review findings to record")]
     FindingsCount,
     #[error(transparent)]
@@ -219,11 +230,13 @@ impl Store {
         ).optional()?;
         let (attempt, revision, policy, checkout, findings) =
             review.ok_or(ApprovalError::MissingReview)?;
-        if findings > 0 {
-            return Err(ApprovalError::Unresolved(findings));
-        }
         if revision != tested.as_str() {
             return Err(ApprovalError::Stale);
+        }
+        let findings =
+            finding_decisions::unresolved(&self.connection, attempt, &revision, &policy, findings)?;
+        if findings > 0 {
+            return Err(ApprovalError::Unresolved(findings));
         }
         if !self.completion_satisfied(run, &revision)? {
             return Err(ApprovalError::CompletionRequired);
@@ -239,12 +252,23 @@ impl Store {
             params![run.get(), attempt],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        let mut accepted_findings = BTreeMap::new();
+        for decision in finding_decisions::history(&self.connection, run)? {
+            if decision.attempt == attempt
+                && decision.revision == revision
+                && decision.policy == policy
+                && decision.disposition == "accepted"
+            {
+                *accepted_findings.entry(decision.severity).or_default() += 1;
+            }
+        }
         Ok(Approval {
             run,
             tested,
             policy,
             operator,
             recorded_at,
+            accepted_findings,
         })
     }
 
@@ -266,7 +290,7 @@ impl Store {
     }
 }
 
-fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), ApprovalError> {
+pub(crate) fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), ApprovalError> {
     let head = git::text(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let dirty = git::status(checkout)?;
     if head.trim() != revision || !dirty.is_empty() {

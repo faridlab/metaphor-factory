@@ -20,7 +20,7 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 9;
 const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
     attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
     provider TEXT NOT NULL,
@@ -56,10 +56,24 @@ const REVIEW_FINDINGS_SCHEMA: &str = "ALTER TABLE reviews ADD COLUMN blocking_fi
                     PRIMARY KEY (attempt_id, id)
                  ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 3] = [
+const FINDING_DECISIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS finding_decisions (
+    attempt_id INTEGER NOT NULL,
+    finding_id TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    disposition TEXT NOT NULL CHECK(disposition IN ('accepted', 'rejected')),
+    operator TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (attempt_id, finding_id),
+    FOREIGN KEY (attempt_id, finding_id) REFERENCES review_findings(attempt_id, id)
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 4] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
+    (9, FINDING_DECISIONS_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

@@ -306,7 +306,7 @@ impl Tracker<'_> {
         if current.id != reference || current.number != Some(issue) {
             return Err(DitError::IssueIdentity);
         }
-        let evidence = format!(
+        let mut evidence = format!(
             "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
             approval.operator,
             approval.run.get(),
@@ -314,6 +314,15 @@ impl Tracker<'_> {
             approval.policy,
             key
         );
+        if !approval.accepted_findings.is_empty() {
+            use std::fmt::Write as _;
+            evidence.push_str(" Accepted findings by severity:");
+            for (severity, count) in &approval.accepted_findings {
+                // Writing into a String cannot fail.
+                write!(evidence, " {severity}={count}").expect("String formatting is infallible");
+            }
+            evidence.push('.');
+        }
         let output = self.invoke(None, "issue", &["show", reference])?;
         let already_written = String::from_utf8_lossy(&output)
             .lines()

@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Result, ensure};
 use metaphor_factory::{
     dit::Tracker,
+    finding_decisions::{DecisionInput, Disposition as FindingDisposition},
     handoff::Revision,
     provider::{
         Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
     },
+    review::Finding,
     run::TaskRef,
     store::Store,
     workflow::{self, Inputs, Policy, WorkflowError},
@@ -460,8 +462,32 @@ fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
     )?;
     assert!(ready.review.blocks_approval());
     assert!(matches!(
-        store.approve(run.id, ready.tested, "fixture"),
+        store.approve(run.id, ready.tested.clone(), "fixture"),
         Err(metaphor_factory::approval::ApprovalError::Unresolved(_))
     ));
+    for finding in &ready.review.findings {
+        if let Finding::Structured(finding) = finding {
+            store.decide_finding(
+                run.id,
+                &DecisionInput {
+                    finding: &finding.id,
+                    revision: &ready.tested,
+                    operator: "fixture",
+                    reason: "Intentional synthetic change",
+                    disposition: FindingDisposition::Accept,
+                    confirmation: Some(&finding.details.summary),
+                },
+            )?;
+        }
+    }
+    assert_eq!(store.run(run.id)?.status.as_str(), "awaiting_approval");
+    let approval = store.approve(run.id, ready.tested, "fixture")?;
+    Tracker::Checkout(&issues).complete(1.try_into()?, &approval)?;
+    let evidence = command(&issues, "dit", &["issue", "show", "#1"])?;
+    assert!(evidence.contains(&format!(
+        "Accepted findings by severity: critical={}.",
+        ready.review.findings.len()
+    )));
+    assert!(!evidence.contains("Intentional synthetic change"));
     Ok(())
 }

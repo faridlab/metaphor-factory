@@ -13,6 +13,9 @@ pub struct RunAudit {
     pub attempts: Vec<AttemptAudit>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub finding_decisions: Vec<crate::finding_decisions::Decision>,
     pub predecessor_run: Option<i64>,
     pub dit_publication: Option<PublicationStatus>,
     pub token_usage: Option<u64>,
@@ -102,6 +105,36 @@ impl RunAudit {
     }
 }
 
+fn read_review(
+    db: &rusqlite::Connection,
+    id: RunId,
+    version: u32,
+) -> rusqlite::Result<Option<ReviewAudit>> {
+    let blocking = if version >= 7 {
+        "COALESCE(blocking_findings, findings)"
+    } else {
+        "findings"
+    };
+    db.query_row(
+        &format!(
+            "SELECT attempt_id, revision, environment, policy, findings, {blocking}
+                     FROM reviews WHERE run_id = ?1"
+        ),
+        [id.get()],
+        |row| {
+            Ok(ReviewAudit {
+                attempt: row.get(0)?,
+                revision: row.get(1)?,
+                environment: row.get(2)?,
+                policy: row.get(3)?,
+                findings: row.get(4)?,
+                blocking_findings: row.get(5)?,
+            })
+        },
+    )
+    .optional()
+}
+
 impl Store {
     /// Export a consistent snapshot of structured audit data for a run.
     ///
@@ -116,6 +149,8 @@ impl Store {
             attempts: Vec::new(),
             review: None,
             approvals: Vec::new(),
+            #[cfg(unix)]
+            finding_decisions: Vec::new(),
             predecessor_run: None,
             dit_publication: None,
             token_usage: None,
@@ -145,30 +180,7 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
         }
         if version >= 3 {
-            let blocking = if version >= 7 {
-                "COALESCE(blocking_findings, findings)"
-            } else {
-                "findings"
-            };
-            report.review = db
-                .query_row(
-                    &format!(
-                        "SELECT attempt_id, revision, environment, policy, findings, {blocking}
-                     FROM reviews WHERE run_id = ?1"
-                    ),
-                    [id.get()],
-                    |row| {
-                        Ok(ReviewAudit {
-                            attempt: row.get(0)?,
-                            revision: row.get(1)?,
-                            environment: row.get(2)?,
-                            policy: row.get(3)?,
-                            findings: row.get(4)?,
-                            blocking_findings: row.get(5)?,
-                        })
-                    },
-                )
-                .optional()?;
+            report.review = read_review(&db, id, version)?;
             let mut query = db.prepare(
                 "SELECT attempt_id, revision, policy, recorded_at
                  FROM approvals WHERE run_id = ?1 ORDER BY attempt_id",
@@ -202,6 +214,19 @@ impl Store {
                     PublicationStatus::Pending
                 });
             }
+        }
+        #[cfg(unix)]
+        if version >= 9 {
+            if let Some(review) = &mut report.review {
+                review.blocking_findings = crate::finding_decisions::unresolved(
+                    &db,
+                    review.attempt,
+                    &review.revision,
+                    &review.policy,
+                    review.blocking_findings,
+                )?;
+            }
+            report.finding_decisions = crate::finding_decisions::history(&db, id)?;
         }
         report.run.status = report.status();
         db.commit()?;

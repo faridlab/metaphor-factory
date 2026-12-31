@@ -14,6 +14,8 @@ pub mod context;
 pub mod coordination;
 pub mod dit;
 #[cfg(unix)]
+pub mod finding_decisions;
+#[cfg(unix)]
 mod gate_diagnostics;
 #[cfg(unix)]
 mod gate_environment;
