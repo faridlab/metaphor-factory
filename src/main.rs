@@ -67,6 +67,18 @@ enum Command {
         #[arg(long)]
         with_metaphor_brief: bool,
     },
+    /// Run the synthetic provider checks in an isolated directory.
+    #[cfg(unix)]
+    CheckProviders {
+        #[arg(long)]
+        policy: PathBuf,
+    },
+    /// Write a policy with the previous accepted provider choices to standard output.
+    #[cfg(unix)]
+    RollbackProviders {
+        #[arg(long)]
+        policy: PathBuf,
+    },
     /// Validate a handoff and display its run and tested revision.
     CheckHandoff { file: PathBuf },
     /// Inspect and operate on Factory runs in the terminal.
@@ -198,6 +210,23 @@ fn main() -> anyhow::Result<()> {
         } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
             write_json(stdout, &policy.plan_with_environment(check_environment))
+        }
+        #[cfg(unix)]
+        Command::CheckProviders { policy } => {
+            let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            policy.check_providers(
+                &mut metaphor_factory::codex::Codex::default(),
+                &mut metaphor_factory::claude::Claude,
+                &cancel,
+            )?;
+            write_json(stdout, &json!({"provider_check": "passed"}))
+        }
+        #[cfg(unix)]
+        Command::RollbackProviders { policy } => {
+            let policy =
+                metaphor_factory::workflow::Policy::rollback_providers(&read_input(&policy)?)?;
+            write_json(stdout, &policy)
         }
         Command::CheckHandoff { file } => {
             config()?;

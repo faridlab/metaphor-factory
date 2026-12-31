@@ -1,10 +1,10 @@
 //! Store a review receipt and accept human approval only for its exact tested revision.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
@@ -12,9 +12,12 @@ use crate::{
     gates::GateRecord,
     git::{self, GitError},
     handoff::{EvidenceSource, GateOutcome, Handoff, Revision},
+    review::{Finding, RecordedFinding, ReviewOutput, Severity},
     run::RunId,
     store::{RecordedAttempt, Store, StoreError},
 };
+
+pub use crate::review::Findings;
 
 pub struct ReviewInput<'a> {
     pub checkout: &'a Path,
@@ -22,13 +25,8 @@ pub struct ReviewInput<'a> {
     pub handoff: &'a Handoff,
     pub gates: &'a [GateRecord],
     pub result: &'a RecordedAttempt,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Findings {
-    pub summary: String,
-    pub findings: Vec<String>,
+    pub blocking_severity: Severity,
+    pub reviewed_context: &'a [crate::context::InstructionSource],
 }
 
 #[derive(Serialize)]
@@ -54,6 +52,8 @@ pub enum ApprovalError {
     Unresolved(u32),
     #[error("too many review findings to record")]
     FindingsCount,
+    #[error("a newer review is already recorded")]
+    ReviewReplaced,
     #[error("approval requires a named human operator")]
     MissingOperator,
     #[error("the tested revision requires a passing Metaphor completion check")]
@@ -127,19 +127,60 @@ impl Store {
             return Err(ApprovalError::ReviewAttempt);
         }
 
-        let report: Findings = serde_json::from_str(input.result.output())?;
-        let count =
-            u32::try_from(report.findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
-        self.connection.execute(
-            "INSERT INTO reviews (run_id, attempt_id, revision, environment, policy, worktree, findings)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        let report: ReviewOutput = serde_json::from_str(input.result.output())?;
+        let mut identities = BTreeMap::new();
+        let mut findings = Vec::new();
+        let mut blocking = 0;
+        for finding in report.findings {
+            let mut finding = RecordedFinding::from_report(finding, |file| {
+                handoff.changed_files.iter().any(|changed| changed == file)
+                    || input
+                        .reviewed_context
+                        .iter()
+                        .any(|document| document.path == file)
+            });
+            finding.distinguish(&mut identities);
+            if finding.details.severity >= input.blocking_severity {
+                blocking += 1;
+            }
+            findings.push(Finding::Structured(finding));
+        }
+        let count = u32::try_from(findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
+        let blocking = u32::try_from(blocking).map_err(|_| ApprovalError::FindingsCount)?;
+        let tx = self.connection.unchecked_transaction()?;
+        let changed = tx.execute(
+            "INSERT INTO reviews (run_id, attempt_id, revision, environment, policy, worktree, findings, blocking_findings)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(run_id) DO UPDATE SET attempt_id=excluded.attempt_id,
                    revision=excluded.revision, environment=excluded.environment, policy=excluded.policy,
-                   worktree=excluded.worktree, findings=excluded.findings
-             WHERE excluded.attempt_id > reviews.attempt_id",
-            params![run.get(), attempt, handoff.tested.as_str(), handoff.environment, input.policy, checkout, count],
+                   worktree=excluded.worktree, findings=excluded.findings, blocking_findings=excluded.blocking_findings
+             WHERE excluded.attempt_id >= reviews.attempt_id
+                AND excluded.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
+            params![run.get(), attempt, handoff.tested.as_str(), handoff.environment, input.policy, checkout, count, blocking],
         )?;
-        Ok(report)
+        if changed == 0 {
+            return Err(ApprovalError::ReviewReplaced);
+        }
+        for finding in &findings {
+            if let Finding::Structured(finding) = finding {
+                let details = &finding.details;
+                tx.execute(
+                    "INSERT INTO review_findings
+                     (attempt_id, id, severity, category, file, line, anchored, summary, failure_scenario, suggested_fix)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(attempt_id, id) DO NOTHING",
+                    params![attempt, finding.id, details.severity.as_str(), details.category,
+                        details.file.as_deref().and_then(Path::to_str), details.line, finding.anchored,
+                        details.summary, details.failure_scenario, details.suggested_fix],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(Findings {
+            summary: report.summary,
+            findings,
+            blocking_findings: Some(blocking),
+        })
     }
 
     /// Record explicit human approval of the current reviewed revision.
@@ -158,7 +199,7 @@ impl Store {
             return Err(ApprovalError::MissingOperator);
         }
         let review: Option<(i64, String, String, String, u32)> = self.connection.query_row(
-            "SELECT r.attempt_id, r.revision, r.policy, r.worktree, r.findings FROM reviews r
+            "SELECT r.attempt_id, r.revision, r.policy, r.worktree, COALESCE(r.blocking_findings, r.findings) FROM reviews r
              WHERE r.run_id = ?1 AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
             [run.get()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional()?;

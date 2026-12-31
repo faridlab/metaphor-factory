@@ -6,6 +6,8 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::model_policy::{ModelSelection, Provider};
+
 pub(crate) fn host_environment_key(key: &str) -> bool {
     const HOST_KEYS: &[&str] = &[
         "PATH",
@@ -117,6 +119,7 @@ pub struct Invocation {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     Started { session: String },
+    StartedWithModel { session: String, model: String },
     Progress,
     Completed { output: String },
     Failed,
@@ -146,6 +149,21 @@ pub enum ProviderError {
     Failed,
     #[error("provider exited without a completion event")]
     Incomplete,
+    #[error(
+        "{provider} CLI version changed from {accepted} to {current}; validate the new version before running"
+    )]
+    VersionChanged {
+        provider: &'static str,
+        accepted: String,
+        current: String,
+    },
+    #[error("the {provider} model {model} failed the compatibility check")]
+    ModelUnavailable {
+        provider: &'static str,
+        model: String,
+    },
+    #[error("this adapter does not support explicit model selection")]
+    ModelSelection,
 }
 
 pub trait Adapter {
@@ -160,6 +178,23 @@ pub trait Adapter {
     /// # Errors
     /// Returns an error if this installation cannot perform the requested role.
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError>;
+
+    fn provider(&self) -> Option<Provider> {
+        None
+    }
+
+    /// Prepare the selected model, with read-only behavior for a compatibility check.
+    ///
+    /// # Errors
+    /// Returns an error if the adapter cannot use the selected model.
+    fn prepare_model(
+        &self,
+        _request: &Request<'_>,
+        _selection: &ModelSelection,
+        _preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        Err(ProviderError::ModelSelection)
+    }
 
     /// Normalize a provider event. Unknown event types can be returned as `None`.
     ///
@@ -194,7 +229,10 @@ impl Stream {
     /// Returns an error for empty session IDs or transitions out of order.
     pub fn apply(&mut self, event: Event) -> Result<(), ProviderError> {
         match (&*self, event) {
-            (Self::Waiting, Event::Started { session }) if !session.trim().is_empty() => {
+            (
+                Self::Waiting,
+                Event::Started { session } | Event::StartedWithModel { session, .. },
+            ) if !session.trim().is_empty() => {
                 *self = Self::Running { session };
             }
             (Self::Running { .. }, Event::Progress) => {}

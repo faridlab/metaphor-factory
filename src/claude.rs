@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::provider::{
@@ -10,12 +10,30 @@ use crate::provider::{
     provider_process,
 };
 
+use crate::model_policy::{ModelSelection, Provider};
+use crate::review::ReviewOutput;
+
 const EXECUTABLE: &str = "claude";
 const REVIEW_SCHEMA: &str = r#"{
     "type": "object",
     "properties": {
         "summary": {"type": "string"},
-        "findings": {"type": "array", "items": {"type": "string"}}
+        "findings": {
+            "type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"enum": ["critical", "major", "minor", "nit"]},
+                    "category": {"type": "string"},
+                    "file": {"type": ["string", "null"]},
+                    "line": {"type": ["integer", "null"], "minimum": 1},
+                    "summary": {"type": "string"},
+                    "failure_scenario": {"type": "string"},
+                    "suggested_fix": {"type": "string"}
+                },
+                "required": ["severity", "category", "file", "line", "summary", "failure_scenario", "suggested_fix"],
+                "additionalProperties": false
+            }
+        }
     },
     "required": ["summary", "findings"],
     "additionalProperties": false
@@ -27,13 +45,6 @@ pub struct Claude;
 struct LoginStatus {
     #[serde(rename = "loggedIn")]
     logged_in: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Review {
-    summary: String,
-    findings: Vec<String>,
 }
 
 impl Adapter for Claude {
@@ -113,6 +124,25 @@ impl Adapter for Claude {
         })
     }
 
+    fn provider(&self) -> Option<Provider> {
+        Some(Provider::Claude)
+    }
+
+    fn prepare_model(
+        &self,
+        request: &Request<'_>,
+        selection: &ModelSelection,
+        _preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        let mut invocation = self.prepare(request)?;
+        selection.check_version(&self.probe()?.version)?;
+        invocation.command.args(["--model", &selection.model]);
+        if let Some(effort) = &selection.effort {
+            invocation.command.args(["--effort", effort]);
+        }
+        Ok(invocation)
+    }
+
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
         let subtype = event.get("subtype").and_then(Value::as_str);
@@ -121,19 +151,26 @@ impl Adapter for Claude {
             .and_then(Value::as_str)
             .ok_or(ProviderError::InvalidField("type"))?
         {
-            "system" if subtype == Some("init") => Event::Started {
-                session: event
+            "system" if subtype == Some("init") => {
+                let session = event
                     .get("session_id")
                     .and_then(Value::as_str)
                     .ok_or(ProviderError::InvalidField("session_id"))?
-                    .to_owned(),
-            },
+                    .to_owned();
+                match event.get("model").and_then(Value::as_str) {
+                    Some(model) => Event::StartedWithModel {
+                        session,
+                        model: model.to_owned(),
+                    },
+                    None => Event::Started { session },
+                }
+            }
             "assistant" | "stream_event" => Event::Progress,
             "result"
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
             {
-                let review = Review::deserialize(
+                let review = ReviewOutput::deserialize(
                     event
                         .get("structured_output")
                         .ok_or(ProviderError::InvalidField("structured_output"))?,

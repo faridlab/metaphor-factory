@@ -11,6 +11,8 @@ use thiserror::Error;
 use crate::git::{self, GitError};
 use crate::provider::Role;
 
+pub(crate) const PROMPT_VERSION: &str = "1";
+
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 const CONTEXT_LIMIT: usize = 256 * 1024;
 
@@ -119,7 +121,7 @@ pub fn assemble(
                 "Implement only the authorized task in the approved worktree. Follow the applicable scoped instructions and report actual checks and changes.\n"
             }
             Role::Review => {
-                "Review the supplied tested revision and evidence. Return findings grounded in the supplied changes. Operator approval is a separate action.\n"
+                "Review the supplied tested revision and evidence. Classify findings by severity and use repository-relative file paths and one-based lines from the supplied changes or context. Operator approval is a separate action.\n"
             }
         },
     )?;

@@ -32,6 +32,29 @@ fn accepts_only_a_structured_review_result() -> anyhow::Result<()> {
 }
 
 #[test]
+fn parses_a_structured_finding_and_rejects_unknown_severity() -> anyhow::Result<()> {
+    let mut result = json!({
+        "type": "result", "subtype": "success", "is_error": false,
+        "structured_output": {
+            "summary": "Port validation is missing",
+            "findings": [{
+                "severity": "critical", "category": "validation", "file": "src/net.rs", "line": 12,
+                "summary": "Invalid input reaches the listener",
+                "failure_scenario": "A zero port is accepted",
+                "suggested_fix": "Validate at the configuration boundary"
+            }]
+        }
+    });
+    assert!(
+        matches!(Claude.decode(&result.to_string())?, Some(Event::Completed { output })
+        if output.contains("src/net.rs") && output.contains("critical"))
+    );
+    result["structured_output"]["findings"][0]["severity"] = json!("info");
+    assert!(Claude.decode(&result.to_string()).is_err());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires authenticated Claude Code and network access"]
 fn claude_can_review_a_synthetic_revision_and_handoff() -> anyhow::Result<()> {
     let fixture = tempfile::tempdir()?;

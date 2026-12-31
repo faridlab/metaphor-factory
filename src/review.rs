@@ -1,0 +1,149 @@
+//! Reviewer output and recorded findings.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Nit,
+    #[default]
+    Minor,
+    Major,
+    Critical,
+}
+
+impl Severity {
+    pub const DESCENDING: [Self; 4] = [Self::Critical, Self::Major, Self::Minor, Self::Nit];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nit => "nit",
+            Self::Minor => "minor",
+            Self::Major => "major",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewPolicy {
+    #[serde(default)]
+    pub(crate) blocking_severity: Severity,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewOutput {
+    pub(crate) summary: String,
+    pub(crate) findings: Vec<ReportedFinding>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportedFinding {
+    pub severity: Severity,
+    pub category: String,
+    pub file: Option<PathBuf>,
+    pub line: Option<u32>,
+    pub summary: String,
+    pub failure_scenario: String,
+    pub suggested_fix: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct RecordedFinding {
+    pub id: String,
+    pub anchored: bool,
+    #[serde(flatten)]
+    pub details: ReportedFinding,
+}
+
+impl RecordedFinding {
+    pub(crate) fn from_report(
+        mut details: ReportedFinding,
+        reviewed: impl FnOnce(&Path) -> bool,
+    ) -> Self {
+        let canonical_file = details.file.as_deref().and_then(|path| {
+            let cleaned: PathBuf = path
+                .components()
+                .map(|part| match part {
+                    Component::Normal(part) => Some(part),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            (!cleaned.as_os_str().is_empty()).then_some(cleaned)
+        });
+        if let Some(path) = canonical_file {
+            details.file = Some(path);
+        }
+        let anchored = details.file.as_deref().is_some_and(reviewed) && details.line != Some(0);
+        let mut digest = Sha256::new();
+        for part in [
+            details.category.as_str(),
+            details
+                .file
+                .as_deref()
+                .and_then(Path::to_str)
+                .unwrap_or_default(),
+            details.summary.as_str(),
+        ] {
+            for word in part.split_whitespace() {
+                digest.update(word.to_lowercase());
+                digest.update(b" ");
+            }
+            digest.update(b"\0");
+        }
+        let hash = digest.finalize();
+        let id = std::fmt::from_fn(|formatter| {
+            for byte in &hash {
+                write!(formatter, "{byte:02x}")?;
+            }
+            Ok(())
+        })
+        .to_string();
+        Self {
+            id,
+            anchored,
+            details,
+        }
+    }
+
+    /// Number a problem that one review reports at several lines of the same file.
+    pub(crate) fn distinguish(&mut self, seen: &mut BTreeMap<String, u32>) {
+        let count = seen.entry(self.id.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            self.id = format!("{}-{count}", self.id);
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Finding {
+    Structured(RecordedFinding),
+    Legacy(String),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Findings {
+    pub summary: String,
+    pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking_findings: Option<u32>,
+}
+
+impl Findings {
+    #[must_use]
+    pub fn blocks_approval(&self) -> bool {
+        self.blocking_findings
+            .map_or(!self.findings.is_empty(), |count| count > 0)
+    }
+}

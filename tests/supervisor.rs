@@ -12,6 +12,7 @@ use metaphor_factory::handoff::{Handoff, Revision};
 use metaphor_factory::provider::{
     Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
 };
+use metaphor_factory::review::{Finding, Severity};
 use metaphor_factory::run::TaskRef;
 use metaphor_factory::store::{Store, StoreError};
 use metaphor_factory::supervisor::ExecutionError;
@@ -253,33 +254,45 @@ fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<(
     });
     let handoff = Handoff::decode(&serde_json::to_vec(&draft)?)?;
 
-    let mut reviewer = OfflineProvider {
-        script: r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"{\"summary\":\"reviewed\",\"findings\":[]}"}'"#,
-        cancel_after_start: None,
-    };
-    let result = store.execute(
+    let mut last_id = None;
+    for (severity, threshold, expected_block) in [
+        (None, Severity::Minor, false),
+        (Some(Severity::Nit), Severity::Minor, false),
+        (Some(Severity::Nit), Severity::Nit, true),
+        (Some(Severity::Minor), Severity::Minor, true),
+        (Some(Severity::Major), Severity::Minor, true),
+        (Some(Severity::Critical), Severity::Critical, true),
+        (Some(Severity::Critical), Severity::Nit, true),
+    ] {
+        let review =
+            record_fixture_review(&store, run.id, &repo, &handoff, &gates, severity, threshold)?;
+        assert_eq!(review.summary, "reviewed");
+        assert_eq!(review.blocks_approval(), expected_block);
+        if let Some(Finding::Structured(finding)) = review.findings.first() {
+            assert!(!finding.anchored);
+            if let Some(previous) = &last_id {
+                assert_eq!(previous, &finding.id);
+            }
+            last_id = Some(finding.id.clone());
+        }
+        let approval = store.approve(run.id, revision.clone(), "owner");
+        if expected_block {
+            assert!(matches!(approval, Err(ApprovalError::Unresolved(1))));
+        } else {
+            assert_eq!(approval?.operator, "owner");
+        }
+    }
+    let first = last_id.ok_or_else(|| anyhow::anyhow!("no recorded finding"))?;
+    repeated_findings_stay_separate(&store, run.id, &repo, &handoff, &gates, &revision, &first)?;
+    record_fixture_review(
+        &store,
         run.id,
-        &mut reviewer,
-        &Request {
-            role: Role::Review,
-            checkout: &repo,
-            prompt: "synthetic",
-        },
-        budget,
-        &cancel,
+        &repo,
+        &handoff,
+        &gates,
+        None,
+        Severity::Minor,
     )?;
-    let receipt = ReviewInput {
-        checkout: &repo,
-        policy: "fixture-policy",
-        handoff: &handoff,
-        gates: &gates,
-        result: &result,
-    };
-    assert_eq!(store.record_review(run.id, &receipt)?.summary, "reviewed");
-    assert_eq!(
-        store.approve(run.id, revision.clone(), "owner")?.operator,
-        "owner"
-    );
     git(&[
         "commit",
         "--allow-empty",
@@ -291,4 +304,111 @@ fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<(
         Err(ApprovalError::Stale)
     ));
     Ok(())
+}
+
+fn repeated_findings_stay_separate(
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    repo: &std::path::Path,
+    handoff: &Handoff,
+    gates: &[metaphor_factory::gates::GateRecord],
+    revision: &Revision,
+    first: &str,
+) -> anyhow::Result<()> {
+    let repeated = record_fixture_findings(
+        store,
+        run,
+        repo,
+        handoff,
+        gates,
+        &[
+            fixture_finding(Severity::Minor, 12),
+            fixture_finding(Severity::Major, 40),
+        ],
+        Severity::Minor,
+    )?;
+    assert_eq!(repeated.blocking_findings, Some(2));
+    let ids: Vec<_> = repeated
+        .findings
+        .iter()
+        .filter_map(|finding| match finding {
+            Finding::Structured(finding) => Some(finding.id.clone()),
+            Finding::Legacy(_) => None,
+        })
+        .collect();
+    assert_eq!(ids.first().map(String::as_str), Some(first));
+    assert_ne!(ids.first(), ids.last());
+    assert!(matches!(
+        store.approve(run, revision.clone(), "owner"),
+        Err(ApprovalError::Unresolved(2))
+    ));
+    Ok(())
+}
+
+fn record_fixture_review(
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    repo: &std::path::Path,
+    handoff: &Handoff,
+    gates: &[metaphor_factory::gates::GateRecord],
+    severity: Option<Severity>,
+    threshold: Severity,
+) -> anyhow::Result<metaphor_factory::approval::Findings> {
+    let findings: Vec<_> = severity
+        .map(|severity| fixture_finding(severity, 12))
+        .into_iter()
+        .collect();
+    record_fixture_findings(store, run, repo, handoff, gates, &findings, threshold)
+}
+
+fn fixture_finding(severity: Severity, line: u32) -> serde_json::Value {
+    serde_json::json!({
+        "severity": severity, "category": "bug", "file": "missing.rs", "line": line,
+        "summary": "Fixture finding", "failure_scenario": "Synthetic input fails",
+        "suggested_fix": "Correct the fixture",
+    })
+}
+
+fn record_fixture_findings(
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    repo: &std::path::Path,
+    handoff: &Handoff,
+    gates: &[metaphor_factory::gates::GateRecord],
+    findings: &[serde_json::Value],
+    threshold: Severity,
+) -> anyhow::Result<metaphor_factory::approval::Findings> {
+    let report = serde_json::json!({
+        "summary": "reviewed",
+        "findings": findings,
+    });
+    let event = serde_json::json!({"event":"completed","output":report.to_string()});
+    let script = format!(
+        r#"cat >/dev/null; printf '%s\n' '{{"event":"started","session":"fixture"}}' '{event}'"#,
+    );
+    let mut reviewer = OfflineProvider {
+        script: &script,
+        cancel_after_start: None,
+    };
+    let result = store.execute(
+        run,
+        &mut reviewer,
+        &Request {
+            role: Role::Review,
+            checkout: repo,
+            prompt: "synthetic",
+        },
+        Duration::from_secs(2),
+        &AtomicBool::new(false),
+    )?;
+    let receipt = ReviewInput {
+        checkout: repo,
+        policy: "fixture-policy",
+        handoff,
+        gates,
+        result: &result,
+        blocking_severity: threshold,
+        reviewed_context: &[],
+    };
+    Ok(store.record_review(run, &receipt)?)
 }

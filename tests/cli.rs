@@ -138,6 +138,14 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
          INSERT INTO approvals(run_id, attempt_id, revision, policy, operator)
          VALUES (1, 1, 'tested-revision', 'policy-digest', 'private-operator-canary');",
     )?;
+    db.execute_batch(
+        "DROP TABLE attempt_models;
+         DROP TABLE review_findings;
+         ALTER TABLE reviews DROP COLUMN blocking_findings;
+         PRAGMA user_version = 6;",
+    )?;
+    assert!(factory(&config, &["run", "audit", "1"])?.status.success());
+    metaphor_factory::store::Store::open_for_write(&dir.path().join("state/factory.sqlite3"))?;
     let output = factory(&config, &["run", "audit", "1"])?;
     ensure!(output.status.success(), "could not export fixture audit");
     assert!(!String::from_utf8_lossy(&output.stdout).contains("canary"));
@@ -146,6 +154,7 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
     assert_eq!(audit["attempts"][0]["duration_seconds"], 12);
     assert_eq!(audit["attempts"][0]["event_count"], 1);
     assert_eq!(audit["review"]["environment"], "fixture");
+    assert_eq!(audit["review"]["blocking_findings"], 0);
     assert_eq!(audit["approvals"][0]["revision"], "tested-revision");
     assert_eq!(audit["remaining_quota"], Value::Null);
     #[cfg(unix)]
@@ -160,6 +169,34 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
         assert!(lines.contains("Review findings  0"));
         assert!(lines.contains("12s"));
         assert!(!lines.contains("canary"));
+        let artifacts = dir.path().join("state/artifacts/run-1");
+        fs::create_dir_all(&artifacts)?;
+        let finding = |severity, summary, anchored| {
+            json!({
+                "id": severity, "severity": severity, "anchored": anchored, "category": "fixture",
+                "file": "fixture.rs", "line": 7, "summary": summary,
+                "failure_scenario": "An input reaches the fixture", "suggested_fix": "Validate the fixture"
+            })
+        };
+        fs::write(
+            artifacts.join("review-details.json"),
+            serde_json::to_vec(&json!({
+                "summary": "reviewed", "findings": [
+                    finding("nit", "cosmetic fixture", true), finding("critical", "critical fixture", false),
+                ],
+            }))?,
+        )?;
+        let details = factory(&config, &["console", "show", "1", "--findings"])?;
+        ensure!(details.status.success(), "could not display findings");
+        let details = String::from_utf8(details.stdout)?;
+        let critical = details
+            .find("\n  critical\n")
+            .ok_or_else(|| anyhow::anyhow!("missing critical group"))?;
+        let nit = details
+            .find("\n  nit\n")
+            .ok_or_else(|| anyhow::anyhow!("missing nit group"))?;
+        assert!(critical < nit);
+        assert!(details.contains("fixture.rs:7 (unanchored)  critical fixture"));
         let legacy = factory(&config, &["console", "plan", "1"])?;
         assert!(!legacy.status.success());
         assert!(String::from_utf8_lossy(&legacy.stderr).contains("no execution plan recorded"));

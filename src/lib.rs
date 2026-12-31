@@ -19,11 +19,13 @@ mod gate_environment;
 pub mod gates;
 mod git;
 pub mod handoff;
+pub mod model_policy;
 #[cfg(unix)]
 pub mod plan;
 pub mod provider;
 #[cfg(unix)]
 pub mod queue;
+pub mod review;
 pub mod run;
 pub mod store;
 #[cfg(unix)]

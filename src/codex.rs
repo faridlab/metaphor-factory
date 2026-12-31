@@ -9,6 +9,8 @@ use crate::provider::{
     provider_process,
 };
 
+use crate::model_policy::{ModelSelection, Provider};
+
 const EXECUTABLE: &str = "codex";
 const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"];
 
@@ -45,44 +47,38 @@ impl Adapter for Codex {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        let mut command = command();
-        command
-            .args([
-                "--ask-for-approval",
-                "never",
-                "exec",
-                "--sandbox",
-                "workspace-write",
-                "--json",
-                "--ephemeral",
-                "--no-read-memories",
-                "--no-subagents",
-                "--ignore-user-config",
-                "-c",
-                "sandbox_workspace_write.exclude_slash_tmp=true",
-                "-c",
-                "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-                "-c",
-                "sandbox_workspace_write.writable_roots=[]",
-                "-c",
-                "sandbox_workspace_write.network_access=false",
-                "--web-search",
-                "disabled",
-                "-",
-            ])
-            .current_dir(request.checkout);
-        Ok(Invocation {
-            command,
-            stdin: request.prompt.as_bytes().to_vec(),
-        })
+        Ok(invocation(request, None, false))
+    }
+
+    fn provider(&self) -> Option<Provider> {
+        Some(Provider::Codex)
+    }
+
+    fn prepare_model(
+        &self,
+        request: &Request<'_>,
+        selection: &ModelSelection,
+        preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        let capabilities = self.probe()?;
+        capabilities.require(request.role)?;
+        selection.check_version(&capabilities.version)?;
+        Ok(invocation(request, Some(selection), preflight))
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
         let normalized = match field(&event, "type")? {
-            "thread.started" => Event::Started {
-                session: field(&event, "thread_id")?.to_owned(),
-            },
+            "thread.started" => {
+                let session = field(&event, "thread_id")?.to_owned();
+                match event.get("model").and_then(Value::as_str) {
+                    Some(model) => Event::StartedWithModel {
+                        session,
+                        model: model.to_owned(),
+                    },
+                    None => Event::Started { session },
+                }
+            }
             "turn.started" | "item.started" | "item.updated" => Event::Progress,
             "item.completed" => {
                 let item = event
@@ -103,6 +99,56 @@ impl Adapter for Codex {
             _ => return Ok(None),
         };
         Ok(Some(normalized))
+    }
+}
+
+fn invocation(
+    request: &Request<'_>,
+    selection: Option<&ModelSelection>,
+    preflight: bool,
+) -> Invocation {
+    let mut command = command();
+    command
+        .args([
+            "--ask-for-approval",
+            "never",
+            "exec",
+            "--sandbox",
+            if preflight {
+                "read-only"
+            } else {
+                "workspace-write"
+            },
+            "--json",
+            "--ephemeral",
+            "--no-read-memories",
+            "--no-subagents",
+            "--ignore-user-config",
+            "-c",
+            "sandbox_workspace_write.exclude_slash_tmp=true",
+            "-c",
+            "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+            "-c",
+            "sandbox_workspace_write.writable_roots=[]",
+            "-c",
+            "sandbox_workspace_write.network_access=false",
+            "--web-search",
+            "disabled",
+        ])
+        .current_dir(request.checkout);
+    if let Some(selection) = selection {
+        command.args(["--model", &selection.model]);
+        if let Some(effort) = &selection.effort {
+            command.args(["-c", &format!("model_reasoning_effort={effort}")]);
+        }
+    }
+    if preflight {
+        command.arg("--skip-git-repo-check");
+    }
+    command.arg("-");
+    Invocation {
+        command,
+        stdin: request.prompt.as_bytes().to_vec(),
     }
 }
 
