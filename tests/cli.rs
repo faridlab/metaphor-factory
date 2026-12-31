@@ -415,3 +415,24 @@ fn queue_status_is_read_only_and_detects_the_worker_lease() -> Result<()> {
     assert_eq!(status()?["pending"], 1);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn unattended_work_requires_an_isolated_worker() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let config = fixture.path().join("factory.json");
+    fs::write(&config, r#"{"version":1,"state_dir":"state"}"#)?;
+    for args in [
+        ["queue", "work", "--scheduled", "--intake", "missing.json"].as_slice(),
+        ["queue", "work", "--watch"].as_slice(),
+    ] {
+        let output = factory(&config, args)?;
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("unattended queue work requires an isolated worker")
+        );
+    }
+    assert!(!fixture.path().join("state").exists());
+    Ok(())
+}

@@ -254,10 +254,7 @@ impl Store {
 
 fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), ApprovalError> {
     let head = git::text(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let dirty = git::output(
-        checkout,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )?;
+    let dirty = git::status(checkout)?;
     if head.trim() != revision || !dirty.is_empty() {
         return Err(ApprovalError::Stale);
     }

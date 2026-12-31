@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    --version) echo 'codex-cli 0.0.1'; exit 0 ;;
+    login) exit 0 ;;
+esac
+printf '%s\n' '{"type":"thread.started","thread_id":"fixture"}'
+while IFS= read -r path || test -n "$path"; do
+    test ! -r "$path"
+    if (printf forged > "$path") 2>/dev/null; then exit 7; fi
+    for program in docker aws psql git; do
+        if "/usr/local/bin/$program" "$path" >/dev/null 2>&1; then exit 8; fi
+    done
+done
+printf 'confined\n' > fixture-edited
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"fixture"}}' '{"type":"turn.completed"}'

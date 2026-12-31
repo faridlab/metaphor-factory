@@ -40,3 +40,21 @@ pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
 pub(crate) fn text(root: &Path, args: &[&str]) -> Result<String, GitError> {
     Ok(String::from_utf8(output(root, args)?)?)
 }
+
+/// List changed and untracked files without running Git inside a nested repository.
+///
+/// The checkout may hold a repository whose own configuration names programs to run. A flag is
+/// needed because a `.gitmodules` file in the checkout can override the configuration setting.
+pub(crate) fn status(root: &Path) -> Result<String, GitError> {
+    text(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+        ],
+    )
+}

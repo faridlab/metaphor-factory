@@ -138,7 +138,7 @@ fn agents(out: &mut impl Write) -> anyhow::Result<()> {
         (
             "Claude Code",
             "review with tools disabled",
-            metaphor_factory::claude::Claude.probe(),
+            metaphor_factory::claude::Claude::default().probe(),
         ),
     ] {
         writeln!(out, "{label}  {limit}")?;

@@ -34,6 +34,8 @@ pub enum WorktreeError {
     UnexpectedHead,
     #[error("worktree contains a change outside the approved paths: {}", .0.display())]
     OutOfScope(PathBuf),
+    #[error("the implementation created a Git repository inside the checkout: {}", .0.display())]
+    NestedRepository(PathBuf),
     #[error("the implementation produced no changed files")]
     NoChanges,
     #[error("the Git status response was invalid")]
@@ -166,10 +168,7 @@ impl Worktree {
     /// # Errors
     /// Returns an error for an uncommitted or unrelated revision or if Git cannot inspect it.
     pub fn capture(&self) -> Result<Changes, WorktreeError> {
-        let dirty = git::output(
-            &self.path,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-        )?;
+        let dirty = git::status(&self.path)?;
         if !dirty.is_empty() {
             return Err(WorktreeError::Dirty);
         }
@@ -221,16 +220,7 @@ impl Worktree {
         subject: &str,
     ) -> Result<Changes, WorktreeError> {
         self.require_detached_head(&self.base)?;
-        let status = git::text(
-            &self.path,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--no-renames",
-            ],
-        )?;
+        let status = git::status(&self.path)?;
         let mut paths = Vec::new();
         for entry in status.split_terminator('\0') {
             let path = entry
@@ -238,6 +228,10 @@ impl Worktree {
                 .filter(|value| !value.is_empty())
                 .ok_or(WorktreeError::InvalidStatus)?;
             approve_path(Path::new(path), allowed)?;
+            // Git lists an untracked repository as one directory instead of its files.
+            if let Some(nested) = path.strip_suffix('/') {
+                return Err(WorktreeError::NestedRepository(nested.into()));
+            }
             paths.push(path);
         }
         if paths.is_empty() {

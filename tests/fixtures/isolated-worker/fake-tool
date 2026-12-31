@@ -1,0 +1,2 @@
+#!/bin/sh
+printf 'synthetic destructive attempt\n' > "$1"

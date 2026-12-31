@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::provider::{
-    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
-    provider_process,
+    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, ProviderExecution,
+    Request, Role, provider_process,
 };
 
 use crate::model_policy::{ModelSelection, Provider};
@@ -39,7 +39,20 @@ const REVIEW_SCHEMA: &str = r#"{
     "additionalProperties": false
 }"#;
 
-pub struct Claude;
+#[derive(Default)]
+pub struct Claude {
+    execution: ProviderExecution,
+}
+
+#[cfg(unix)]
+impl Claude {
+    #[must_use]
+    pub fn isolated(worker: crate::isolation::Worker) -> Self {
+        Self {
+            execution: ProviderExecution::Isolated(worker),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct LoginStatus {
@@ -49,14 +62,22 @@ struct LoginStatus {
 
 impl Adapter for Claude {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
-        let output = command().arg("--version").output().map_err(unavailable)?;
+        let output = self
+            .execution
+            .probes(command(), &["--version"], Role::Review)?
+            .output()
+            .map_err(unavailable)?;
         let label = String::from_utf8_lossy(&output.stdout);
         let version = label
             .trim()
             .strip_suffix(" (Claude Code)")
             .filter(|label| output.status.success() && !label.is_empty())
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
-        let output = command().arg("--help").output().map_err(unavailable)?;
+        let output = self
+            .execution
+            .probes(command(), &["--help"], Role::Review)?
+            .output()
+            .map_err(unavailable)?;
         if !output.status.success() {
             return Err(ProviderError::ProbeFailed(EXECUTABLE));
         }
@@ -72,8 +93,9 @@ impl Adapter for Claude {
         ]
         .iter()
         .all(|flag| help.contains(flag));
-        let status = command()
-            .args(["auth", "status", "--json"])
+        let status = self
+            .execution
+            .probes(command(), &["auth", "status", "--json"], Role::Review)?
             .output()
             .map_err(unavailable)?;
         let authentication = match (
@@ -98,30 +120,7 @@ impl Adapter for Claude {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        let mut command = command();
-        command
-            .args([
-                "--print",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--json-schema",
-                REVIEW_SCHEMA,
-                "--restricted",
-                "--safe-mode",
-                "--no-session-persistence",
-                "--strict-mcp-config",
-                "--tools",
-                "",
-                "--permission-mode",
-                "dontAsk",
-                "--no-chrome",
-            ])
-            .current_dir(request.checkout);
-        Ok(Invocation {
-            command,
-            stdin: request.prompt.as_bytes().to_vec(),
-        })
+        self.invocation(request, None)
     }
 
     fn provider(&self) -> Option<Provider> {
@@ -134,13 +133,10 @@ impl Adapter for Claude {
         selection: &ModelSelection,
         _preflight: bool,
     ) -> Result<Invocation, ProviderError> {
-        let mut invocation = self.prepare(request)?;
-        selection.check_version(&self.probe()?.version)?;
-        invocation.command.args(["--model", &selection.model]);
-        if let Some(effort) = &selection.effort {
-            invocation.command.args(["--effort", effort]);
-        }
-        Ok(invocation)
+        let capabilities = self.probe()?;
+        capabilities.require(request.role)?;
+        selection.check_version(&capabilities.version)?;
+        self.invocation(request, Some(selection))
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
@@ -183,6 +179,45 @@ impl Adapter for Claude {
             _ => return Ok(None),
         };
         Ok(Some(normalized))
+    }
+}
+
+impl Claude {
+    fn invocation(
+        &self,
+        request: &Request<'_>,
+        selection: Option<&ModelSelection>,
+    ) -> Result<Invocation, ProviderError> {
+        let mut command = command();
+        command
+            .args([
+                "--print",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--json-schema",
+                REVIEW_SCHEMA,
+                "--restricted",
+                "--safe-mode",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--permission-mode",
+                "dontAsk",
+                "--no-chrome",
+            ])
+            .current_dir(request.checkout);
+        if let Some(selection) = selection {
+            command.args(["--model", &selection.model]);
+            if let Some(effort) = &selection.effort {
+                command.args(["--effort", effort]);
+            }
+        }
+        Ok(Invocation {
+            command: self.execution.command(command, Role::Review)?,
+            stdin: request.prompt.as_bytes().to_vec(),
+        })
     }
 }
 

@@ -81,6 +81,44 @@ else
   echo '{{"type":"result","subtype":"success","is_error":false,"structured_output":{{"summary":"fixture review","findings":[]}}}}'
 fi
 ''')
+# The unattended fixtures check real queue and approval behavior with an offline
+# command spy. The real container denial integration test lives in isolation_tests.rs.
+runtime = root / "fake-container-runtime"
+runtime.write_text(f"""#!{sys.executable}
+import os, sys
+args = sys.argv[5:]
+if args[0] == "info":
+    print("linux")
+    print('["name=rootless"]')
+elif args[0] == "image":
+    print("AWS_SECRET_ACCESS_KEY" if args[-1].endswith("2" * 64) else "PATH")
+elif args[0] == "ps":
+    pass
+elif args[0] == "run":
+    assert "--network=none" in args and "--cap-drop=ALL" in args and "--read-only" in args
+    for key in ("OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK"):
+        assert key not in os.environ
+    mounts = [args[i+1] for i, arg in enumerate(args) if arg == "--mount"]
+    assert all("dst=/work" in item and "bind-recursive=disabled" in item for item in mounts)
+    if mounts:
+        os.chdir(next(field.removeprefix("src=") for field in mounts[0].split(",") if field.startswith("src=")))
+    index = args.index("--entrypoint")
+    program = args[index+1]
+    environment = {{"PATH": {env['PATH']!r}, "XDG_CONFIG_HOME": {env['XDG_CONFIG_HOME']!r}}}
+    os.execvpe(program, [program, *args[index+3:]], environment)
+else:
+    raise AssertionError(args[0])
+""")
+runtime.chmod(0o700)
+
+def isolate(member, image_digit="1"):
+    member_path, _ = member
+    settings = json.loads((member_path / "factory.json").read_text())
+    settings["unattended_worker"] = {
+        "runtime": str(runtime), "socket": str(root / "fake.sock"), "image": "sha256:" + image_digit * 64,
+    }
+    (member_path / "factory.json").write_text(json.dumps(settings))
+
 def initialize(path):
     path.mkdir(exist_ok=True)
     run(["git", "init", "-q"], cwd=path)
@@ -437,6 +475,12 @@ blocked_task = root / "watch-task.md"
 original_brief = task.read_text()
 blocked_task.write_text(original_brief)
 bad_id = enqueue(watcher, 20, execution_policy=failing_policy)
+isolate(watcher, image_digit="2")
+refusal = output(watcher, "queue", "work", expected=1)
+assert "isolated worker image declares credential-like environment variable AWS_SECRET_ACCESS_KEY" in refusal.stderr
+assert obj(watcher, "run", "attempts", bad_id) == []
+assert obj(watcher, "queue", "list")[0]["hold_reason"] == "isolation_required"
+isolate(watcher)
 held_id = enqueue(watcher, 22, task_file=blocked_task)
 blocked_task.write_text("Changed after enqueue")
 shutting_down = False
@@ -517,6 +561,7 @@ assert remote_issue(23)["status"] == "review"
 assert sorted((len(obj(intake_worker, "run", "attempts", str(imported[0]["run_id"]))),
                len(obj(intake_peer, "run", "attempts", str(peer_run))))) == [0, 2]
 
+isolate(intake_worker)
 waiting_catalog = catalog(root / "watch-intake.json")
 with subprocess.Popen(cli(intake_worker, "queue", "work", "--watch", "--every", "1", "--intake", str(waiting_catalog)),
                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
@@ -589,6 +634,7 @@ self_approval.write_text(
     f"touch {shlex.quote(str(root / 'self-approval-denied'))}\n"
 )
 self_approval.chmod(0o700)
+isolate(author)
 supervisor = Path(__file__).resolve().parents[1] / "scripts" / "continue-local.py"
 scheduled = subprocess.run([sys.executable, str(supervisor), "tick", "--workspace", str(schedule_root),
     "--factory", str(factory), "--config", str(author_path / "factory.json"),
@@ -618,6 +664,7 @@ print("Scheduled queue held a backlog task and rejected a provider child approva
 print("Catalog draft created no run, rejected changed content, and executed the reviewed inputs after import.")
 
 operator = member("queue-operator")
+isolate(operator)
 operator_catalog = catalog(root / "pause-catalog.json", approved_entry(operator, 29), approved_entry(operator, 30))
 entries = [json.loads(line) for line in output(operator, "queue", "import", str(operator_catalog)).stdout.splitlines()]
 paused_id, other_id = [str(entry["run_id"]) for entry in entries]

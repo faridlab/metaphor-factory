@@ -43,6 +43,12 @@ struct Cli {
 enum Command {
     /// Validate the configuration file.
     CheckConfig,
+    /// Report the access allowed to an unattended worker.
+    #[cfg(unix)]
+    AccessCheck {
+        #[arg(long)]
+        policy: Option<PathBuf>,
+    },
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
     Plan {
@@ -202,6 +208,8 @@ fn main() -> anyhow::Result<()> {
     let config = || Config::load(&cli.config);
     let stdout = io::stdout().lock();
     match cli.command {
+        #[cfg(unix)]
+        Command::AccessCheck { policy } => access_check(&config()?, policy.as_deref(), stdout),
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
         Command::Plan {
@@ -217,7 +225,7 @@ fn main() -> anyhow::Result<()> {
             let cancel = std::sync::atomic::AtomicBool::new(false);
             policy.check_providers(
                 &mut metaphor_factory::codex::Codex::default(),
-                &mut metaphor_factory::claude::Claude,
+                &mut metaphor_factory::claude::Claude::default(),
                 &cancel,
             )?;
             write_json(stdout, &json!({"provider_check": "passed"}))
@@ -281,6 +289,31 @@ fn main() -> anyhow::Result<()> {
         Command::Queue { view } => queue_cli::run(view, &config()?, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn access_check(
+    config: &Config,
+    policy: Option<&std::path::Path>,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let worker = config.unattended_worker.as_ref().ok_or_else(|| anyhow::anyhow!(
+                "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
+            ))?;
+    if let Some(path) = policy {
+        metaphor_factory::workflow::Policy::decode(&read_input(path)?)?.verify_worker()?;
+    }
+    worker.open()?;
+    write_json(
+        stdout,
+        &json!({
+            "status": "isolated",
+            "needed": ["dedicated worktree", "scratch home"],
+            "blocked": ["host HOME", "cloud credential files", "database credentials", "Git credentials",
+                "signed-in host tools", "host sockets", "network hosts", "Factory state",
+                "DIT tracker", "approval records", "key enrollment"],
+        }),
+    )
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
