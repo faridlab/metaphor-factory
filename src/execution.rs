@@ -7,6 +7,7 @@ use metaphor_factory::{
     context,
     dit::Tracker,
     handoff::Revision,
+    isolation::{IsolationError, Worker},
     run::RunId,
     store::Store,
     workflow::{self, Inputs, Policy, ReviewReady},
@@ -69,6 +70,18 @@ impl<'a> Prepared<'a> {
         cancel: &AtomicBool,
         queued_tracker: Option<&Tracker<'_>>,
     ) -> anyhow::Result<ReviewReady> {
+        let worker = self
+            .config
+            .unattended_worker
+            .as_ref()
+            .map(|config| {
+                self.policy.verify_worker()?;
+                if self.spec.with_metaphor_brief {
+                    return Err(IsolationError::HostCheck("Metaphor brief".to_owned()));
+                }
+                config.open()
+            })
+            .transpose()?;
         let record = store.run(id)?;
         let registered = Tracker::Registered(record.task.tracker());
         let tracker = queued_tracker.unwrap_or(&registered);
@@ -82,21 +95,32 @@ impl<'a> Prepared<'a> {
         } else {
             None
         };
-        let inputs = self.inputs(id, brief.as_deref());
+        let inputs = self.inputs(id, brief.as_deref(), worker.as_ref());
         let execute = if queued_tracker.is_some() {
             workflow::execute_queued
         } else {
             workflow::execute
         };
-        Ok(execute(
+        let mut implementation = worker
+            .as_ref()
+            .map_or_else(Codex::default, |worker| Codex::isolated(worker.clone()));
+        let mut reviewer = worker
+            .as_ref()
+            .map_or_else(Claude::default, |worker| Claude::isolated(worker.clone()));
+        let result = execute(
             store,
             tracker,
             &inputs,
-            &mut Codex::default(),
-            &mut Claude,
+            &mut implementation,
+            &mut reviewer,
             cancel,
-        )?)
+        );
+        if let Some(worker) = &worker {
+            worker.finish()?;
+        }
+        Ok(result?)
     }
+
     pub(crate) fn resume_review(
         &self,
         store: &Store,
@@ -104,15 +128,23 @@ impl<'a> Prepared<'a> {
         shared: &metaphor_factory::shared_dit::SharedTracker,
         cancel: &AtomicBool,
     ) -> anyhow::Result<Revision> {
+        if self.config.unattended_worker.is_some() {
+            self.policy.verify_worker()?;
+        }
         Ok(workflow::resume_shared_review(
             store,
             shared,
-            &self.inputs(run, None),
+            &self.inputs(run, None, None),
             cancel,
         )?)
     }
 
-    fn inputs<'b>(&'b self, run: RunId, brief: Option<&'b str>) -> Inputs<'b> {
+    fn inputs<'b>(
+        &'b self,
+        run: RunId,
+        brief: Option<&'b str>,
+        worker: Option<&'b Worker>,
+    ) -> Inputs<'b> {
         Inputs {
             run,
             source: &self.selected.project_root,
@@ -125,6 +157,7 @@ impl<'a> Prepared<'a> {
             brief,
             policy: &self.policy,
             orcargo: self.selected.orcargo_target(),
+            worker,
         }
     }
 }

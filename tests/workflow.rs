@@ -212,6 +212,7 @@ fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
                 brief: None,
                 policy: &policy,
                 orcargo: None,
+                worker: None,
             },
             &mut implement,
             &mut review,
@@ -306,6 +307,7 @@ fn metaphor_completion_runs_after_review_and_blocks_approval_on_failure() -> Res
                 brief: None,
                 policy: &policy,
                 orcargo: None,
+                worker: None,
             },
             &mut FixtureProvider {
                 script: CHANGE,
@@ -386,9 +388,10 @@ fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<(
             brief: None,
             policy: &policy,
             orcargo: None,
+            worker: None,
         },
         &mut Codex::default(),
-        &mut Claude,
+        &mut Claude::default(),
         &AtomicBool::new(false),
     )?;
     assert_eq!(

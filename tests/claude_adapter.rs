@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn accepts_only_a_structured_review_result() -> anyhow::Result<()> {
-    let mut adapter = Claude;
+    let mut adapter = Claude::default();
     let mut stream = Stream::default();
     for line in [
         r#"{"type":"system","subtype":"init","session_id":"test"}"#,
@@ -46,11 +46,11 @@ fn parses_a_structured_finding_and_rejects_unknown_severity() -> anyhow::Result<
         }
     });
     assert!(
-        matches!(Claude.decode(&result.to_string())?, Some(Event::Completed { output })
+        matches!(Claude::default().decode(&result.to_string())?, Some(Event::Completed { output })
         if output.contains("src/net.rs") && output.contains("critical"))
     );
     result["structured_output"]["findings"][0]["severity"] = json!("info");
-    assert!(Claude.decode(&result.to_string()).is_err());
+    assert!(Claude::default().decode(&result.to_string()).is_err());
     Ok(())
 }
 
@@ -84,7 +84,7 @@ fn claude_can_review_a_synthetic_revision_and_handoff() -> anyhow::Result<()> {
         "Review synthetic revision {}. Handoff: answer.txt changed from 'two' to 'three'. Acceptance criterion: the file states the number after two. Summarize your findings using the review schema.",
         revision.trim()
     );
-    let mut adapter = Claude;
+    let mut adapter = Claude::default();
     anyhow::ensure!(adapter.probe()?.authentication == AuthStatus::ReportedAvailable);
     let mut invocation = adapter.prepare(&Request {
         role: Role::Review,

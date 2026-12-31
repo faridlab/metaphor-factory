@@ -31,6 +31,7 @@ pub enum QueueHold {
     DitClaimLost,
     DitUnavailable,
     RepositoryBusy,
+    IsolationRequired,
     OperatorPaused,
 }
 
@@ -42,6 +43,7 @@ impl QueueHold {
             Self::DitClaimLost => "dit_claim_lost",
             Self::DitUnavailable => "dit_unavailable",
             Self::RepositoryBusy => "repository_busy",
+            Self::IsolationRequired => "isolation_required",
             Self::OperatorPaused => "operator_paused",
         }
     }

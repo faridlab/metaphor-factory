@@ -5,8 +5,8 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::provider::{
-    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
-    provider_process,
+    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, ProviderExecution,
+    Request, Role, provider_process,
 };
 
 use crate::model_policy::{ModelSelection, Provider};
@@ -18,19 +18,36 @@ const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"]
 #[derive(Default)]
 pub struct Codex {
     last_message: Option<String>,
+    execution: ProviderExecution,
+}
+
+#[cfg(unix)]
+impl Codex {
+    #[must_use]
+    pub fn isolated(worker: crate::isolation::Worker) -> Self {
+        Self {
+            execution: ProviderExecution::Isolated(worker),
+            ..Self::default()
+        }
+    }
 }
 
 impl Adapter for Codex {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
-        let version = command().arg("--version").output().map_err(unavailable)?;
+        let version = self
+            .execution
+            .probes(command(), &["--version"], Role::Implement)?
+            .output()
+            .map_err(unavailable)?;
         let label = String::from_utf8_lossy(&version.stdout);
         let version = label
             .trim()
             .strip_prefix("codex-cli ")
             .filter(|value| version.status.success() && !value.is_empty())
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
-        let status = command()
-            .args(["login", "status"])
+        let status = self
+            .execution
+            .probes(command(), &["login", "status"], Role::Implement)?
             .output()
             .map_err(unavailable)?;
         let authentication = if status.status.success() {
@@ -47,7 +64,7 @@ impl Adapter for Codex {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        Ok(invocation(request, None, false))
+        invocation(&self.execution, request, None, false)
     }
 
     fn provider(&self) -> Option<Provider> {
@@ -63,7 +80,7 @@ impl Adapter for Codex {
         let capabilities = self.probe()?;
         capabilities.require(request.role)?;
         selection.check_version(&capabilities.version)?;
-        Ok(invocation(request, Some(selection), preflight))
+        invocation(&self.execution, request, Some(selection), preflight)
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
@@ -103,10 +120,11 @@ impl Adapter for Codex {
 }
 
 fn invocation(
+    execution: &ProviderExecution,
     request: &Request<'_>,
     selection: Option<&ModelSelection>,
     preflight: bool,
-) -> Invocation {
+) -> Result<Invocation, ProviderError> {
     let mut command = command();
     command
         .args([
@@ -142,14 +160,21 @@ fn invocation(
             command.args(["-c", &format!("model_reasoning_effort={effort}")]);
         }
     }
-    if preflight {
+    if preflight || !matches!(execution, ProviderExecution::Host) {
         command.arg("--skip-git-repo-check");
     }
     command.arg("-");
-    Invocation {
-        command,
+    Ok(Invocation {
+        command: execution.command(
+            command,
+            if preflight {
+                Role::Review
+            } else {
+                request.role
+            },
+        )?,
         stdin: request.prompt.as_bytes().to_vec(),
-    }
+    })
 }
 
 fn command() -> Command {
