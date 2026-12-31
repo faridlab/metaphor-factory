@@ -65,6 +65,10 @@ pub enum StoreError {
     QueueManaged(i64),
     #[error("run {0} is not available for dispatch")]
     QueueUnavailable(i64),
+    #[error("run {0} is paused by the operator")]
+    QueuePaused(i64),
+    #[error("run {0} is not an undispatched queue entry")]
+    QueuePauseUnavailable(i64),
     #[cfg(unix)]
     #[error("provider execution: {0}")]
     Execution(#[from] ExecutionError),

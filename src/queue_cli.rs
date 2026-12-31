@@ -19,7 +19,7 @@ use metaphor_factory::{
     queue::{QueueHold, QueueRequest},
     run::{RunId, RunStatus},
     shared_dit::{SharedConfig, SharedTracker},
-    store::Store,
+    store::{Store, StoreError},
     workflow::WorkflowError,
     worktree::WorktreeError,
 };
@@ -50,6 +50,10 @@ pub(crate) enum View {
         #[arg(long)]
         intake: Option<PathBuf>,
     },
+    /// Pause an undispatched queued run.
+    Pause { id: RunId },
+    /// Resume a paused queued run.
+    Resume { id: RunId },
     /// Display queue entries and their current state.
     List,
     /// Display revisions awaiting approval, requested changes, or DIT publication.
@@ -121,6 +125,12 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
                 intake.as_deref(),
                 stdout,
             )
+        }
+        View::Pause { id } | View::Resume { id } => {
+            let paused = matches!(view, View::Pause { .. });
+            let store = Store::open_for_write(&config.database_path())?;
+            store.set_queue_paused(id, paused)?;
+            write_json(stdout, &json!({ "run_id": id, "paused": paused }))
         }
         View::List | View::Decisions => {
             let path = config.database_path();
@@ -432,6 +442,14 @@ fn dispatch(
             ) =>
         {
             hold(store, entry, QueueHold::RepositoryBusy)
+        }
+        Err(error)
+            if matches!(
+                error.downcast_ref::<WorkflowError>(),
+                Some(WorkflowError::Store(StoreError::QueuePaused(_)))
+            ) =>
+        {
+            Ok(json!({ "run_id": id, "status": QueueHold::OperatorPaused }))
         }
         Err(error) => Err(error),
     }

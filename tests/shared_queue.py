@@ -91,7 +91,7 @@ remote = root / "shared.git"
 run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
 run(["git", "init", "--initial-branch=main"], cwd=tracker)
 run([real_dit, "init"], cwd=tracker)
-for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 29)]):
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 31)]):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 
@@ -564,3 +564,26 @@ output(author, "queue", "work")
 assert status(author, str(admitted["run_id"])) == "awaiting_approval"
 assert remote_issue(28)["status"] == "review"
 print("Catalog draft created no run, rejected changed content, and executed the reviewed inputs after import.")
+
+operator = member("queue-operator")
+operator_catalog = catalog(root / "pause-catalog.json", approved_entry(operator, 29), approved_entry(operator, 30))
+entries = [json.loads(line) for line in output(operator, "queue", "import", str(operator_catalog)).stdout.splitlines()]
+paused_id, other_id = [str(entry["run_id"]) for entry in entries]
+assert obj(operator, "queue", "pause", paused_id)["paused"]
+with subprocess.Popen(cli(operator, "queue", "work", "--watch", "--every", "1", "--intake", str(operator_catalog)),
+                      env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+    try:
+        wait_for(lambda: status(operator, other_id) == "awaiting_approval", "independent queued work did not progress")
+        assert obj(operator, "run", "attempts", paused_id) == []
+        item = next(item for item in obj(operator, "queue", "list") if str(item["run"]["id"]) == paused_id)
+        assert item["hold_reason"] == "operator_paused" and item["dispatched"] is False
+        assert remote_issue(29)["status"] == "todo"
+        assert obj(operator, "queue", "resume", paused_id)["paused"] is False
+        wait_for(lambda: status(operator, paused_id) == "awaiting_approval", "resumed run did not execute")
+        assert len(obj(operator, "run", "attempts", paused_id)) == 2
+        assert "undispatched queue entry" in output(operator, "queue", "pause", paused_id, expected=1).stderr
+    finally:
+        worker.send_signal(signal.SIGINT)
+        _, stderr = worker.communicate(timeout=4)
+        assert worker.returncode == 0, stderr
+print("Operator pause survived catalog reimports; independent work advanced and the resumed run executed exactly once.")
