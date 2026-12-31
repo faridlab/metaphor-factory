@@ -229,14 +229,27 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
     ) -> Result<(), DitError> {
+        self.record_with_revision(claim, id, disposition, None)
+    }
+
+    pub(crate) fn record_with_revision(
+        &self,
+        claim: &Claim,
+        id: RunId,
+        disposition: Disposition,
+        tested: Option<&crate::handoff::Revision>,
+    ) -> Result<(), DitError> {
         #[cfg(unix)]
         let _mutation = self.lock_mutation()?;
         let (message, status) = match disposition {
             Disposition::ReadyForReview => ("is ready for review", "review"),
             Disposition::Failed => ("did not pass its required steps", "todo"),
         };
+        let revision = tested.map_or_else(String::new, |value| {
+            format!(" at tested revision {}", value.as_str())
+        });
         let evidence = format!(
-            "Factory run {} {message}. Inspect the local run history with `metaphor-factory run attempts {}`.",
+            "Factory run {} {message}{revision}. Inspect the local run history with `metaphor-factory run attempts {}`.",
             id.get(),
             id.get()
         );
@@ -259,7 +272,7 @@ impl Tracker<'_> {
     ) -> Result<(), DitError> {
         match self {
             Self::Shared(shared) => shared.record(claim, id, disposition, tested),
-            _ => self.record(claim, id, disposition),
+            _ => self.record_with_revision(claim, id, disposition, tested),
         }
     }
 

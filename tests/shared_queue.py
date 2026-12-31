@@ -608,6 +608,8 @@ overview = obj(author, "queue", "status")
 assert overview["decisions"] == 1
 audit = obj(author, "run", "audit", resolution)
 assert len(audit["attempts"]) == 2 and audit["approvals"] == []
+review = run([real_dit, "issue", "show", "#28"], cwd=tracker).stdout
+assert f'tested revision {audit["review"]["revision"]}' in review
 approval = obj(author, "run", "approve", resolution, "--revision", audit["review"]["revision"],
                "--operator", "fixture-owner", "--complete-issue")
 assert approval["tested"] == audit["review"]["revision"]
