@@ -120,7 +120,7 @@ A DIT blocker keeps its run queued until the issue is ready. If the policy, task
 
 ## Intake from an approved catalog
 
-A trusted operator can authorize several scoped tasks in a version 1 local catalog. Each entry pins the stable DIT issue ID, Git base, target, and the SHA-256 checksums of the task and policy files. Paths to those files are relative to the catalog. Policy and task data come from the operator's files.
+A trusted operator can authorize several scoped tasks in a version 1 local catalog. Each entry pins the stable DIT issue ID, Git base, target, and the SHA-256 checksums of the task and policy files. Relative file paths are resolved against the catalog folder. Policy and task data come from the operator's files.
 
 ```json
 {
@@ -141,9 +141,12 @@ A trusted operator can authorize several scoped tasks in a version 1 local catal
 }
 ```
 
-Get the stable ID from the issue's `id` in `dit -W team-dit ai page '#17' --format json --budget 0`. Use `shasum -a 256` to record each file's checksum.
+Generate a draft for one scoped issue. Review the target, base and file paths before admitting it to the queue.
 
 ```sh
+metaphor-factory queue draft --tracker team-dit --issue 17 \
+  --workspace shop --project apps/storefront --environment local \
+  --base "$BASE_COMMIT" --policy policy.json --task task-17.md > approved.json
 metaphor-factory queue import approved.json
 metaphor-factory queue work --watch --intake approved.json --jobs 2
 ```

@@ -31,6 +31,8 @@ use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
 pub(crate) enum View {
     /// Enqueue the scoped inputs for a registered run.
     Enqueue(ExecuteArgs),
+    /// Print a catalog draft for one scoped task.
+    Draft(crate::intake::DraftArgs),
     /// Register and enqueue tasks from an approved local catalog.
     Import { catalog: PathBuf },
     /// Dispatch queued runs in one pass or watch for more work.
@@ -94,6 +96,7 @@ impl SharedRequest {
 pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match view {
         View::Enqueue(args) => enqueue(args, config, stdout),
+        View::Draft(args) => crate::intake::draft(args, config, stdout),
         View::Import { catalog } => {
             let store = Store::open_for_write(&config.database_path())?;
             let failures = crate::intake::import(&catalog, config, &store, stdout, true)?;

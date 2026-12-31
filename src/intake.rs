@@ -4,21 +4,21 @@ use std::path::Path;
 
 use metaphor_factory::run::{RunId, TaskRef};
 use metaphor_factory::store::Store;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::execution::Prepared;
 use crate::queue_cli::{Request, SharedRequest, identify_issue};
 use crate::{Config, ExecutionSpec, read_input, write_json};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
     version: u32,
     entries: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     tracker: String,
@@ -27,6 +27,46 @@ struct Entry {
     policy_sha256: String,
     task_sha256: String,
     execution: ExecutionSpec,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct DraftArgs {
+    #[arg(long)]
+    tracker: String,
+    #[arg(long)]
+    issue: NonZeroU32,
+    #[command(flatten)]
+    execution: ExecutionSpec,
+}
+
+pub(crate) fn draft(
+    mut args: DraftArgs,
+    config: &Config,
+    mut stdout: impl Write,
+) -> anyhow::Result<()> {
+    let task = TaskRef::new(args.tracker, args.issue)?;
+    let (_, issue_id) = identify_issue(&task)?;
+    args.execution.policy = args.execution.policy.canonicalize()?;
+    args.execution.task = args.execution.task.canonicalize()?;
+    let prepared = Prepared::read(&args.execution, config)?;
+    let (policy_sha256, task_sha256) = prepared.approved_checksums();
+    let entry = Entry {
+        tracker: task.tracker().to_owned(),
+        issue: task.issue(),
+        issue_id,
+        policy_sha256,
+        task_sha256,
+        execution: args.execution,
+    };
+    serde_json::to_writer_pretty(
+        &mut stdout,
+        &Catalog {
+            version: 1,
+            entries: vec![entry],
+        },
+    )?;
+    writeln!(stdout)?;
+    Ok(())
 }
 
 impl Entry {
@@ -48,8 +88,9 @@ impl Entry {
         self.execution.policy = directory.join(&self.execution.policy).canonicalize()?;
         self.execution.task = directory.join(&self.execution.task).canonicalize()?;
         let prepared = Prepared::read(&self.execution, config)?;
+        let (policy_sha256, task_sha256) = prepared.approved_checksums();
         anyhow::ensure!(
-            prepared.matches_approved_files(&self.policy_sha256, &self.task_sha256),
+            policy_sha256 == self.policy_sha256 && task_sha256 == self.task_sha256,
             "task or policy bytes differ from the catalog checksums"
         );
         let fingerprint = prepared.fingerprint()?;
