@@ -451,7 +451,7 @@ fn check_completion(
     tested: (&Path, &Revision),
     cancel: &AtomicBool,
 ) -> Result<(), WorkflowError> {
-    let record = completion::check(
+    let mut record = completion::check(
         tracker,
         issue,
         input.workspace_root,
@@ -469,10 +469,11 @@ fn check_completion(
     let artifact = input
         .state_dir
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
-    let directory = artifact.parent().ok_or(WorkflowError::Input)?;
-    let mut receipt = tempfile::NamedTempFile::new_in(directory)?;
-    receipt.write_all(&serde_json::to_vec_pretty(&record)?)?;
-    receipt.persist(artifact).map_err(|error| error.error)?;
+    record.bind_policy(&input.policy.digest);
+    record.persist(&artifact)?;
+    if record.cancelled() {
+        return Err(WorkflowError::Cancelled);
+    }
     if record.outcome != GateOutcome::Passed {
         return Err(WorkflowError::GateHeld(record.name));
     }
@@ -625,14 +626,18 @@ fn verify_and_review(
     let mut evidence = Vec::new();
     for (index, gate) in input.policy.document.gates.iter().enumerate() {
         let artifact = artifacts.join(format!("gate-{index}.json"));
-        let record = gate.run(
+        let mut record = gate.run(
             checkout.path(),
             &changes.tested,
             input.environment,
             timeout,
             cancel,
         )?;
-        write_record(&input.state_dir.join(&artifact), &record)?;
+        record.bind_policy(&input.policy.digest);
+        record.persist(&input.state_dir.join(&artifact))?;
+        if record.cancelled() {
+            return Err(WorkflowError::Cancelled);
+        }
         if record.outcome != GateOutcome::Passed {
             return Err(WorkflowError::GateHeld(record.name));
         }

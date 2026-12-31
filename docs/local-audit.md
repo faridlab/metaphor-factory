@@ -21,3 +21,5 @@ The allowlist excludes prompts, provider output, findings text, local checkout a
 ## Verification
 
 The locked Rust suite covers foreign paths, stale revisions, failed gates, subprocess cancellation, output redaction and the audit allowlist. The audit output was also verified against approved Reelay × Etalase and Serpa runs. Both contain two completed attempts and one matching approval receipt.
+
+Gate receipts record the redacted command, policy digest, start and finish in Unix milliseconds, elapsed milliseconds, and the failure reason when applicable. Each receipt references a private local log beside it. The log retains bounded excerpts of stdout and stderr. The console shows the last lines on failure. The runner masks recognized secret patterns and values of variables with credential-like names. Keep sensitive values out of gate arguments and output. Gate logs and local paths remain outside the audit export.

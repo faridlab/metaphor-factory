@@ -167,6 +167,94 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn console_shows_gate_diagnostics_and_reads_legacy_receipts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    fs::write(&config, r#"{"version":1,"state_dir":"state"}"#)?;
+    let registered = factory(
+        &config,
+        &["run", "register", "--tracker", "test-dit", "--issue", "42"],
+    )?;
+    ensure!(registered.status.success(), "could not register the run");
+    let artifacts = dir.path().join("state/artifacts/run-1");
+    fs::create_dir_all(&artifacts)?;
+    let revision = "a".repeat(40);
+    fs::write(
+        artifacts.join("gate-0.json"),
+        serde_json::to_vec(&json!({
+            "name": "legacy check", "revision": revision, "environment": "local",
+            "outcome": "passed", "exit_code": 0, "orcargo": null,
+        }))?,
+    )?;
+
+    let repo = tempfile::tempdir()?;
+    let git = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git")
+            .current_dir(repo.path())
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(output.status.success(), "fixture Git command failed");
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    git(&["commit", "--allow-empty", "-qm", "Create fixture revision"])?;
+    let revision = git(&["rev-parse", "HEAD"])?.trim().to_owned().try_into()?;
+    let gate: metaphor_factory::gates::Gate = serde_json::from_value(json!({
+        "name": "test check",
+        "operation": {
+            "kind": "native", "program": "/bin/sh",
+            "args": ["-c", "echo 'test fixture_failure ... FAILED' >&2; echo 'TOKEN=canary-synthetic-gate' >&2; exit 1"]
+        },
+    }))?;
+    let mut receipt = gate.run(
+        repo.path(),
+        &revision,
+        "local",
+        std::time::Duration::from_secs(2),
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
+    receipt.persist(&artifacts.join("gate-1.json"))?;
+    let output = factory(&config, &["console", "show", "1"])?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let view = String::from_utf8(output.stdout)?;
+    for item in [
+        "legacy check",
+        "fixture_failure",
+        "exit_nonzero",
+        "Duration",
+        "/bin/sh",
+    ] {
+        assert!(view.contains(item), "missing {item} in the gate console");
+    }
+    assert!(!view.contains("canary-synthetic-gate"));
+    let audit = factory(&config, &["run", "audit", "1"])?;
+    ensure!(audit.status.success(), "could not export the audit");
+    let audit = String::from_utf8(audit.stdout)?;
+    for local in [
+        "fixture_failure",
+        "gate-1.log",
+        "/bin/sh",
+        "canary-synthetic-gate",
+    ] {
+        assert!(!audit.contains(local), "audit included gate diagnostics");
+    }
+    let database = fs::read(dir.path().join("state/factory.sqlite3"))?;
+    assert!(!String::from_utf8_lossy(&database).contains("canary-synthetic-gate"));
+    Ok(())
+}
+
 #[test]
 fn configuration_validation_does_not_create_state() -> Result<()> {
     let dir = tempfile::tempdir()?;
