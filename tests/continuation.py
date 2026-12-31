@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     factory = root / "metaphor-factory"
     state = root / "state"
     counter = root / "calls"
+    response = state / "last-response.txt"
     for repo in (tracker, factory):
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -37,17 +38,25 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         "import os, pathlib, sys, time\n"
         "assert 'workspace-write' in sys.argv and 'never' in sys.argv\n"
         "assert 'DIT queue' in sys.stdin.read()\n"
+        "pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text('Fixture checked')\n"
         "with open(os.environ['COUNTER'], 'a') as out: out.write('checked\\n')\n"
         "time.sleep(0.5)\n"
-        "pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text('Fixture checked')\n"
     )
     codex.chmod(0o700)
     env = {**os.environ, "COUNTER": str(counter)}
     command = [sys.executable, str(script)]
-    options = ["--workspace", str(root), "--state-dir", str(state), "--codex", str(codex)]
+    options = ["--workspace", str(root), "--state-dir", str(state)]
 
-    def call(mode):
-        return json.loads(subprocess.check_output([*command, mode, *options], env=env, text=True, timeout=6))
+    def run(mode, *flags, executable=codex):
+        return subprocess.run(
+            [*command, mode, *options, "--codex", str(executable), *flags],
+            env=env, text=True, capture_output=True, timeout=6,
+        )
+
+    def call(mode, *flags):
+        result = run(mode, *flags)
+        result.check_returncode()
+        return json.loads(result.stdout)
 
     assert call("status") == {"outcome": "no_runs"} and not state.exists()
     prepared = call("prepare")
@@ -62,12 +71,26 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
             time.sleep(0.01)
         assert counter.exists()
         assert call("tick") == {"outcome": "busy"}
+        assert response.read_text() == "Fixture checked"
         output, _ = worker.communicate(timeout=6)
         assert worker.returncode == 0 and json.loads(output)["outcome"] == "completed"
 
     assert call("tick") == {"outcome": "already_checked"}
+    assert response.read_text() == "Fixture checked"
     commit(tracker, "A new approved DIT checkpoint")
     assert call("tick")["outcome"] == "completed"
-    assert counter.read_text().splitlines() == ["checked", "checked"]
     assert call("status")["outcome"] == "completed"
-    print("Prepared schedule starts a bounded pass, prevents overlap, and wakes again after a new DIT revision.")
+    assert response.read_text() == "Fixture checked"
+    assert counter.read_text().splitlines() == ["checked", "checked"]
+
+    failed = run("tick", "--retry", executable=root / "missing-codex")
+    assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == "failed"
+    status = run("status")
+    assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == "failed"
+    assert not response.exists(), "failed launch left the previous pass's response"
+
+    assert call("tick", "--retry")["outcome"] == "completed"
+    assert call("status")["outcome"] == "completed"
+    assert response.read_text() == "Fixture checked"
+    assert counter.read_text().splitlines() == ["checked", "checked", "checked"]
+    print("Prepared schedule prevents overlap, wakes after DIT changes, and clears old responses before a retry.")
