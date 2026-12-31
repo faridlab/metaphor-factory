@@ -116,6 +116,21 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert call("tick")["outcome"] == "completed"
     assert call("tick") == {"outcome": "already_checked"}
 
+    roadmap.unlink()
+    failed = run("tick")
+    assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == "failed"
+    status = run("status")
+    assert status.returncode == 1 and json.loads(status.stdout) == json.loads(failed.stdout)
+    assert not response.exists(), "failed snapshot left the previous pass's response"
+    assert "snapshot" in (state / "last-run.log").read_text()
+    assert "roadmap-assessments.md" in (state / "last-run.log").read_text()
+    assert counter.read_text().splitlines() == ["checked"] * 4
+
+    roadmap.write_text("Edited local roadmap\n")
+    assert call("tick")["outcome"] == "completed"
+    assert response.read_text() == "Fixture checked"
+    assert call("tick") == {"outcome": "already_checked"}
+
     subprocess.run(["git", "-C", str(factory), "add", str(roadmap)], check=True)
     commit(factory, "Integrated roadmap")
     subprocess.run(
@@ -125,5 +140,5 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert not roadmap.exists()
     assert call("tick")["outcome"] == "completed"
     assert call("tick") == {"outcome": "already_checked"}
-    assert counter.read_text().splitlines() == ["checked"] * 5
-    print("Continuation fixture passed overlap, wakeup, retry, fresh handoff, and integrated roadmap checks.")
+    assert counter.read_text().splitlines() == ["checked"] * 6
+    print("Continuation fixture passed overlap, wakeup, retry, fresh handoff, snapshot recovery, and integrated roadmap checks.")

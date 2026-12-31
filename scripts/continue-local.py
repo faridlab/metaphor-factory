@@ -140,14 +140,21 @@ def tick(args, factory, tracker, state):
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"outcome": "busy"}
-        current = snapshot(factory, tracker)
-        if latest(state).get("snapshot") == current and not args.retry:
-            return {"outcome": "already_checked"}
         try:
-            outcome = model_pass(args, factory, tracker, state, lease)
-        except OSError as error:
-            (state / "last-run.log").write_text(str(error) + "\n")
+            current = snapshot(factory, tracker)
+        except (OSError, subprocess.SubprocessError) as error:
+            current = None
+            (state / "last-response.txt").unlink(missing_ok=True)
+            (state / "last-run.log").write_text(f"Could not read continuation snapshot: {error}\n")
             outcome = "failed"
+        else:
+            if latest(state).get("snapshot") == current and not args.retry:
+                return {"outcome": "already_checked"}
+            try:
+                outcome = model_pass(args, factory, tracker, state, lease)
+            except OSError as error:
+                (state / "last-run.log").write_text(str(error) + "\n")
+                outcome = "failed"
         result = {"snapshot": current, "outcome": outcome,
                   "completed_at": datetime.now(timezone.utc).isoformat()}
         write_result(state, result)
