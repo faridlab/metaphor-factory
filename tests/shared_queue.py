@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -89,7 +91,7 @@ remote = root / "shared.git"
 run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
 run(["git", "init", "--initial-branch=main"], cwd=tracker)
 run([real_dit, "init"], cwd=tracker)
-for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 23)]):
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 28)]):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 
@@ -457,3 +459,82 @@ with subprocess.Popen(cli(watcher, "queue", "work", "--watch", "--every", "1"), 
 assert len([event for event in map(json.loads, stdout.splitlines())
             if event.get("status") == "awaiting_approval"]) == 2
 print("Watch mode continued past a failed gate, picked up newly queued work, retried a restored input, and stopped on SIGINT.")
+
+def approved_entry(member_info, issue):
+    directory, base = member_info
+    return {
+        "tracker": f"dit-{directory.name}",
+        "issue": issue,
+        "issue_id": remote_issue(issue)["id"],
+        "policy_sha256": hashlib.sha256(policy.read_bytes()).hexdigest(),
+        "task_sha256": hashlib.sha256(task.read_bytes()).hexdigest(),
+        "execution": {
+            "target": {"workspace": "example", "project": ".", "environment": "local"},
+            "base": base, "policy": policy.name, "task": task.name,
+        },
+    }
+
+def catalog(path, *entries):
+    path.write_text(json.dumps({"version": 1, "entries": entries}))
+    return path
+
+intake_worker = member("intake")
+intake_peer = member("intake-peer")
+approved = approved_entry(intake_worker, 23)
+initial = catalog(root / "approved.json", approved)
+with ThreadPoolExecutor(max_workers=2) as workers:
+    imports = [workers.submit(obj, intake_worker, "queue", "import", str(initial)) for _ in range(2)]
+    imported = [job.result() for job in imports]
+assert sorted(entry["enqueued"] for entry in imported) == [False, True]
+assert imported[0]["run_id"] == imported[1]["run_id"]
+assert len(obj(intake_worker, "queue", "list")) == 1
+
+mismatch = approved_entry(intake_worker, 24)
+mismatch["task_sha256"] = "0" * 64
+wrong_identity = approved_entry(intake_worker, 25)
+wrong_identity["issue_id"] = approved["issue_id"]
+valid = approved_entry(intake_worker, 26)
+mixed = catalog(root / "mixed.json", mismatch, wrong_identity, valid)
+mixed_result = output(intake_worker, "queue", "import", str(mixed), expected=1)
+assert "catalog checksums" in mixed_result.stderr and "different DIT issue identity" in mixed_result.stderr
+assert json.loads(mixed_result.stdout)["issue"] == 26
+assert {entry["run"]["task"]["issue"] for entry in obj(intake_worker, "queue", "list")} == {23, 26}
+assert remote_issue(24)["status"] == remote_issue(25)["status"] == "todo"
+
+peer_catalog = catalog(root / "peer-catalog.json", approved_entry(intake_peer, 23))
+peer_run = obj(intake_peer, "queue", "import", str(peer_catalog))["run_id"]
+with ThreadPoolExecutor(max_workers=2) as workers:
+    a = workers.submit(output, intake_worker, "queue", "work")
+    b = workers.submit(output, intake_peer, "queue", "work")
+    a.result()
+    b.result()
+assert remote_issue(23)["status"] == "review"
+assert sorted((len(obj(intake_worker, "run", "attempts", str(imported[0]["run_id"]))),
+               len(obj(intake_peer, "run", "attempts", str(peer_run))))) == [0, 2]
+
+waiting_catalog = catalog(root / "watch-intake.json")
+with subprocess.Popen(cli(intake_worker, "queue", "work", "--watch", "--every", "1", "--intake", str(waiting_catalog)),
+                      env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+    try:
+        def watcher_has_lease():
+            probe = subprocess.run(cli(intake_worker, "queue", "work"), env=env,
+                                   capture_output=True, text=True, timeout=5)
+            return probe.returncode != 0 and "execution lock" in probe.stderr
+
+        wait_for(watcher_has_lease, "catalog watcher did not acquire the worker lease")
+        replacement = root / "catalog-next.json"
+        catalog(replacement, approved_entry(intake_worker, 27)).replace(waiting_catalog)
+        wait_for(lambda: any(item["run"]["task"]["issue"] == 27
+                             and item["run"]["status"] == "awaiting_approval"
+                             for item in obj(intake_worker, "queue", "decisions")),
+                 "watcher never picked up the catalog entry")
+    finally:
+        if worker.poll() is None:
+            worker.send_signal(signal.SIGINT)
+        stdout, stderr = worker.communicate(timeout=5)
+        assert worker.returncode == 0, stderr
+events = [json.loads(line) for line in stdout.splitlines()]
+assert len([event for event in events if event.get("source") == "intake"]) == 1
+assert events[-1]["status"] == "awaiting_approval"
+assert obj(intake_worker, "queue", "import", str(waiting_catalog))["enqueued"] is False
+print("Catalog intake rejected wrong bytes and issue identity, imported once per store, used the shared DIT claim, and picked up new catalog entries while watching.")

@@ -1,0 +1,102 @@
+use std::io::{self, Write};
+use std::num::NonZeroU32;
+use std::path::Path;
+
+use metaphor_factory::run::{RunId, TaskRef};
+use metaphor_factory::store::Store;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::execution::Prepared;
+use crate::queue_cli::{Request, SharedRequest, identify_issue};
+use crate::{Config, ExecutionSpec, read_input, write_json};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    version: u32,
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    tracker: String,
+    issue: NonZeroU32,
+    issue_id: String,
+    policy_sha256: String,
+    task_sha256: String,
+    execution: ExecutionSpec,
+}
+
+impl Entry {
+    fn import(
+        mut self,
+        directory: &Path,
+        config: &Config,
+        store: &Store,
+    ) -> anyhow::Result<(RunId, bool)> {
+        let task = TaskRef::new(self.tracker, self.issue)?;
+        if let Some(run) = store.known_intake_run(&task, &self.issue_id)? {
+            return Ok((run, false));
+        }
+        let (tracker_path, issue) = identify_issue(&task)?;
+        anyhow::ensure!(
+            issue == self.issue_id,
+            "the catalog names a different DIT issue identity"
+        );
+        self.execution.policy = directory.join(&self.execution.policy).canonicalize()?;
+        self.execution.task = directory.join(&self.execution.task).canonicalize()?;
+        let prepared = Prepared::read(&self.execution, config)?;
+        anyhow::ensure!(
+            prepared.matches_approved_files(&self.policy_sha256, &self.task_sha256),
+            "task or policy bytes differ from the catalog checksums"
+        );
+        let fingerprint = prepared.fingerprint()?;
+        let request = Request::new(
+            self.execution,
+            fingerprint,
+            tracker_path,
+            SharedRequest::create(config)?,
+        );
+        Ok(store.import_run(task, &issue, &serde_json::to_string(&request)?)?)
+    }
+}
+
+pub(crate) fn import(
+    path: &Path,
+    config: &Config,
+    store: &Store,
+    mut stdout: impl Write,
+    show_existing: bool,
+) -> anyhow::Result<usize> {
+    let path = path.canonicalize()?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("catalog path has no parent"))?;
+    let catalog: Catalog = serde_json::from_slice(&read_input(&path)?)?;
+    anyhow::ensure!(catalog.version == 1, "unsupported queue catalog version");
+    let _intake = store.lock_intake()?;
+    let mut failures = 0;
+    for entry in catalog.entries {
+        let issue = entry.issue.get();
+        match entry.import(directory, config, store) {
+            Ok((run, enqueued)) => {
+                if enqueued || show_existing {
+                    write_json(
+                        &mut stdout,
+                        &json!({ "source": "intake", "run_id": run, "issue": issue, "enqueued": enqueued }),
+                    )?;
+                }
+            }
+            Err(error) => {
+                failures += 1;
+                write_json(
+                    io::stderr().lock(),
+                    &json!({ "source": "intake", "issue": issue, "error": error.to_string() }),
+                )?;
+            }
+        }
+    }
+    Ok(failures)
+}

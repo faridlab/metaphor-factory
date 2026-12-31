@@ -448,6 +448,16 @@ impl Store {
         LocalLease::open(&db.with_extension("queue.lock"))
     }
 
+    /// Serialize local DIT identity reads during catalog import and manual enqueue.
+    ///
+    /// # Errors
+    /// Returns an error if the intake lease cannot be opened or acquired.
+    #[cfg(unix)]
+    pub fn lock_intake(&self) -> Result<LocalLease, StoreError> {
+        let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
+        LocalLease::wait(&db.with_extension("intake.lock"))
+    }
+
     #[cfg(unix)]
     fn lock_and_reconcile(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;

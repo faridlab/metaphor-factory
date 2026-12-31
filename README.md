@@ -118,6 +118,38 @@ One local worker processes a pass in registration order by default. Set `queue w
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 
+## Intake from an approved catalog
+
+A trusted operator can authorize several scoped tasks in a version 1 local catalog. Each entry pins the stable DIT issue ID, Git base, target, and the SHA-256 checksums of the task and policy files. Paths to those files are relative to the catalog. Policy and task data come from the operator's files.
+
+```json
+{
+  "version": 1,
+  "entries": [{
+    "tracker": "team-dit",
+    "issue": 17,
+    "issue_id": "01H00000000000000000000000",
+    "policy_sha256": "<64 lowercase hex digits>",
+    "task_sha256": "<64 lowercase hex digits>",
+    "execution": {
+      "target": {"workspace": "shop", "project": "apps/storefront", "environment": "local"},
+      "base": "<full Git commit>",
+      "policy": "policy.json",
+      "task": "task-17.md"
+    }
+  }]
+}
+```
+
+Get the stable ID from the issue's `id` in `dit -W team-dit ai page '#17' --format json --budget 0`. Use `shasum -a 256` to record each file's checksum.
+
+```sh
+metaphor-factory queue import approved.json
+metaphor-factory queue work --watch --intake approved.json --jobs 2
+```
+
+Intake registers and enqueues each approved issue together. Repeated imports return the existing run, including when the issue already has a manual run or its reviewed inputs have changed. Use explicit run registration for a retry or replacement. Watch mode rereads the catalog before each pass and reports rejected entries while advancing valid work. DIT still determines when each queued task can be claimed, and reviewed revisions still require operator approval.
+
 ## Shared DIT queue
 
 To coordinate several Factory runners, register a local clone of the same DIT workspace on each machine and add this object to each runner's Factory configuration.

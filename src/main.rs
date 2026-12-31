@@ -6,6 +6,8 @@ mod console;
 #[cfg(unix)]
 mod execution;
 #[cfg(unix)]
+mod intake;
+#[cfg(unix)]
 mod queue_cli;
 mod workspace;
 
@@ -157,19 +159,27 @@ struct ExecuteArgs {
 
 #[cfg(unix)]
 #[derive(clap::Args, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct ExecutionSpec {
     #[command(flatten)]
     target: Target,
     #[arg(long)]
     base: String,
     #[arg(long, default_value = ".")]
+    #[serde(default = "default_scope")]
     scope: PathBuf,
     #[arg(long)]
     policy: PathBuf,
     #[arg(long)]
     task: PathBuf,
     #[arg(long)]
+    #[serde(default)]
     with_metaphor_brief: bool,
+}
+
+#[cfg(unix)]
+fn default_scope() -> PathBuf {
+    PathBuf::from(".")
 }
 
 fn main() -> anyhow::Result<()> {
