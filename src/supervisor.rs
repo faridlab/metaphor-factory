@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use thiserror::Error;
@@ -163,11 +164,33 @@ pub(crate) fn capture_gate(
                 if !matches!(stdout_state, ReadState::Progress)
                     && !matches!(stderr_state, ReadState::Progress)
                 {
-                    thread::sleep(POLL_INTERVAL);
+                    wait_for_gate_output(
+                        (!stdout_closed).then_some(&pipe.output),
+                        (!stderr_closed).then_some(errors),
+                    )?;
                 }
             }
         },
     )
+}
+
+fn wait_for_gate_output(
+    stdout: Option<&UnixStream>,
+    stderr: Option<&UnixStream>,
+) -> io::Result<()> {
+    let mut readers: Vec<_> = stdout
+        .into_iter()
+        .chain(stderr)
+        .map(|stream| PollFd::new(stream.as_fd(), PollFlags::POLLIN))
+        .collect();
+    if readers.is_empty() {
+        thread::sleep(POLL_INTERVAL);
+        return Ok(());
+    }
+    match poll(&mut readers, 10_u8) {
+        Ok(_) | Err(Errno::EINTR) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn manage<T>(
