@@ -1,10 +1,12 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::num::NonZeroU16;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -29,11 +31,17 @@ use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
 pub(crate) enum View {
     /// Enqueue the scoped inputs for a registered run.
     Enqueue(ExecuteArgs),
-    /// Process one local pass over queued runs.
+    /// Dispatch queued runs in one pass or watch for more work.
     Work {
         /// Maximum independent runs per local pass.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=16))]
         jobs: u8,
+        /// Keep checking for newly queued or ready runs until cancelled.
+        #[arg(long)]
+        watch: bool,
+        /// Seconds between passes when watching. Defaults to 15.
+        #[arg(long, requires = "watch")]
+        every: Option<NonZeroU16>,
     },
     /// Display queue entries and their current state.
     List,
@@ -65,7 +73,11 @@ impl SharedRequest {
 pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match view {
         View::Enqueue(args) => enqueue(args, config, stdout),
-        View::Work { jobs } => work(config, usize::from(jobs), stdout),
+        View::Work { jobs, watch, every } => {
+            let interval =
+                watch.then(|| Duration::from_secs(u64::from(every.map_or(15, NonZeroU16::get))));
+            work(config, usize::from(jobs), interval, stdout)
+        }
         View::List | View::Decisions => {
             let path = config.database_path();
             let mut entries = if path.try_exists()? {
@@ -159,11 +171,47 @@ impl Resources {
     }
 }
 
-fn work(config: &Config, jobs: usize, mut stdout: impl Write) -> anyhow::Result<()> {
-    let path = config.database_path();
-    let store = Store::open_for_write(&path)?;
+fn work(
+    config: &Config,
+    jobs: usize,
+    interval: Option<Duration>,
+    mut stdout: impl Write,
+) -> anyhow::Result<()> {
+    let store = Store::open_for_write(&config.database_path())?;
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
+    loop {
+        let failures = work_pass(config, &store, jobs, &cancel, &mut stdout)?;
+        let Some(interval) = interval else {
+            anyhow::ensure!(!cancel.load(Ordering::Relaxed), "queue worker cancelled");
+            anyhow::ensure!(
+                failures == 0,
+                "{failures} queued workflow(s) reported an error"
+            );
+            return Ok(());
+        };
+        let deadline = Instant::now() + interval;
+        while !cancel.load(Ordering::Relaxed) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(100)));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+    }
+}
+
+fn work_pass(
+    config: &Config,
+    store: &Store,
+    jobs: usize,
+    cancel: &AtomicBool,
+    mut stdout: impl Write,
+) -> anyhow::Result<usize> {
+    let path = config.database_path();
     let mut pending = store
         .queued_requests()?
         .into_iter()
@@ -173,7 +221,7 @@ fn work(config: &Config, jobs: usize, mut stdout: impl Write) -> anyhow::Result<
         })
         .collect::<VecDeque<_>>();
 
-    let failures = thread::scope(|scope| -> anyhow::Result<usize> {
+    thread::scope(|scope| -> anyhow::Result<usize> {
         let mut active: Vec<(RunId, Resources)> = Vec::new();
         let mut failures = 0;
         let (sender, receiver) = mpsc::channel();
@@ -191,7 +239,6 @@ fn work(config: &Config, jobs: usize, mut stdout: impl Write) -> anyhow::Result<
                 active.push((id, resources));
                 let sender = sender.clone();
                 let path = &path;
-                let cancel = &cancel;
                 scope.spawn(move || {
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let store = Store::open_for_write(path)?;
@@ -206,17 +253,11 @@ fn work(config: &Config, jobs: usize, mut stdout: impl Write) -> anyhow::Result<
             }
             let (id, result) = receiver.recv()?;
             active.retain(|(running, _)| running.get() != id.get());
-            if !report_result(&store, &mut stdout, id, result)? {
+            if !report_result(store, &mut stdout, id, result)? {
                 failures += 1;
             }
         }
-    })?;
-    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "queue worker cancelled");
-    anyhow::ensure!(
-        failures == 0,
-        "{failures} queued workflow(s) reported an error"
-    );
-    Ok(())
+    })
 }
 
 fn report_result(
