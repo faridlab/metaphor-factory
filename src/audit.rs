@@ -45,6 +45,7 @@ pub struct ReviewAudit {
     pub environment: String,
     pub policy: String,
     pub findings: u32,
+    pub blocking_findings: u32,
 }
 
 #[derive(Serialize)]
@@ -85,7 +86,7 @@ impl RunAudit {
         if let Some(review) = &self.review
             && review.attempt == attempt.id
         {
-            return if review.findings == 0 {
+            return if review.blocking_findings == 0 {
                 RunStatus::AwaitingApproval
             } else {
                 RunStatus::ChangesRequired
@@ -144,10 +145,17 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
         }
         if version >= 3 {
+            let blocking = if version >= 7 {
+                "COALESCE(blocking_findings, findings)"
+            } else {
+                "findings"
+            };
             report.review = db
                 .query_row(
-                    "SELECT attempt_id, revision, environment, policy, findings
-                     FROM reviews WHERE run_id = ?1",
+                    &format!(
+                        "SELECT attempt_id, revision, environment, policy, findings, {blocking}
+                     FROM reviews WHERE run_id = ?1"
+                    ),
                     [id.get()],
                     |row| {
                         Ok(ReviewAudit {
@@ -156,6 +164,7 @@ impl Store {
                             environment: row.get(2)?,
                             policy: row.get(3)?,
                             findings: row.get(4)?,
+                            blocking_findings: row.get(5)?,
                         })
                     },
                 )

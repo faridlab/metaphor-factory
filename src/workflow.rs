@@ -21,6 +21,7 @@ use crate::{
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
     plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
+    review::ReviewPolicy,
     run::{RunId, RunStatus},
     store::{RecordedAttempt, Store, StoreError},
     supervisor::ExecutionError,
@@ -40,6 +41,8 @@ struct PolicyDocument {
     gates: Vec<Gate>,
     #[serde(default)]
     metaphor_done: bool,
+    #[serde(default)]
+    review: ReviewPolicy,
 }
 
 pub struct Policy {
@@ -291,7 +294,7 @@ fn execute_with_dispatch(
     let run = run.and_then(|ready| {
         if recorded.is_ok()
             && input.policy.document.metaphor_done
-            && ready.review.findings.is_empty()
+            && !ready.review.blocks_approval()
         {
             store.set_status(input.run, RunStatus::Checking)?;
             check_completion(
@@ -307,7 +310,7 @@ fn execute_with_dispatch(
     });
     let status = match (&run, &recorded) {
         (_, Err(_)) => RunStatus::TrackerHeld,
-        (Ok(ready), Ok(())) if ready.review.findings.is_empty() => RunStatus::AwaitingApproval,
+        (Ok(ready), Ok(())) if !ready.review.blocks_approval() => RunStatus::AwaitingApproval,
         (Ok(_), Ok(())) => RunStatus::ChangesRequired,
         (
             Err(
@@ -386,7 +389,7 @@ pub fn resume_shared_review(
     let (revision, checkout, findings): (String, String, u32) = store
         .connection
         .query_row(
-            "SELECT r.revision, r.worktree, r.findings FROM reviews r
+            "SELECT r.revision, r.worktree, COALESCE(r.blocking_findings, r.findings) FROM reviews r
          JOIN attempts a ON a.id = r.attempt_id AND a.run_id = r.run_id
          WHERE r.run_id = ?1 AND r.policy = ?2 AND r.environment = ?3
          AND a.status = 'completed' AND a.role = 'review'
@@ -675,6 +678,8 @@ fn verify_and_review(
             handoff: &handoff,
             gates: &records,
             result: &result,
+            blocking_severity: input.policy.document.review.blocking_severity,
+            reviewed_context: &review.snapshot.instructions,
         },
     )?;
     write_record(
