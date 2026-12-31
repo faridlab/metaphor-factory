@@ -372,6 +372,8 @@ impl Gate {
             },
         };
         match verify_revision(root, revision) {
+            // A cancelled check can leave partial files behind.
+            Err(GateError::StaleRevision) if failure == Some(GateFailure::Cancelled) => {}
             Err(GateError::StaleRevision) => {
                 outcome = GateOutcome::Unavailable;
                 failure = Some(GateFailure::StaleRevision);

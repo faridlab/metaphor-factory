@@ -14,6 +14,7 @@ use crate::gates::{GateFailure, GateRecord, verify_revision};
 use crate::handoff::{GateOutcome, Revision};
 use crate::run::RunId;
 use crate::store::{Store, StoreError};
+use crate::supervisor::ExecutionError;
 use crate::workflow::WorkflowError;
 
 pub(crate) fn check(
@@ -44,7 +45,9 @@ pub(crate) fn check(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
     let check = GateCheck::run(command, limits.0, limits.1);
-    verify_revision(checkout, tested)?;
+    if !matches!(check.status, Err(ExecutionError::Cancelled)) {
+        verify_revision(checkout, tested)?;
+    }
     let (outcome, reason) = match &check.status {
         Ok(status) if status.success() => (GateOutcome::Passed, None),
         Ok(status) if status.code() == Some(1) => {

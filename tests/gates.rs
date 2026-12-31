@@ -74,3 +74,50 @@ fn native_gate_records_failure_and_rejects_uncommitted_inputs() -> Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn cancelling_a_gate_that_changed_files_is_recorded_as_cancelled() -> Result<()> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    let git = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(output.status.success(), "fixture Git command failed");
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    git(&["commit", "--allow-empty", "-qm", "Create test revision"])?;
+    let revision: Revision = git(&["rev-parse", "HEAD"])?.trim().to_owned().try_into()?;
+    let gate: Gate = serde_json::from_value(json!({
+        "name": "writes files",
+        "operation": {
+            "kind": "native", "program": "/bin/sh",
+            "args": ["-c", "echo partial > generated; sleep 20"]
+        }
+    }))?;
+    let cancel = AtomicBool::new(false);
+    let record = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let started = std::time::Instant::now();
+            while !root.join("generated").exists() && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        gate.run(root, &revision, "fixture", Duration::from_secs(15), &cancel)
+    })?;
+    assert!(root.join("generated").exists());
+    let reason = record
+        .diagnostics
+        .and_then(|details| details.failure_reason);
+    assert!(reason == Some(metaphor_factory::gates::GateFailure::Cancelled));
+    Ok(())
+}
