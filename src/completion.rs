@@ -9,11 +9,11 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, params};
 
 use crate::dit::Tracker;
-use crate::gates::{GateError, GateRecord, verify_revision};
+use crate::gate_diagnostics::GateCheck;
+use crate::gates::{GateFailure, GateRecord, verify_revision};
 use crate::handoff::{GateOutcome, Revision};
 use crate::run::RunId;
 use crate::store::{Store, StoreError};
-use crate::supervisor;
 use crate::workflow::WorkflowError;
 
 pub(crate) fn check(
@@ -43,24 +43,24 @@ pub(crate) fn check(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
-    let code = match supervisor::capture(command, limits.0, limits.1) {
-        Ok(capture) => capture.status.code(),
-        Err(error @ supervisor::ExecutionError::Cancelled) => {
-            return Err(GateError::from(error).into());
-        }
-        Err(_) => None,
-    };
+    let check = GateCheck::run(command, limits.0, limits.1);
     verify_revision(checkout, tested)?;
-    let outcome = match code {
-        Some(0) => GateOutcome::Passed,
-        Some(1) => GateOutcome::Failed,
-        _ => GateOutcome::Unavailable,
+    let (outcome, reason) = match &check.status {
+        Ok(status) if status.success() => (GateOutcome::Passed, None),
+        Ok(status) if status.code() == Some(1) => {
+            (GateOutcome::Failed, Some(GateFailure::ExitNonzero))
+        }
+        Ok(_) => (GateOutcome::Unavailable, Some(GateFailure::ExitNonzero)),
+        Err(error) => (GateOutcome::Unavailable, Some(GateFailure::from(error))),
     };
-    Ok(GateRecord::completion(
+    Ok(GateRecord::from_check(
+        "Metaphor completion".to_owned(),
         tested.clone(),
         environment,
         outcome,
-        code,
+        None,
+        reason,
+        check,
     ))
 }
 

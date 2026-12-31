@@ -1,5 +1,6 @@
 //! Run approved checks and preserve revision-bound evidence without copying raw output.
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -9,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
+    gate_diagnostics::GateCheck,
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
-    supervisor::{self, ExecutionError},
+    supervisor::ExecutionError,
 };
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -55,7 +57,7 @@ pub struct Gate {
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum OrcargoOutcome {
+pub(crate) enum OrcargoOutcome {
     Ok,
     Unknown,
     Warn,
@@ -93,24 +95,132 @@ pub struct GateRecord {
     pub outcome: GateOutcome,
     pub exit_code: Option<i32>,
     orcargo: Option<OrcargoOutcome>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<GateDiagnostics>,
+    #[serde(skip)]
+    log: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct GateDiagnostics {
+    version: u32,
+    pub command: Vec<String>,
+    pub started_at: u64,
+    pub finished_at: u64,
+    pub duration_ms: u64,
+    pub failure_reason: Option<GateFailure>,
+    pub output_artifact: Option<PathBuf>,
+    pub output_truncated: bool,
+    policy: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateFailure {
+    ExitNonzero,
+    OutputLimit,
+    TimedOut,
+    Cancelled,
+    InvalidReport,
+    RequiredCheckMissing,
+    StaleRevision,
+    Execution,
+}
+
+impl From<&ExecutionError> for GateFailure {
+    fn from(error: &ExecutionError) -> Self {
+        match error {
+            ExecutionError::Cancelled => Self::Cancelled,
+            ExecutionError::TimedOut => Self::TimedOut,
+            ExecutionError::OutputLimit => Self::OutputLimit,
+            _ => Self::Execution,
+        }
+    }
 }
 
 impl GateRecord {
-    pub(crate) fn completion(
+    pub(crate) fn from_check(
+        name: String,
         revision: Revision,
         environment: &str,
         outcome: GateOutcome,
-        exit_code: Option<i32>,
+        orcargo: Option<OrcargoOutcome>,
+        failure_reason: Option<GateFailure>,
+        mut check: GateCheck,
     ) -> Self {
+        let exit_code = check
+            .status
+            .as_ref()
+            .ok()
+            .and_then(std::process::ExitStatus::code);
+        let (log, output_truncated) = check.diagnostics();
         Self {
-            name: "Metaphor completion".to_owned(),
+            name,
             revision,
             environment: environment.to_owned(),
             outcome,
             exit_code,
-            orcargo: None,
+            orcargo,
+            diagnostics: Some(GateDiagnostics {
+                version: 2,
+                command: check.command,
+                started_at: check.started_at,
+                finished_at: check.finished_at,
+                duration_ms: check.duration_ms,
+                failure_reason,
+                output_artifact: None,
+                output_truncated,
+                policy: None,
+            }),
+            log,
         }
     }
+
+    pub(crate) fn bind_policy(&mut self, policy: &str) {
+        if let Some(diagnostics) = &mut self.diagnostics {
+            diagnostics.policy = Some(policy.to_owned());
+        }
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.diagnostics
+            .as_ref()
+            .and_then(|data| data.failure_reason)
+            == Some(GateFailure::Cancelled)
+    }
+
+    /// Write the redacted log and receipt beside one another with private permissions.
+    ///
+    /// # Errors
+    /// Returns an error if the files cannot be written or the receipt cannot be encoded.
+    pub fn persist(&mut self, path: &Path) -> Result<(), GateError> {
+        let directory = path.parent().ok_or(GateError::ArtifactPath)?;
+        let mut log = None;
+        if let Some(diagnostics) = &mut self.diagnostics {
+            let stem = path.file_stem().ok_or(GateError::ArtifactPath)?;
+            let prefix = format!("{}-", stem.to_string_lossy());
+            let mut file = tempfile::Builder::new()
+                .prefix(&prefix)
+                .suffix(".log")
+                .tempfile_in(directory)?;
+            file.write_all(self.log.as_bytes())?;
+            diagnostics.output_artifact = Some(
+                file.path()
+                    .file_name()
+                    .map(PathBuf::from)
+                    .ok_or(GateError::ArtifactPath)?,
+            );
+            log = Some(file);
+        }
+        let mut receipt = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer_pretty(&mut receipt, &self)?;
+        receipt.persist(path).map_err(|error| error.error)?;
+        if let Some(mut file) = log {
+            file.disable_cleanup(true);
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn evidence(&self, artifact: PathBuf) -> Evidence {
         Evidence {
@@ -140,6 +250,12 @@ pub enum GateError {
     Git(#[from] GitError),
     #[error(transparent)]
     Execution(#[from] ExecutionError),
+    #[error("invalid gate artifact path")]
+    ArtifactPath,
+    #[error("could not write gate artifact: {0}")]
+    Artifact(#[from] io::Error),
+    #[error("could not encode gate receipt: {0}")]
+    Encode(#[from] serde_json::Error),
 }
 
 impl Gate {
@@ -218,34 +334,59 @@ impl Gate {
             return Err(GateError::MissingName);
         }
         verify_revision(root, revision)?;
-        let command = self.command(root)?;
-        let captured = supervisor::capture(command, timeout, cancel)?;
-        verify_revision(root, revision)?;
-        let exit_code = captured.status.code();
-        let (outcome, orcargo) = match &self.operation {
-            Operation::Native { .. } => (
-                if captured.status.success() {
-                    GateOutcome::Passed
-                } else {
-                    GateOutcome::Failed
-                },
+        let check = GateCheck::run(self.command(root)?, timeout, cancel);
+        let (mut outcome, orcargo, mut failure) = match &check.status {
+            Err(error) => (
+                GateOutcome::Unavailable,
                 None,
+                Some(GateFailure::from(error)),
             ),
-            Operation::Orcargo {
-                command,
-                target,
-                required,
-                ..
-            } => orcargo_result(exit_code, &captured.stdout, *command, target, required),
+            Ok(status) => match &self.operation {
+                Operation::Native { .. } if status.success() => (GateOutcome::Passed, None, None),
+                Operation::Native { .. } => {
+                    (GateOutcome::Failed, None, Some(GateFailure::ExitNonzero))
+                }
+                Operation::Orcargo {
+                    command,
+                    target,
+                    required,
+                    ..
+                } => {
+                    let (outcome, report) = orcargo_result(
+                        status.code(),
+                        check.stdout.complete(),
+                        *command,
+                        target,
+                        required,
+                    );
+                    let failure = match outcome {
+                        GateOutcome::Passed => None,
+                        GateOutcome::Failed => Some(GateFailure::ExitNonzero),
+                        GateOutcome::Unavailable if report.is_some() => {
+                            Some(GateFailure::RequiredCheckMissing)
+                        }
+                        GateOutcome::Unavailable => Some(GateFailure::InvalidReport),
+                    };
+                    (outcome, report, failure)
+                }
+            },
         };
-        Ok(GateRecord {
-            name: self.name.clone(),
-            revision: revision.clone(),
-            environment: environment.to_owned(),
+        match verify_revision(root, revision) {
+            Err(GateError::StaleRevision) => {
+                outcome = GateOutcome::Unavailable;
+                failure = Some(GateFailure::StaleRevision);
+            }
+            result => result?,
+        }
+        Ok(GateRecord::from_check(
+            self.name.clone(),
+            revision.clone(),
+            environment,
             outcome,
-            exit_code,
             orcargo,
-        })
+            failure,
+            check,
+        ))
     }
 
     fn command(&self, root: &Path) -> Result<Command, GateError> {
