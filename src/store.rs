@@ -19,7 +19,7 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 const QUEUE_SCHEMA: &str = "CREATE TABLE queue_entries (
     run_id INTEGER PRIMARY KEY REFERENCES runs(id),
     issue_id TEXT NOT NULL,
@@ -27,6 +27,24 @@ const QUEUE_SCHEMA: &str = "CREATE TABLE queue_entries (
     hold_reason TEXT,
     dispatched INTEGER NOT NULL DEFAULT 0 CHECK(dispatched IN (0, 1))
 ) STRICT;";
+
+const REVIEW_FINDINGS_SCHEMA: &str = "ALTER TABLE reviews ADD COLUMN blocking_findings INTEGER
+                    CHECK(blocking_findings >= 0 AND blocking_findings <= findings);
+                 CREATE TABLE review_findings (
+                    attempt_id INTEGER NOT NULL REFERENCES attempts(id),
+                    id TEXT NOT NULL,
+                    severity TEXT NOT NULL CHECK(severity IN ('critical', 'major', 'minor', 'nit')),
+                    category TEXT NOT NULL,
+                    file TEXT,
+                    line INTEGER,
+                    anchored INTEGER NOT NULL CHECK(anchored IN (0, 1)),
+                    summary TEXT NOT NULL,
+                    failure_scenario TEXT NOT NULL,
+                    suggested_fix TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open'
+                        CHECK(status IN ('open', 'fixed', 'accepted', 'rejected')),
+                    PRIMARY KEY (attempt_id, id)
+                 ) STRICT;";
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -237,6 +255,9 @@ impl Store {
         }
         if version < 6 {
             migration.execute_batch(QUEUE_SCHEMA)?;
+        }
+        if version < 7 {
+            migration.execute_batch(REVIEW_FINDINGS_SCHEMA)?;
         }
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;

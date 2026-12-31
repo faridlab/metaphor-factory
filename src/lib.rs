@@ -20,6 +20,7 @@ pub mod plan;
 pub mod provider;
 #[cfg(unix)]
 pub mod queue;
+pub mod review;
 pub mod run;
 pub mod store;
 #[cfg(unix)]

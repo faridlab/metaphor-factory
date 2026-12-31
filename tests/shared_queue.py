@@ -73,7 +73,7 @@ esac
 cat >/dev/null
 echo '{{"type":"system","subtype":"init","session_id":"fixture"}}'
 if test -e {shlex.quote(str(root / 'findings'))}; then
-  echo '{{"type":"result","subtype":"success","is_error":false,"structured_output":{{"summary":"fixture review","findings":["Fixture note"]}}}}'
+  echo '{{"type":"result","subtype":"success","is_error":false,"structured_output":{{"summary":"fixture review","findings":[{{"severity":"minor","category":"fixture","file":null,"line":null,"summary":"Fixture note","failure_scenario":"Fixture failure","suggested_fix":"Adjust the fixture"}}]}}}}'
 else
   echo '{{"type":"result","subtype":"success","is_error":false,"structured_output":{{"summary":"fixture review","findings":[]}}}}'
 fi
