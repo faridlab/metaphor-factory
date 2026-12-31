@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::{
     approval::{ApprovalError, Findings, ReviewInput},
-    completion,
+    check_changes, completion,
     context::{self, ContextError},
     dit::{Disposition, DitError, Tracker},
     gate_environment::GateEnvironment,
@@ -756,10 +756,12 @@ fn verify_and_review(
     let handoff_path = input.state_dir.join(artifacts).join("handoff.json");
     write_record(&handoff_path, &handoff)?;
     let patch = checkout.patch(&changes.tested)?;
+    let checks = assess_checks(input, checkout, changes, artifacts)?;
     let body = format!(
-        "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nGit patch:\n{patch}",
+        "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n{patch}",
         input.task,
-        serde_json::to_string(&handoff)?
+        serde_json::to_string(&handoff)?,
+        serde_json::to_string(&checks)?,
     );
     if body.len() > MAX_INPUT_BYTES {
         return Err(WorkflowError::Input);
@@ -782,7 +784,7 @@ fn verify_and_review(
         cancel,
         input.policy.model(Role::Review),
     )?;
-    let review = store.record_review(
+    let review = store.record_review_with_checks(
         input.run,
         &ReviewInput {
             checkout: checkout.path(),
@@ -793,6 +795,7 @@ fn verify_and_review(
             blocking_severity: input.policy.document.review.blocking_severity,
             reviewed_context: &review.snapshot.instructions,
         },
+        checks,
     )?;
     write_record(
         &input.state_dir.join(artifacts).join("review-status.json"),
@@ -809,6 +812,24 @@ fn verify_and_review(
         handoff: handoff_path,
         review,
     })
+}
+
+fn assess_checks(
+    input: &Inputs<'_>,
+    checkout: &Worktree,
+    changes: &Changes,
+    artifacts: &Path,
+) -> Result<check_changes::Assessment, WorkflowError> {
+    let checks = check_changes::assess(checkout.path(), &changes.base, &changes.tested)
+        .map_err(ApprovalError::from)?;
+    write_record(
+        &input
+            .state_dir
+            .join(artifacts)
+            .join("check-assessment.json"),
+        &checks,
+    )?;
+    Ok(checks)
 }
 
 fn write_record(path: &Path, record: &impl Serialize) -> Result<(), WorkflowError> {

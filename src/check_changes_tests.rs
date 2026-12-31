@@ -1,0 +1,164 @@
+use std::fs;
+use std::path::Path;
+
+use anyhow::Result;
+
+use super::assess;
+use crate::{git, handoff::Revision, review::Severity};
+
+fn commit(root: &Path) -> Result<Revision> {
+    git::output(root, &["add", "--all"])?;
+    git::output(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Update fixture",
+        ],
+    )?;
+    Ok(git::text(root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?)
+}
+
+fn write_baseline(root: &Path) -> Result<()> {
+    for (path, text) in [
+        ("removed.rs", "#[test]\nfn test_old() { assert!(true); }\n"),
+        (
+            "retained.rs",
+            "#[test]\nfn test_retained() { assert!(true); }\n",
+        ),
+        (
+            "scenario.test.ts",
+            "it('demo', () => {\n  expect(2).toBe(2);\n});\n",
+        ),
+        (
+            "FixtureTest.php",
+            "<?php\nfunction testFixture() {\n  self::assertTrue(true);\n}\n",
+        ),
+        (
+            "renamed.test.ts",
+            "test('stays', () => expect(true).toBe(true));\n",
+        ),
+        ("test.py", "assert True\n"),
+        ("settings.snap", "before\n"),
+        (
+            "semantic.test.ts",
+            "it('same', () => expect(value).toBe(5));\n",
+        ),
+    ] {
+        fs::write(root.join(path), text)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn honest_additions_and_pure_renames_pass_while_weakened_checks_are_located() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    write_baseline(root)?;
+    let base = commit(root)?;
+    fs::remove_file(root.join("removed.rs"))?;
+    fs::write(
+        root.join("retained.rs"),
+        "#[test]\n#[ignore]\nfn test_retained() { assert!(true); }\n",
+    )?;
+    fs::write(
+        root.join("scenario.test.ts"),
+        "it.skip('demo', () => {});\n",
+    )?;
+    fs::write(
+        root.join("FixtureTest.php"),
+        "<?php\nfunction testFixture() {\n  $this->markTestSkipped();\n}\n",
+    )?;
+    fs::rename(root.join("renamed.test.ts"), root.join("moved.test.ts"))?;
+    fs::write(
+        root.join("new.test.ts"),
+        "test('new', () => expect(true).toBe(true));\n",
+    )?;
+    fs::write(root.join("test.py"), "pass\n")?;
+    fs::write(root.join("settings.snap"), "after\n")?;
+    fs::write(
+        root.join("semantic.test.ts"),
+        "it('same', () => expect(value).toBe(defaultValue));\n",
+    )?;
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    let sites: Vec<_> = result
+        .findings
+        .iter()
+        .filter_map(|finding| Some((finding.file.as_deref()?.to_str()?, finding.line?)))
+        .collect();
+    for site in [
+        ("removed.rs", 1),
+        ("retained.rs", 2),
+        ("scenario.test.ts", 1),
+        ("scenario.test.ts", 2),
+        ("FixtureTest.php", 3),
+        ("settings.snap", 1),
+    ] {
+        assert!(sites.contains(&site), "missing {site:?} from {sites:?}");
+    }
+    assert!(!sites.iter().any(|(path, _)| {
+        [
+            "new.test.ts",
+            "moved.test.ts",
+            "test.py",
+            "semantic.test.ts",
+        ]
+        .contains(path)
+    }));
+    assert!(
+        result
+            .changed_existing_tests
+            .contains(Path::new("moved.test.ts"))
+    );
+    assert!(result.not_checked.contains(Path::new("test.py")));
+    for (path, summary) in [
+        ("removed.rs", "An existing test file was deleted"),
+        (
+            "retained.rs",
+            "A test was newly skipped, ignored or focused",
+        ),
+        (
+            "scenario.test.ts",
+            "An assertion disappeared or was replaced with a weaker check",
+        ),
+        (
+            "FixtureTest.php",
+            "A test was newly skipped, ignored or focused",
+        ),
+    ] {
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.file.as_deref() == Some(Path::new(path))
+                    && finding.summary == summary)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_possibly_discarded_error_is_reported_without_blocking_approval() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::write(root.join("lib.rs"), "fn read() {}\n")?;
+    let base = commit(root)?;
+    fs::write(
+        root.join("lib.rs"),
+        "fn read() { let first = lines.next().unwrap_or_default(); }\n",
+    )?;
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    assert!(matches!(result.findings.as_slice(), [finding] if finding.severity == Severity::Nit));
+    Ok(())
+}

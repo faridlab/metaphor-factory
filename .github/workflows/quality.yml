@@ -52,6 +52,7 @@ jobs:
           run_fixture dit blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open
           run_fixture workflow workflow_tests_gates_review_approval_retry_and_cancellation
           run_fixture workflow metaphor_completion_runs_after_review_and_blocks_approval_on_failure
+          run_fixture workflow independent_weakened_check_finding_blocks_approval
           cargo build --locked
           python3 tests/shared_queue.py target/debug/metaphor-factory
           python3 tests/continuation.py
