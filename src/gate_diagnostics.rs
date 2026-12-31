@@ -40,11 +40,7 @@ impl Output {
                 self.bytes.extend_from_slice(head);
                 self.overflow |= !rest.is_empty();
                 for part in bytes.split_inclusive(|byte| *byte == b'\n') {
-                    if self.pending.len() + part.len() > EDGE {
-                        self.overlong = true;
-                    } else if !self.overlong {
-                        self.pending.extend_from_slice(part);
-                    }
+                    self.append_bytes(part);
                     if part.ends_with(b"\n") {
                         self.append_line(redactor);
                     }
@@ -63,12 +59,25 @@ impl Output {
         }
     }
 
+    fn append_bytes(&mut self, part: &[u8]) {
+        const KEY_HEADER: &[u8] = b"-----BEGIN ";
+        self.pending.extend_from_slice(part);
+        if self.overlong || self.pending.len() > EDGE {
+            self.overlong = true;
+            // A possible PEM header keeps following lines masked until an end marker.
+            self.inside_key |= self
+                .pending
+                .windows(KEY_HEADER.len())
+                .any(|window| window.eq_ignore_ascii_case(KEY_HEADER));
+            let discard = self.pending.len().saturating_sub(KEY_HEADER.len() - 1);
+            self.pending.drain(..discard);
+        }
+    }
+
     fn append_line(&mut self, redactor: &Redactor) {
         if self.overlong {
             self.log.push("[overlong line omitted]\n".to_owned());
             self.log.truncated = true;
-            // An omitted line might have started a private-key block.
-            self.inside_key = true;
         } else {
             self.log.push(redactor.line(
                 &String::from_utf8_lossy(&self.pending),
@@ -269,5 +278,28 @@ impl GateCheck {
             format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
             stdout_truncated || stderr_truncated,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EDGE, Output, ReadState, Redactor};
+
+    #[test]
+    fn retains_the_failure_tail_after_an_overlong_line() -> std::io::Result<()> {
+        let redactor = Redactor { values: Vec::new() };
+        let mut output = Output::default();
+        let long_line = "x".repeat(EDGE + 1024);
+        let fixture = format!(
+            "first line\n{long_line}\n-----BEGIN PRIVATE KEY-----\nfixture-key-value\n-----END PRIVATE KEY-----\nfailed_test_name\n"
+        );
+        let mut input = fixture.as_bytes();
+        while !matches!(output.read(&mut input, &redactor)?, ReadState::End) {}
+        let (log, truncated) = output.excerpt(&redactor);
+        assert!(truncated);
+        assert!(log.contains("first line"));
+        assert!(log.contains("failed_test_name"));
+        assert!(!log.contains("fixture-key-value"));
+        Ok(())
     }
 }
