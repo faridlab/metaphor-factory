@@ -1,6 +1,6 @@
 [package]
 name = "metaphor-factory"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local software delivery orchestration for Metaphor workspaces"
 repository = "https://github.com/faridlab/metaphor-factory"
 edition = "2024"
