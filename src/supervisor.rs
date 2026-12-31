@@ -15,6 +15,7 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use thiserror::Error;
 
+use crate::gate_diagnostics::ReadState;
 use crate::provider::{Adapter, Completion, Event, Invocation, ProviderError, Stream};
 
 const LINE_LIMIT: usize = 1024 * 1024;
@@ -59,7 +60,7 @@ pub fn execute(
     cancel: &AtomicBool,
     mut observe: impl FnMut(&'static str) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
-    manage(invocation, cancel, |child, pipe| {
+    manage(invocation, cancel, false, |child, pipe, _| {
         supervise(
             child,
             pipe,
@@ -88,7 +89,8 @@ pub(crate) fn capture(
             stdin: Vec::new(),
         },
         cancel,
-        |child, pipe| {
+        false,
+        |child, pipe, _| {
             let started = Instant::now();
             let mut stdout = Vec::new();
             loop {
@@ -122,10 +124,54 @@ pub(crate) fn capture(
     )
 }
 
+pub(crate) fn capture_gate(
+    command: Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    redactor: &crate::gate_diagnostics::Redactor,
+    stdout: &mut crate::gate_diagnostics::Output,
+    stderr: &mut crate::gate_diagnostics::Output,
+) -> Result<ExitStatus, ExecutionError> {
+    manage(
+        Invocation {
+            command,
+            stdin: Vec::new(),
+        },
+        cancel,
+        true,
+        |child, pipe, errors| {
+            let errors = errors.ok_or_else(|| io::Error::other("missing gate stderr pipe"))?;
+            let started = Instant::now();
+            let mut stdout_closed = false;
+            let mut stderr_closed = false;
+            loop {
+                check_limit(started, timeout, cancel)?;
+                pipe.send()?;
+                let stdout_state = stdout.read(&mut pipe.output, redactor)?;
+                let stderr_state = stderr.read(errors, redactor)?;
+                stdout_closed |= matches!(stdout_state, ReadState::End);
+                stderr_closed |= matches!(stderr_state, ReadState::End);
+                if stdout_closed
+                    && stderr_closed
+                    && let Some(status) = child.try_wait()?
+                {
+                    return Ok(status);
+                }
+                if !matches!(stdout_state, ReadState::Progress)
+                    && !matches!(stderr_state, ReadState::Progress)
+                {
+                    thread::sleep(POLL_INTERVAL);
+                }
+            }
+        },
+    )
+}
+
 fn manage<T>(
     mut invocation: Invocation,
     cancel: &AtomicBool,
-    run: impl FnOnce(&mut Child, &mut Pipe) -> Result<T, ExecutionError>,
+    capture_errors: bool,
+    run: impl FnOnce(&mut Child, &mut Pipe, Option<&mut UnixStream>) -> Result<T, ExecutionError>,
 ) -> Result<T, ExecutionError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(ExecutionError::Cancelled);
@@ -134,17 +180,24 @@ fn manage<T>(
     let (output, child_output) = UnixStream::pair()?;
     input.set_nonblocking(true)?;
     output.set_nonblocking(true)?;
+    let (mut errors, child_errors) = if capture_errors {
+        let (errors, child_errors) = UnixStream::pair()?;
+        errors.set_nonblocking(true)?;
+        (Some(errors), Stdio::from(OwnedFd::from(child_errors)))
+    } else {
+        (None, Stdio::null())
+    };
     let mut child = invocation
         .command
         .stdin(Stdio::from(OwnedFd::from(child_input)))
         .stdout(Stdio::from(OwnedFd::from(child_output)))
-        .stderr(Stdio::null())
+        .stderr(child_errors)
         .process_group(0)
         .spawn()?;
     // Dropping the invocation closes the parent's duplicate child-side descriptors.
     let mut pipe = Pipe::new(input, output, invocation.stdin);
     drop(invocation.command);
-    let result = run(&mut child, &mut pipe);
+    let result = run(&mut child, &mut pipe, errors.as_mut());
     if let Err(outcome) = result {
         let group = i32::try_from(child.id()).map_err(io::Error::other)?;
         let group = Pid::from_raw(group);
