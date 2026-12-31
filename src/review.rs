@@ -1,5 +1,6 @@
 //! Reviewer output and recorded findings.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,15 @@ impl RecordedFinding {
             id,
             anchored,
             details,
+        }
+    }
+
+    /// Number a problem that one review reports at several lines of the same file.
+    pub(crate) fn distinguish(&mut self, seen: &mut BTreeMap<String, u32>) {
+        let count = seen.entry(self.id.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            self.id = format!("{}-{count}", self.id);
         }
     }
 }

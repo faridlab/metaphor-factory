@@ -1,6 +1,6 @@
 //! Store a review receipt and accept human approval only for its exact tested revision.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
@@ -52,8 +52,6 @@ pub enum ApprovalError {
     Unresolved(u32),
     #[error("too many review findings to record")]
     FindingsCount,
-    #[error("the review repeated a finding with the same identity")]
-    DuplicateFinding,
     #[error("a newer review is already recorded")]
     ReviewReplaced,
     #[error("approval requires a named human operator")]
@@ -130,20 +128,18 @@ impl Store {
         }
 
         let report: ReviewOutput = serde_json::from_str(input.result.output())?;
-        let mut identities = BTreeSet::new();
+        let mut identities = BTreeMap::new();
         let mut findings = Vec::new();
         let mut blocking = 0;
         for finding in report.findings {
-            let finding = RecordedFinding::from_report(finding, |file| {
+            let mut finding = RecordedFinding::from_report(finding, |file| {
                 handoff.changed_files.iter().any(|changed| changed == file)
                     || input
                         .reviewed_context
                         .iter()
                         .any(|document| document.path == file)
             });
-            if !identities.insert(finding.id.clone()) {
-                return Err(ApprovalError::DuplicateFinding);
-            }
+            finding.distinguish(&mut identities);
             if finding.details.severity >= input.blocking_severity {
                 blocking += 1;
             }

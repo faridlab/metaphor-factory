@@ -282,6 +282,33 @@ fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<(
             assert_eq!(approval?.operator, "owner");
         }
     }
+    let repeated = record_fixture_findings(
+        &store,
+        run.id,
+        &repo,
+        &handoff,
+        &gates,
+        &[
+            fixture_finding(Severity::Minor, 12),
+            fixture_finding(Severity::Major, 40),
+        ],
+        Severity::Minor,
+    )?;
+    assert_eq!(repeated.blocking_findings, Some(2));
+    let ids: Vec<_> = repeated
+        .findings
+        .iter()
+        .filter_map(|finding| match finding {
+            Finding::Structured(finding) => Some(finding.id.clone()),
+            Finding::Legacy(_) => None,
+        })
+        .collect();
+    assert_eq!(ids.first(), last_id.as_ref());
+    assert_ne!(ids.first(), ids.last());
+    assert!(matches!(
+        store.approve(run.id, revision.clone(), "owner"),
+        Err(ApprovalError::Unresolved(2))
+    ));
     record_fixture_review(
         &store,
         run.id,
@@ -313,16 +340,33 @@ fn record_fixture_review(
     severity: Option<Severity>,
     threshold: Severity,
 ) -> anyhow::Result<metaphor_factory::approval::Findings> {
-    let finding = severity.map(|severity| {
-        serde_json::json!({
-            "severity": severity, "category": "bug", "file": "missing.rs", "line": 12,
-            "summary": "Fixture finding", "failure_scenario": "Synthetic input fails",
-            "suggested_fix": "Correct the fixture",
-        })
-    });
+    let findings: Vec<_> = severity
+        .map(|severity| fixture_finding(severity, 12))
+        .into_iter()
+        .collect();
+    record_fixture_findings(store, run, repo, handoff, gates, &findings, threshold)
+}
+
+fn fixture_finding(severity: Severity, line: u32) -> serde_json::Value {
+    serde_json::json!({
+        "severity": severity, "category": "bug", "file": "missing.rs", "line": line,
+        "summary": "Fixture finding", "failure_scenario": "Synthetic input fails",
+        "suggested_fix": "Correct the fixture",
+    })
+}
+
+fn record_fixture_findings(
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    repo: &std::path::Path,
+    handoff: &Handoff,
+    gates: &[metaphor_factory::gates::GateRecord],
+    findings: &[serde_json::Value],
+    threshold: Severity,
+) -> anyhow::Result<metaphor_factory::approval::Findings> {
     let report = serde_json::json!({
         "summary": "reviewed",
-        "findings": finding.into_iter().collect::<Vec<_>>(),
+        "findings": findings,
     });
     let event = serde_json::json!({"event":"completed","output":report.to_string()});
     let script = format!(
