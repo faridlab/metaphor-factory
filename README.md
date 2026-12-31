@@ -118,6 +118,8 @@ One local worker processes a pass in registration order by default. Set `queue w
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 
+Use `queue status` to see whether a worker is active for this local state directory and how many runs are running, pending, paused, held, or awaiting a decision.
+
 Use `queue pause "$RUN"` to hold a queued run before dispatch. Its pause persists across restarts and catalog imports. Use `queue resume "$RUN"` to make the same approved run eligible again. Use the running process's cancellation control once dispatch has started.
 
 ## Intake from an approved catalog

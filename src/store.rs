@@ -452,6 +452,28 @@ impl Store {
         LocalLease::open(&db.with_extension("queue.lock"))
     }
 
+    /// Check whether a local queue worker currently owns the state directory.
+    ///
+    /// # Errors
+    /// Returns an error if the existing worker lease cannot be inspected.
+    #[cfg(unix)]
+    pub fn queue_worker_active(&self) -> Result<bool, StoreError> {
+        let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
+        let lock = match File::open(db.with_extension("queue.lock")) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(StoreError::OpenLock(error)),
+        };
+        match lock.try_lock_shared() {
+            Ok(()) => {
+                lock.unlock().map_err(StoreError::OpenLock)?;
+                Ok(false)
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(error) => Err(StoreError::Lock(error)),
+        }
+    }
+
     /// Serialize local DIT identity reads during catalog import and manual enqueue.
     ///
     /// # Errors

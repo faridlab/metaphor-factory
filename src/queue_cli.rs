@@ -16,7 +16,7 @@ use metaphor_factory::{
     audit::PublicationStatus,
     dit::{DitError, Tracker},
     gates::GateError,
-    queue::{QueueHold, QueueRequest},
+    queue::{QueueHold, QueueItem, QueueRequest},
     run::{RunId, RunStatus},
     shared_dit::{SharedConfig, SharedTracker},
     store::{Store, StoreError},
@@ -54,6 +54,8 @@ pub(crate) enum View {
     Pause { id: RunId },
     /// Resume a paused queued run.
     Resume { id: RunId },
+    /// Show local worker activity and queue counts.
+    Status,
     /// Display queue entries and their current state.
     List,
     /// Display revisions awaiting approval, requested changes, or DIT publication.
@@ -132,6 +134,7 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
             store.set_queue_paused(id, paused)?;
             write_json(stdout, &json!({ "run_id": id, "paused": paused }))
         }
+        View::Status => status(config, stdout),
         View::List | View::Decisions => {
             let path = config.database_path();
             let mut entries = if path.try_exists()? {
@@ -140,17 +143,70 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
                 Vec::new()
             };
             if matches!(view, View::Decisions) {
-                entries.retain(|item| {
-                    item.current
-                        && (matches!(
-                            item.run.status,
-                            RunStatus::AwaitingApproval | RunStatus::ChangesRequired
-                        ) || matches!(item.dit_publication, Some(PublicationStatus::Pending)))
-                });
+                entries.retain(needs_decision);
             }
             write_json(stdout, &entries)
         }
     }
+}
+
+#[derive(Default, Serialize)]
+struct Status {
+    worker_active: bool,
+    running: usize,
+    pending: usize,
+    paused: usize,
+    held: usize,
+    decisions: usize,
+}
+
+fn needs_decision(item: &QueueItem) -> bool {
+    item.current
+        && (matches!(
+            item.run.status,
+            RunStatus::AwaitingApproval | RunStatus::ChangesRequired
+        ) || matches!(item.dit_publication, Some(PublicationStatus::Pending)))
+}
+
+fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    let path = config.database_path();
+    let mut summary = Status::default();
+    if path.try_exists()? {
+        let store = Store::open_for_read(&path)?;
+        summary.worker_active = store.queue_worker_active()?;
+        for item in store.queue_items()?.into_iter().filter(|item| item.current) {
+            match (
+                item.dispatched,
+                item.hold_reason.as_deref(),
+                item.run.status,
+            ) {
+                (false, None, _) => summary.pending += 1,
+                (false, Some("operator_paused"), _) => summary.paused += 1,
+                (true, _, RunStatus::Implementing | RunStatus::Checking | RunStatus::Reviewing)
+                    if summary.worker_active =>
+                {
+                    summary.running += 1;
+                }
+                (false, Some(_), _)
+                | (
+                    true,
+                    _,
+                    RunStatus::Registered
+                    | RunStatus::Implementing
+                    | RunStatus::Checking
+                    | RunStatus::Reviewing
+                    | RunStatus::TrackerHeld
+                    | RunStatus::GateHeld
+                    | RunStatus::Interrupted,
+                ) => {
+                    summary.held += 1;
+                }
+                _ if needs_decision(&item) => summary.decisions += 1,
+                _ => {}
+            }
+        }
+    }
+    write_json(stdout, &summary)
 }
 
 fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
