@@ -373,6 +373,8 @@ with paused_queue(winner, paused_id, jobs=2):
     else:
         raise AssertionError("the third task did not use the free slot")
     assert status(winner, paused_id) == "implementing"
+    overview = obj(winner, "queue", "status")
+    assert overview["worker_active"] and overview["running"] == 1
     assert status(winner, fast_id) == "awaiting_approval"
     assert len(obj(winner, "run", "attempts", third_id)) == 2
 print("The third independent run reached review while the first still occupied its slot.")
@@ -577,6 +579,8 @@ with subprocess.Popen(cli(operator, "queue", "work", "--watch", "--every", "1", 
         assert obj(operator, "run", "attempts", paused_id) == []
         item = next(item for item in obj(operator, "queue", "list") if str(item["run"]["id"]) == paused_id)
         assert item["hold_reason"] == "operator_paused" and item["dispatched"] is False
+        overview = obj(operator, "queue", "status")
+        assert overview["worker_active"] and overview["paused"] == 1
         assert remote_issue(29)["status"] == "todo"
         assert obj(operator, "queue", "resume", paused_id)["paused"] is False
         wait_for(lambda: status(operator, paused_id) == "awaiting_approval", "resumed run did not execute")
@@ -586,4 +590,5 @@ with subprocess.Popen(cli(operator, "queue", "work", "--watch", "--every", "1", 
         worker.send_signal(signal.SIGINT)
         _, stderr = worker.communicate(timeout=4)
         assert worker.returncode == 0, stderr
+assert obj(operator, "queue", "status")["worker_active"] is False
 print("Operator pause survived catalog reimports; independent work advanced and the resumed run executed exactly once.")

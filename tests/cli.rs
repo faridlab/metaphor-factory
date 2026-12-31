@@ -251,3 +251,42 @@ fn resolves_existing_git_project_and_rejects_paths_outside_workspace() -> Result
     assert!(!base.join("state").exists());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn queue_status_is_read_only_and_detects_the_worker_lease() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let config = directory.path().join("factory.json");
+    fs::write(&config, r#"{"version":1,"state_dir":"state"}"#)?;
+    let expected =
+        json!({"worker_active":false,"running":0,"pending":0,"paused":0,"held":0,"decisions":0});
+    let status = || -> Result<Value> {
+        let output = factory(&config, &["queue", "status"])?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    assert_eq!(status()?, expected);
+    assert!(!directory.path().join("state").exists());
+
+    let db = directory.path().join("state/factory.sqlite3");
+    let store = metaphor_factory::store::Store::open_for_write(&db)?;
+    let worker = store.lock_queue()?;
+    assert_eq!(status()?["worker_active"], true);
+    drop(worker);
+    assert_eq!(status()?, expected);
+    let task = metaphor_factory::run::TaskRef::new("fixture".to_owned(), 1.try_into()?)?;
+    let run = store.register(task)?.id;
+    store.enqueue_run(run, "00000000000000000000000001", "{}")?;
+    assert_eq!(status()?["pending"], 1);
+    store.hold_queued(run, metaphor_factory::queue::QueueHold::InputsChanged)?;
+    assert_eq!(status()?["held"], 1);
+    store.set_queue_paused(run, true)?;
+    assert_eq!(status()?["paused"], 1);
+    store.set_queue_paused(run, false)?;
+    assert_eq!(status()?["pending"], 1);
+    Ok(())
+}
