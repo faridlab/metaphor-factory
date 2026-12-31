@@ -148,6 +148,9 @@ pub(crate) fn capture_gate(
                 check_limit(started, timeout, cancel)?;
                 pipe.send()?;
                 let stdout_state = stdout.read(&mut pipe.output, redactor)?;
+                if stdout.exceeds_limit() {
+                    return Err(ExecutionError::OutputLimit);
+                }
                 let stderr_state = stderr.read(errors, redactor)?;
                 stdout_closed |= matches!(stdout_state, ReadState::End);
                 stderr_closed |= matches!(stderr_state, ReadState::End);

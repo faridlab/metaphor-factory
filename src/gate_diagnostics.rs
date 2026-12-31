@@ -78,10 +78,9 @@ impl Output {
         if self.overlong || self.pending.len() > EDGE {
             self.overlong = true;
             // A possible PEM header keeps following lines masked until an end marker.
-            self.inside_key |= self
-                .pending
-                .windows(KEY_HEADER.len())
-                .any(|window| window.eq_ignore_ascii_case(KEY_HEADER));
+            self.inside_key |= self.pending.windows(KEY_HEADER.len()).any(|window| {
+                window.first() == Some(&b'-') && window.eq_ignore_ascii_case(KEY_HEADER)
+            });
             let discard = self.pending.len().saturating_sub(KEY_HEADER.len() - 1);
             self.pending.drain(..discard);
         }
@@ -107,7 +106,7 @@ impl Output {
             .map_or(&[], |report| report.bytes.as_slice())
     }
 
-    fn exceeds_limit(&self) -> bool {
+    pub(crate) fn exceeds_limit(&self) -> bool {
         self.report.as_ref().is_some_and(|report| report.overflow)
     }
 
@@ -271,7 +270,7 @@ impl GateCheck {
             ..Output::default()
         };
         let mut stderr = Output::default();
-        let mut status = crate::supervisor::capture_gate(
+        let status = crate::supervisor::capture_gate(
             command,
             timeout,
             cancel,
@@ -279,9 +278,6 @@ impl GateCheck {
             &mut stdout,
             &mut stderr,
         );
-        if status.is_ok() && stdout.exceeds_limit() {
-            status = Err(crate::supervisor::ExecutionError::OutputLimit);
-        }
         Self {
             command: argv,
             started_at,
@@ -295,11 +291,12 @@ impl GateCheck {
     }
 
     pub(crate) fn diagnostics(&mut self) -> (String, bool) {
+        let report_cut = self.stdout.exceeds_limit();
         let (stdout, stdout_truncated) = std::mem::take(&mut self.stdout).excerpt(&self.redactor);
         let (stderr, stderr_truncated) = std::mem::take(&mut self.stderr).excerpt(&self.redactor);
         (
             format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
-            stdout_truncated || stderr_truncated,
+            report_cut || stdout_truncated || stderr_truncated,
         )
     }
 }
