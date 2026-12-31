@@ -20,6 +20,10 @@ pub(crate) struct EnvironmentPlan<'a> {
 }
 
 impl GateEnvironment {
+    pub(crate) fn names(&self) -> &[String] {
+        &self.0
+    }
+
     pub(crate) fn valid(&self) -> bool {
         let mut seen = BTreeSet::new();
         self.0.iter().all(|name| {
@@ -73,7 +77,7 @@ impl GateEnvironment {
     }
 }
 
-fn unsafe_key(key: &str) -> bool {
+pub(crate) fn unsafe_key(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
     key.starts_with("GIT_")
         && matches!(key.as_str(), "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR")

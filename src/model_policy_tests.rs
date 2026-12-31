@@ -263,6 +263,7 @@ fn a_task_that_cannot_be_claimed_makes_no_provider_call() -> Result<()> {
             brief: None,
             policy: &policy,
             orcargo: None,
+            worker: None,
         },
         &mut implementer,
         &mut reviewer,

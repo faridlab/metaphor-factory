@@ -20,6 +20,7 @@ use crate::{
     gate_environment::GateEnvironment,
     gates::{Gate, GateError, verify_revision},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
+    isolation::{IsolationError, Worker},
     model_policy::{ModelSelection, ProviderPolicy},
     plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
@@ -108,6 +109,22 @@ impl Policy {
         Ok(Self { document, digest })
     }
 
+    /// Reject host-dependent gates before an isolated run can claim the task.
+    ///
+    /// # Errors
+    /// Returns the name of the host resource required by the policy.
+    pub fn verify_worker(&self) -> Result<(), IsolationError> {
+        if self.document.metaphor_done {
+            return Err(IsolationError::HostCheck(
+                "Metaphor completion and its DIT checkout".to_owned(),
+            ));
+        }
+        for gate in &self.document.gates {
+            gate.verify_worker()?;
+        }
+        Ok(())
+    }
+
     fn model(&self, role: Role) -> Option<&ModelSelection> {
         self.document
             .providers
@@ -188,6 +205,7 @@ pub struct Inputs<'a> {
     pub brief: Option<&'a str>,
     pub policy: &'a Policy,
     pub orcargo: Option<(&'a Path, &'a str)>,
+    pub worker: Option<&'a Worker>,
 }
 
 #[derive(Serialize)]
@@ -674,7 +692,7 @@ fn implement(
                     ExecutionError::TimedOut | ExecutionError::Protocol(ProviderError::Failed),
                 ),
             ) => {
-                if attempt == limit {
+                if attempt == limit || input.worker.is_some() {
                     return Err(WorkflowError::Exhausted(error));
                 }
                 if !checkout
@@ -704,12 +722,13 @@ fn verify_and_review(
     let mut evidence = Vec::new();
     for (index, gate) in input.policy.document.gates.iter().enumerate() {
         let artifact = artifacts.join(format!("gate-{index}.json"));
-        let mut record = gate.run(
+        let mut record = gate.run_with_worker(
             checkout.path(),
             &changes.tested,
             input.environment,
             timeout,
             cancel,
+            input.worker,
         )?;
         record.bind_policy(&input.policy.digest);
         record.persist(&input.state_dir.join(&artifact))?;

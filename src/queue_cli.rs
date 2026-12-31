@@ -16,6 +16,7 @@ use metaphor_factory::{
     audit::PublicationStatus,
     dit::{DitError, Tracker},
     gates::GateError,
+    isolation::IsolationError,
     queue::{QueueHold, QueueItem, QueueRequest},
     run::{RunId, RunStatus},
     shared_dit::{SharedConfig, SharedTracker},
@@ -126,6 +127,12 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
                 !scheduled || jobs == 1,
                 "scheduled queue work must be serial"
             );
+            if scheduled || watch {
+                anyhow::ensure!(
+                    config.unattended_worker.is_some(),
+                    "unattended queue work requires an isolated worker"
+                );
+            }
             let interval =
                 watch.then(|| Duration::from_secs(u64::from(every.map_or(15, NonZeroU16::get))));
             work(
@@ -514,6 +521,10 @@ fn dispatch(
             ) =>
         {
             Ok(json!({ "run_id": id, "status": QueueHold::OperatorPaused }))
+        }
+        Err(error) if error.downcast_ref::<IsolationError>().is_some() => {
+            hold(store, entry, QueueHold::IsolationRequired)?;
+            Err(error)
         }
         Err(error) => Err(error),
     }

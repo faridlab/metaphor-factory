@@ -16,6 +16,8 @@ pub(crate) struct Config {
     state_dir: PathBuf,
     #[cfg(unix)]
     pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,
+    #[cfg(unix)]
+    pub(crate) unattended_worker: Option<metaphor_factory::isolation::WorkerConfig>,
     #[serde(default)]
     pub(crate) workspaces: BTreeMap<String, WorkspaceConfig>,
 }

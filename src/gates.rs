@@ -14,6 +14,7 @@ use crate::{
     gate_environment::GateEnvironment,
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
+    isolation::{IsolationError, MountAccess, Worker},
     supervisor::ExecutionError,
 };
 
@@ -247,6 +248,8 @@ impl GateRecord {
 
 #[derive(Debug, Error)]
 pub enum GateError {
+    #[error(transparent)]
+    Isolation(#[from] IsolationError),
     #[error("gate, executable, and environment must be explicitly named")]
     MissingName,
     #[error("quality gate contains an invalid executable or argument")]
@@ -350,12 +353,58 @@ impl Gate {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<GateRecord, GateError> {
+        self.run_with_worker(root, revision, environment, timeout, cancel, None)
+    }
+
+    pub(crate) fn verify_worker(&self) -> Result<(), IsolationError> {
+        if matches!(self.operation, Operation::Orcargo { .. }) {
+            return Err(IsolationError::HostCheck(format!(
+                "Orcargo ({})",
+                self.name
+            )));
+        }
+        if let Operation::Native { program, args } = &self.operation
+            && let Some(tool) = Path::new(program)
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+            && blocked_tool(tool, args)
+        {
+            return Err(IsolationError::HostCheck(format!(
+                "operator-only tool {tool} ({})",
+                self.name
+            )));
+        }
+        let names = self.environment_variables.names();
+        if !names.is_empty() {
+            return Err(IsolationError::HostCheck(format!(
+                "environment variables {}",
+                names.join(", ")
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn run_with_worker(
+        &self,
+        root: &Path,
+        revision: &Revision,
+        environment: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        worker: Option<&Worker>,
+    ) -> Result<GateRecord, GateError> {
         if self.name.trim().is_empty() || environment.trim().is_empty() {
             return Err(GateError::MissingName);
         }
         verify_revision(root, revision)?;
         let mut command = self.command(root)?;
-        let environment_variables = self.environment_variables.apply(&mut command);
+        let environment_variables = if let Some(worker) = worker {
+            self.verify_worker()?;
+            command = worker.command(&command, Some(root), MountAccess::ReadWrite)?;
+            Vec::new()
+        } else {
+            self.environment_variables.apply(&mut command)
+        };
         let stdout = match &self.operation {
             Operation::Native { .. } => StdoutKind::Diagnostic,
             Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
@@ -454,6 +503,19 @@ impl Gate {
         };
         command.current_dir(root);
         Ok(command)
+    }
+}
+
+// This is a second barrier for direct commands. The worker must remain confined
+// even if a project invokes an equivalent operation using another executable.
+fn blocked_tool(name: &str, args: &[String]) -> bool {
+    match name {
+        "docker" | "podman" | "psql" | "aws" | "gcloud" | "az" | "kubectl" => true,
+        "git" => args.iter().any(|arg| arg == "push"),
+        "rm" => args.iter().filter(|arg| arg.starts_with('-')).any(|arg| {
+            arg == "--recursive" || (!arg.starts_with("--") && arg[1..].contains(['r', 'R']))
+        }),
+        _ => false,
     }
 }
 

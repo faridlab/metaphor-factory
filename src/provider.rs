@@ -57,6 +57,42 @@ pub(crate) fn provider_process(program: &str, provider_keys: &[&str]) -> Command
     command
 }
 
+#[derive(Default)]
+pub(crate) enum ProviderExecution {
+    #[default]
+    Host,
+    #[cfg(unix)]
+    Isolated(crate::isolation::Worker),
+}
+
+impl ProviderExecution {
+    pub(crate) fn command(&self, command: Command, role: Role) -> Result<Command, ProviderError> {
+        match self {
+            Self::Host => Ok(command),
+            #[cfg(unix)]
+            Self::Isolated(worker) => {
+                use crate::isolation::MountAccess;
+                let access = if role == Role::Implement {
+                    MountAccess::ReadWrite
+                } else {
+                    MountAccess::ReadOnly
+                };
+                Ok(worker.command(&command, command.get_current_dir(), access)?)
+            }
+        }
+    }
+
+    pub(crate) fn probes(
+        &self,
+        mut command: Command,
+        args: &[&str],
+        role: Role,
+    ) -> Result<Command, ProviderError> {
+        command.args(args);
+        self.command(command, role)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -127,6 +163,9 @@ pub enum Event {
 
 #[derive(Debug, Error)]
 pub enum ProviderError {
+    #[cfg(unix)]
+    #[error(transparent)]
+    Isolation(#[from] crate::isolation::IsolationError),
     #[error("provider executable {name} is unavailable: {source}")]
     Unavailable {
         name: &'static str,
