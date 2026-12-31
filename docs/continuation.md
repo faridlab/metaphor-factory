@@ -23,6 +23,8 @@ To stop future checks, run `launchctl bootout "gui/$(id -u)/com.metaphor.factory
 
 Each tick fingerprints the DIT revision, Factory checkout revision, local `origin/main` revision, and roadmap. If the roadmap is absent from the checkout, the fingerprint uses the copy on `origin/main`. A new Codex pass starts after those inputs change. A file lease prevents overlapping passes. An unchanged snapshot returns immediately. The default runtime limit is 30 minutes. Use `--interval` or `--timeout` when preparing the schedule to change those values.
 
+While Codex runs, the supervisor stages its handoff in a temporary directory. Only a successful pass publishes `last-response.txt`.
+
 State defaults to `metaphor-factory/.metaphor-factory/continuation`. Run `python3 scripts/continue-local.py status --workspace "$WORKSPACE"` to inspect the latest recorded outcome. Each new pass clears the previous `last-response.txt` before starting Codex. A completed pass requires a successful Codex exit and a nonblank handoff in that file. For a failed pass, check `last-run.log` for diagnostics. After resolving a failure, run a manual `tick` with `--retry` to recheck the same snapshot.
 
 If the supervisor cannot read the snapshot inputs, it records a failed tick, clears the previous handoff, and writes the error to `last-run.log`. The next tick checks the inputs again and can start a pass as soon as they are readable.
