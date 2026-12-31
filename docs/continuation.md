@@ -1,0 +1,26 @@
+# Continue Factory work between Codex sessions
+
+Keep approved work, dependencies, claims and verification in DIT. Global AGENTS.md supplies the interaction rules when a new session starts. In an interactive Codex CLI session, use [Goal mode](https://learn.chatgpt.com/docs/long-running-work) to define the outcome and stopping condition. The desktop app also supports Persistent mode and [Scheduled tasks](https://learn.chatgpt.com/docs/automations?surface=app) with access to a selected local checkout while the Mac and app are running.
+
+Factory's queue watcher runs approved catalog entries. The local continuation script instead starts a bounded Codex pass to check DIT, find the next authorized piece of Factory work, and continue independently of the interactive chat. It runs Codex with workspace-write access to the Factory checkout and its local DIT tracker. Work requiring public publication, deployment, or additional authority is reported for the operator.
+
+## Prepare the macOS schedule
+
+Run the script from the Factory checkout. The workspace argument is the parent containing `metaphor-factory` and the registered local `metaphor-dit` checkout.
+
+```sh
+python3 scripts/continue-local.py prepare --workspace "$WORKSPACE" --notify
+```
+
+Preparation prints the path to a launch agent plist. A local administrator or the operator can use it to activate the 15-minute schedule in their GUI session.
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+launchctl print "gui/$(id -u)/com.metaphor.factory-continuation"
+```
+
+To stop future checks, run `launchctl bootout "gui/$(id -u)/com.metaphor.factory-continuation"`. This schedule needs the Mac to be available and the account to be logged in.
+
+Each tick hashes the DIT revision, local Factory revisions and roadmap. It starts a new Codex pass after those inputs change. A file lease prevents overlapping passes. An unchanged snapshot returns immediately. The default runtime limit is 30 minutes. Use `--interval` or `--timeout` when preparing the schedule to change those values.
+
+State defaults to `metaphor-factory/.metaphor-factory/continuation`. Run `python3 scripts/continue-local.py status --workspace "$WORKSPACE"` to inspect the latest pass. See `last-response.txt` for the Codex handoff and `last-run.log` for local diagnostics. After resolving a failure, run a manual `tick` with `--retry` to recheck the same snapshot.

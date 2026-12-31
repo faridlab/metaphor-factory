@@ -172,6 +172,8 @@ Use the queue commands with a separate local state directory per runner. The sha
 
 Run approval on the machine that has the tested worktree and use `--complete-issue`. The remote receipt is tied to the reviewed revision and current run identity. Provider credentials, prompts, working files and detailed gate logs stay local. The shared queue renews live claims during execution according to the workspace's DIT lease policy. It checks every 30 seconds by default. Set `shared_dit.renew_interval_seconds` to use a shorter interval with a shorter lease. See the [three-laptop pilot runbook](docs/shared-pilot.md) for setup and verification.
 
+For a Codex successor that checks DIT between interactive sessions, see the [local continuation schedule](docs/continuation.md).
+
 ## Local operator console
 
 ```sh
