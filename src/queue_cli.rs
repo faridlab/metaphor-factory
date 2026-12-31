@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::num::NonZeroU16;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -31,6 +31,8 @@ use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
 pub(crate) enum View {
     /// Enqueue the scoped inputs for a registered run.
     Enqueue(ExecuteArgs),
+    /// Register and enqueue tasks from an approved local catalog.
+    Import { catalog: PathBuf },
     /// Dispatch queued runs in one pass or watch for more work.
     Work {
         /// Maximum independent runs per local pass.
@@ -42,6 +44,9 @@ pub(crate) enum View {
         /// Seconds between passes when watching. Defaults to 15.
         #[arg(long, requires = "watch")]
         every: Option<NonZeroU16>,
+        /// Import approved tasks from this catalog before each pass.
+        #[arg(long)]
+        intake: Option<PathBuf>,
     },
     /// Display queue entries and their current state.
     List,
@@ -50,7 +55,7 @@ pub(crate) enum View {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Request {
+pub(crate) struct Request {
     spec: ExecutionSpec,
     fingerprint: [u8; 32],
     tracker_path: PathBuf,
@@ -59,12 +64,28 @@ struct Request {
 }
 
 #[derive(Deserialize, Serialize)]
-struct SharedRequest {
+pub(crate) struct SharedRequest {
     config: SharedConfig,
     actor: String,
 }
 
 impl SharedRequest {
+    pub(crate) fn create(config: &Config) -> anyhow::Result<Option<Self>> {
+        config
+            .shared_dit
+            .as_ref()
+            .map(|shared| {
+                let mut nonce = [0_u8; 16];
+                getrandom::fill(&mut nonce)
+                    .map_err(|error| anyhow::anyhow!("cannot assign a claim identity: {error}"))?;
+                Ok(Self {
+                    config: shared.clone(),
+                    actor: format!("factory-{:032x}", u128::from_be_bytes(nonce)),
+                })
+            })
+            .transpose()
+    }
+
     fn open(&self, name: &str) -> Result<SharedTracker, DitError> {
         SharedTracker::open(self.config.clone(), name.to_owned(), self.actor.clone())
     }
@@ -73,10 +94,30 @@ impl SharedRequest {
 pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match view {
         View::Enqueue(args) => enqueue(args, config, stdout),
-        View::Work { jobs, watch, every } => {
+        View::Import { catalog } => {
+            let store = Store::open_for_write(&config.database_path())?;
+            let failures = crate::intake::import(&catalog, config, &store, stdout, true)?;
+            anyhow::ensure!(
+                failures == 0,
+                "{failures} catalog entries could not be imported"
+            );
+            Ok(())
+        }
+        View::Work {
+            jobs,
+            watch,
+            every,
+            intake,
+        } => {
             let interval =
                 watch.then(|| Duration::from_secs(u64::from(every.map_or(15, NonZeroU16::get))));
-            work(config, usize::from(jobs), interval, stdout)
+            work(
+                config,
+                usize::from(jobs),
+                interval,
+                intake.as_deref(),
+                stdout,
+            )
         }
         View::List | View::Decisions => {
             let path = config.database_path();
@@ -105,11 +146,9 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
     let prepared = Prepared::read(&args.spec, config)?;
     let fingerprint = prepared.fingerprint()?;
     let store = Store::open_for_write(&config.database_path())?;
+    let _intake = store.lock_intake()?;
     let record = store.run(args.id)?;
-    let tracker = Tracker::Registered(record.task.tracker());
-    let (_, path) = tracker.workspace_location()?;
-    let tracker_path = path.canonicalize()?;
-    let issue = Tracker::Checkout(&tracker_path).issue_id(record.task.issue())?;
+    let (tracker_path, issue) = identify_issue(&record.task)?;
     let prior = store.queue_request(args.id)?;
     let shared = match (prior.as_deref(), &config.shared_dit) {
         (Some(prior), _) => {
@@ -117,26 +156,36 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
             require_shared_config(config, &prior)?;
             prior.shared
         }
-        (None, Some(config)) => {
-            let mut nonce = [0_u8; 16];
-            getrandom::fill(&mut nonce)
-                .map_err(|error| anyhow::anyhow!("cannot assign a claim identity: {error}"))?;
-            let actor = format!("factory-{:032x}", u128::from_be_bytes(nonce));
-            Some(SharedRequest {
-                config: config.clone(),
-                actor,
-            })
-        }
-        (None, None) => None,
+        (None, _) => SharedRequest::create(config)?,
     };
-    let request = Request {
-        spec: args.spec,
-        fingerprint,
-        tracker_path,
-        shared,
-    };
+    let request = Request::new(args.spec, fingerprint, tracker_path, shared);
     let enqueued = store.enqueue_run(args.id, &issue, &serde_json::to_string(&request)?)?;
     write_json(stdout, &json!({ "run_id": args.id, "enqueued": enqueued }))
+}
+
+impl Request {
+    pub(crate) fn new(
+        spec: ExecutionSpec,
+        fingerprint: [u8; 32],
+        tracker_path: PathBuf,
+        shared: Option<SharedRequest>,
+    ) -> Self {
+        Self {
+            spec,
+            fingerprint,
+            tracker_path,
+            shared,
+        }
+    }
+}
+
+pub(crate) fn identify_issue(
+    task: &metaphor_factory::run::TaskRef,
+) -> anyhow::Result<(PathBuf, String)> {
+    let (_, path) = Tracker::Registered(task.tracker()).workspace_location()?;
+    let checkout = path.canonicalize()?;
+    let id = Tracker::Checkout(&checkout).issue_id(task.issue())?;
+    Ok((checkout, id))
 }
 
 #[derive(Default)]
@@ -175,13 +224,35 @@ fn work(
     config: &Config,
     jobs: usize,
     interval: Option<Duration>,
+    intake: Option<&Path>,
     mut stdout: impl Write,
 ) -> anyhow::Result<()> {
     let store = Store::open_for_write(&config.database_path())?;
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
     loop {
+        let intake_failures = match intake {
+            Some(catalog) => {
+                match crate::intake::import(catalog, config, &store, &mut stdout, false) {
+                    Ok(failures) => failures,
+                    Err(error) => {
+                        write_json(
+                            io::stderr().lock(),
+                            &json!({ "source": "intake", "error": error.to_string() }),
+                        )?;
+                        1
+                    }
+                }
+            }
+            None => 0,
+        };
         let failures = work_pass(config, &store, jobs, &cancel, &mut stdout)?;
+        if interval.is_none() {
+            anyhow::ensure!(
+                intake_failures == 0,
+                "{intake_failures} catalog imports failed"
+            );
+        }
         let Some(interval) = interval else {
             anyhow::ensure!(!cancel.load(Ordering::Relaxed), "queue worker cancelled");
             anyhow::ensure!(

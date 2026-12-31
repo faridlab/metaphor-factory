@@ -55,6 +55,11 @@ impl<'a> Prepared<'a> {
         Ok(digest.finalize().into())
     }
 
+    pub(crate) fn matches_approved_files(&self, policy: &str, task: &str) -> bool {
+        matches_digest(policy, &self.policy_digest)
+            && matches_digest(task, &Sha256::digest(&self.task))
+    }
+
     pub(crate) fn execute(
         &self,
         store: &Store,
@@ -120,6 +125,20 @@ impl<'a> Prepared<'a> {
             orcargo: self.selected.orcargo_target(),
         }
     }
+}
+
+fn matches_digest(expected: &str, digest: &[u8]) -> bool {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    expected.len() == digest.len() * 2
+        && expected
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(digest)
+            .all(|(pair, byte)| {
+                *pair == [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0x0f)]]
+            })
 }
 
 pub(crate) fn cancellation(terminal: bool) -> anyhow::Result<Arc<AtomicBool>> {

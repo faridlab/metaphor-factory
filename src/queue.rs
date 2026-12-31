@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::audit::PublicationStatus;
-use crate::run::{Run, RunId, RunStatus};
+use crate::run::{Run, RunId, RunStatus, TaskRef};
 use crate::store::{Store, StoreError, schema_version};
 
 pub struct QueueRequest {
@@ -80,6 +80,76 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Atomically register and enqueue an approved issue if it has no local run.
+    ///
+    /// # Errors
+    /// Returns an error if the queue transaction cannot be committed.
+    pub fn import_run(
+        &self,
+        task: TaskRef,
+        issue: &str,
+        request: &str,
+    ) -> Result<(RunId, bool), StoreError> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        if let Some(id) = self.existing_intake_run(&task, issue)? {
+            return Ok((id, false));
+        }
+        let run = self.register(task)?.id;
+        tx.execute(
+            "INSERT INTO queue_entries (run_id, issue_id, request) VALUES (?1, ?2, ?3)",
+            params![run.get(), issue, request],
+        )?;
+        tx.commit()?;
+        Ok((run, true))
+    }
+
+    /// Find a run with an already verified tracker, number, and DIT identity.
+    ///
+    /// # Errors
+    /// Returns an error if run history cannot be read.
+    pub fn known_intake_run(
+        &self,
+        task: &TaskRef,
+        issue: &str,
+    ) -> Result<Option<RunId>, StoreError> {
+        let id: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT r.id
+             FROM runs r
+             LEFT JOIN queue_entries q ON q.run_id = r.id
+             LEFT JOIN run_coordination c ON c.run_id = r.id
+             WHERE r.tracker = ?2 AND r.issue = ?3 AND (q.issue_id = ?1 OR c.issue_id = ?1)
+             ORDER BY r.id DESC LIMIT 1",
+                params![issue, task.tracker(), task.issue().get()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(id.map(RunId::new).transpose()?)
+    }
+
+    fn existing_intake_run(
+        &self,
+        task: &TaskRef,
+        issue: &str,
+    ) -> Result<Option<RunId>, StoreError> {
+        let existing: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT r.id
+             FROM runs r
+             LEFT JOIN queue_entries q ON q.run_id = r.id
+             LEFT JOIN run_coordination c ON c.run_id = r.id
+             WHERE q.issue_id = ?1 OR c.issue_id = ?1
+                OR (r.tracker = ?2 AND r.issue = ?3 AND q.issue_id IS NULL AND c.issue_id IS NULL)
+             ORDER BY r.id DESC LIMIT 1",
+                params![issue, task.tracker(), task.issue().get()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(existing.map(RunId::new).transpose()?)
     }
 
     /// Read the persisted execution request for a queued run.
