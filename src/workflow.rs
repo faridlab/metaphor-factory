@@ -17,8 +17,10 @@ use crate::{
     completion,
     context::{self, ContextError},
     dit::{Disposition, DitError, Tracker},
+    gate_environment::GateEnvironment,
     gates::{Gate, GateError, verify_revision},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
+    model_policy::{ModelSelection, ProviderPolicy},
     plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
     review::ReviewPolicy,
@@ -41,8 +43,11 @@ struct PolicyDocument {
     gates: Vec<Gate>,
     #[serde(default)]
     metaphor_done: bool,
+    providers: Option<ProviderPolicy>,
     #[serde(default)]
     review: ReviewPolicy,
+    #[serde(default)]
+    completion_environment_variables: GateEnvironment,
 }
 
 pub struct Policy {
@@ -74,10 +79,20 @@ impl Policy {
         {
             return Err(WorkflowError::Policy);
         }
+        if document
+            .providers
+            .as_ref()
+            .is_some_and(|policy| !policy.valid())
+        {
+            return Err(WorkflowError::ProviderPolicy);
+        }
         if document.commit_subject.as_deref().is_some_and(|subject| {
             subject.is_empty() || subject.trim() != subject || subject.chars().any(char::is_control)
         }) {
             return Err(WorkflowError::CommitSubject);
+        }
+        if !document.completion_environment_variables.valid() {
+            return Err(GateError::EnvironmentVariables.into());
         }
         let mut gate_names = BTreeSet::new();
         for gate in &document.gates {
@@ -93,16 +108,70 @@ impl Policy {
         Ok(Self { document, digest })
     }
 
+    fn model(&self, role: Role) -> Option<&ModelSelection> {
+        self.document
+            .providers
+            .as_ref()
+            .map(|policy| policy.current.selection(role))
+    }
+
+    /// Run an isolated synthetic compatibility check for the two configured providers.
+    ///
+    /// # Errors
+    /// Returns an error if either provider or model fails the check.
+    pub fn check_providers(
+        &self,
+        implementation: &mut impl Adapter,
+        reviewer: &mut impl Adapter,
+        cancel: &AtomicBool,
+    ) -> Result<(), WorkflowError> {
+        self.document.providers.as_ref().map_or(Ok(()), |policy| {
+            policy
+                .validate_models(implementation, reviewer, cancel)
+                .map_err(WorkflowError::ProviderCompatibility)
+        })
+    }
+
+    /// Generate a policy document with the previous accepted provider set selected.
+    ///
+    /// # Errors
+    /// Returns an error when the document is invalid or has no previous provider set.
+    pub fn rollback_providers(bytes: &[u8]) -> Result<serde_json::Value, WorkflowError> {
+        Self::decode(bytes)?;
+        let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
+        let providers = document
+            .get_mut("providers")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or(WorkflowError::NoPreviousProviders)?;
+        let previous = providers
+            .remove("previous")
+            .filter(|value| !value.is_null())
+            .ok_or(WorkflowError::NoPreviousProviders)?;
+        let current = providers
+            .insert("current".to_owned(), previous)
+            .ok_or(WorkflowError::NoPreviousProviders)?;
+        providers.insert("previous".to_owned(), current);
+        Ok(document)
+    }
+
     /// Preview the same policy used for execution without starting it.
     #[must_use]
     pub fn plan(&self) -> Plan<'_> {
+        self.plan_with_environment(false)
+    }
+
+    #[must_use]
+    pub fn plan_with_environment(&self, check_shell: bool) -> Plan<'_> {
         Plan::sequential(
             &self.digest,
             &self.document.write_paths,
             self.document.timeout_seconds,
             self.document.attempts,
             &self.document.gates,
-            self.document.metaphor_done,
+            self.document
+                .metaphor_done
+                .then_some(&self.document.completion_environment_variables),
+            check_shell,
         )
     }
 }
@@ -136,6 +205,14 @@ pub enum WorkflowError {
         "workflow policy requires approved write paths, gates, a timeout and one to three attempts"
     )]
     Policy,
+    #[error(
+        "each model selection must use a valid identifier and the provider assigned to its role"
+    )]
+    ProviderPolicy,
+    #[error("the policy has no previous accepted provider set")]
+    NoPreviousProviders,
+    #[error("provider compatibility check failed: {0}")]
+    ProviderCompatibility(#[source] ExecutionError),
     #[error("commit_subject must be a nonempty single line without leading or trailing whitespace")]
     CommitSubject,
     #[error("duplicate quality gate name: {0}")]
@@ -270,6 +347,10 @@ fn execute_with_dispatch(
         .map_err(WorkflowError::from)
         .and_then(|()| {
             let run = || {
+                // These are provider calls, so make them only for a claimed task.
+                input
+                    .policy
+                    .check_providers(implementation, reviewer, cancel)?;
                 stages(
                     store,
                     &revision_input,
@@ -315,6 +396,7 @@ fn execute_with_dispatch(
         (
             Err(
                 WorkflowError::Cancelled
+                | WorkflowError::ProviderCompatibility(ExecutionError::Cancelled)
                 | WorkflowError::Store(StoreError::Execution(ExecutionError::Cancelled))
                 | WorkflowError::Gate(GateError::Execution(ExecutionError::Cancelled)),
             ),
@@ -446,7 +528,10 @@ fn check_completion(
         input.workspace_root,
         tested.0,
         (input.expected_base, tested.1),
-        input.environment,
+        (
+            input.environment,
+            &input.policy.document.completion_environment_variables,
+        ),
         (
             Duration::from_secs(input.policy.document.timeout_seconds),
             cancel,
@@ -572,7 +657,14 @@ fn implement(
     let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
     let limit = input.policy.document.attempts;
     for attempt in 1..=limit {
-        match store.execute(input.run, adapter, &request, timeout, cancel) {
+        match store.execute_selected(
+            input.run,
+            adapter,
+            &request,
+            timeout,
+            cancel,
+            input.policy.model(Role::Implement),
+        ) {
             Ok(result) => return Ok(result),
             Err(StoreError::Execution(ExecutionError::Cancelled)) => {
                 return Err(WorkflowError::Cancelled);
@@ -659,7 +751,7 @@ fn verify_and_review(
         &review.snapshot,
     )?;
     store.set_status(input.run, RunStatus::Reviewing)?;
-    let result = store.execute(
+    let result = store.execute_selected(
         input.run,
         reviewer,
         &Request {
@@ -669,6 +761,7 @@ fn verify_and_review(
         },
         timeout,
         cancel,
+        input.policy.model(Role::Review),
     )?;
     let review = store.record_review(
         input.run,

@@ -15,7 +15,7 @@ The allowlist excludes prompts, provider output, findings text, local checkout a
 
 - Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and a single provider execution lock per state database.
 - Claude review uses its restricted mode with tools disabled. Its input is the scoped guidance, patch and validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
-- The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Operator-defined native check commands use the operator's environment, so configure them with the credentials and access needed for the selected fixture.
+- The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Native, Orcargo, and Metaphor completion checks inherit a basic host environment. Additional names are declared separately for each check. Names resembling credentials are withheld even when requested.
 - Factory consumes native checks and read-only Orcargo health or readiness checks. A project release or production operation follows its existing owner-controlled procedure.
 
 ## Verification

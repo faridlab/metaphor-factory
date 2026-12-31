@@ -14,9 +14,12 @@ pub mod dit;
 #[cfg(unix)]
 mod gate_diagnostics;
 #[cfg(unix)]
+mod gate_environment;
+#[cfg(unix)]
 pub mod gates;
 mod git;
 pub mod handoff;
+pub mod model_policy;
 #[cfg(unix)]
 pub mod plan;
 pub mod provider;

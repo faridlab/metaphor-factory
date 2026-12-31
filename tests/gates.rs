@@ -121,3 +121,82 @@ fn cancelling_a_gate_that_changed_files_is_recorded_as_cancelled() -> Result<()>
     assert!(reason == Some(metaphor_factory::gates::GateFailure::Cancelled));
     Ok(())
 }
+
+#[test]
+fn gates_filter_parent_credentials_in_a_synthetic_environment() -> Result<()> {
+    const FIXTURE: &str = "FACTORY_ENV_FIXTURE";
+    if std::env::var_os(FIXTURE).is_none() {
+        let child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "gates_filter_parent_credentials_in_a_synthetic_environment",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
+            .env(FIXTURE, "enabled")
+            .env("OPENAI_API_KEY", "synthetic-provider-key")
+            .env("AWS_SECRET_ACCESS_KEY", "synthetic-cloud-key")
+            .env("FACTORY_PORT_HINT", "4321")
+            .status()?;
+        ensure!(child.success(), "gate environment fixture failed");
+        return Ok(());
+    }
+
+    let repo = tempfile::tempdir()?;
+    let name = "gates_filter_parent_credentials_in_a_synthetic_environment";
+    let git = |args: &[&str]| -> Result<String> {
+        let result = Command::new("git")
+            .current_dir(repo.path())
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(result.status.success(), "{name}: fixture Git failed");
+        Ok(String::from_utf8(result.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    git(&["commit", "--allow-empty", "-qm", "Create test revision"])?;
+    let revision = git(&["rev-parse", "HEAD"])?.trim().to_owned().try_into()?;
+    let gate: Gate = serde_json::from_value(json!({
+        "name": "credential isolation",
+        "operation": {
+            "kind": "native", "program": "/bin/sh",
+            "args": ["-c", "test -z \"${OPENAI_API_KEY+x}${AWS_SECRET_ACCESS_KEY+x}${FACTORY_PORT_HINT+x}\""]
+        }
+    }))?;
+    let record = gate.run(
+        repo.path(),
+        &revision,
+        "fixture",
+        Duration::from_secs(2),
+        &AtomicBool::new(false),
+    )?;
+    assert!(record.outcome == GateOutcome::Passed);
+    let allowed: Gate = serde_json::from_value(json!({
+        "name": "port-specific gate",
+        "environment_variables": ["FACTORY_PORT_HINT", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY"],
+        "operation": {
+            "kind": "native", "program": "/bin/sh",
+            "args": ["-c", "test \"$FACTORY_PORT_HINT\" = 4321 && test -z \"${OPENAI_API_KEY+x}${AWS_SECRET_ACCESS_KEY+x}\""]
+        }
+    }))?;
+    let allowed_receipt = allowed.run(
+        repo.path(),
+        &revision,
+        "fixture",
+        Duration::from_secs(2),
+        &AtomicBool::new(false),
+    )?;
+    assert!(allowed_receipt.outcome == GateOutcome::Passed);
+    let receipt = serde_json::to_value(allowed_receipt)?;
+    assert_eq!(
+        receipt["environment_variables"],
+        json!(["FACTORY_PORT_HINT"])
+    );
+    assert!(!receipt.to_string().contains("4321"));
+    Ok(())
+}

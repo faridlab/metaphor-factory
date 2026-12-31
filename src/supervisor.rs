@@ -54,11 +54,11 @@ pub enum ExecutionError {
 /// # Errors
 /// Returns an error when the process or stream fails, or execution times out or is cancelled.
 pub fn execute(
-    adapter: &mut impl Adapter,
+    adapter: &mut (impl Adapter + ?Sized),
     invocation: Invocation,
     timeout: Duration,
     cancel: &AtomicBool,
-    mut observe: impl FnMut(&'static str) -> Result<(), ExecutionError>,
+    mut observe: impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
     manage(invocation, cancel, false, |child, pipe, _| {
         supervise(
@@ -273,9 +273,9 @@ impl Pipe {
 
     fn receive(
         &mut self,
-        adapter: &mut impl Adapter,
+        adapter: &mut (impl Adapter + ?Sized),
         stream: &mut Stream,
-        observe: &mut impl FnMut(&'static str) -> Result<(), ExecutionError>,
+        observe: &mut impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
     ) -> Result<bool, ExecutionError> {
         let mut buffer = [0; 8192];
         let size = match self.output.read(&mut buffer) {
@@ -301,13 +301,21 @@ impl Pipe {
             if chunk.ends_with(b"\n") {
                 if let Some(event) = adapter.decode(std::str::from_utf8(&self.line)?)? {
                     let name = match event {
-                        Event::Started { .. } => "provider_started",
+                        Event::Started { .. } | Event::StartedWithModel { .. } => {
+                            "provider_started"
+                        }
                         Event::Progress => "provider_progress",
                         Event::Completed { .. } => "provider_completed",
                         Event::Failed => "provider_failed",
                     };
+                    let model = match &event {
+                        Event::StartedWithModel { model, .. } => {
+                            crate::model_policy::safe_identifier(model)
+                        }
+                        _ => None,
+                    };
+                    observe(name, model)?;
                     stream.apply(event)?;
-                    observe(name)?;
                     if matches!(stream, Stream::Failed) {
                         return Err(ProviderError::Failed.into());
                     }
@@ -322,11 +330,11 @@ impl Pipe {
 fn supervise(
     child: &mut Child,
     pipe: &mut Pipe,
-    adapter: &mut impl Adapter,
+    adapter: &mut (impl Adapter + ?Sized),
     started: Instant,
     timeout: Duration,
     cancel: &AtomicBool,
-    observe: &mut impl FnMut(&'static str) -> Result<(), ExecutionError>,
+    observe: &mut impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
     let mut stream = Stream::default();
     loop {

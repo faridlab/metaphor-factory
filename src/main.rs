@@ -48,6 +48,9 @@ enum Command {
     Plan {
         #[arg(long)]
         policy: PathBuf,
+        /// Show variable names filtered from the current shell for each check.
+        #[arg(long)]
+        check_environment: bool,
     },
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
@@ -63,6 +66,18 @@ enum Command {
         scope: PathBuf,
         #[arg(long)]
         with_metaphor_brief: bool,
+    },
+    /// Run the synthetic provider checks in an isolated directory.
+    #[cfg(unix)]
+    CheckProviders {
+        #[arg(long)]
+        policy: PathBuf,
+    },
+    /// Write a policy with the previous accepted provider choices to standard output.
+    #[cfg(unix)]
+    RollbackProviders {
+        #[arg(long)]
+        policy: PathBuf,
     },
     /// Validate a handoff and display its run and tested revision.
     CheckHandoff { file: PathBuf },
@@ -189,9 +204,29 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
-        Command::Plan { policy } => {
+        Command::Plan {
+            policy,
+            check_environment,
+        } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            write_json(stdout, &policy.plan())
+            write_json(stdout, &policy.plan_with_environment(check_environment))
+        }
+        #[cfg(unix)]
+        Command::CheckProviders { policy } => {
+            let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            policy.check_providers(
+                &mut metaphor_factory::codex::Codex::default(),
+                &mut metaphor_factory::claude::Claude,
+                &cancel,
+            )?;
+            write_json(stdout, &json!({"provider_check": "passed"}))
+        }
+        #[cfg(unix)]
+        Command::RollbackProviders { policy } => {
+            let policy =
+                metaphor_factory::workflow::Policy::rollback_providers(&read_input(&policy)?)?;
+            write_json(stdout, &policy)
         }
         Command::CheckHandoff { file } => {
             config()?;

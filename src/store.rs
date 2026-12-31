@@ -15,11 +15,21 @@ use thiserror::Error;
 use crate::run::{Run, RunError, RunId, RunStatus, TaskRef};
 #[cfg(unix)]
 use crate::{
+    model_policy::{ModelSelection, safe_identifier},
     provider::{Adapter, Completion, Request},
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
+const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    provider TEXT NOT NULL,
+    tool_version TEXT NOT NULL,
+    requested_model TEXT NOT NULL,
+    reported_model TEXT NOT NULL DEFAULT 'unknown',
+    effort TEXT NOT NULL,
+    prompt_version TEXT NOT NULL
+) STRICT;";
 const QUEUE_SCHEMA: &str = "CREATE TABLE queue_entries (
     run_id INTEGER PRIMARY KEY REFERENCES runs(id),
     issue_id TEXT NOT NULL,
@@ -45,6 +55,12 @@ const REVIEW_FINDINGS_SCHEMA: &str = "ALTER TABLE reviews ADD COLUMN blocking_fi
                         CHECK(status IN ('open', 'fixed', 'accepted', 'rejected')),
                     PRIMARY KEY (attempt_id, id)
                  ) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 3] = [
+    (6, QUEUE_SCHEMA),
+    (7, REVIEW_FINDINGS_SCHEMA),
+    (8, ATTEMPT_MODELS_SCHEMA),
+];
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -141,6 +157,13 @@ pub struct Attempt {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub events: Vec<String>,
+    pub provider: String,
+    pub tool_version: String,
+    pub requested_model: String,
+    pub reported_model: String,
+    pub effort: String,
+    pub prompt_version: String,
+    pub model_mismatch: bool,
 }
 
 #[cfg(unix)]
@@ -253,11 +276,10 @@ impl Store {
                  ALTER TABLE run_coordination ADD COLUMN completion_revision TEXT;",
             )?;
         }
-        if version < 6 {
-            migration.execute_batch(QUEUE_SCHEMA)?;
-        }
-        if version < 7 {
-            migration.execute_batch(REVIEW_FINDINGS_SCHEMA)?;
+        for (introduced, schema) in ADDED_TABLES {
+            if version < introduced {
+                migration.execute_batch(schema)?;
+            }
         }
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
@@ -333,10 +355,20 @@ impl Store {
     /// Returns an error if the run or its attempt history cannot be read.
     pub fn attempts(&self, id: RunId) -> Result<Vec<Attempt>, StoreError> {
         self.run(id)?;
-        if schema_version(&self.connection)? == 1 {
+        let version = schema_version(&self.connection)?;
+        if version == 1 {
             return Ok(Vec::new());
         }
-        let mut attempts = self.connection.prepare("SELECT id, status, started_at, finished_at FROM attempts WHERE run_id = ?1 ORDER BY id")?;
+        let query = if version >= 8 {
+            "SELECT a.id, a.status, a.started_at, a.finished_at,
+             m.provider, m.tool_version, m.requested_model, m.reported_model, m.effort, m.prompt_version
+             FROM attempts a LEFT JOIN attempt_models m ON m.attempt_id = a.id
+             WHERE a.run_id = ?1 ORDER BY a.id"
+        } else {
+            "SELECT id, status, started_at, finished_at, NULL, NULL, NULL, NULL, NULL, NULL
+             FROM attempts WHERE run_id = ?1 ORDER BY id"
+        };
+        let mut attempts = self.connection.prepare(query)?;
         let mut events = self
             .connection
             .prepare("SELECT name FROM attempt_events WHERE attempt_id = ?1 ORDER BY id")?;
@@ -347,12 +379,28 @@ impl Store {
             let names = events
                 .query_map([attempt_id], |event| event.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
+            let text = |index| {
+                row.get::<_, Option<String>>(index)
+                    .map(|value| value.unwrap_or_else(|| "unknown".to_owned()))
+            };
+            let requested_model = text(6)?;
+            let reported_model = text(7)?;
+            let model_mismatch = requested_model != "unknown"
+                && reported_model != "unknown"
+                && requested_model != reported_model;
             result.push(Attempt {
                 id: attempt_id,
                 status: row.get(1)?,
                 started_at: row.get(2)?,
                 finished_at: row.get(3)?,
                 events: names,
+                provider: text(4)?,
+                tool_version: text(5)?,
+                requested_model,
+                reported_model,
+                effort: text(8)?,
+                prompt_version: text(9)?,
+                model_mismatch,
             });
         }
         Ok(result)
@@ -383,6 +431,19 @@ impl Store {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<RecordedAttempt, StoreError> {
+        self.execute_selected(id, adapter, request, timeout, cancel, None)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn execute_selected(
+        &self,
+        id: RunId,
+        adapter: &mut impl Adapter,
+        request: &Request<'_>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        selection: Option<&ModelSelection>,
+    ) -> Result<RecordedAttempt, StoreError> {
         self.run(id)?;
         let _lock = self.lock_and_reconcile(id)?;
         let interrupted: bool = self.connection.query_row(
@@ -393,21 +454,55 @@ impl Store {
         if interrupted {
             return Err(StoreError::RecoveryRequired);
         }
-        let attempt: i64 = self.connection.query_row(
+        let capabilities = adapter.probe();
+        let tool_version = capabilities
+            .as_ref()
+            .ok()
+            .and_then(|value| safe_identifier(&value.version))
+            .unwrap_or("unknown");
+        let tx = self.connection.unchecked_transaction()?;
+        let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
             params![id.get(), request.role.as_str()],
             |row| row.get(0),
         )?;
-        let outcome = adapter
-            .prepare(request)
+        tx.execute(
+            "INSERT INTO attempt_models (attempt_id, provider, tool_version, requested_model, effort, prompt_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![attempt, adapter.provider().map_or("unknown", crate::model_policy::Provider::as_str),
+                tool_version, selection.map_or("unknown", |profile| profile.model.as_str()),
+                selection.and_then(|profile| profile.effort.as_deref()).unwrap_or("unknown"),
+                crate::context::PROMPT_VERSION],
+        )?;
+        tx.commit()?;
+        let invocation = match selection {
+            Some(selection) => capabilities.and_then(|value| {
+                selection.check_version(&value.version)?;
+                adapter.prepare_model(request, selection, false)
+            }),
+            None => adapter.prepare(request),
+        };
+        let outcome = invocation
             .map_err(ExecutionError::from)
             .and_then(|invocation| {
-                supervisor::execute(adapter, invocation, timeout, cancel, |event| {
-                    self.connection
-                        .execute(
-                            "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
-                            params![attempt, event],
+                supervisor::execute(adapter, invocation, timeout, cancel, |event, model| {
+                    let tx = self
+                        .connection
+                        .unchecked_transaction()
+                        .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                    tx.execute(
+                        "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
+                        params![attempt, event],
+                    )
+                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                    if let Some(model) = model {
+                        tx.execute(
+                            "UPDATE attempt_models SET reported_model = ?2 WHERE attempt_id = ?1",
+                            params![attempt, model],
                         )
+                        .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                    }
+                    tx.commit()
                         .map_err(|error| ExecutionError::Record(Box::new(error)))?;
                     Ok(())
                 })

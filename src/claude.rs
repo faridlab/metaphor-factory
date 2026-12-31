@@ -10,6 +10,7 @@ use crate::provider::{
     provider_process,
 };
 
+use crate::model_policy::{ModelSelection, Provider};
 use crate::review::ReviewOutput;
 
 const EXECUTABLE: &str = "claude";
@@ -123,6 +124,25 @@ impl Adapter for Claude {
         })
     }
 
+    fn provider(&self) -> Option<Provider> {
+        Some(Provider::Claude)
+    }
+
+    fn prepare_model(
+        &self,
+        request: &Request<'_>,
+        selection: &ModelSelection,
+        _preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        let mut invocation = self.prepare(request)?;
+        selection.check_version(&self.probe()?.version)?;
+        invocation.command.args(["--model", &selection.model]);
+        if let Some(effort) = &selection.effort {
+            invocation.command.args(["--effort", effort]);
+        }
+        Ok(invocation)
+    }
+
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
         let subtype = event.get("subtype").and_then(Value::as_str);
@@ -131,13 +151,20 @@ impl Adapter for Claude {
             .and_then(Value::as_str)
             .ok_or(ProviderError::InvalidField("type"))?
         {
-            "system" if subtype == Some("init") => Event::Started {
-                session: event
+            "system" if subtype == Some("init") => {
+                let session = event
                     .get("session_id")
                     .and_then(Value::as_str)
                     .ok_or(ProviderError::InvalidField("session_id"))?
-                    .to_owned(),
-            },
+                    .to_owned();
+                match event.get("model").and_then(Value::as_str) {
+                    Some(model) => Event::StartedWithModel {
+                        session,
+                        model: model.to_owned(),
+                    },
+                    None => Event::Started { session },
+                }
+            }
             "assistant" | "stream_event" => Event::Progress,
             "result"
                 if subtype == Some("success")

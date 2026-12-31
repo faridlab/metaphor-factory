@@ -139,7 +139,8 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
          VALUES (1, 1, 'tested-revision', 'policy-digest', 'private-operator-canary');",
     )?;
     db.execute_batch(
-        "DROP TABLE review_findings;
+        "DROP TABLE attempt_models;
+         DROP TABLE review_findings;
          ALTER TABLE reviews DROP COLUMN blocking_findings;
          PRAGMA user_version = 6;",
     )?;

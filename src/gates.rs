@@ -11,6 +11,7 @@ use thiserror::Error;
 
 use crate::{
     gate_diagnostics::GateCheck,
+    gate_environment::GateEnvironment,
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
     supervisor::ExecutionError,
@@ -53,6 +54,8 @@ pub enum Operation {
 pub struct Gate {
     name: String,
     operation: Operation,
+    #[serde(default)]
+    environment_variables: GateEnvironment,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -95,6 +98,8 @@ pub struct GateRecord {
     pub outcome: GateOutcome,
     pub exit_code: Option<i32>,
     orcargo: Option<OrcargoOutcome>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    environment_variables: Vec<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<GateDiagnostics>,
     #[serde(skip)]
@@ -160,6 +165,7 @@ impl GateRecord {
             environment: environment.to_owned(),
             outcome,
             exit_code,
+            environment_variables: Vec::new(),
             orcargo,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
@@ -174,6 +180,11 @@ impl GateRecord {
             }),
             log,
         }
+    }
+
+    pub(crate) fn with_environment_variables(mut self, names: Vec<String>) -> Self {
+        self.environment_variables = names;
+        self
     }
 
     pub(crate) fn bind_policy(&mut self, policy: &str) {
@@ -240,6 +251,8 @@ pub enum GateError {
     MissingName,
     #[error("quality gate contains an invalid executable or argument")]
     InvalidCommand,
+    #[error("gate environment variables must be distinct shell variable names")]
+    EnvironmentVariables,
     #[error("Orcargo configuration is unavailable: {}", .0.display())]
     MissingOrcargoConfig(PathBuf),
     #[error("Orcargo gate does not match the approved configuration and environment")]
@@ -272,9 +285,16 @@ impl Gate {
         }
     }
 
+    pub(crate) fn environment_variables(&self) -> &GateEnvironment {
+        &self.environment_variables
+    }
+
     pub(crate) fn validate_definition(&self) -> Result<(), GateError> {
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(GateError::MissingName);
+        }
+        if !self.environment_variables.valid() {
+            return Err(GateError::EnvironmentVariables);
         }
         match &self.operation {
             Operation::Native { program, args } => {
@@ -334,7 +354,9 @@ impl Gate {
             return Err(GateError::MissingName);
         }
         verify_revision(root, revision)?;
-        let check = GateCheck::run(self.command(root)?, timeout, cancel);
+        let mut command = self.command(root)?;
+        let environment_variables = self.environment_variables.apply(&mut command);
+        let check = GateCheck::run(command, timeout, cancel);
         let (mut outcome, orcargo, mut failure) = match &check.status {
             Err(error) => (
                 GateOutcome::Unavailable,
@@ -388,7 +410,8 @@ impl Gate {
             orcargo,
             failure,
             check,
-        ))
+        )
+        .with_environment_variables(environment_variables))
     }
 
     fn command(&self, root: &Path) -> Result<Command, GateError> {
