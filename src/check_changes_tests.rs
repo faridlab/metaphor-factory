@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::assess;
-use crate::{git, handoff::Revision};
+use crate::{git, handoff::Revision, review::Severity};
 
 fn commit(root: &Path) -> Result<Revision> {
     git::output(root, &["add", "--all"])?;
@@ -143,5 +143,22 @@ fn honest_additions_and_pure_renames_pass_while_weakened_checks_are_located() ->
                     && finding.summary == summary)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_possibly_discarded_error_is_reported_without_blocking_approval() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::write(root.join("lib.rs"), "fn read() {}\n")?;
+    let base = commit(root)?;
+    fs::write(
+        root.join("lib.rs"),
+        "fn read() { let first = lines.next().unwrap_or_default(); }\n",
+    )?;
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    assert!(matches!(result.findings.as_slice(), [finding] if finding.severity == Severity::Nit));
     Ok(())
 }

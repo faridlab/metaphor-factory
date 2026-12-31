@@ -446,6 +446,7 @@ fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
             brief: None,
             policy: &policy,
             orcargo: None,
+            worker: None,
         },
         &mut FixtureProvider {
             script: r#"cat >/dev/null; printf "it.skip('answers', () => {});\n" > answer.test.ts; printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"updated"}'"#,

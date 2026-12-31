@@ -90,6 +90,16 @@ impl Signal {
             Self::CheckCommand => "A check command disappeared from its configuration",
         }
     }
+
+    /// Error-hiding patterns also match ordinary code, such as a default for a missing value.
+    /// They are a hint for the reviewer, who can report a real problem at a higher severity.
+    fn severity(self) -> Severity {
+        if self == Self::HiddenError {
+            Severity::Nit
+        } else {
+            Severity::Critical
+        }
+    }
 }
 
 pub(crate) fn assess(
@@ -166,11 +176,12 @@ impl Assessment {
                 path,
                 first(&old, Signal::Test),
                 "An existing test file was deleted",
+                Severity::Critical,
             );
             return;
         }
         if kind == Kind::Snapshot {
-            self.add(path, 1, "An existing snapshot changed");
+            self.add(path, 1, "An existing snapshot changed", Severity::Critical);
             return;
         }
         self.compare_signals(path, test_file, &old, &new);
@@ -181,14 +192,24 @@ impl Assessment {
             let before = entries(old, signal);
             let after = entries(new, signal);
             if (test_file || signal == Signal::CheckCommand) && before.len() > after.len() {
-                self.add(path, unmatched(before, after), signal.summary());
+                self.add(
+                    path,
+                    unmatched(before, after),
+                    signal.summary(),
+                    signal.severity(),
+                );
             }
         }
         for signal in [Signal::Skipped, Signal::HiddenError, Signal::Suppressed] {
             let before = entries(old, signal);
             let after = entries(new, signal);
             if after.len() > before.len() {
-                self.add(path, unmatched(after, before), signal.summary());
+                self.add(
+                    path,
+                    unmatched(after, before),
+                    signal.summary(),
+                    signal.severity(),
+                );
             }
         }
         let before = entries(old, Signal::Timeout);
@@ -199,13 +220,18 @@ impl Assessment {
                 .iter()
                 .find(|entry| timeout(entry.1).is_some_and(|value| value > baseline))
         {
-            self.add(path, *line, Signal::Timeout.summary());
+            self.add(
+                path,
+                *line,
+                Signal::Timeout.summary(),
+                Signal::Timeout.severity(),
+            );
         }
     }
 
-    fn add(&mut self, path: &Path, line: u32, summary: &str) {
+    fn add(&mut self, path: &Path, line: u32, summary: &str, severity: Severity) {
         self.findings.push(ReportedFinding {
-            severity: Severity::Critical, category: "weakened-check".to_owned(),
+            severity, category: "weakened-check".to_owned(),
             file: Some(path.to_owned()), line: Some(line), summary: summary.to_owned(),
             failure_scenario: "The changed revision may pass with less verification than its base.".to_owned(),
             suggested_fix: "Preserve the previous verification or explain the intentional change for independent review.".to_owned(),
