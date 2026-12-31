@@ -15,6 +15,7 @@ pub mod dit;
 pub mod gates;
 mod git;
 pub mod handoff;
+pub mod model_policy;
 #[cfg(unix)]
 pub mod plan;
 pub mod provider;

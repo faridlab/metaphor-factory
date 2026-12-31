@@ -11,6 +11,8 @@ use thiserror::Error;
 use crate::git::{self, GitError};
 use crate::provider::Role;
 
+pub(crate) const PROMPT_VERSION: &str = "1";
+
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 const CONTEXT_LIMIT: usize = 256 * 1024;
 

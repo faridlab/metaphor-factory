@@ -190,3 +190,11 @@ metaphor-factory console follow "$RUN" --after "$LAST_EVENT"
 Factory saves the validated execution plan before invoking the implementer. `console plan` shows that snapshot for runs that recorded one.
 
 Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.
+
+### Select provider versions
+
+The optional policy field `providers.current` contains `implement` and `review` profiles. Each profile names `provider` (`codex` for implementation and `claude` for review), `model`, `accepted_tool_version`, and optional `effort`. Prefer a provider's versioned model ID where available. A provider can still change a moving alias.
+
+Test a candidate on the synthetic fixture with `metaphor-factory check-providers --policy candidate.json` before approving the policy. The check makes a provider call for each model. Explicit profiles also get an isolated compatibility check before implementation, and tool version drift holds the run. Keep the previous accepted pair in `providers.previous`. `metaphor-factory rollback-providers --policy policy.json` prints the policy with that pair active for operator review and reapproval.
+
+`run attempts` shows the provider, tool version, requested and reported model, effort, and prompt version, with `unknown` for unavailable values. A mismatch is flagged when both identifiers are available and differ.
