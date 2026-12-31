@@ -399,3 +399,65 @@ fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<(
     assert!(command(&issues, "dit", &["issue", "show", "#1"])?.contains("status: review"));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the installed DIT CLI"]
+fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let source = root.join("source");
+    initialize_source(&source)?;
+    fs::write(
+        source.join("answer.test.ts"),
+        "it('answers', () => {\n  expect(answer).toBe(true);\n});\n",
+    )?;
+    command(&source, "git", &["add", "answer.test.ts"])?;
+    command(&source, "git", &["commit", "-qm", "Add fixture assertion"])?;
+    let base = command(&source, "git", &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?;
+    let issues = root.join("issues");
+    fs::create_dir(&issues)?;
+    command(&issues, "dit", &["init"])?;
+    command(&issues, "dit", &["issue", "new", "Check approval guard"])?;
+    let store = Store::open_for_write(&root.join("state.sqlite3"))?;
+    let run = store.register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?;
+    let policy = Policy::decode(&serde_json::to_vec(&json!({
+        "version":1, "write_paths":["answer.test.ts"], "timeout_seconds":10, "attempts":1,
+        "review":{"blocking_severity":"critical"},
+        "gates":[{"name":"fixture", "operation":{"kind":"native", "program":"true","args":[]}}]
+    }))?)?;
+    let ready = workflow::execute(
+        &store,
+        &Tracker::Checkout(&issues),
+        &Inputs {
+            run: run.id,
+            source: &source,
+            workspace_root: root,
+            expected_base: &base,
+            scope: Path::new("."),
+            state_dir: root,
+            environment: "fixture",
+            task: "Change the fixture",
+            brief: None,
+            policy: &policy,
+            orcargo: None,
+        },
+        &mut FixtureProvider {
+            script: r#"cat >/dev/null; printf "it.skip('answers', () => {});\n" > answer.test.ts; printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"updated"}'"#,
+            cancel_on_start: None,
+        },
+        &mut FixtureProvider {
+            script: REVIEW,
+            cancel_on_start: None,
+        },
+        &AtomicBool::new(false),
+    )?;
+    assert!(ready.review.blocks_approval());
+    assert!(matches!(
+        store.approve(run.id, ready.tested, "fixture"),
+        Err(metaphor_factory::approval::ApprovalError::Unresolved(_))
+    ));
+    Ok(())
+}

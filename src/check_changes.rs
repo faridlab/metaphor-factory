@@ -1,0 +1,384 @@
+//! Compare test and check signals in the two committed revisions.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::{
+    git::{self, GitError},
+    handoff::Revision,
+    review::{ReportedFinding, Severity},
+};
+
+#[derive(Default, Serialize)]
+pub(crate) struct Assessment {
+    changed_existing_tests: BTreeSet<PathBuf>,
+    not_checked: BTreeSet<PathBuf>,
+    pub(crate) findings: Vec<ReportedFinding>,
+}
+
+#[derive(Debug, Error)]
+pub enum CheckChangesError {
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error("Git returned an invalid check-change entry")]
+    Change,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Rust,
+    TypeScript,
+    Php,
+    Snapshot,
+    Configuration,
+}
+
+fn kind(path: &Path) -> Option<Kind> {
+    if path.starts_with(".github/workflows")
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                matches!(
+                    name,
+                    "Cargo.toml"
+                        | "deny.toml"
+                        | "package.json"
+                        | "phpunit.xml"
+                        | "phpunit.xml.dist"
+                        | "phpstan.neon"
+                        | "biome.json"
+                        | "biome.jsonc"
+                        | "clippy.toml"
+                ) || name.starts_with("eslint.config.")
+            })
+    {
+        return Some(Kind::Configuration);
+    }
+    match path.extension().and_then(|value| value.to_str()) {
+        Some("rs") => Some(Kind::Rust),
+        Some("ts" | "tsx" | "mts" | "cts") => Some(Kind::TypeScript),
+        Some("php") => Some(Kind::Php),
+        Some("snap") => Some(Kind::Snapshot),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Signal {
+    Test,
+    Assertion,
+    Skipped,
+    Timeout,
+    Suppressed,
+    HiddenError,
+    CheckCommand,
+}
+
+impl Signal {
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Test => "An existing test declaration disappeared",
+            Self::Assertion => "An assertion disappeared or was replaced with a weaker check",
+            Self::Skipped => "A test was newly skipped, ignored or focused",
+            Self::Timeout => "A check timeout increased",
+            Self::Suppressed => "A lint or CI enforcement rule was relaxed",
+            Self::HiddenError => "An error may now be discarded",
+            Self::CheckCommand => "A check command disappeared from its configuration",
+        }
+    }
+}
+
+pub(crate) fn assess(
+    root: &Path,
+    base: &Revision,
+    tested: &Revision,
+) -> Result<Assessment, CheckChangesError> {
+    let changes = git::text(
+        root,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            base.as_str(),
+            tested.as_str(),
+            "--",
+        ],
+    )?;
+    let mut fields = changes.split_terminator('\0');
+    let mut result = Assessment::default();
+    while let Some(status) = fields.next() {
+        let old = fields.next().ok_or(CheckChangesError::Change)?;
+        let new = if status.starts_with('R') {
+            fields.next().ok_or(CheckChangesError::Change)?
+        } else {
+            old
+        };
+        let path = Path::new(new);
+        let Some(kind) = kind(path).or_else(|| kind(Path::new(old))) else {
+            result.not_checked.insert(path.to_owned());
+            continue;
+        };
+        if status == "A" {
+            let after = git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?;
+            result.compare_signals(path, false, &Signals::new(), &signals(kind, &after));
+            continue;
+        }
+        let before = git::text(root, &["show", &format!("{}:{old}", base.as_str())])?;
+        let after = if status == "D" {
+            String::new()
+        } else {
+            git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?
+        };
+        result.compare(path, kind, &before, &after, status == "D");
+    }
+    Ok(result)
+}
+
+impl Assessment {
+    fn compare(&mut self, path: &Path, kind: Kind, before: &str, after: &str, deleted: bool) {
+        let old = signals(kind, before);
+        let new = signals(kind, after);
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let test_file = old.contains_key(&Signal::Test)
+            || path
+                .components()
+                .any(|part| matches!(part.as_os_str().to_str(), Some("tests" | "__tests__")))
+            || [".test.", ".spec.", "Test.php"]
+                .iter()
+                .any(|name| file_name.contains(name))
+            || kind == Kind::Snapshot;
+        if test_file {
+            self.changed_existing_tests.insert(path.to_owned());
+        }
+        if before == after {
+            return;
+        }
+        if deleted && test_file {
+            self.add(
+                path,
+                first(&old, Signal::Test),
+                "An existing test file was deleted",
+            );
+            return;
+        }
+        if kind == Kind::Snapshot {
+            self.add(path, 1, "An existing snapshot changed");
+            return;
+        }
+        self.compare_signals(path, test_file, &old, &new);
+    }
+
+    fn compare_signals(&mut self, path: &Path, test_file: bool, old: &Signals, new: &Signals) {
+        for signal in [Signal::Test, Signal::Assertion, Signal::CheckCommand] {
+            let before = entries(old, signal);
+            let after = entries(new, signal);
+            if (test_file || signal == Signal::CheckCommand) && before.len() > after.len() {
+                self.add(path, unmatched(before, after), signal.summary());
+            }
+        }
+        for signal in [Signal::Skipped, Signal::HiddenError, Signal::Suppressed] {
+            let before = entries(old, signal);
+            let after = entries(new, signal);
+            if after.len() > before.len() {
+                self.add(path, unmatched(after, before), signal.summary());
+            }
+        }
+        let before = entries(old, Signal::Timeout);
+        let after = entries(new, Signal::Timeout);
+        let baseline = before.iter().filter_map(|entry| timeout(entry.1)).max();
+        if let Some(baseline) = baseline
+            && let Some((line, _)) = after
+                .iter()
+                .find(|entry| timeout(entry.1).is_some_and(|value| value > baseline))
+        {
+            self.add(path, *line, Signal::Timeout.summary());
+        }
+    }
+
+    fn add(&mut self, path: &Path, line: u32, summary: &str) {
+        self.findings.push(ReportedFinding {
+            severity: Severity::Critical, category: "weakened-check".to_owned(),
+            file: Some(path.to_owned()), line: Some(line), summary: summary.to_owned(),
+            failure_scenario: "The changed revision may pass with less verification than its base.".to_owned(),
+            suggested_fix: "Preserve the previous verification or explain the intentional change for independent review.".to_owned(),
+        });
+    }
+}
+
+type Signals<'a> = BTreeMap<Signal, Vec<(u32, &'a str)>>;
+
+fn entries<'a>(signals: &'a Signals<'a>, signal: Signal) -> &'a [(u32, &'a str)] {
+    signals.get(&signal).map_or(&[], Vec::as_slice)
+}
+
+fn first(signals: &Signals<'_>, signal: Signal) -> u32 {
+    entries(signals, signal).first().map_or(1, |entry| entry.0)
+}
+
+fn unmatched(primary: &[(u32, &str)], secondary: &[(u32, &str)]) -> u32 {
+    let mut peers = BTreeMap::new();
+    for (_, text) in secondary {
+        *peers.entry(*text).or_insert(0_usize) += 1;
+    }
+    for (line, text) in primary {
+        let count = peers.entry(*text).or_default();
+        if *count == 0 {
+            return *line;
+        }
+        *count -= 1;
+    }
+    1
+}
+
+fn signals(kind: Kind, contents: &str) -> Signals<'_> {
+    let mut result = BTreeMap::<_, Vec<_>>::new();
+    for (index, line) in contents.lines().enumerate() {
+        let Ok(number) = u32::try_from(index.saturating_add(1)) else {
+            break;
+        };
+        let line = line.trim();
+        for (matched, signal) in [
+            (test(kind, line), Signal::Test),
+            (assertion(kind, line), Signal::Assertion),
+            (skipped(kind, line), Signal::Skipped),
+            (timeout(line).is_some(), Signal::Timeout),
+            (suppressed(kind, line), Signal::Suppressed),
+            (hidden_error(kind, line), Signal::HiddenError),
+            (
+                kind == Kind::Configuration
+                    && has(
+                        line,
+                        &[
+                            "cargo test",
+                            "cargo clippy",
+                            "vitest",
+                            "phpunit",
+                            "pnpm test",
+                            "npm test",
+                        ],
+                    ),
+                Signal::CheckCommand,
+            ),
+        ] {
+            if matched {
+                result.entry(signal).or_default().push((number, line));
+            }
+        }
+    }
+    result
+}
+
+fn has(line: &str, terms: &[&str]) -> bool {
+    terms.iter().any(|term| line.contains(term))
+}
+
+fn test(kind: Kind, line: &str) -> bool {
+    match kind {
+        Kind::Rust => has(line, &["#[test]", "#[tokio::test"]),
+        Kind::TypeScript => [
+            "it(",
+            "test(",
+            "it.skip(",
+            "test.skip(",
+            "it.only(",
+            "test.only(",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix)),
+        Kind::Php => has(line, &["function test", "#[Test]", "@test"]),
+        _ => false,
+    }
+}
+
+fn assertion(kind: Kind, line: &str) -> bool {
+    match kind {
+        Kind::Rust => has(line, &["assert!(", "assert_eq!(", "assert_ne!("]),
+        Kind::TypeScript => {
+            line.contains("expect(") && !has(line, &[".toBeTruthy(", ".toBeDefined("])
+        }
+        Kind::Php => has(line, &["::assert", "->assert", "expect("]),
+        _ => false,
+    }
+}
+
+fn skipped(kind: Kind, line: &str) -> bool {
+    match kind {
+        Kind::Rust => line.starts_with("#[ignore"),
+        Kind::TypeScript => has(
+            line,
+            &[
+                "it.skip(",
+                "test.skip(",
+                "describe.skip(",
+                "it.only(",
+                "test.only(",
+                "describe.only(",
+                "test.todo(",
+            ],
+        ),
+        Kind::Php => line.contains("markTestSkipped("),
+        _ => false,
+    }
+}
+
+fn suppressed(kind: Kind, line: &str) -> bool {
+    match kind {
+        Kind::Rust => has(line, &["#[allow(", "#![allow(", "#[expect(clippy::"]),
+        Kind::TypeScript => has(
+            line,
+            &[
+                "eslint-disable",
+                "@ts-ignore",
+                "@ts-nocheck",
+                "@ts-expect-error",
+                "biome-ignore",
+            ],
+        ),
+        Kind::Php => has(line, &["@phpstan-ignore", "@psalm-suppress"]),
+        Kind::Configuration => has(
+            line,
+            &[
+                "continue-on-error: true",
+                "failOnWarning=\"false\"",
+                "failOnRisky=\"false\"",
+                ": \"off\"",
+                "= \"allow\"",
+                "-A warnings",
+            ],
+        ),
+        Kind::Snapshot => false,
+    }
+}
+
+fn hidden_error(kind: Kind, line: &str) -> bool {
+    match kind {
+        Kind::Rust => has(line, &["let _ =", ".ok()", ".unwrap_or_default()"]),
+        Kind::TypeScript | Kind::Php => {
+            has(line, &["catch {}", "catch { }", ".catch(() => {})"])
+                || (line.contains("catch") && line.ends_with(") {}"))
+        }
+        _ => false,
+    }
+}
+
+fn timeout(line: &str) -> Option<u64> {
+    let lower = line.to_ascii_lowercase();
+    let (_, value) = lower.split_once("timeout")?;
+    value
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|part| !part.is_empty())?
+        .parse()
+        .ok()
+}
+
+#[cfg(test)]
+#[path = "check_changes_tests.rs"]
+mod tests;

@@ -3,6 +3,8 @@
 #[cfg(unix)]
 pub mod approval;
 pub mod audit;
+#[cfg(unix)]
+mod check_changes;
 pub mod claude;
 pub mod codex;
 #[cfg(unix)]

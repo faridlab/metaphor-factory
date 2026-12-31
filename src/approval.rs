@@ -8,6 +8,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
+    check_changes::{self, Assessment, CheckChangesError},
     coordination::Publication,
     gates::GateRecord,
     git::{self, GitError},
@@ -52,6 +53,8 @@ pub enum ApprovalError {
     Unresolved(u32),
     #[error("too many review findings to record")]
     FindingsCount,
+    #[error(transparent)]
+    CheckChanges(#[from] CheckChangesError),
     #[error("a newer review is already recorded")]
     ReviewReplaced,
     #[error("approval requires a named human operator")]
@@ -81,6 +84,17 @@ impl Store {
         &self,
         run: RunId,
         input: &ReviewInput<'_>,
+    ) -> Result<Findings, ApprovalError> {
+        let handoff = input.handoff.details();
+        let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
+        self.record_review_with_checks(run, input, checks)
+    }
+
+    pub(crate) fn record_review_with_checks(
+        &self,
+        run: RunId,
+        input: &ReviewInput<'_>,
+        checks: Assessment,
     ) -> Result<Findings, ApprovalError> {
         let handoff = input.handoff.details();
         if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
@@ -131,7 +145,7 @@ impl Store {
         let mut identities = BTreeMap::new();
         let mut findings = Vec::new();
         let mut blocking = 0;
-        for finding in report.findings {
+        for finding in checks.findings.into_iter().chain(report.findings) {
             let mut finding = RecordedFinding::from_report(finding, |file| {
                 handoff.changed_files.iter().any(|changed| changed == file)
                     || input
