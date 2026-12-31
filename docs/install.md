@@ -24,6 +24,16 @@ Keep Git and DIT available on the command path. Use the Metaphor CLI for a manif
 
 The [runner documentation](../README.md) contains the full argument examples. Existing consumer workspaces can keep the operator's configuration and evidence in their ignored local Factory directory.
 
+## Build release archives
+
+From a clean checkout, run the packaging script with a path that does not yet exist. It builds a native binary from the packaged source, checks the revision and executable version, and writes the archives and SHA-256 sums. Git, Python 3, Rust, Cargo, and `shasum` are required.
+
+```sh
+scripts/package-release.sh /path/to/factory-dist
+```
+
+Set `CARGO_NET_OFFLINE=true` to build from a populated local Cargo cache.
+
 ## Upgrade or recover
 
 Wait for active runs to finish. Record the installed version and make a verified SQLite backup of the state database. Keep the current configuration, worktrees and artifact directory with the backup.
