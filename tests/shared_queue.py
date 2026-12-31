@@ -61,6 +61,9 @@ if test -e {shlex.quote(str(root / 'measure'))}; then
   sleep 2
   python3 -c 'import os, time; print(os.path.basename(os.getcwd()), "finish", time.monotonic_ns())' >> {shlex.quote(str(root / 'timeline'))}
 fi
+if test -x {shlex.quote(str(root / 'try-self-approval'))}; then
+    {shlex.quote(str(root / 'try-self-approval'))}
+fi
 printf 'changed\\n' > answer.txt
 echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"fixture changed"}}}}'
 echo '{{"type":"turn.completed"}}'
@@ -562,9 +565,54 @@ assert obj(author, "queue", "list") == []
 draft_task.write_text(original_content)
 admitted = obj(author, "queue", "import", str(saved_draft))
 assert admitted["enqueued"] and admitted["issue"] == 28
-output(author, "queue", "work")
-assert status(author, str(admitted["run_id"])) == "awaiting_approval"
+remote_issue(30)
+run([real_dit, "issue", "new", "--status", "backlog", "Unreleased fixture"], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+run(["git", "pull", "--ff-only"], cwd=author_path / "dit-catalog-author")
+scheduled_catalog = catalog(root / "scheduled-approval.json", draft["entries"][0], approved_entry(author, 31))
+schedule_root = root / "scheduled"
+schedule_root.mkdir()
+schedule_factory = schedule_root / "metaphor-factory"
+initialize(schedule_factory)
+(schedule_factory / "docs").mkdir()
+(schedule_factory / "docs" / "roadmap-assessments.md").write_text("Fixture roadmap")
+(schedule_root / "metaphor-dit").symlink_to(tracker, target_is_directory=True)
+resolution = str(admitted["run_id"])
+self_approval = root / "try-self-approval"
+approval_args = " ".join(shlex.quote(arg) for arg in cli(
+    author, "run", "approve", resolution, "--revision", author_base,
+    "--operator", "fixture", "--complete-issue",
+))
+self_approval.write_text(
+    "#!/bin/sh\nset -e\n"
+    f"if {approval_args} >/dev/null 2>&1; then exit 1; fi\n"
+    f"touch {shlex.quote(str(root / 'self-approval-denied'))}\n"
+)
+self_approval.chmod(0o700)
+supervisor = Path(__file__).resolve().parents[1] / "scripts" / "continue-local.py"
+scheduled = subprocess.run([sys.executable, str(supervisor), "tick", "--workspace", str(schedule_root),
+    "--factory", str(factory), "--config", str(author_path / "factory.json"),
+    "--catalog", str(scheduled_catalog)], env=env, text=True, capture_output=True, timeout=60)
+if scheduled.returncode != 0:
+    log = schedule_factory / ".metaphor-factory" / "continuation" / "last-run.log"
+    raise AssertionError((scheduled.stdout, scheduled.stderr, log.read_text() if log.exists() else ""))
+assert json.loads(scheduled.stdout)["outcome"] == "completed"
+self_approval.unlink()
+assert (root / "self-approval-denied").is_file()
+assert status(author, resolution) == "awaiting_approval"
 assert remote_issue(28)["status"] == "review"
+assert remote_issue(31)["status"] == "backlog"
+backlog = next(item for item in obj(author, "queue", "list") if item["run"]["task"]["issue"] == 31)
+assert obj(author, "run", "attempts", str(backlog["run"]["id"])) == []
+overview = obj(author, "queue", "status")
+assert overview["decisions"] == 1
+audit = obj(author, "run", "audit", resolution)
+assert len(audit["attempts"]) == 2 and audit["approvals"] == []
+approval = obj(author, "run", "approve", resolution, "--revision", audit["review"]["revision"],
+               "--operator", "fixture-owner", "--complete-issue")
+assert approval["tested"] == audit["review"]["revision"]
+assert remote_issue(28)["status"] == "done"
+print("Scheduled queue held a backlog task and rejected a provider child approval; owner approval closed the reviewed revision.")
 print("Catalog draft created no run, rejected changed content, and executed the reviewed inputs after import.")
 
 operator = member("queue-operator")

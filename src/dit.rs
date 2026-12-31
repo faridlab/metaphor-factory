@@ -98,6 +98,7 @@ struct Entries {
 struct Entry {
     number: Option<NonZeroU32>,
     pickable: bool,
+    status: String,
     locator: Locator,
 }
 
@@ -188,7 +189,7 @@ impl Tracker<'_> {
             .ready
             .items
             .into_iter()
-            .find(|entry| entry.number == Some(issue) && entry.pickable)
+            .find(|entry| entry.number == Some(issue) && entry.pickable && entry.status == "todo")
             .ok_or(DitError::NotReady(issue))?;
         let issue_id = selected.locator.id;
         if issue_id.len() != 26
