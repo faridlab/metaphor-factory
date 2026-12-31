@@ -1,6 +1,6 @@
 # Install and upgrade Metaphor Factory
 
-The local release includes the `metaphor-factory` CLI and its terminal console. The verified binary target for this candidate is macOS ARM64. A source build requires Rust and Cargo 1.99 or later and the dependencies in `Cargo.lock`.
+The local release includes the `metaphor-factory` CLI and its terminal console. The verified binary target for Factory 0.2.0 is macOS ARM64. A source build requires Rust and Cargo 1.99 or later and the dependencies in `Cargo.lock`.
 
 ## Install
 
@@ -13,7 +13,7 @@ cargo install --locked --path "$FACTORY_SOURCE" --root "$FACTORY_INSTALL"
 "$FACTORY_INSTALL/bin/metaphor-factory" --version
 ```
 
-Keep Git and DIT available on the command path. Use the Metaphor CLI for a manifest-backed workspace and Orcargo for an approved Compose check. Authenticate Codex and Claude Code through their own CLIs. `metaphor-factory console agents` shows which provider roles can currently run.
+Keep Git and DIT available on the command path. Use the Metaphor CLI for a manifest-backed workspace and Orcargo for an approved Compose check. For a shared DIT run with `metaphor_done` enabled, use a Metaphor CLI build that reads status from the explicit `--dit` checkout. See the [shared runner runbook](shared-pilot.md) for setup and verification. Authenticate Codex and Claude Code through their own CLIs. `metaphor-factory console agents` shows which provider roles can currently run.
 
 ## First workflow
 
