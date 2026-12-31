@@ -401,10 +401,7 @@ fn execute_with_dispatch(
     let tested = run.as_ref().ok().map(|ready| &ready.tested);
     let recorded = tracker.record_result(&claim, input.run, disposition, tested);
     let run = run.and_then(|ready| {
-        if recorded.is_ok()
-            && input.policy.document.metaphor_done
-            && !ready.review.blocks_approval()
-        {
+        if recorded.is_ok() && input.policy.document.metaphor_done {
             store.set_status(input.run, RunStatus::Checking)?;
             check_completion(
                 store,
@@ -496,16 +493,16 @@ pub fn resume_shared_review(
     ) {
         return Err(WorkflowError::ReviewMismatch);
     }
-    let (revision, checkout, findings): (String, String, u32) = store
+    let (revision, checkout, findings, attempt): (String, String, u32, i64) = store
         .connection
         .query_row(
-            "SELECT r.revision, r.worktree, COALESCE(r.blocking_findings, r.findings) FROM reviews r
+            "SELECT r.revision, r.worktree, COALESCE(r.blocking_findings, r.findings), r.attempt_id FROM reviews r
          JOIN attempts a ON a.id = r.attempt_id AND a.run_id = r.run_id
          WHERE r.run_id = ?1 AND r.policy = ?2 AND r.environment = ?3
          AND a.status = 'completed' AND a.role = 'review'
          AND a.id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
             rusqlite::params![input.run.get(), input.policy.digest, input.environment],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .map_err(StoreError::from)?;
     let tested: Revision = revision.try_into()?;
@@ -515,28 +512,36 @@ pub fn resume_shared_review(
         .issue_binding(input.run)?
         .ok_or(StoreError::IssueBinding)?;
     shared.resume_review(identity, input.run, &tested)?;
-    let status = if findings > 0 {
-        RunStatus::ChangesRequired
-    } else {
-        if input.policy.document.metaphor_done
-            && !store.completion_satisfied(input.run, tested.as_str())?
-        {
-            store.set_status(input.run, RunStatus::Checking)?;
-            if let Err(error) = check_completion(
-                store,
-                &Tracker::Shared(shared),
-                item.task.issue(),
-                input,
-                (checkout, &tested),
-                cancel,
-            ) {
-                if matches!(error, WorkflowError::GateHeld(_)) {
-                    store.set_status(input.run, RunStatus::GateHeld)?;
-                }
-                return Err(error);
+    let unresolved = crate::finding_decisions::unresolved(
+        &store.connection,
+        attempt,
+        tested.as_str(),
+        &input.policy.digest,
+        findings,
+    )
+    .map_err(StoreError::from)?;
+    if input.policy.document.metaphor_done
+        && !store.completion_satisfied(input.run, tested.as_str())?
+    {
+        store.set_status(input.run, RunStatus::Checking)?;
+        if let Err(error) = check_completion(
+            store,
+            &Tracker::Shared(shared),
+            item.task.issue(),
+            input,
+            (checkout, &tested),
+            cancel,
+        ) {
+            if matches!(error, WorkflowError::GateHeld(_)) {
+                store.set_status(input.run, RunStatus::GateHeld)?;
             }
+            return Err(error);
         }
+    }
+    let status = if unresolved == 0 {
         RunStatus::AwaitingApproval
+    } else {
+        RunStatus::ChangesRequired
     };
     store.set_status(input.run, status)?;
     Ok(tested)

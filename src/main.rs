@@ -147,6 +147,12 @@ enum RunCommand {
     Attempts { id: RunId },
     /// Export redacted audit and resource metadata for a run.
     Audit { id: RunId },
+    /// Record an owner decision about one review finding.
+    #[cfg(unix)]
+    Finding {
+        #[command(subcommand)]
+        decision: FindingCommand,
+    },
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
@@ -175,6 +181,30 @@ enum RunCommand {
         #[arg(long)]
         complete_issue: bool,
     },
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum FindingCommand {
+    /// Accept the finding and its risk.
+    Accept(FindingArgs),
+    /// Reject the finding as inapplicable or incorrect.
+    Reject(FindingArgs),
+}
+
+#[cfg(unix)]
+#[derive(clap::Args)]
+struct FindingArgs {
+    id: RunId,
+    finding: String,
+    #[arg(long)]
+    revision: String,
+    #[arg(long)]
+    operator: String,
+    #[arg(long)]
+    reason: String,
+    #[arg(long)]
+    confirm_finding: Option<String>,
 }
 
 #[cfg(unix)]
@@ -361,6 +391,8 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             write_json(stdout, &store.audit(id)?)
         }
         #[cfg(unix)]
+        RunCommand::Finding { decision } => decide_finding(decision, config, stdout),
+        #[cfg(unix)]
         RunCommand::Recover {
             id,
             confirmed_stopped,
@@ -382,6 +414,41 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             complete_issue,
         } => approve(id, revision, &operator, complete_issue, config, stdout),
     }
+}
+
+#[cfg(unix)]
+fn decide_finding(
+    command: FindingCommand,
+    config: &Config,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    use metaphor_factory::finding_decisions::{DecisionInput, Disposition};
+
+    let (args, disposition) = match command {
+        FindingCommand::Accept(args) => (args, Disposition::Accept),
+        FindingCommand::Reject(args) => (args, Disposition::Reject),
+    };
+    let store = Store::open_for_write(&config.database_path())?;
+    let decision = store.decide_finding(
+        args.id,
+        &DecisionInput {
+            finding: &args.finding,
+            revision: &args.revision.try_into()?,
+            operator: &args.operator,
+            reason: &args.reason,
+            disposition,
+            confirmation: args.confirm_finding.as_deref(),
+        },
+    )?;
+    write_json(
+        stdout,
+        &json!({
+            "decision": decision,
+            "follow_up": if matches!(disposition, Disposition::Accept) {
+                Some("Create a follow-up DIT issue if the accepted risk should be addressed later.")
+            } else { None },
+        }),
+    )
 }
 
 #[cfg(unix)]
