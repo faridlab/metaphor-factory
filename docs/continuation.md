@@ -21,6 +21,6 @@ launchctl print "gui/$(id -u)/com.metaphor.factory-continuation"
 
 To stop future checks, run `launchctl bootout "gui/$(id -u)/com.metaphor.factory-continuation"`. This schedule needs the Mac to be available and the account to be logged in.
 
-Each tick hashes the DIT revision, local Factory revisions and roadmap. It starts a new Codex pass after those inputs change. A file lease prevents overlapping passes. An unchanged snapshot returns immediately. The default runtime limit is 30 minutes. Use `--interval` or `--timeout` when preparing the schedule to change those values.
+Each tick fingerprints the DIT revision, Factory checkout revision, local `origin/main` revision, and roadmap. If the roadmap is absent from the checkout, the fingerprint uses the copy on `origin/main`. A new Codex pass starts after those inputs change. A file lease prevents overlapping passes. An unchanged snapshot returns immediately. The default runtime limit is 30 minutes. Use `--interval` or `--timeout` when preparing the schedule to change those values.
 
 State defaults to `metaphor-factory/.metaphor-factory/continuation`. Run `python3 scripts/continue-local.py status --workspace "$WORKSPACE"` to inspect the latest recorded outcome. Each new pass clears the previous `last-response.txt` before starting Codex. If Codex exits before writing a handoff, use `last-run.log` for diagnostics. After resolving a failure, run a manual `tick` with `--retry` to recheck the same snapshot.

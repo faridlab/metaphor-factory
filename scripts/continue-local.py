@@ -60,10 +60,17 @@ def revision(path, reference):
 
 
 def snapshot(factory, tracker):
-    roadmap = factory / "docs" / "roadmap-assessments.md"
-    inputs = [revision(tracker, "HEAD"), revision(factory, "HEAD"),
-              revision(factory, "refs/remotes/origin/main"),
-              hashlib.sha256(roadmap.read_bytes()).hexdigest()]
+    roadmap = "docs/roadmap-assessments.md"
+    integrated = revision(factory, "refs/remotes/origin/main")
+    try:
+        roadmap_revision = hashlib.sha256((factory / roadmap).read_bytes()).hexdigest()
+    except FileNotFoundError:
+        if integrated is None:
+            raise
+        roadmap_revision = revision(factory, f"{integrated}:{roadmap}")
+        if roadmap_revision is None:
+            raise
+    inputs = [revision(tracker, "HEAD"), revision(factory, "HEAD"), integrated, roadmap_revision]
     return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
 
