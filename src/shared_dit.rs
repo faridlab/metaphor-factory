@@ -226,10 +226,11 @@ impl SharedTracker {
         reference: &str,
         key: &str,
         approval: &Approval,
+        complete: bool,
     ) -> Result<(), DitError> {
         self.update(|snapshot| {
             self.require_review(snapshot, reference, &approval.tested)?;
-            snapshot.publish_approval(issue, reference, key, approval)
+            snapshot.publish_approval(issue, reference, key, approval, complete)
         })
     }
 
@@ -295,6 +296,15 @@ impl SharedTracker {
             )?;
         }
         Ok(())
+    }
+
+    pub(crate) fn publish_integration(
+        &self,
+        issue: NonZeroU32,
+        receipt: &crate::integration::IntegrationReceipt,
+        complete: bool,
+    ) -> Result<(), DitError> {
+        self.update(|tracker| tracker.publish_integration(issue, receipt, complete))
     }
 
     fn update(

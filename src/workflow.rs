@@ -20,6 +20,7 @@ use crate::{
     gate_environment::GateEnvironment,
     gates::{Gate, GateError, verify_revision},
     handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
+    integration::Mode,
     isolation::{IsolationError, Worker},
     model_policy::{ModelSelection, ProviderPolicy},
     plan::Plan,
@@ -45,6 +46,7 @@ struct PolicyDocument {
     #[serde(default)]
     metaphor_done: bool,
     providers: Option<ProviderPolicy>,
+    integration: Option<crate::integration::IntegrationPolicy>,
     #[serde(default)]
     review: ReviewPolicy,
     #[serde(default)]
@@ -95,6 +97,11 @@ impl Policy {
         if !document.completion_environment_variables.valid() {
             return Err(GateError::EnvironmentVariables.into());
         }
+        if let Some(integration) = &document.integration {
+            integration
+                .validate()
+                .map_err(|error| WorkflowError::Integration(error.to_string()))?;
+        }
         let mut gate_names = BTreeSet::new();
         for gate in &document.gates {
             gate.validate_definition()?;
@@ -107,6 +114,15 @@ impl Policy {
             write!(digest, "{byte:02x}").map_err(|_| WorkflowError::Policy)?;
         }
         Ok(Self { document, digest })
+    }
+
+    /// Return the integration policy and digest of the tested execution policy.
+    #[must_use]
+    pub fn integration(&self) -> Option<(&crate::integration::IntegrationPolicy, &str)> {
+        self.document
+            .integration
+            .as_ref()
+            .map(|policy| (policy, self.digest.as_str()))
     }
 
     /// Reject host-dependent gates before an isolated run can claim the task.
@@ -227,6 +243,8 @@ pub enum WorkflowError {
         "each model selection must use a valid identifier and the provider assigned to its role"
     )]
     ProviderPolicy,
+    #[error("the integration policy cannot be used: {0}")]
+    Integration(String),
     #[error("the policy has no previous accepted provider set")]
     NoPreviousProviders,
     #[error("provider compatibility check failed: {0}")]
@@ -631,6 +649,16 @@ fn stages(
     let pending_plan = artifact_dir.join("plan.pending");
     write_record(&pending_plan, &input.policy.plan())?;
     fs::rename(pending_plan, artifact_dir.join("plan.json"))?;
+    if input
+        .policy
+        .integration()
+        .is_some_and(|(policy, _)| policy.mode == Mode::PullRequest)
+    {
+        write_record(
+            &artifact_dir.join("integration-required.json"),
+            &input.policy.digest,
+        )?;
+    }
     let project = context::assemble(
         checkout.path(),
         input.scope,

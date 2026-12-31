@@ -143,12 +143,14 @@ fn confirm_review(
         &publication.issue,
         &publication.key,
         &approval,
+        true,
     )?;
     tracker.publish_approval(
         issue.try_into()?,
         &publication.issue,
         &publication.key,
         &approval,
+        true,
     )?;
     let details = command(issues, "dit", &["issue", "show", &publication.issue])?;
     assert_eq!(details.matches(&publication.key).count(), 1);

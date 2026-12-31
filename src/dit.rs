@@ -283,10 +283,11 @@ impl Tracker<'_> {
     #[cfg(unix)]
     pub fn complete(&self, issue: NonZeroU32, approval: &Approval) -> Result<(), DitError> {
         let identity = self.issue_context(&format!("#{issue}"))?;
-        self.publish_approval(issue, &identity.id, "legacy", approval)
+        self.publish_approval(issue, &identity.id, "legacy", approval, true)
     }
 
     /// Publish one approval receipt to a stable DIT issue. Resume after a partial write.
+    /// Without `complete`, the issue stays in review until its pull request is merged.
     ///
     /// # Errors
     /// Returns an error for another issue, an unrelated completion, or a DIT failure.
@@ -297,9 +298,10 @@ impl Tracker<'_> {
         reference: &str,
         key: &str,
         approval: &Approval,
+        complete: bool,
     ) -> Result<(), DitError> {
         if let Self::Shared(shared) = self {
-            return shared.publish_approval(issue, reference, key, approval);
+            return shared.publish_approval(issue, reference, key, approval, complete);
         }
         let _mutation = self.lock_mutation()?;
         let current = self.issue_context(reference)?;
@@ -340,7 +342,59 @@ impl Tracker<'_> {
         if !already_written {
             self.invoke(None, "issue", &["comment", reference, &evidence])?;
         }
-        self.invoke(None, "issue", &["set", reference, "status=done"])?;
+        if complete {
+            self.invoke(None, "issue", &["set", reference, "status=done"])?;
+        }
+        Ok(())
+    }
+
+    /// Publish the remotely verified pull request state to the original DIT issue.
+    /// # Errors
+    /// Returns an error when the issue identity or state is incompatible or publication fails.
+    #[cfg(unix)]
+    pub fn publish_integration(
+        &self,
+        issue: NonZeroU32,
+        receipt: &crate::integration::IntegrationReceipt,
+        complete: bool,
+    ) -> Result<(), DitError> {
+        if let Self::Shared(shared) = self {
+            return shared.publish_integration(issue, receipt, complete);
+        }
+        let Some(pr) = &receipt.pull_request else {
+            return Ok(());
+        };
+        let _mutation = self.lock_mutation()?;
+        let current = self.issue_context(&receipt.issue)?;
+        if current.id != receipt.issue || current.number != Some(issue) {
+            return Err(DitError::IssueIdentity);
+        }
+        let evidence = format!(
+            "Factory pull request {} for revision {} is {}.",
+            pr.url,
+            receipt.revision.as_str(),
+            match pr.state {
+                crate::integration::PullRequestState::Open => "open",
+                crate::integration::PullRequestState::Closed => "closed",
+                crate::integration::PullRequestState::Merged => "merged",
+            }
+        );
+        let output = self.invoke(None, "issue", &["show", &receipt.issue])?;
+        let recorded = String::from_utf8_lossy(&output)
+            .lines()
+            .any(|line| line.trim() == evidence);
+        if current.status == "done" && recorded {
+            return Ok(());
+        }
+        if current.status != "review" {
+            return Err(DitError::NotInReview(issue));
+        }
+        if !recorded {
+            self.invoke(None, "issue", &["comment", &receipt.issue, &evidence])?;
+        }
+        if complete {
+            self.invoke(None, "issue", &["set", &receipt.issue, "status=done"])?;
+        }
         Ok(())
     }
 

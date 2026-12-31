@@ -1,0 +1,478 @@
+//! Publish a single approved revision through an operator-selected integration policy.
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    approval::{ApprovalError, verify_checkout},
+    git::{self, GitError},
+    handoff::{Draft, Revision},
+    run::RunId,
+    store::{Store, StoreError},
+};
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    LocalBranch,
+    Push,
+    PullRequest,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationPolicy {
+    pub mode: Mode,
+    pub target: String,
+    pub branch_prefix: String,
+    pub remote: Option<String>,
+    pub approved_push_url: Option<String>,
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub complete_on_merge: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum IntegrationError {
+    #[error("run has no current approval for its integration policy")]
+    Approval,
+    #[error("run has no matching integration policy")]
+    Policy,
+    #[error("integration target or generated branch is invalid")]
+    Branch,
+    #[error("the integration remote does not match the approved push URL")]
+    Remote,
+    #[error("the integration branch or pull request points to a different revision")]
+    Conflict,
+    #[error(
+        "GitHub did not return one matching pull request; retry to reconcile before creating another"
+    )]
+    PullRequest,
+    #[error("GitHub CLI operation failed; retry the integration")]
+    GitHub,
+    #[error("integration evidence is missing or does not match the approved revision")]
+    Evidence,
+    #[error(transparent)]
+    ApprovalState(#[from] ApprovalError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Git(#[from] GitError),
+    #[error(transparent)]
+    Database(#[from] rusqlite::Error),
+    #[error("integration files or subprocesses: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("integration JSON: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Serialize)]
+pub struct IntegrationReceipt {
+    pub branch: String,
+    pub revision: Revision,
+    pub pull_request: Option<PullRequest>,
+    pub issue: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub state: PullRequestState,
+    head_ref_oid: String,
+    head_ref_name: String,
+    base_ref_name: String,
+    is_cross_repository: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum PullRequestState {
+    Open,
+    Closed,
+    Merged,
+}
+
+struct ApprovedRun {
+    revision: Revision,
+    worktree: PathBuf,
+    issue: String,
+}
+
+impl Store {
+    fn approved_integration(
+        &self,
+        run: RunId,
+        policy_digest: &str,
+    ) -> Result<ApprovedRun, IntegrationError> {
+        self.ensure_current(run)?;
+        let (revision, worktree, issue): (String, PathBuf, String) = self
+            .connection
+            .query_row(
+                "SELECT r.revision, r.worktree, c.issue_id FROM reviews r
+             JOIN approvals a ON a.run_id = r.run_id AND a.attempt_id = r.attempt_id
+                AND a.revision = r.revision AND a.policy = r.policy
+             JOIN run_coordination c ON c.run_id = r.run_id
+             WHERE r.run_id = ?1 AND r.policy = ?2 AND c.issue_id IS NOT NULL
+               AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
+                params![run.get(), policy_digest],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        PathBuf::from(row.get::<_, String>(1)?),
+                        row.get(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or(IntegrationError::Approval)?;
+        verify_checkout(&worktree, &revision)?;
+        Ok(ApprovedRun {
+            revision: revision
+                .try_into()
+                .map_err(|_| IntegrationError::Evidence)?,
+            worktree,
+            issue,
+        })
+    }
+
+    /// Publish the exact current approval. The caller serializes integration with the workflow lock.
+    /// # Errors
+    /// Returns an error for stale approvals, unsafe refs, mismatched destinations or failed publication.
+    pub fn integrate(
+        &self,
+        run: RunId,
+        execution_policy: &crate::workflow::Policy,
+        artifacts: &Path,
+    ) -> Result<IntegrationReceipt, IntegrationError> {
+        let (policy, digest) = execution_policy
+            .integration()
+            .ok_or(IntegrationError::Policy)?;
+        let approved = self.approved_integration(run, digest)?;
+        let branch = policy.branch(run, &approved)?;
+        let body = if policy.mode == Mode::PullRequest {
+            Some(pull_request_body(artifacts, run, &approved, digest)?)
+        } else {
+            None
+        };
+        let destination = if policy.mode == Mode::LocalBranch {
+            None
+        } else {
+            Some(policy.destination(&approved.worktree)?)
+        };
+        let reference = format!("refs/heads/{branch}");
+        let existing = if policy.mode == Mode::PullRequest {
+            policy.lookup(&approved, &branch)?
+        } else {
+            None
+        };
+        create_local_branch(&approved, &reference)?;
+        let pull_request = if existing.is_some() {
+            existing
+        } else {
+            if let Some(destination) = destination {
+                push_branch(&approved, destination, &reference)?;
+            }
+            body.map(|body| policy.create_pull_request(&approved, &branch, &body))
+                .transpose()?
+        };
+        let receipt = IntegrationReceipt {
+            branch,
+            revision: approved.revision,
+            issue: approved.issue,
+            pull_request,
+        };
+        let mut file = tempfile::NamedTempFile::new_in(artifacts)?;
+        serde_json::to_writer_pretty(file.as_file_mut(), &receipt)?;
+        file.as_file().sync_all()?;
+        file.persist(artifacts.join("integration.json"))
+            .map_err(|error| error.error)?;
+        Ok(receipt)
+    }
+}
+
+impl IntegrationPolicy {
+    /// Reject settings that could never publish, before a run spends work on this policy.
+    pub(crate) fn validate(&self) -> Result<(), IntegrationError> {
+        if !self.branch_prefix.starts_with("factory/")
+            || self.target.is_empty()
+            || self.target.starts_with('-')
+            || self.target.starts_with("factory/")
+        {
+            return Err(IntegrationError::Branch);
+        }
+        if self.mode != Mode::LocalBranch {
+            self.approved_destination()?;
+        }
+        Ok(())
+    }
+
+    fn branch(&self, run: RunId, approved: &ApprovedRun) -> Result<String, IntegrationError> {
+        let branch = format!(
+            "{}{}-{}",
+            self.branch_prefix,
+            run.get(),
+            approved.revision.as_str()
+        );
+        for name in [&self.target, &branch] {
+            git::output(
+                &approved.worktree,
+                &["check-ref-format", &format!("refs/heads/{name}")],
+            )?;
+        }
+        Ok(branch)
+    }
+
+    fn approved_destination(&self) -> Result<(&str, &str), IntegrationError> {
+        let remote = self
+            .remote
+            .as_deref()
+            .filter(|name| !name.is_empty() && !name.starts_with('-'))
+            .ok_or(IntegrationError::Remote)?;
+        let expected = self
+            .approved_push_url
+            .as_deref()
+            .filter(|url| {
+                url.starts_with('/')
+                    || url.starts_with("https://github.com/")
+                    || url.starts_with("git@github.com:")
+            })
+            .ok_or(IntegrationError::Remote)?;
+        if self.mode == Mode::PullRequest {
+            let repository = self.repository()?;
+            if !expected.starts_with('/')
+                && [
+                    format!("https://github.com/{repository}"),
+                    format!("https://github.com/{repository}.git"),
+                    format!("git@github.com:{repository}.git"),
+                ]
+                .iter()
+                .all(|url| url != expected)
+            {
+                return Err(IntegrationError::Remote);
+            }
+        }
+        Ok((remote, expected))
+    }
+
+    fn destination(&self, cwd: &Path) -> Result<&str, IntegrationError> {
+        let (remote, expected) = self.approved_destination()?;
+        let actual = git::text(cwd, &["remote", "get-url", "--push", "--all", remote])?;
+        if actual.trim_end_matches(['\r', '\n']) != expected {
+            return Err(IntegrationError::Remote);
+        }
+        Ok(expected)
+    }
+
+    fn repository(&self) -> Result<&str, IntegrationError> {
+        self.repository
+            .as_deref()
+            .filter(|repo| {
+                repo.split_once('/').is_some_and(|(owner, name)| {
+                    [owner, name].iter().all(|part| {
+                        !part.is_empty()
+                            && !part.starts_with(['-', '.'])
+                            && part
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+                    })
+                })
+            })
+            .ok_or(IntegrationError::Policy)
+    }
+
+    fn create_pull_request(
+        &self,
+        approved: &ApprovedRun,
+        branch: &str,
+        body: &str,
+    ) -> Result<PullRequest, IntegrationError> {
+        let title = git::text(
+            &approved.worktree,
+            &["show", "-s", "--format=%s", approved.revision.as_str()],
+        )?;
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(body.as_bytes())?;
+        let body_path = file.path().to_str().ok_or(IntegrationError::Evidence)?;
+        let created = gh(
+            &approved.worktree,
+            &[
+                "pr",
+                "create",
+                "--repo",
+                self.repository()?,
+                "--base",
+                &self.target,
+                "--head",
+                branch,
+                "--title",
+                title.trim(),
+                "--body-file",
+                body_path,
+            ],
+        );
+        // A failed response may have followed a successful create. Always reconcile the exact head.
+        if let Some(existing) = self.lookup(approved, branch)? {
+            return Ok(existing);
+        }
+        created?;
+        Err(IntegrationError::PullRequest)
+    }
+
+    fn lookup(
+        &self,
+        approved: &ApprovedRun,
+        branch: &str,
+    ) -> Result<Option<PullRequest>, IntegrationError> {
+        let repository = self.repository()?;
+        let bytes = gh(
+            &approved.worktree,
+            &[
+                "pr",
+                "list",
+                "--repo",
+                repository,
+                "--head",
+                branch,
+                "--base",
+                &self.target,
+                "--state",
+                "all",
+                "--json",
+                "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository",
+            ],
+        )?;
+        let mut results: Vec<PullRequest> = serde_json::from_slice(&bytes)?;
+        if results.len() > 1 {
+            return Err(IntegrationError::PullRequest);
+        }
+        let Some(pr) = results.pop() else {
+            return Ok(None);
+        };
+        if pr.is_cross_repository
+            || pr.head_ref_name != branch
+            || pr.base_ref_name != self.target
+            || pr.head_ref_oid != approved.revision.as_str()
+            || pr.url != format!("https://github.com/{repository}/pull/{}", pr.number)
+            || pr.number == 0
+        {
+            return Err(IntegrationError::Conflict);
+        }
+        Ok(Some(pr))
+    }
+}
+
+fn create_local_branch(approved: &ApprovedRun, reference: &str) -> Result<(), IntegrationError> {
+    let current = git::text(
+        &approved.worktree,
+        &["for-each-ref", "--format=%(objectname)", reference],
+    )?;
+    if current.trim_end() == approved.revision.as_str() {
+        return Ok(());
+    }
+    if !current.is_empty() {
+        return Err(IntegrationError::Conflict);
+    }
+    let zero = "0".repeat(approved.revision.as_str().len());
+    git::output(
+        &approved.worktree,
+        &["update-ref", reference, approved.revision.as_str(), &zero],
+    )?;
+    Ok(())
+}
+
+fn push_branch(
+    approved: &ApprovedRun,
+    destination: &str,
+    reference: &str,
+) -> Result<(), IntegrationError> {
+    let cwd = &approved.worktree;
+    let remote = git::text(cwd, &["ls-remote", "--refs", "--", destination, reference])?;
+    let expected = format!("{}\t{reference}", approved.revision.as_str());
+    if remote.trim_end() == expected {
+        return Ok(());
+    }
+    if !remote.is_empty() {
+        return Err(IntegrationError::Conflict);
+    }
+    let refspec = format!("{}:{reference}", approved.revision.as_str());
+    git::output(
+        cwd,
+        &["push", "--no-follow-tags", "--", destination, &refspec],
+    )?;
+    Ok(())
+}
+
+fn gh(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, IntegrationError> {
+    let output = Command::new("gh")
+        .current_dir(cwd)
+        .env("GH_PROMPT_DISABLED", "1")
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        return Err(IntegrationError::GitHub);
+    }
+    Ok(output.stdout)
+}
+
+#[derive(Deserialize)]
+struct CheckAssessment {
+    changed_existing_tests: Vec<PathBuf>,
+}
+
+fn pull_request_body(
+    artifacts: &Path,
+    run: RunId,
+    approved: &ApprovedRun,
+    digest: &str,
+) -> Result<String, IntegrationError> {
+    let handoff: Draft = serde_json::from_slice(&fs::read(artifacts.join("handoff.json"))?)?;
+    if handoff.run_id != run.get() || handoff.tested != approved.revision {
+        return Err(IntegrationError::Evidence);
+    }
+    let assessment: CheckAssessment =
+        serde_json::from_slice(&fs::read(artifacts.join("check-assessment.json"))?)?;
+    let mut lines = vec![
+        format!("DIT task {} · Factory run {}", approved.issue, run.get()),
+        format!(
+            "Reviewed and approved revision `{}`.",
+            approved.revision.as_str()
+        ),
+        format!("Policy digest `{digest}`."),
+        String::from("## Gate evidence"),
+    ];
+    for gate in handoff.evidence {
+        if gate.outcome == crate::handoff::GateOutcome::Passed {
+            lines.push(format!("- {} passed", safe_markdown(&gate.gate)));
+        }
+    }
+    lines.push(String::from("## Changed existing tests"));
+    if assessment.changed_existing_tests.is_empty() {
+        lines.push(String::from("None recorded by the check assessment."));
+    }
+    for path in assessment.changed_existing_tests {
+        lines.push(format!("- {}", safe_markdown(&path.to_string_lossy())));
+    }
+    Ok(lines.join("\n\n"))
+}
+
+fn safe_markdown(text: &str) -> String {
+    text.chars()
+        .flat_map(|ch| {
+            if ch.is_control() {
+                [Some(' '), None]
+            } else if matches!(ch, '<' | '>' | '@' | '[' | ']' | '\\' | '`' | '*' | '_') {
+                [Some('\\'), Some(ch)]
+            } else {
+                [Some(ch), None]
+            }
+        })
+        .flatten()
+        .collect()
+}
