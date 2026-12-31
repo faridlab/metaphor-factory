@@ -90,6 +90,25 @@ def reserve_pass(state, daily_limit):
     return True
 
 
+def release_pass(state):
+    path = state / "budget.json"
+    budget = json.loads(path.read_text())
+    write_json(path, {**budget, "passes": budget["passes"] - 1})
+
+
+def started_no_task(output):
+    """Report whether the queue output shows only imports and tasks that are not ready."""
+    try:
+        events = [json.loads(line) for line in output.splitlines()]
+    except ValueError:
+        return False
+    return all(
+        isinstance(event, dict)
+        and (event.get("source") == "intake" or event.get("status") == "dit_not_ready")
+        for event in events
+    )
+
+
 def wait_for_pass(process, timeout):
     try:
         process.wait(timeout=timeout)
@@ -122,7 +141,8 @@ def queue_pass(args, factory, state, lease):
             outcome = wait_for_pass(process, args.timeout)
         if outcome != "completed":
             return outcome
-        if not candidate.read_bytes().strip():
+        output = candidate.read_bytes()
+        if not output.strip():
             # A healthy idle queue has no work output. Confirm its structured status.
             summary = subprocess.run(
                 [*command, "status"], cwd=factory, env=environment, capture_output=True,
@@ -136,6 +156,8 @@ def queue_pass(args, factory, state, lease):
                 print("Factory did not return an idle queue status.", file=log)
                 return "failed"
             candidate.write_bytes(summary.stdout)
+        if started_no_task(output):
+            release_pass(state)
         candidate.replace(response)
     return "completed"
 

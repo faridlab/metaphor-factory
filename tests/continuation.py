@@ -181,4 +181,28 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert counter.read_text().splitlines() == ["checked"] * 6
     assert call("tick", "--retry", "--daily-limit", "1") == {"outcome": "daily_limit"}
     assert counter.read_text().splitlines() == ["checked"] * 6
+    # Waiting for a task to become ready must leave the daily limit for real work.
+    (state / "budget.json").unlink()
+    waiting_queue = root / "waiting-queue"
+    events = root / "queue-events"
+    waiting_queue.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        f"print('{{\"pending\": 1}}' if sys.argv[-1] == 'status' else pathlib.Path({str(events)!r}).read_text(), end='')\n"
+    )
+    waiting_queue.chmod(0o700)
+    waiting = json.dumps({"run_id": 1, "status": "dit_not_ready"}) + "\n"
+    imported = json.dumps({"source": "intake", "run_id": 1, "issue": 1, "enqueued": True}) + "\n"
+    started = json.dumps({"run_id": 1, "status": "awaiting_approval"}) + "\n"
+
+    def limited(output):
+        events.write_text(output)
+        result = run("tick", "--retry", "--daily-limit", "1", executable=waiting_queue)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["outcome"]
+
+    for output in ("", waiting, imported + waiting):
+        assert limited(output) == "completed", output
+    assert limited(waiting + started) == "completed"
+    assert limited(waiting) == "daily_limit"
     print("Continuation fixture passed overlap, wakeup, retry, fresh handoff, snapshot recovery, and integrated roadmap checks.")
