@@ -1,6 +1,6 @@
 # Install and upgrade Metaphor Factory
 
-The local release includes the `metaphor-factory` CLI and its terminal console. The verified binary target for Factory 0.2.0 is macOS ARM64. A source build requires Rust and Cargo 1.99 or later and the dependencies in `Cargo.lock`.
+The local release includes the `metaphor-factory` CLI and its terminal console. The verified binary target for Factory 0.3.0 is macOS ARM64. A source build requires Rust and Cargo 1.99 or later and the dependencies in `Cargo.lock`.
 
 ## Install
 
