@@ -91,7 +91,7 @@ remote = root / "shared.git"
 run(["git", "init", "--bare", "--initial-branch=main", str(remote)])
 run(["git", "init", "--initial-branch=main"], cwd=tracker)
 run([real_dit, "init"], cwd=tracker)
-for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 28)]):
+for title in ("One shared claim", "Independent issue", "Expired claim", *[f"Capacity task {i}" for i in range(4, 29)]):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 
@@ -538,3 +538,29 @@ assert len([event for event in events if event.get("source") == "intake"]) == 1
 assert events[-1]["status"] == "awaiting_approval"
 assert obj(intake_worker, "queue", "import", str(waiting_catalog))["enqueued"] is False
 print("Catalog intake rejected wrong bytes and issue identity, imported once per store, used the shared DIT claim, and picked up new catalog entries while watching.")
+
+author = member("catalog-author")
+author_path, author_base = author
+draft_task = root / "draft-task.md"
+original_content = task.read_text()
+draft_task.write_text(original_content)
+draft = obj(author, "queue", "draft", "--tracker", "dit-catalog-author", "--issue", "28",
+            "--workspace", "example", "--project", ".", "--environment", "local",
+            "--base", author_base, "--policy", str(policy), "--task", str(draft_task))
+assert draft["entries"][0]["issue_id"] == remote_issue(28)["id"]
+assert draft["entries"][0]["task_sha256"] == hashlib.sha256(draft_task.read_bytes()).hexdigest()
+assert draft["entries"][0]["policy_sha256"] == hashlib.sha256(policy.read_bytes()).hexdigest()
+assert remote_issue(28)["status"] == "todo"
+assert not (author_path / "state" / "factory.sqlite3").exists()
+saved_draft = root / "draft-approved.json"
+saved_draft.write_text(json.dumps(draft))
+draft_task.write_text("The content changed after the draft.")
+assert "catalog checksums" in output(author, "queue", "import", str(saved_draft), expected=1).stderr
+assert obj(author, "queue", "list") == []
+draft_task.write_text(original_content)
+admitted = obj(author, "queue", "import", str(saved_draft))
+assert admitted["enqueued"] and admitted["issue"] == 28
+output(author, "queue", "work")
+assert status(author, str(admitted["run_id"])) == "awaiting_approval"
+assert remote_issue(28)["status"] == "review"
+print("Catalog draft created no run, rejected changed content, and executed the reviewed inputs after import.")
