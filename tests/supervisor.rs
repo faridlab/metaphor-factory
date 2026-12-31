@@ -282,33 +282,8 @@ fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<(
             assert_eq!(approval?.operator, "owner");
         }
     }
-    let repeated = record_fixture_findings(
-        &store,
-        run.id,
-        &repo,
-        &handoff,
-        &gates,
-        &[
-            fixture_finding(Severity::Minor, 12),
-            fixture_finding(Severity::Major, 40),
-        ],
-        Severity::Minor,
-    )?;
-    assert_eq!(repeated.blocking_findings, Some(2));
-    let ids: Vec<_> = repeated
-        .findings
-        .iter()
-        .filter_map(|finding| match finding {
-            Finding::Structured(finding) => Some(finding.id.clone()),
-            Finding::Legacy(_) => None,
-        })
-        .collect();
-    assert_eq!(ids.first(), last_id.as_ref());
-    assert_ne!(ids.first(), ids.last());
-    assert!(matches!(
-        store.approve(run.id, revision.clone(), "owner"),
-        Err(ApprovalError::Unresolved(2))
-    ));
+    let first = last_id.ok_or_else(|| anyhow::anyhow!("no recorded finding"))?;
+    repeated_findings_stay_separate(&store, run.id, &repo, &handoff, &gates, &revision, &first)?;
     record_fixture_review(
         &store,
         run.id,
@@ -327,6 +302,45 @@ fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<(
     assert!(matches!(
         store.approve(run.id, revision, "owner"),
         Err(ApprovalError::Stale)
+    ));
+    Ok(())
+}
+
+fn repeated_findings_stay_separate(
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    repo: &std::path::Path,
+    handoff: &Handoff,
+    gates: &[metaphor_factory::gates::GateRecord],
+    revision: &Revision,
+    first: &str,
+) -> anyhow::Result<()> {
+    let repeated = record_fixture_findings(
+        store,
+        run,
+        repo,
+        handoff,
+        gates,
+        &[
+            fixture_finding(Severity::Minor, 12),
+            fixture_finding(Severity::Major, 40),
+        ],
+        Severity::Minor,
+    )?;
+    assert_eq!(repeated.blocking_findings, Some(2));
+    let ids: Vec<_> = repeated
+        .findings
+        .iter()
+        .filter_map(|finding| match finding {
+            Finding::Structured(finding) => Some(finding.id.clone()),
+            Finding::Legacy(_) => None,
+        })
+        .collect();
+    assert_eq!(ids.first().map(String::as_str), Some(first));
+    assert_ne!(ids.first(), ids.last());
+    assert!(matches!(
+        store.approve(run, revision.clone(), "owner"),
+        Err(ApprovalError::Unresolved(2))
     ));
     Ok(())
 }
