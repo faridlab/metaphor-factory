@@ -18,6 +18,7 @@ struct Fixture {
     provider: Provider,
     version: &'static str,
     reported: Option<&'static str>,
+    calls: std::cell::Cell<u32>,
 }
 
 impl Adapter for Fixture {
@@ -62,6 +63,7 @@ impl Adapter for Fixture {
         selection: &ModelSelection,
         _: bool,
     ) -> Result<Invocation, ProviderError> {
+        self.calls.set(self.calls.get() + 1);
         if selection.model == "missing-model" {
             let mut command = Command::new("/bin/sh");
             command.args(["-c", "exit 9"]);
@@ -94,11 +96,13 @@ fn version_mismatch_and_missing_models_hold_the_preflight() -> Result<()> {
         provider: Provider::Codex,
         version: "2.0.0",
         reported: None,
+        calls: std::cell::Cell::default(),
     };
     let mut reviewer = Fixture {
         provider: Provider::Claude,
         version: "1.2.3",
         reported: None,
+        calls: std::cell::Cell::default(),
     };
     let policy = |review_model| {
         json!({
@@ -153,7 +157,7 @@ fn attempt_metadata_survives_missing_reports_and_old_data() -> Result<()> {
     connection.execute_batch(
         "INSERT INTO attempts (run_id,status,role) VALUES (1,'completed','implement');
          DROP TABLE attempt_models;
-         PRAGMA user_version = 6;",
+         PRAGMA user_version = 7;",
     )?;
     drop(connection);
     drop(store);
@@ -172,6 +176,7 @@ fn attempt_metadata_survives_missing_reports_and_old_data() -> Result<()> {
             provider: Provider::Codex,
             version: "1.2.3",
             reported,
+            calls: std::cell::Cell::default(),
         };
         store.execute_selected(
             run.id,
@@ -194,5 +199,79 @@ fn attempt_metadata_survives_missing_reports_and_old_data() -> Result<()> {
     assert!(mismatch.model_mismatch);
     assert_eq!(no_report.reported_model, "unknown");
     assert!(!no_report.model_mismatch);
+    Ok(())
+}
+
+#[test]
+fn a_task_that_cannot_be_claimed_makes_no_provider_call() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source");
+    let tracker = dir.path().join("tracker");
+    std::fs::create_dir(&tracker)?;
+    let git = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git").args(args).output()?;
+        ensure!(output.status.success(), "fixture Git command failed");
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let path = source.to_string_lossy().into_owned();
+    git(&["init", "-q", &path])?;
+    git(&[
+        "-C",
+        &path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "Create fixture",
+    ])?;
+    let base = git(&["-C", &path, "rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?;
+    let policy = Policy::decode(&serde_json::to_vec(&json!({
+        "version": 1, "write_paths": ["src"], "timeout_seconds": 5, "attempts": 1,
+        "gates": [{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],
+        "providers": {"current": {
+            "implement": selection(Provider::Codex, "fixture-model"),
+            "review": selection(Provider::Claude, "fixture-reviewer"),
+        }}
+    }))?)?;
+    let provider = |provider| Fixture {
+        provider,
+        version: "1.2.3",
+        reported: None,
+        calls: std::cell::Cell::default(),
+    };
+    let (mut implementer, mut reviewer) = (provider(Provider::Codex), provider(Provider::Claude));
+    let store = Store::open_for_write(&dir.path().join("state/factory.sqlite3"))?;
+    let run = store.register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?;
+    let result = crate::workflow::execute(
+        &store,
+        &crate::dit::Tracker::Checkout(&tracker),
+        &crate::workflow::Inputs {
+            run: run.id,
+            source: &source,
+            workspace_root: &source,
+            expected_base: &base,
+            scope: Path::new("src"),
+            state_dir: dir.path(),
+            environment: "fixture",
+            task: "Change the fixture",
+            brief: None,
+            policy: &policy,
+            orcargo: None,
+        },
+        &mut implementer,
+        &mut reviewer,
+        &AtomicBool::new(false),
+    );
+    assert!(matches!(
+        result,
+        Err(crate::workflow::WorkflowError::Dit(_))
+    ));
+    assert_eq!((implementer.calls.get(), reviewer.calls.get()), (0, 0));
     Ok(())
 }

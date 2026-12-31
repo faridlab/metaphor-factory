@@ -12,6 +12,7 @@ use metaphor_factory::dit::Tracker;
 use metaphor_factory::gates::GateRecord;
 use metaphor_factory::handoff::Handoff;
 use metaphor_factory::provider::Adapter;
+use metaphor_factory::review::{Finding, Severity};
 use metaphor_factory::run::{RunId, RunStatus};
 use metaphor_factory::store::Store;
 
@@ -257,11 +258,69 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         if path.try_exists()? {
             let review: Findings = serde_json::from_slice(&read_input(&path)?)?;
             writeln!(out, "{}", printable(&review.summary))?;
-            for finding in review.findings {
-                writeln!(out, "- {}", printable(&finding))?;
-            }
+            show_findings(&review, out)?;
         } else {
             writeln!(out, "Review text unavailable for this run.")?;
+        }
+    }
+    Ok(())
+}
+
+fn show_findings(review: &Findings, out: &mut impl Write) -> anyhow::Result<()> {
+    for severity in Severity::DESCENDING {
+        let mut group = review
+            .findings
+            .iter()
+            .filter_map(|finding| match finding {
+                Finding::Structured(finding) if finding.details.severity == severity => {
+                    Some(finding)
+                }
+                _ => None,
+            })
+            .peekable();
+        if group.peek().is_none() {
+            continue;
+        }
+        writeln!(out, "  {}", severity.as_str())?;
+        for finding in group {
+            let details = &finding.details;
+            let file = details
+                .file
+                .as_deref()
+                .and_then(Path::to_str)
+                .unwrap_or("no file");
+            let mut location = printable(file);
+            if let Some(line) = details.line {
+                use std::fmt::Write as _;
+                write!(location, ":{line}")?;
+            }
+            let anchor = if finding.anchored {
+                ""
+            } else {
+                " (unanchored)"
+            };
+            writeln!(
+                out,
+                "    {} {}{anchor}  {}",
+                printable(&finding.id),
+                location,
+                printable(&details.summary)
+            )?;
+            writeln!(
+                out,
+                "      Scenario  {}",
+                printable(&details.failure_scenario)
+            )?;
+            writeln!(
+                out,
+                "      Suggested fix  {}",
+                printable(&details.suggested_fix)
+            )?;
+        }
+    }
+    for finding in &review.findings {
+        if let Finding::Legacy(message) = finding {
+            writeln!(out, "  - {}", printable(message))?;
         }
     }
     Ok(())

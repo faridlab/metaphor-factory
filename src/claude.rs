@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::provider::{
@@ -11,13 +11,29 @@ use crate::provider::{
 };
 
 use crate::model_policy::{ModelSelection, Provider};
+use crate::review::ReviewOutput;
 
 const EXECUTABLE: &str = "claude";
 const REVIEW_SCHEMA: &str = r#"{
     "type": "object",
     "properties": {
         "summary": {"type": "string"},
-        "findings": {"type": "array", "items": {"type": "string"}}
+        "findings": {
+            "type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"enum": ["critical", "major", "minor", "nit"]},
+                    "category": {"type": "string"},
+                    "file": {"type": ["string", "null"]},
+                    "line": {"type": ["integer", "null"], "minimum": 1},
+                    "summary": {"type": "string"},
+                    "failure_scenario": {"type": "string"},
+                    "suggested_fix": {"type": "string"}
+                },
+                "required": ["severity", "category", "file", "line", "summary", "failure_scenario", "suggested_fix"],
+                "additionalProperties": false
+            }
+        }
     },
     "required": ["summary", "findings"],
     "additionalProperties": false
@@ -29,13 +45,6 @@ pub struct Claude;
 struct LoginStatus {
     #[serde(rename = "loggedIn")]
     logged_in: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Review {
-    summary: String,
-    findings: Vec<String>,
 }
 
 impl Adapter for Claude {
@@ -161,7 +170,7 @@ impl Adapter for Claude {
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
             {
-                let review = Review::deserialize(
+                let review = ReviewOutput::deserialize(
                     event
                         .get("structured_output")
                         .ok_or(ProviderError::InvalidField("structured_output"))?,

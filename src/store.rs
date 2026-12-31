@@ -20,7 +20,7 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
     attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
     provider TEXT NOT NULL,
@@ -37,6 +37,30 @@ const QUEUE_SCHEMA: &str = "CREATE TABLE queue_entries (
     hold_reason TEXT,
     dispatched INTEGER NOT NULL DEFAULT 0 CHECK(dispatched IN (0, 1))
 ) STRICT;";
+
+const REVIEW_FINDINGS_SCHEMA: &str = "ALTER TABLE reviews ADD COLUMN blocking_findings INTEGER
+                    CHECK(blocking_findings >= 0 AND blocking_findings <= findings);
+                 CREATE TABLE review_findings (
+                    attempt_id INTEGER NOT NULL REFERENCES attempts(id),
+                    id TEXT NOT NULL,
+                    severity TEXT NOT NULL CHECK(severity IN ('critical', 'major', 'minor', 'nit')),
+                    category TEXT NOT NULL,
+                    file TEXT,
+                    line INTEGER,
+                    anchored INTEGER NOT NULL CHECK(anchored IN (0, 1)),
+                    summary TEXT NOT NULL,
+                    failure_scenario TEXT NOT NULL,
+                    suggested_fix TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open'
+                        CHECK(status IN ('open', 'fixed', 'accepted', 'rejected')),
+                    PRIMARY KEY (attempt_id, id)
+                 ) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 3] = [
+    (6, QUEUE_SCHEMA),
+    (7, REVIEW_FINDINGS_SCHEMA),
+    (8, ATTEMPT_MODELS_SCHEMA),
+];
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -252,11 +276,10 @@ impl Store {
                  ALTER TABLE run_coordination ADD COLUMN completion_revision TEXT;",
             )?;
         }
-        if version < 6 {
-            migration.execute_batch(QUEUE_SCHEMA)?;
-        }
-        if version < 7 {
-            migration.execute_batch(ATTEMPT_MODELS_SCHEMA)?;
+        for (introduced, schema) in ADDED_TABLES {
+            if version < introduced {
+                migration.execute_batch(schema)?;
+            }
         }
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
@@ -336,7 +359,7 @@ impl Store {
         if version == 1 {
             return Ok(Vec::new());
         }
-        let query = if version >= 7 {
+        let query = if version >= 8 {
             "SELECT a.id, a.status, a.started_at, a.finished_at,
              m.provider, m.tool_version, m.requested_model, m.reported_model, m.effort, m.prompt_version
              FROM attempts a LEFT JOIN attempt_models m ON m.attempt_id = a.id

@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 LABEL = "com.metaphor.factory-continuation"
@@ -88,12 +89,14 @@ def write_result(state, result):
 def model_pass(args, factory, tracker, state, lease):
     response = state / "last-response.txt"
     response.unlink(missing_ok=True)
-    command = [
-        args.codex, "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write",
-        "--no-subagents", "--cd", str(factory), "--add-dir", str(tracker),
-        "--output-last-message", str(response), "-",
-    ]
-    with (state / "last-run.log").open("w") as log:
+    log_path = state / "last-run.log"
+    with tempfile.TemporaryDirectory(dir=state, prefix=".handoff-") as staging, log_path.open("w") as log:
+        candidate = Path(staging) / response.name
+        command = [
+            args.codex, "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write",
+            "--no-subagents", "--cd", str(factory), "--add-dir", str(tracker),
+            "--output-last-message", str(candidate), "-",
+        ]
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
             text=True, start_new_session=True, pass_fds=(lease.fileno(),),
@@ -110,12 +113,13 @@ def model_pass(args, factory, tracker, state, lease):
         if process.returncode != 0:
             return "failed"
         try:
-            handoff = response.read_bytes()
+            handoff = candidate.read_bytes()
         except FileNotFoundError:
             handoff = b""
         if not handoff.strip():
             print("Codex exited successfully without a handoff in last-response.txt.", file=log)
             return "failed"
+        candidate.replace(response)
     return "completed"
 
 
@@ -140,14 +144,21 @@ def tick(args, factory, tracker, state):
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"outcome": "busy"}
-        current = snapshot(factory, tracker)
-        if latest(state).get("snapshot") == current and not args.retry:
-            return {"outcome": "already_checked"}
         try:
-            outcome = model_pass(args, factory, tracker, state, lease)
-        except OSError as error:
-            (state / "last-run.log").write_text(str(error) + "\n")
+            current = snapshot(factory, tracker)
+        except (OSError, subprocess.SubprocessError) as error:
+            current = None
+            (state / "last-response.txt").unlink(missing_ok=True)
+            (state / "last-run.log").write_text(f"Could not read continuation snapshot: {error}\n")
             outcome = "failed"
+        else:
+            if latest(state).get("snapshot") == current and not args.retry:
+                return {"outcome": "already_checked"}
+            try:
+                outcome = model_pass(args, factory, tracker, state, lease)
+            except OSError as error:
+                (state / "last-run.log").write_text(str(error) + "\n")
+                outcome = "failed"
         result = {"snapshot": current, "outcome": outcome,
                   "completed_at": datetime.now(timezone.utc).isoformat()}
         write_result(state, result)
