@@ -1,0 +1,57 @@
+name: Factory quality
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Factory quality (${{ matrix.platform }})
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: ubuntu-24.04
+          - platform: macOS
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_TERM_COLOR: never
+      RUSTUP_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - name: Install pinned DIT, Metaphor and cargo-deny
+        run: bash scripts/install-ci-tools.sh
+      - name: Set the Git identity used by local fixtures
+        run: |
+          git config --global user.name "Factory CI Fixture"
+          git config --global user.email "factory-ci@example.invalid"
+      - name: Run the Factory quality gate
+        shell: bash
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings -W clippy::pedantic
+          cargo test --locked
+          cargo deny check
+          run_fixture() {
+            cargo test --locked --test "$1" "$2" -- --ignored --exact | tee "$RUNNER_TEMP/$2.log"
+            grep -Fx "test $2 ... ok" "$RUNNER_TEMP/$2.log"
+          }
+          run_fixture dit blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open
+          run_fixture workflow workflow_tests_gates_review_approval_retry_and_cancellation
+          run_fixture workflow metaphor_completion_runs_after_review_and_blocks_approval_on_failure
+          cargo build --locked
+          python3 tests/shared_queue.py target/debug/metaphor-factory
+          python3 tests/continuation.py
