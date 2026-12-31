@@ -246,8 +246,10 @@ impl Pipe {
         let Some(input) = &mut self.input else {
             return Ok(());
         };
-        if let Some(bytes) = self.remaining.get(self.sent..) {
-            match input.write(bytes) {
+        // Even an empty write fails once the child has closed its end.
+        let unsent = self.remaining.get(self.sent..).unwrap_or_default();
+        if !unsent.is_empty() {
+            match input.write(unsent) {
                 Ok(written) => self.sent += written,
                 Err(error)
                     if matches!(
@@ -261,8 +263,10 @@ impl Pipe {
             }
         }
         if self.sent == self.remaining.len() {
-            input.shutdown(Shutdown::Write)?;
-            self.input = None;
+            match input.shutdown(Shutdown::Write) {
+                Err(error) if error.kind() != io::ErrorKind::NotConnected => return Err(error),
+                _ => self.input = None,
+            }
         }
         Ok(())
     }
@@ -360,4 +364,18 @@ fn check_limit(
         return Err(ExecutionError::TimedOut);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_that_exits_first_needs_no_input() -> Result<(), io::Error> {
+        let (input, child_input) = UnixStream::pair()?;
+        let (output, _child_output) = UnixStream::pair()?;
+        input.set_nonblocking(true)?;
+        drop(child_input);
+        Pipe::new(input, output, Vec::new()).send()
+    }
 }
