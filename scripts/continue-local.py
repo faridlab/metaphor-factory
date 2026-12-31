@@ -107,7 +107,16 @@ def model_pass(args, factory, tracker, state, lease):
                 pass
             process.wait()
             return "timed_out"
-    return "completed" if process.returncode == 0 else "failed"
+        if process.returncode != 0:
+            return "failed"
+        try:
+            handoff = response.read_bytes()
+        except FileNotFoundError:
+            handoff = b""
+        if not handoff.strip():
+            print("Codex exited successfully without a handoff in last-response.txt.", file=log)
+            return "failed"
+    return "completed"
 
 
 def notify(outcome):

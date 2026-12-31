@@ -89,6 +89,23 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == "failed"
     assert not response.exists(), "failed launch left the previous pass's response"
 
+    for handoff in (None, " \n"):
+        empty_codex = root / "empty-codex"
+        empty_codex.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "sys.stdin.read()\n"
+            f"handoff = {handoff!r}\n"
+            "if handoff is not None:\n"
+            "    pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1]).write_text(handoff)\n"
+        )
+        empty_codex.chmod(0o700)
+        failed = run("tick", "--retry", executable=empty_codex)
+        assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == "failed"
+        status = run("status")
+        assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == "failed"
+        assert "without a handoff" in (state / "last-run.log").read_text()
+
     assert call("tick", "--retry")["outcome"] == "completed"
     assert call("status")["outcome"] == "completed"
     assert response.read_text() == "Fixture checked"
@@ -109,4 +126,4 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     assert call("tick")["outcome"] == "completed"
     assert call("tick") == {"outcome": "already_checked"}
     assert counter.read_text().splitlines() == ["checked"] * 5
-    print("Continuation fixture passed overlap, wakeup, retry, and integrated roadmap checks.")
+    print("Continuation fixture passed overlap, wakeup, retry, fresh handoff, and integrated roadmap checks.")
