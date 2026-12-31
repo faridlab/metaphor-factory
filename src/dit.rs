@@ -283,10 +283,11 @@ impl Tracker<'_> {
     #[cfg(unix)]
     pub fn complete(&self, issue: NonZeroU32, approval: &Approval) -> Result<(), DitError> {
         let identity = self.issue_context(&format!("#{issue}"))?;
-        self.publish_approval(issue, &identity.id, "legacy", approval)
+        self.publish_approval(issue, &identity.id, "legacy", approval, true)
     }
 
     /// Publish one approval receipt to a stable DIT issue. Resume after a partial write.
+    /// Without `complete`, the issue stays in review until its pull request is merged.
     ///
     /// # Errors
     /// Returns an error for another issue, an unrelated completion, or a DIT failure.
@@ -297,9 +298,10 @@ impl Tracker<'_> {
         reference: &str,
         key: &str,
         approval: &Approval,
+        complete: bool,
     ) -> Result<(), DitError> {
         if let Self::Shared(shared) = self {
-            return shared.publish_approval(issue, reference, key, approval);
+            return shared.publish_approval(issue, reference, key, approval, complete);
         }
         let _mutation = self.lock_mutation()?;
         let current = self.issue_context(reference)?;
@@ -340,7 +342,9 @@ impl Tracker<'_> {
         if !already_written {
             self.invoke(None, "issue", &["comment", reference, &evidence])?;
         }
-        self.invoke(None, "issue", &["set", reference, "status=done"])?;
+        if complete {
+            self.invoke(None, "issue", &["set", reference, "status=done"])?;
+        }
         Ok(())
     }
 

@@ -210,6 +210,14 @@ impl Fixture {
     }
 }
 
+/// The first two words of each DIT comment, in order.
+fn recorded(comments: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(fs::read_to_string(comments)?
+        .lines()
+        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect())
+}
+
 #[test]
 fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> anyhow::Result<()> {
     let f = Fixture::setup()?;
@@ -282,7 +290,7 @@ fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> any
     assert!(text.contains("tests/one.rs") && text.contains("tests/two.php"));
     assert_eq!(fs::read_to_string(root.join("status"))?, "review");
     let comments = root.join("comments");
-    assert_eq!(fs::read_to_string(&comments)?.lines().count(), 1);
+    assert_eq!(recorded(&comments)?, ["Human approval", "Factory pull"]);
     let record = root.join("pr.json");
     fs::write(
         &record,
@@ -296,7 +304,7 @@ fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> any
     )?;
     f.integrate(None)?;
     assert_eq!(fs::read_to_string(root.join("status"))?, "done");
-    assert_eq!(fs::read_to_string(&comments)?.lines().count(), 3);
+    assert_eq!(recorded(&comments)?.len(), 4);
     git(
         &source,
         &[
@@ -311,5 +319,29 @@ fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> any
         ],
     )?;
     f.integrate(Some("no longer matches"))?;
+    Ok(())
+}
+
+#[test]
+fn an_unusable_integration_policy_is_refused_before_any_work() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let path = f.root.path().join("policy.json");
+    let valid: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    f.cli(&["plan", "--policy", "policy.json"], None)?;
+    for (field, value) in [
+        ("branch_prefix", json!("main")),
+        ("target", json!("factory/other")),
+        ("remote", Value::Null),
+        (
+            "approved_push_url",
+            json!("https://example.invalid/fixture"),
+        ),
+        ("repository", json!("fixture")),
+    ] {
+        let mut policy = valid.clone();
+        policy["integration"][field] = value;
+        fs::write(&path, serde_json::to_vec(&policy)?)?;
+        f.cli(&["plan", "--policy", "policy.json"], Some("integration"))?;
+    }
     Ok(())
 }

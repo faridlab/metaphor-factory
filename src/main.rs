@@ -502,18 +502,11 @@ fn approve(
     let integration_required = integration_artifacts(config, id)
         .join("integration-required.json")
         .try_exists()?;
-    let approval = if integration_required {
-        anyhow::ensure!(
-            !complete_issue,
-            "this run completes DIT through run integrate"
-        );
-        if let Some(queue_cli::ApprovalTarget::Shared(shared)) =
-            queue_cli::approval_target(&store, id)?
-        {
-            shared.verify_approval(store.run(id)?.task.issue(), &revision)?;
-        }
-        store.approve(id, revision, operator)?
-    } else if complete_issue {
+    anyhow::ensure!(
+        !(integration_required && complete_issue),
+        "this run completes DIT through run integrate"
+    );
+    let approval = if complete_issue || integration_required {
         use metaphor_factory::dit::Tracker;
 
         let target = queue_cli::approval_target(&store, id)?;
@@ -533,6 +526,7 @@ fn approve(
                 &publication.issue,
                 &publication.key,
                 &approval,
+                complete_issue,
             )?;
             store.record_publication(id, &publication.key)?;
         }

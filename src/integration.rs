@@ -198,13 +198,22 @@ impl Store {
 }
 
 impl IntegrationPolicy {
-    fn branch(&self, run: RunId, approved: &ApprovedRun) -> Result<String, IntegrationError> {
+    /// Reject settings that could never publish, before a run spends work on this policy.
+    pub(crate) fn validate(&self) -> Result<(), IntegrationError> {
         if !self.branch_prefix.starts_with("factory/")
+            || self.target.is_empty()
             || self.target.starts_with('-')
             || self.target.starts_with("factory/")
         {
             return Err(IntegrationError::Branch);
         }
+        if self.mode != Mode::LocalBranch {
+            self.approved_destination()?;
+        }
+        Ok(())
+    }
+
+    fn branch(&self, run: RunId, approved: &ApprovedRun) -> Result<String, IntegrationError> {
         let branch = format!(
             "{}{}-{}",
             self.branch_prefix,
@@ -220,7 +229,7 @@ impl IntegrationPolicy {
         Ok(branch)
     }
 
-    fn destination(&self, cwd: &Path) -> Result<&str, IntegrationError> {
+    fn approved_destination(&self) -> Result<(&str, &str), IntegrationError> {
         let remote = self
             .remote
             .as_deref()
@@ -235,10 +244,6 @@ impl IntegrationPolicy {
                     || url.starts_with("git@github.com:")
             })
             .ok_or(IntegrationError::Remote)?;
-        let actual = git::text(cwd, &["remote", "get-url", "--push", "--all", remote])?;
-        if actual.trim_end_matches(['\r', '\n']) != expected {
-            return Err(IntegrationError::Remote);
-        }
         if self.mode == Mode::PullRequest {
             let repository = self.repository()?;
             if !expected.starts_with('/')
@@ -252,6 +257,15 @@ impl IntegrationPolicy {
             {
                 return Err(IntegrationError::Remote);
             }
+        }
+        Ok((remote, expected))
+    }
+
+    fn destination(&self, cwd: &Path) -> Result<&str, IntegrationError> {
+        let (remote, expected) = self.approved_destination()?;
+        let actual = git::text(cwd, &["remote", "get-url", "--push", "--all", remote])?;
+        if actual.trim_end_matches(['\r', '\n']) != expected {
+            return Err(IntegrationError::Remote);
         }
         Ok(expected)
     }
