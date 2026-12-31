@@ -38,7 +38,9 @@ verify that the image contains no credentials in its files or tool configuration
 The image check rejects known credential-like environment names without
 logging values. The isolation relies on the host kernel and configured engine. Controller-side
 Git configuration must be trusted. It must not run executables from the task
-checkout through Git filters or other integrations.
+checkout through Git filters or other integrations. Factory refuses a change that
+creates a Git repository inside the checkout, and its status checks do not run Git
+inside nested repositories.
 
 Provide all test tools and fixtures in the worker image or checkout. Policies
 that request host variables, Orcargo or Metaphor completion are held. Direct

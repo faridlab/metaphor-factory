@@ -75,3 +75,33 @@ fn writer_lease_and_capture_are_bound_to_a_detached_worktree() -> Result<()> {
     assert_eq!(changes.base.as_str(), base.trim());
     Ok(())
 }
+
+#[test]
+fn a_repository_created_inside_the_checkout_is_refused() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let original = fixture.path().join("original");
+    fs::create_dir(&original)?;
+    git(&original, &["init", "-q"])?;
+    git(
+        &original,
+        &["commit", "--allow-empty", "-qm", "Create fixture"],
+    )?;
+    let worktrees = fixture.path().join("worktrees");
+    let checkout = Worktree::allocate(&original, &worktrees, "1".parse()?)?;
+    let nested = checkout.path().join("src/nested");
+    fs::create_dir_all(&nested)?;
+    git(&nested, &["init", "-q"])?;
+    git(
+        &nested,
+        &["commit", "--allow-empty", "-qm", "Create nested fixture"],
+    )?;
+    assert!(matches!(
+        checkout.commit(&["src".into()]),
+        Err(WorktreeError::NestedRepository(path)) if path == Path::new("src/nested")
+    ));
+    assert_eq!(
+        git(checkout.path(), &["diff", "--cached", "--name-only"])?,
+        ""
+    );
+    Ok(())
+}

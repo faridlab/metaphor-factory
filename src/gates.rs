@@ -566,10 +566,7 @@ fn orcargo_result(
 
 pub(crate) fn verify_revision(root: &Path, revision: &Revision) -> Result<(), GateError> {
     let head = git::text(root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let status = git::output(
-        root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )?;
+    let status = git::status(root)?;
     if head.trim() != revision.as_str() || !status.is_empty() {
         return Err(GateError::StaleRevision);
     }
