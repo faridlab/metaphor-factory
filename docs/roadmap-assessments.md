@@ -1,10 +1,10 @@
 # Factory roadmap assessments
 
-The baseline is the accepted local Factory 0.1.0 package. Each assessment records a decision and the evidence that would justify implementing the feature.
+These assessments began with the accepted local Factory 0.1.0 package. Each section records the decision, supporting evidence, and conditions for revisiting it.
 
 ## Parallel execution and routing
 
-DIT #32 · Keep the sequential workflow and explicit provider roles.
+DIT #32, #61, #64, #68 · Keep steps ordered within each run and allow independent runs to overlap on one host. Keep provider roles explicit.
 
 The two approved documentation tasks are concrete candidates for overlapping work because Reelay and Serpa use different repositories and fixtures. The local audit reports the following wall-clock time for provider attempts.
 
@@ -15,9 +15,11 @@ The two approved documentation tasks are concrete candidates for overlapping wor
 
 For these two runs the serial sum was 119 seconds of provider attempt time. Perfect overlap of the two independent sequences would save at most 38 seconds on that measure. This is an upper bound, with gate duration, queueing, shared host load and operator review outside the measurement. Token usage, cost and remaining quota were unavailable. The sample provides no comparison of model quality or evidence for automatic routing.
 
-The existing write lease, DIT claim and state-database execution lock provide the baseline. A parallel scheduler would require an exclusive writer per canonical checkout, a live DIT claim per issue, and leases for fixtures with shared volumes or ports. Keep gates and independent review ordered within each run. Grant one concurrency slot per provider and target initially, record wall-clock duration and contention, and use policy timeouts and attempt limits as the budget until a provider supplies reliable usage data. Keep monetary limits operator-defined.
+The local queue worker defaults to one run at a time. `queue work --jobs 2` allows two independent runs to overlap and fills each slot as it frees up. Runs that share a Git common directory, including linked worktrees, are serialized. The worker uses one slot for Orcargo runs. Each run retains its DIT claim and keeps implementation, gates, and independent review ordered. See the [local decision queue](../README.md#local-decision-queue) for dispatch behavior.
 
-If a provider is unavailable, hold the run and surface the reason. A future fallback must have an explicitly approved provider and equivalent role, context and permissions. Require a fresh review after an implementation changes. Revisit parallel scheduling when recurring independent tasks spend measurable time waiting and a controlled comparison shows lower end-to-end latency with the same gate, review and isolation outcomes.
+The integrated synthetic fixture in DIT #64 took 8.88 seconds serially and 6.86 seconds with independent runs overlapping. It also verified serialization for runs sharing a repository or the Orcargo slot. The timings describe that fixture. Use recurring workloads to measure end-to-end latency and contention before changing capacity policy.
+
+If a provider is unavailable, hold the run and surface the reason. Revisit automatic routing when comparable workloads provide evidence about provider quality, latency, and budget. A future fallback must have an explicitly approved provider and equivalent role, context and permissions. Require a fresh review after an implementation changes. Keep monetary limits operator-defined.
 
 ## Extensions, MCP and CI
 
@@ -48,15 +50,15 @@ Revisit semantic retrieval when repeated questions span repositories and the bas
 
 ## Team collaboration and remote execution
 
-DIT #35 · Adopt shared task coordination when a team needs it. Keep Factory execution local for the current workloads.
+DIT #35, #64, #62, #68 · Shared DIT coordination is integrated. Keep Factory execution local to each runner for the current workloads.
 
 | Option | Deployment and access tradeoffs | Revisit when |
 | --- | --- | --- |
-| Local Factory and team DIT | One operator retains the checkout, provider credentials, worktree and local evidence. DIT can coordinate ownership and comments across people. The installed DIT supports a team server behind a reverse proxy, with signed-in aliases and changes attributed to those aliases. A shared tracker needs its own access decisions and owners should share redacted receipts from local runs. | A second operator needs shared claims or approvals across the same tracker. Trial a shared DIT workspace before adding remote execution. |
+| Local Factory and shared DIT | Each runner has its own local state directory and executes in its own checkout. The configured shared DIT Git branch coordinates claims, tested revisions, and approval receipts. Factory checks claim ownership before publishing a result and binds approval to the tested revision. Worktrees, provider credentials, and detailed gate logs stay local. | Use the [shared DIT pilot runbook](shared-pilot.md) when multiple operators need shared claims and approvals. |
 | One remote worker | A dedicated host can provide an isolated test runtime and stable network. It introduces a worker identity, an access-controlled queue, a separate credential store, artifact transfer, and failure modes when the worker disconnects. Bind each lease to a checkout, revision, target and policy. Require idempotent dispatch, cancellation acknowledgement and a verified return path for evidence. | A recurring gate needs a dedicated environment, a local host cannot keep up, or work is repeatedly lost during operator handoff. Measure the delay or failure rate on a single-worker trial. |
 | Distributed workers and self-hosted control plane | A central scheduler adds routing, identity management, worker upgrades, audit retention, backups and tenant isolation. Use project-scoped access and separate permissions for task editors, runners, reviewers and approvers. Keep human approval bound to a revision and make every worker and target explicit. | Multiple teams have sustained queue contention and a single worker cannot meet the measured need. Require a funded operator, an access and recovery drill, and an accepted isolation design. |
 
-The approved Reelay and Serpa runs used local worktrees and different checks. Both returned evidence and approvals without sending work to another host. A remotely viewed task board and remote execution have different access requirements. Keep the terminal console local while team demand is limited to coordination and shared evidence.
+DIT #62 accepted a same-host drill with three agents, separate runner states, and a disposable Git remote. It verified claim contention, independent progress, takeover after claim expiry, rejection of stale results, and a single approval receipt. DIT #68 records integrated fixes and reruns for recovery and scheduling gaps found during the drill. The runbook includes a procedure for a physical three-laptop trial. Keep the terminal console local while team demand is limited to coordination and shared evidence.
 
 ## Visual workflow builder
 
