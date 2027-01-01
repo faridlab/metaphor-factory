@@ -93,12 +93,23 @@ impl<'a> Prepared<'a> {
     }
 
     pub(crate) fn execute(
-        &self,
+        mut self,
         store: &Store,
         id: RunId,
         cancel: &AtomicBool,
         queued_tracker: Option<&Tracker<'_>>,
+        resume: Option<bool>,
     ) -> anyhow::Result<ReviewReady> {
+        let request = if queued_tracker.is_none() {
+            let mut request = serde_json::to_value(self.spec)?;
+            request["task"] = serde_json::to_value(std::path::absolute(&self.spec.task)?)?;
+            request["policy"] = serde_json::to_value(std::path::absolute(&self.spec.policy)?)?;
+            serde_json::to_string(&request)?
+        } else {
+            String::new()
+        };
+        let fingerprint = self.fingerprint()?;
+        self.policy.bind_execution(request, fingerprint);
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
         }
@@ -137,8 +148,19 @@ impl<'a> Prepared<'a> {
         // The sandbox probe starts Codex. Criteria runs defer it until the
         // workflow has stored the requirements from the claimed issue.
         let [mut implementation, mut reviewer] = self.providers.map(Entry::install);
-        if worker.is_some() && !self.policy.requires_criteria() {
+        if resume.is_none() && worker.is_some() && !self.policy.requires_criteria() {
             implementation.verify_worker_host(self.config.state_dir(), tracker, cancel)?;
+        }
+        if let Some(confirmed) = resume {
+            return Ok(workflow::resume(
+                store,
+                tracker,
+                &inputs,
+                &mut implementation,
+                &mut reviewer,
+                cancel,
+                confirmed,
+            )?);
         }
         Ok(execute(
             store,

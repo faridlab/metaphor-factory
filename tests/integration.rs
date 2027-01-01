@@ -288,20 +288,23 @@ impl Fixture {
         Ok(())
     }
 
-    fn cli(&self, args: &[&str], error: Option<&str>) -> anyhow::Result<Value> {
+    fn runner(&self) -> anyhow::Result<Command> {
         let root = self.root.path();
         let paths = std::env::join_paths(std::iter::once(root.to_owned()).chain(
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))?;
-        let out = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
-            .current_dir(root)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"));
+        cmd.current_dir(root)
             .env("PATH", paths)
             .env("FIXTURE", root)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_TRACE", root.join("git.trace"))
-            .args(args)
-            .output()?;
+            .env("GIT_TRACE", root.join("git.trace"));
+        Ok(cmd)
+    }
+
+    fn cli(&self, args: &[&str], error: Option<&str>) -> anyhow::Result<Value> {
+        let out = self.runner()?.args(args).output()?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if let Some(error) = error {
             assert!(!out.status.success());
@@ -1160,3 +1163,6 @@ fn lfs_requires_an_exact_operator_opt_in_before_claim() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[path = "fixtures/resume.rs"]
+mod resume;

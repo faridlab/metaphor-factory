@@ -181,6 +181,7 @@ pub(crate) struct Control {
     gate_failure: Option<String>,
     account: &'static str,
     worker: Option<std::sync::Arc<crate::isolation::WorkerConfig>>,
+    run: Option<RunId>,
 }
 
 thread_local! {
@@ -236,6 +237,7 @@ pub fn enter(
         next_sample: Instant::now(),
         gate_failure: None,
         account: "unknown",
+        run: None,
         worker: worker.cloned().map(std::sync::Arc::new),
     }))
 }
@@ -246,6 +248,17 @@ pub(crate) fn for_store(store: &Store) -> Result<Option<Scope>, crate::store::St
         (!ACTIVE.with_borrow(|control| control.as_ref().is_some_and(|c| c.state == state)))
             .then(|| enter(state, &Watchdog::default(), None)),
     )
+}
+
+pub(crate) fn for_run(run: RunId) -> Scope {
+    install(current().map(|mut control| {
+        control.run = Some(run);
+        control
+    }))
+}
+
+pub(crate) fn worker_config() -> Option<std::sync::Arc<crate::isolation::WorkerConfig>> {
+    ACTIVE.with_borrow(|slot| slot.as_ref().and_then(|c| c.worker.clone()))
 }
 
 fn epoch() -> String {
@@ -502,7 +515,7 @@ impl Store {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, serde::Serialize)]
 pub(crate) struct Trees {
     seen: BTreeSet<String>,
     previous: String,

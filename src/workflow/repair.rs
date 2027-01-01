@@ -35,7 +35,7 @@ impl Round<'_> {
             let Some(mode) = gate.baseline else { continue };
             self.check_owner()?;
             let artifact = directory.join(format!("gate-{index}.json"));
-            let receipt = self.run_gate(gate, base, &artifact);
+            let receipt = self.run_gate(gate, base, &artifact, None);
             // A gate may leave generated files even on timeout or cancellation.
             crate::safety::check()?;
             self.checkout.restore_baseline()?;
@@ -179,14 +179,8 @@ pub(super) fn record(
     Ok(())
 }
 
-pub(super) fn prompt_suffix(
-    input: &Inputs<'_>,
-    round: u8,
-    patch: &str,
-    failure: &GateRecord,
-) -> Result<String, WorkflowError> {
+pub(super) fn feedback(failure: &GateRecord) -> Result<String, WorkflowError> {
     const EDGE: usize = 4096;
-    let policy = &input.policy.document;
     let log = failure.redacted_log();
     let excerpt = if log.len() > EDGE * 2 {
         format!(
@@ -211,6 +205,17 @@ pub(super) fn prompt_suffix(
             serde_json::to_string(&excerpt)?,
         )
     };
+    Ok(feedback)
+}
+
+pub(super) fn prompt_suffix(
+    input: &Inputs<'_>,
+    round: u8,
+    patch: &str,
+    revision: &Revision,
+    feedback: &str,
+) -> Result<String, WorkflowError> {
+    let policy = &input.policy.document;
     let prompt = format!(
         "\n\nRepair round {round} of {}. Current revision {}.\n\
         Stay within write_paths {}. Timeout {} seconds per provider attempt, at most {} attempts.\n\
@@ -219,7 +224,7 @@ pub(super) fn prompt_suffix(
         Current diff from the approved base:\n{patch}\n\
         {feedback}",
         policy.remediation.gate_attempts + policy.remediation.review_rounds + 1,
-        failure.revision.as_str(),
+        revision.as_str(),
         serde_json::to_string(&policy.write_paths)?,
         policy.timeout_seconds,
         policy.attempts,
@@ -239,7 +244,7 @@ pub(super) fn signature(
     (
         failure.name.clone(),
         failure.exit_code,
-        normalize(failure.redacted_log()),
+        super::digest(normalize(failure.redacted_log()).as_bytes()),
         Sha256::digest(patch).into(),
     )
 }

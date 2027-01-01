@@ -347,7 +347,13 @@ fn workflow_skips_or_repairs_from_text_receipts() -> Result<()> {
         changes.files = vec!["web/index.html".into()];
         let failure = settings.verify(&round, &changes, &receipt)?.unwrap();
         assert!(failure.outcome == GateOutcome::Failed);
-        let prompt = repair::prompt_suffix(&input, 2, "patch", &failure)?;
+        let prompt = repair::prompt_suffix(
+            &input,
+            2,
+            "patch",
+            &failure.revision,
+            &repair::feedback(&failure)?,
+        )?;
         assert!(prompt.contains("untrusted") && prompt.contains("console error"));
         assert!(!prompt.contains(".png") && !prompt.contains("private=1"));
         let saved: GateRecord = serde_json::from_slice(&fs::read(receipt)?)?;

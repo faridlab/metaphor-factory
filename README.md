@@ -31,7 +31,7 @@ Registration stores a run linked to the supplied DIT reference in SQLite. It pri
 
 Set optional [provider limits](docs/local-audit.md#provider-limits) in the operator configuration to share attempt, time, token and reported cost budgets across direct and scheduled work.
 
-`run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. If the runner stopped before recording an outcome, check that its earlier provider processes have stopped before running `run recover <id> --confirmed-stopped`.
+`run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. After a runner crash, use `run resume <id>` to continue from the last checkpoint. If Factory cannot verify that the old processes stopped, inspect them before adding `--confirmed-stopped`. Use `run recover <id> --confirmed-stopped` to clear the hold without continuing.
 
 `run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures.
 

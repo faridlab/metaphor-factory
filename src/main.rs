@@ -229,6 +229,14 @@ enum RunCommand {
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
+    /// Continue a runner interrupted during execution, using its saved inputs.
+    #[cfg(unix)]
+    Resume {
+        id: RunId,
+        /// Confirm earlier processes stopped when the recorded identity is inconclusive.
+        #[arg(long)]
+        confirmed_stopped: bool,
+    },
     /// Increase a configured provider limit for one run and record the reason.
     #[cfg(unix)]
     RaiseLimit {
@@ -690,6 +698,11 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
     match command {
         #[cfg(unix)]
         RunCommand::Execute(args) => execute_workflow(&args, config, stdout, false),
+        #[cfg(unix)]
+        RunCommand::Resume {
+            id,
+            confirmed_stopped,
+        } => queue_cli::resume(config, id, confirmed_stopped, stdout),
         RunCommand::Register {
             tracker,
             issue,
@@ -852,7 +865,7 @@ fn execute_workflow(
         &args.spec.target.workspace,
         &args.spec.target.project,
     )?;
-    match prepared.execute(&store, args.id, &cancel, None) {
+    match prepared.execute(&store, args.id, &cancel, None, None) {
         Ok(result) => write_json(stdout, &result),
         Err(error)
             if matches!(
