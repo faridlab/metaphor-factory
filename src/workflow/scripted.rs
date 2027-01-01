@@ -31,6 +31,10 @@ impl Adapter for Script<'_> {
         } else {
             match script {
                 data if data.starts_with('{') => (String::new(), json!({})),
+                "port" => (
+                    "printf '#!/bin/sh\necho ready\n' > new".into(),
+                    json!({"changed_files":["new"],"gates_run":[]}),
+                ),
                 "review" => (String::new(), json!({"summary":"checked","findings":[]})),
                 "cannot" => (
                     "echo discarded >answer".into(),

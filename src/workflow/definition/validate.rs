@@ -118,7 +118,7 @@ impl Document {
         if self.steps.iter().any(|s| s.kind.report_step())
             || matches!(
                 self.id.as_str(),
-                "architecture.v1" | "security.v1" | "product.v1"
+                "architecture.v1" | "security.v1" | "product.v1" | "rewrite.v1"
             )
             || policy.is_some_and(PolicyDocument::is_report)
         {
@@ -429,7 +429,9 @@ impl Document {
     fn validate_report(&self, policy: Option<&PolicyDocument>) -> Vec<Problem> {
         use Kind::{Audit, Collect, Critique, Disprove, Gates, Proposal, Report};
         let expected: &[Kind] = match self.id.as_str() {
-            "architecture.v1" | "product.v1" => &[Collect, Proposal, Critique, Report],
+            "architecture.v1" | "product.v1" | "rewrite.v1" => {
+                &[Collect, Proposal, Critique, Report]
+            }
             "security.v1" => &[Collect, Gates, Audit, Disprove, Report],
             _ => return vec![Problem::new("workflow", "unknown report workflow")],
         };

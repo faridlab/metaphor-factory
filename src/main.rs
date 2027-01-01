@@ -115,6 +115,9 @@ enum Command {
         #[arg(long)]
         version: u32,
     },
+    /// Compare two programs using one pinned operator fixture.
+    #[cfg(unix)]
+    Compare(report_cli::Comparison),
     /// Propose or compare a policy from committed repository files.
     #[cfg(unix)]
     Policy {
@@ -515,6 +518,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
         #[cfg(unix)]
+        Command::Compare(args) => args.run(stdout),
+        #[cfg(unix)]
         Command::Policy { action } => policy_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
@@ -523,11 +528,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::CheckProviders { policy } => check_providers(&policy, &cli.config, stdout),
         #[cfg(unix)]
-        Command::RollbackProviders { policy } => {
-            let policy =
-                metaphor_factory::workflow::Policy::rollback_providers(&read_input(&policy)?)?;
-            write_json(stdout, &policy)
-        }
+        Command::RollbackProviders { policy } => rollback_providers(&policy, stdout),
         Command::CheckHandoff { file } => {
             config()?;
             check_handoff(&file, stdout)
@@ -585,6 +586,12 @@ fn main() -> anyhow::Result<()> {
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn rollback_providers(path: &std::path::Path, stdout: impl Write) -> anyhow::Result<()> {
+    let policy = metaphor_factory::workflow::Policy::rollback_providers(&read_input(path)?)?;
+    write_json(stdout, &policy)
 }
 
 #[cfg(unix)]

@@ -1,6 +1,6 @@
 # Local reports
 
-Use `product.v1` for a requirement, `architecture.v1` for a decision or `security.v1` for a defensive code audit. All three end at `report_ready`. Factory checks DIT readiness without claiming or moving the issue. It reads regular text files from the clean base commit, checks the checkout again at the end and saves evidence outside the repository. These workflows do not produce commits, request implementation approval, publish comments or open pull requests.
+Use `rewrite.v1` for a behaviour inventory, `product.v1` for a requirement, `architecture.v1` for a decision or `security.v1` for a defensive code audit. All four end at `report_ready`. Factory checks DIT readiness without claiming or moving the issue. It reads regular text files from the clean base commit, checks the checkout again at the end and saves evidence outside the repository. These workflows do not produce commits, request implementation approval, publish comments or open pull requests.
 
 Review only code you have permission to examine. **Never run attacks against a running system.** Choose offline checks that read the supplied files. Factory sends the task, scoped text and check results to the selected providers. Only use providers authorized for this material. The two provider positions in the existing policy select the first reader and the independent critic. Both receive a report prompt with tools disabled. The embedded agents come from this CLI.
 
@@ -72,6 +72,90 @@ metaphor-factory run report export "$RUN" --output "$OUTPUT_DIRECTORY"
 Approval only records the decision. Creation writes backlog issues with checkbox criteria, a local plan reference and DIT `blocked_by` relations. Rerun the same command after an interruption. Existing issues keep their status. The owner moves a backlog issue to `todo` when ready.
 
 Export writes `requirement.md`, plus `<id>.md` and `<id>.policy.json` for each approved new task. Each policy requires review against the DIT criteria. Choose a fresh directory outside repositories. Use `--allow-repository` to explicitly permit a repository destination. Existing files are never replaced. Review the generated files before using them with `queue draft`.
+
+## Rewrites and ports
+
+Use `rewrite.v1` to list behaviour before replacing a component. Copy code or text only when its licence allows it. Never use customer data as sample input. Use synthetic examples approved by the operator. Describe real use in the task without including private records. Include the old implementation, tests, documents and any safe usage notes as explicit committed files.
+
+```json
+{
+  "version": 1,
+  "workflow": "rewrite.v1",
+  "attempts": 1,
+  "timeout_seconds": 180,
+  "write_paths": [],
+  "gates": [],
+  "rewrite": {"files": ["old/render", "tests/render.sh", "docs/render.md"]}
+}
+```
+
+Use the report execution command above with this policy. The first reader lists behaviours and the second independently searches the same files for omissions. Each item has an ID, description, file, line, importance, proposal and origin. Factory checks that the cited line exists at the report revision. The owner checks that it supports the statement. Invalid citations or duplicate IDs stop the report.
+
+Inspect the merged list with `run report show`. To accept it, name each proposed change and drop exactly once. A change specifies a replacement statement. To decline any proposal, leave the report unapproved and start a fresh inventory with clarified scope.
+
+```sh
+metaphor-factory run report show "$REPORT"
+metaphor-factory run report approve "$REPORT" --hash "$HASH" --operator "$OPERATOR" \
+  --change spacing --drop obsolete
+metaphor-factory run report progress "$REPORT"
+```
+
+Omit flags for categories with no items. Even a keep-only list needs approval. Use a different ready issue and ordinary implementation run for each vertical slice. In the example, replace the report ID and hash with the approved values. Use the same source checkout and a base that includes the report revision.
+
+```json
+{
+  "version": 1,
+  "attempts": 1,
+  "timeout_seconds": 180,
+  "write_paths": ["new", "tests/new"],
+  "rewrite_slice": {
+    "report": 1,
+    "hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "ids": ["title", "spacing"],
+    "old_gate": "fallback"
+  },
+  "gates": [
+    {"name": "fallback", "operation": {"kind": "native", "program": "sh", "args": ["tests/render.sh"]}},
+    {"name": "replacement", "operation": {"kind": "native", "program": "sh", "args": ["tests/new/render.sh"]}}
+  ]
+}
+```
+
+The project controls the switch. Configure the mandatory native `old_gate` to select and exercise the old path. It must run afresh and pass on the tested revision. A slice runs every gate. A policy that selects affected gates must set `selection` to `full`. Factory blocks deletion or type changes of the inventoried files during a slice. Limit write paths to protect the fallback command itself.
+
+The slice requires evidence for the selected keep and replacement statements alongside DIT criteria. Use the `criterion` hashes shown in the report for `review.criterion_gates`. The fallback check cannot prove replacement behaviour. The independent reviewer receives the original files, full list and patch and reports unlisted losses as `missing_behaviour` findings. Review findings never edit the inventory.
+
+Progress shows each item's latest bound run. A current criterion proof counts as proven. Approved drops count as decided. Everything else stays open, including changes awaiting proof and unproven criteria with an accepted risk. Superseded runs, missing receipts, changed review details or a changed review checkout reopen the affected items. After the commit of a slice is part of the project's history, its worktree can be cleaned. Keep the artifacts until removal. Closing an issue has no effect.
+
+### Comparing recorded input
+
+An operator can add a native check for each recorded input. Keep the regular UTF-8 fixture outside the repositories and provider worktrees. Record it yourself, review it for secrets and pin its SHA-256 in the operator policy. Never ask a provider to produce the recording. Use a trusted installed Factory executable and two deterministic programs that read stdin. Use wrappers for fixed arguments. For example, replace the paths and digest in this gate.
+
+```json
+{
+  "name": "title-parity",
+  "operation": {
+    "kind": "native",
+    "program": "metaphor-factory",
+    "args": ["compare", "--old", "./old/render", "--new", "./new/render",
+             "--fixture", "/fixtures/title.txt",
+             "--sha256", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+  }
+}
+```
+
+Use trusted local checks with a gate timeout above 60 seconds. The helper checks the pin and scans up to 64 KiB of input before launching either program. Both receive the same bytes. It compares exit codes, stdout and stderr exactly, including whitespace. A timeout after 30 seconds per program, incomplete capture or a mismatch fails the gate. Diagnostics identify the mismatch without printing the input or output.
+
+### Retiring the old path
+
+Integrate every proven slice with its approved commit in the checkout history. Recheck progress. When no items remain open, register a separate removal run on a new ready issue. In an operator terminal authorize that run at the clean integration revision.
+
+```sh
+metaphor-factory run report approve-removal "$REPORT" --run "$REMOVAL" \
+  --hash "$HASH" --base "$BASE" --operator "$OPERATOR"
+```
+
+For that run, keep `report` and `hash` in `rewrite_slice`, replace `ids` and `old_gate` with `"remove": true`, allow the retired paths in `write_paths` and supply the checks for the replacement. Execute it with the authorized base. Factory checks the proofs again before removal and at normal run approval. The separate authorization applies only to that run, list and base. Only policies that reference the list enforce these protections.
 
 ## Architecture
 

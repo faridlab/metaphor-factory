@@ -334,6 +334,7 @@ impl Store {
                     params![run.get(), attempt, serde_json::to_string(&review.criteria)?],
                 )?;
             }
+            self.seal_rewrite_gates(run, input)?;
             self.bind_proof(run, attempt)?;
             // A crash can leave a review whose CI result still needs refreshing.
             if input.gates.iter().any(|gate| gate.ci.is_some()) {
