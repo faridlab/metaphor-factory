@@ -69,6 +69,9 @@ pub enum DitError {
     #[error("DIT resolved a different issue identity")]
     IssueIdentity,
     #[cfg(unix)]
+    #[error("cannot verify a unique DIT proposal from the issue marker")]
+    Proposal,
+    #[cfg(unix)]
     #[error("DIT acceptance criteria are incomplete or unavailable")]
     IncompleteCriteria,
     #[cfg(unix)]
@@ -609,6 +612,46 @@ impl Tracker<'_> {
         Ok((name.to_owned(), path))
     }
 
+    // Keep the search and creation under the same checkout lock. If the process
+    // stopped after DIT committed, the marker recovers the missing local receipt.
+    #[cfg(unix)]
+    pub(crate) fn propose(
+        &self,
+        marker: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<String, DitError> {
+        let scanner = crate::secret_scan::Scanner::default();
+        scanner.check("DIT proposal title", title)?;
+        scanner.check("DIT proposal body", body)?;
+        let _mutation = self.lock_mutation()?;
+        let output = self.invoke(None, "list", &[&format!("~ \"{marker}\"")])?;
+        let listing = std::str::from_utf8(&output).map_err(|_| DitError::Proposal)?;
+        let mut lines = listing.lines();
+        match (lines.next(), lines.next(), lines.next()) {
+            (Some("0 issues"), None, None) => {
+                let created = self.invoke(
+                    None,
+                    "issue",
+                    &["new", "--status", "backlog", "--body", body, title],
+                )?;
+                proposal_handle(std::str::from_utf8(&created).map_err(|_| DitError::Proposal)?)
+            }
+            (Some(hit), Some("1 issue"), None) => {
+                let handle = proposal_handle(hit)?;
+                let page = self.invoke(None, "issue", &["show", &handle])?;
+                if !String::from_utf8_lossy(&page)
+                    .lines()
+                    .any(|line| line.trim() == marker)
+                {
+                    return Err(DitError::Proposal);
+                }
+                Ok(handle)
+            }
+            _ => Err(DitError::Proposal),
+        }
+    }
+
     #[cfg(unix)]
     fn lock_mutation(&self) -> Result<crate::store::LocalLease, DitError> {
         let path = match self {
@@ -679,5 +722,32 @@ impl Tracker<'_> {
             });
         }
         Ok(output.stdout)
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn short_reference(id: &str) -> Option<String> {
+    // DIT wiki links use the first seven random characters after the timestamp.
+    (id.len() == 26
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()))
+    .then(|| id[10..17].to_owned())
+}
+
+#[cfg(unix)]
+fn proposal_handle(line: &str) -> Result<String, DitError> {
+    let handle = line.split_whitespace().next().ok_or(DitError::Proposal)?;
+    let numbered = handle
+        .strip_prefix('#')
+        .is_some_and(|n| n.parse::<NonZeroU32>().is_ok());
+    let short = handle.len() == 7
+        && handle
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+    if numbered || short {
+        Ok(handle.to_owned())
+    } else {
+        Err(DitError::Proposal)
     }
 }

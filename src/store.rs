@@ -26,7 +26,8 @@ use crate::{
 pub(crate) const ACCEPTANCE_VERSION: u32 = 14;
 pub(crate) const LIMITS_VERSION: u32 = 15;
 pub(crate) const SLOT_VERSION: u32 = 16;
-const SCHEMA_VERSION: u32 = SLOT_VERSION;
+pub(crate) const FINDINGS_VERSION: u32 = 17;
+const SCHEMA_VERSION: u32 = FINDINGS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -224,7 +225,16 @@ CREATE TABLE IF NOT EXISTS initial_waits (
     PRIMARY KEY(run_id, position)
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 11] = [
+const FINDINGS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS finding_rules (
+    group_id TEXT PRIMARY KEY,
+    introduced TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS finding_proposals (
+    group_id TEXT PRIMARY KEY,
+    issue TEXT NOT NULL
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 12] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -236,6 +246,7 @@ const ADDED_TABLES: [(u32, &str); 11] = [
     (ACCEPTANCE_VERSION, ACCEPTANCE_SCHEMA),
     (LIMITS_VERSION, LIMITS_SCHEMA),
     (SLOT_VERSION, SLOT_SCHEMA),
+    (FINDINGS_VERSION, FINDINGS_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

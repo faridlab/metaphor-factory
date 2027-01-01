@@ -134,6 +134,30 @@ If a review leaves blocking findings, return the DIT issue to the ready queue an
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
 
+### Repeated review findings
+
+```sh
+metaphor-factory findings repeated
+metaphor-factory findings repeated --json
+metaphor-factory findings propose "$GROUP"
+```
+
+Copy a group ID from the report into `GROUP`. These commands read local history without calling a model or DIT. Within each tracker, three distinct issues must share the category, severity and ordered words of the finding summary. Factory strips paths, numbers and code identifiers, skips ambiguous titles and excludes rejected findings. Matching wording is a lead to investigate. It does not establish a common cause.
+
+Each case links the first matching run, review attempt, finding and issue. Use `metaphor-factory console show "$RUN" --findings` to inspect the current review. Several rounds of the same issue count once. The suggested prevention comes from a fixed category table.
+
+Review the preview before running `metaphor-factory findings propose "$GROUP" --create`. This writes one backlog issue in the registered DIT workspace for the group. The secret scan checks the title and body. A long evidence list ends at a complete entry and the local report retains the full list. Leave the marker in the body so a retry can find the issue if the local receipt was lost.
+
+After the owner introduces a rule, record its UTC start date and read the report again.
+
+```sh
+metaphor-factory findings record-rule "$GROUP" --date 2026-12-01
+metaphor-factory findings repeated
+metaphor-factory findings stale-rules --days 90
+```
+
+The start date belongs to the after period. Each period shows first matches on distinct issues and the number of reviewed runs in that tracker, including clean reviews. Fewer than three reviewed runs on either side produces a warning. The inactivity report also accepts `--json`. It suggests reviewing a rule for removal only if the rule was in place for the entire window and no finding matched, including repeats on earlier issues. A quiet period alone cannot tell you whether a rule helped. None of these commands edits rule files.
+
 ### Acceptance criteria
 
 Set `review.require_criteria` to `true` to require independent evidence for every DIT requirement. Omit the setting to keep the original review schema and policy digest. The task file still describes the work. Factory reads checkbox items under an **Acceptance criteria** heading in the issue body and the strings in its AI context's `acceptance` list. It refuses empty or incomplete input before starting either provider.

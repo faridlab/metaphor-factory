@@ -20,6 +20,8 @@ pub mod dit;
 #[cfg(unix)]
 pub mod finding_decisions;
 #[cfg(unix)]
+pub mod findings;
+#[cfg(unix)]
 mod gate_diagnostics;
 #[cfg(unix)]
 mod gate_environment;

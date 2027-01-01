@@ -90,7 +90,7 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
         drop(store);
         let before = Store::open_for_read(&path)?.audit(id)?;
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 16);
+        assert_eq!(schema_version(&upgraded.connection)?, super::SCHEMA_VERSION);
         let after = upgraded.audit(id)?;
         assert_eq!(after.limit_hold, before.limit_hold);
         assert!(after.slot.is_none() && after.held_resources.is_empty());
