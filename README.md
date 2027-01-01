@@ -165,6 +165,8 @@ publishes PR state to DIT. Open and closed PRs stay in review. Integration
 never merges a pull request.
 
 
+Use [run slots and gate limits](docs/run-slots.md) to give parallel local runs separate ports, test databases and scratch directories, and to bound simultaneous builds.
+
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 
 Use `queue status` to see whether a worker is active for this local state directory and how many runs are running, pending, paused, held, or awaiting a decision.

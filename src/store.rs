@@ -24,7 +24,8 @@ use crate::{
 };
 
 pub(crate) const ACCEPTANCE_VERSION: u32 = 14;
-const SCHEMA_VERSION: u32 = ACCEPTANCE_VERSION;
+pub(crate) const SLOT_VERSION: u32 = 15;
+const SCHEMA_VERSION: u32 = SLOT_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -165,7 +166,32 @@ const ACCEPTANCE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_acceptance (
     evidence TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 9] = [
+const SLOT_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS slot_store (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    nonce TEXT NOT NULL
+) STRICT;
+INSERT OR IGNORE INTO slot_store VALUES (1, lower(hex(randomblob(12))));
+CREATE TABLE IF NOT EXISTS run_slots (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    first_port INTEGER NOT NULL,
+    last_port INTEGER NOT NULL,
+    record TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS gate_resources (
+    name TEXT NOT NULL,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    PRIMARY KEY (name, run_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS initial_waits (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    position INTEGER NOT NULL,
+    summary TEXT,
+    observed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(run_id, position)
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 10] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -175,6 +201,7 @@ const ADDED_TABLES: [(u32, &str); 9] = [
     (CONTROL_VERSION, CONTROL_SCHEMA),
     (TELEMETRY_VERSION, TELEMETRY_SCHEMA),
     (ACCEPTANCE_VERSION, ACCEPTANCE_SCHEMA),
+    (SLOT_VERSION, SLOT_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -206,6 +233,11 @@ pub enum StoreError {
     #[cfg(unix)]
     #[error("worker recovery: {0}")]
     Worker(#[from] crate::isolation::IsolationError),
+    #[cfg(unix)]
+    #[error(
+        "run {0} still holds resources. Verify its processes and retry run recover {0} --confirmed-stopped: {1}"
+    )]
+    Resources(i64, String),
     #[error("run {0} has been superseded")]
     Superseded(i64),
     #[error("replacement requires the same task and a completed review with open findings")]
@@ -483,6 +515,14 @@ impl Store {
             )
             .optional()?
         else {
+            // Before the first attempt, a cleanup hold is a wait for operator recovery.
+            if matches!(name, "resource_wait" | "slot_cleanup_pending") {
+                self.connection.execute(
+                    "INSERT INTO initial_waits(run_id,position,summary)
+                     SELECT ?1, count(*)+1, ?2 FROM initial_waits WHERE run_id=?1 HAVING count(*) < 256",
+                    params![run.get(), summary],
+                )?;
+            }
             return Ok(());
         };
         let tx = self.connection.unchecked_transaction()?;
@@ -915,7 +955,9 @@ impl Store {
         let _workflow = self.lock_workflow(id)?;
         let _lock = self.lock_and_reconcile(id)?;
         let state = self.state_dir()?;
-        let cleaned = crate::isolation::Worker::recover(state, id, config)?;
+        let worker = crate::isolation::Worker::recover(state, id, config)?;
+        let resources = crate::workflow::slots::cleanup(self, id, None)?;
+        let cleaned = worker || resources;
         let attempts = self.connection.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
             [id.get()],

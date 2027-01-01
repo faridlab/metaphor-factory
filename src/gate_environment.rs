@@ -53,6 +53,24 @@ impl GateEnvironment {
         extra
     }
 
+    pub(crate) fn apply_slot(
+        &self,
+        command: &mut Command,
+        slot: &crate::workflow::slots::Slot,
+    ) -> Vec<String> {
+        let mut extra = self.apply(command);
+        for (name, value) in slot.variables() {
+            // A shell value must never override the reservation.
+            if self.0.iter().any(|requested| requested == name) {
+                command.env(name, value);
+                extra.push(name.to_owned());
+            }
+        }
+        extra.sort_unstable();
+        extra.dedup();
+        extra
+    }
+
     pub(crate) fn plan(&self, check_shell: bool) -> EnvironmentPlan<'_> {
         let filtered_in_current_shell = check_shell.then(|| {
             let keys: BTreeSet<_> = std::env::vars_os()

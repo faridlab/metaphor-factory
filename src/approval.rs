@@ -262,6 +262,7 @@ impl Store {
         shared: Option<&crate::shared_dit::SharedTracker>,
     ) -> Result<Approval, ApprovalError> {
         self.ensure_current(run)?;
+        self.ensure_resources_released(run)?;
         let operator = operator.trim();
         Scanner::new(self.state_dir()?, &[]).check("approval operator", operator)?;
         if operator.is_empty() || operator.chars().any(char::is_control) {

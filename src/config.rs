@@ -18,6 +18,9 @@ pub(crate) struct Config {
     #[serde(default)]
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
     #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) resource_limits: metaphor_factory::workflow::ResourceLimits,
+    #[cfg(unix)]
     pub(crate) retention_days: Option<u32>,
     #[cfg(unix)]
     pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,

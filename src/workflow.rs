@@ -34,6 +34,8 @@ use crate::{
 };
 
 mod repair;
+pub(crate) mod slots;
+pub use slots::ResourceLimits;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +57,7 @@ struct PolicyDocument {
     #[serde(default)]
     remediation: Remediation,
     gates: Vec<Gate>,
+    slot: Option<slots::Pool>,
     #[serde(default)]
     secret_exceptions: Vec<Exception>,
     #[serde(default)]
@@ -71,6 +74,8 @@ pub struct Policy {
     document: PolicyDocument,
     digest: String,
     project_path: Option<PathBuf>,
+    origin: Option<PathBuf>,
+    limits: ResourceLimits,
 }
 
 impl Policy {
@@ -129,6 +134,9 @@ impl Policy {
                 .validate()
                 .map_err(|error| WorkflowError::Integration(error.to_string()))?;
         }
+        if let Some(pool) = &document.slot {
+            pool.validate()?;
+        }
         let mut gate_names = BTreeSet::new();
         for gate in &document.gates {
             gate.validate_definition()?;
@@ -156,14 +164,24 @@ impl Policy {
             document,
             digest,
             project_path: None,
+            origin: None,
+            limits: ResourceLimits::default(),
         })
     }
 
     /// Protect a policy stored inside the project from implementation changes.
     ///
     /// # Errors
-    /// Returns an error when an enabled repair policy cannot be located.
+    /// Returns an error when a policy needed for repairs or slot recovery cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
+        if self
+            .document
+            .slot
+            .as_ref()
+            .is_some_and(slots::Pool::needs_policy)
+        {
+            self.origin = Some(policy.canonicalize()?);
+        }
         if self.document.remediation.gate_attempts > 0 {
             self.project_path = policy
                 .canonicalize()?
@@ -203,6 +221,9 @@ impl Policy {
     /// # Errors
     /// Returns the name of the host resource required by the policy.
     pub fn verify_worker(&self) -> Result<(), IsolationError> {
+        if self.document.slot.is_some() {
+            return Err(IsolationError::HostCheck("host resource slot".into()));
+        }
         if self.document.metaphor_done {
             return Err(IsolationError::HostCheck(
                 "Metaphor completion and its DIT checkout".to_owned(),
@@ -296,6 +317,7 @@ impl Policy {
                 .then_some(&self.document.completion_environment_variables),
             check_shell,
         )
+        .with_resources(self.document.slot.as_ref(), &self.document.gates)
         .with_remediation(self.document.remediation.gate_attempts)
     }
 }
@@ -316,6 +338,20 @@ pub struct Inputs<'a> {
 }
 
 impl Inputs<'_> {
+    fn validate_start(&self, cancel: &AtomicBool) -> Result<(), WorkflowError> {
+        if self.task.trim().is_empty() || self.task.len() > MAX_INPUT_BYTES {
+            return Err(WorkflowError::Input);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(WorkflowError::Cancelled);
+        }
+        self.policy.validate_resources()?;
+        if self.worker.is_some() {
+            self.policy.verify_worker()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn scanner(&self) -> Scanner<'_> {
         self.policy.scanner(self.state_dir)
     }
@@ -342,6 +378,10 @@ pub enum WorkflowError {
         "workflow policy requires approved write paths, gates, a timeout and one to three attempts"
     )]
     Policy,
+    #[error("cannot remove slot folder {}: {}", .0.display(), .1)]
+    SlotFolder(PathBuf, #[source] std::io::Error),
+    #[error("invalid resource policy: {0}")]
+    Resources(String),
     #[error("remediation.gate_attempts must be between zero and five")]
     RepairLimit,
     #[error(
@@ -473,12 +513,7 @@ fn execute_with_dispatch(
     cancel: &AtomicBool,
     dispatch: Dispatch,
 ) -> Result<ReviewReady, WorkflowError> {
-    if input.task.trim().is_empty() || input.task.len() > MAX_INPUT_BYTES {
-        return Err(WorkflowError::Input);
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err(WorkflowError::Cancelled);
-    }
+    input.validate_start(cancel)?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let item = store.run(input.run)?;
@@ -601,14 +636,7 @@ fn publish_result(
     cancel: &AtomicBool,
     run: Result<ReviewReady, WorkflowError>,
 ) -> (RunStatus, Result<ReviewReady, WorkflowError>) {
-    if matches!(
-        run,
-        Err(
-            WorkflowError::ProviderCompatibility(ExecutionError::Cleanup { .. })
-                | WorkflowError::Store(StoreError::Execution(ExecutionError::Cleanup { .. }))
-                | WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. }))
-        )
-    ) {
+    if run.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
         return (RunStatus::Interrupted, run);
     }
     let disposition = if run.is_ok() {
@@ -675,6 +703,18 @@ fn workflow_result(
 }
 
 impl WorkflowError {
+    fn unconfirmed_stop(&self) -> bool {
+        matches!(
+            self,
+            Self::ProviderCompatibility(ExecutionError::Cleanup { .. })
+                | Self::Store(
+                    StoreError::Execution(ExecutionError::Cleanup { .. })
+                        | StoreError::Resources(..)
+                )
+                | Self::Gate(GateError::Execution(ExecutionError::Cleanup { .. }))
+        )
+    }
+
     fn cancelled(&self) -> bool {
         matches!(
             self,
@@ -785,6 +825,7 @@ pub fn resume_shared_review(
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     store.ensure_current(input.run)?;
+    store.ensure_resources_released(input.run)?;
     let item = store.run(input.run)?;
     if !matches!(
         item.status,
@@ -948,7 +989,7 @@ fn stages(
         .gates
         .iter()
         .any(|gate| gate.baseline.is_some());
-    let mut check_providers = || {
+    let check_providers = |implementation: &mut _, reviewer: &mut _| {
         input.policy.check_providers_before_run(
             implementation,
             reviewer,
@@ -958,7 +999,7 @@ fn stages(
         )
     };
     if !baseline {
-        check_providers()?;
+        check_providers(implementation, reviewer)?;
     }
     let checkout =
         Worktree::allocate_with_writer(writer, &input.state_dir.join("worktrees"), input.run)?;
@@ -989,32 +1030,35 @@ fn stages(
         )?;
     }
     let limit = input.policy.document.remediation.gate_attempts;
-    let round = Round {
-        store,
-        input,
-        checkout: &checkout,
-        cancel,
-        verify_claim,
-        number: (limit > 0).then_some(1),
-        artifacts: &artifacts,
-    };
-    if baseline {
-        let task = round.baseline_task()?;
-        check_providers()?;
-        let scoped = Inputs {
-            task: &task,
-            ..*input
+    slots::with_slot(store, input, cancel, |slot| {
+        let round = Round {
+            slot,
+            store,
+            input,
+            checkout: &checkout,
+            cancel,
+            verify_claim,
+            number: (limit > 0).then_some(1),
+            artifacts: &artifacts,
         };
-        return run_rounds(
-            Round {
-                input: &scoped,
-                ..round
-            },
-            implementation,
-            reviewer,
-        );
-    }
-    run_rounds(round, implementation, reviewer)
+        if baseline {
+            let task = round.baseline_task()?;
+            check_providers(implementation, reviewer)?;
+            let scoped = Inputs {
+                task: &task,
+                ..*input
+            };
+            return run_rounds(
+                Round {
+                    input: &scoped,
+                    ..round
+                },
+                implementation,
+                reviewer,
+            );
+        }
+        run_rounds(round, implementation, reviewer)
+    })
 }
 
 fn run_rounds(
@@ -1100,6 +1144,7 @@ fn run_rounds(
 }
 
 struct Round<'a> {
+    slot: Option<&'a slots::Slot>,
     store: &'a Store,
     input: &'a Inputs<'a>,
     checkout: &'a Worktree,
@@ -1232,19 +1277,35 @@ impl Round<'_> {
         artifact: &Path,
     ) -> Result<GateRecord, WorkflowError> {
         let input = self.input;
-        self.store
-            .gate_event(input.run, "gate_started", gate.name())?;
-        let result = gate.run_with_worker(
-            self.checkout.path(),
-            revision,
-            input.environment,
-            Duration::from_secs(input.policy.document.timeout_seconds),
-            self.cancel,
-            (input.worker, input.scanner()),
-        );
-        self.store
-            .gate_event(input.run, "gate_finished", gate.name())?;
-        let mut record = result?;
+        let execute = || {
+            self.store
+                .gate_event(input.run, "gate_started", gate.name())?;
+            let result = gate.run_in_slot(
+                self.checkout.path(),
+                revision,
+                input.environment,
+                Duration::from_secs(input.policy.document.timeout_seconds),
+                self.cancel,
+                (input.worker, input.scanner(), self.slot),
+            );
+            let finished = self
+                .store
+                .gate_event(input.run, "gate_finished", gate.name());
+            let record = result?;
+            finished?;
+            Ok(record)
+        };
+        let mut record = if self.slot.is_some() || !gate.resources().is_empty() {
+            input.policy.limits.run(
+                self.store,
+                input.run,
+                gate.resources(),
+                self.cancel,
+                execute,
+            )?
+        } else {
+            execute()?
+        };
         record.bind_policy(&input.policy.digest);
         record.persist(&input.state_dir.join(artifact))?;
         if record.cancelled() {

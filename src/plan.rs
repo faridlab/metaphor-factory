@@ -1,11 +1,13 @@
 //! The operator-visible execution order for a validated policy.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Serialize;
 
 use crate::gate_environment::{EnvironmentPlan, GateEnvironment};
 use crate::gates::{Baseline, Gate};
+use crate::workflow::slots::{Pool, SlotPlan};
 
 #[derive(Serialize)]
 pub struct Plan<'a> {
@@ -16,6 +18,10 @@ pub struct Plan<'a> {
     implementation_attempts: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     remediation: Option<RepairPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<SlotPlan<'a>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    gate_resources: BTreeMap<&'a str, &'a [String]>,
     steps: Vec<Step<'a>>,
 }
 
@@ -123,8 +129,20 @@ impl<'a> Plan<'a> {
             timeout_seconds,
             implementation_attempts,
             remediation: None,
+            slot: None,
+            gate_resources: BTreeMap::new(),
             steps,
         }
+    }
+
+    pub(crate) fn with_resources(mut self, slot: Option<&'a Pool>, gates: &'a [Gate]) -> Self {
+        self.slot = slot.map(Pool::plan);
+        self.gate_resources = gates
+            .iter()
+            .filter(|gate| !gate.resources().is_empty())
+            .map(|gate| (gate.name(), gate.resources()))
+            .collect();
+        self
     }
 
     pub(crate) fn with_remediation(mut self, gate_attempts: u8) -> Self {

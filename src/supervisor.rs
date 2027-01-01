@@ -90,7 +90,7 @@ pub(crate) fn watch_run(
     Ok(Watch(previous))
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), ExecutionError> {
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), ExecutionError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(ExecutionError::Cancelled);
     }

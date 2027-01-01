@@ -197,6 +197,15 @@ fn plan(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> 
     Ok(())
 }
 
+fn show_slot(slot: &metaphor_factory::audit::SlotAudit, out: &mut impl Write) -> io::Result<()> {
+    let state = if slot.recovery_required {
+        "recovery required"
+    } else {
+        "reserved"
+    };
+    writeln!(out, "Ports {}–{}  {state}", slot.first_port, slot.last_port)
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
@@ -208,6 +217,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         audit.run.task.tracker(),
         audit.run.task.issue()
     )?;
+    if let Some(slot) = &audit.slot {
+        show_slot(slot, out)?;
+    }
     for attempt in &audit.attempts {
         let duration = attempt
             .duration_seconds
