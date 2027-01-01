@@ -17,6 +17,7 @@ use metaphor_factory::store::Store;
 
 use super::{Config, ExecuteArgs, RunCommand, Target, execute_workflow, read_input, run_command};
 
+mod graph;
 mod html;
 mod pages;
 mod web;
@@ -28,6 +29,12 @@ pub(super) enum View {
         /// Leave unset to let the system choose an available port.
         #[arg(long, default_value_t = 0)]
         port: u16,
+        /// Preview a policy using the same compiler as plan.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Inspect a draft alongside the catalogue without importing it.
+        #[arg(long)]
+        candidate: Option<PathBuf>,
         #[arg(from_global)]
         config: PathBuf,
     },
@@ -66,7 +73,16 @@ pub(super) enum View {
 pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> anyhow::Result<()> {
     match view {
         None => overview(config, &mut out),
-        Some(View::Serve { port, config: path }) => web::serve(config, &path, port, &mut out),
+        Some(View::Serve {
+            port,
+            config: path,
+            policy,
+            candidate,
+        }) => {
+            let inspection =
+                graph::Inspection::load(config, policy.as_deref(), candidate.as_deref())?;
+            web::serve(config, &path, port, &inspection, &mut out)
+        }
         Some(View::Project(target)) => super::write_json(out, &target.resolve(config)?),
         Some(View::Task { id }) => {
             let store = Store::open_for_read(&config.database_path())?;

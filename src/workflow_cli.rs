@@ -11,7 +11,19 @@ pub(crate) enum Action {
     /// List available workflow identities.
     List,
     /// Show a definition and its SHA-256.
-    Show { id: String },
+    Show {
+        id: String,
+        /// Write the original file to stdout, preserving whitespace and line endings.
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Validate a draft and print its difference from the catalogue file.
+    EditCheck {
+        id: String,
+        path: PathBuf,
+        #[arg(long)]
+        policy: Option<PathBuf>,
+    },
     /// Check one candidate file or the entire catalogue.
     Check {
         path: Option<PathBuf>,
@@ -20,22 +32,37 @@ pub(crate) enum Action {
     },
 }
 
-pub(crate) fn run(action: Action, config: &Path, stdout: impl Write) -> anyhow::Result<()> {
+pub(crate) fn run(action: Action, config: &Path, mut stdout: impl Write) -> anyhow::Result<()> {
     let config = config
         .try_exists()?
         .then(|| Config::load(config))
         .transpose()?;
     let catalogue = Catalogue::load(config.as_ref().map_or(&[], |c| c.workflows.as_slice()))?;
+    let defaults = metaphor_factory::registry::Registry::default();
+    let registry = config.as_ref().map_or(&defaults, |c| &c.providers);
+    let agents = config.as_ref().map_or(&[][..], |c| c.agents.as_slice());
     match action {
         Action::List => write_json(
             stdout,
             &catalogue.files().map(File::summary).collect::<Vec<_>>(),
         ),
-        Action::Show { id } => write_json(stdout, &catalogue.get(&id)?.show()),
+        Action::Show { id, raw } => {
+            let file = catalogue.get(&id)?;
+            if raw {
+                stdout.write_all(file.source().as_bytes())?;
+                Ok(())
+            } else {
+                write_json(stdout, &file.show())
+            }
+        }
+        Action::EditCheck { id, path, policy } => {
+            let original = catalogue.get(&id)?;
+            let draft = File::candidate(&path)?;
+            let bytes = policy.as_deref().map(read_input).transpose()?;
+            draft.check(bytes.as_deref(), registry, agents)?;
+            difference(original.source(), draft.source(), stdout)
+        }
         Action::Check { path, policy } => {
-            let defaults = metaphor_factory::registry::Registry::default();
-            let registry = config.as_ref().map_or(&defaults, |c| &c.providers);
-            let agents = config.as_ref().map_or(&[][..], |c| c.agents.as_slice());
             let policy = policy.as_deref().map(read_input).transpose()?;
             let checked = if let Some(path) = path {
                 vec![File::candidate(&path)?.check(policy.as_deref(), registry, agents)?]
@@ -108,4 +135,39 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         (&args.root, &args.base),
     )?;
     write_json(stdout, &plan)
+}
+
+// One unified hunk keeps memory linear even for a draft with thousands of blank lines.
+fn difference(before: &str, after: &str, mut out: impl Write) -> anyhow::Result<()> {
+    if before == after {
+        return Ok(());
+    }
+    let old: Vec<_> = before.split_inclusive('\n').collect();
+    let new: Vec<_> = after.split_inclusive('\n').collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let range = |lines: &[&str]| {
+        let count = lines.len() - prefix - suffix;
+        format!("{},{count}", prefix + usize::from(count != 0))
+    };
+    writeln!(
+        out,
+        "--- catalogue\n+++ draft\n@@ -{} +{} @@",
+        range(&old),
+        range(&new)
+    )?;
+    for (sign, lines) in [('-', old), ('+', new)] {
+        for line in &lines[prefix..lines.len() - suffix] {
+            write!(out, "{sign}{line}")?;
+            if !line.ends_with('\n') {
+                writeln!(out, "\n\\ No newline at end of file")?;
+            }
+        }
+    }
+    Ok(())
 }

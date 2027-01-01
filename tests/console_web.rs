@@ -12,6 +12,9 @@ use metaphor_factory::{safety, store::Store};
 use rusqlite::Connection;
 use serde_json::json;
 
+#[path = "console_web/graph.rs"]
+mod graph;
+
 const HOSTILE: &str = "\"'><script>alert(1)</script>&\u{202e}";
 const ESCAPED: &str = "&quot;&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&amp;";
 
@@ -31,6 +34,10 @@ impl Drop for Server {
 
 impl Server {
     fn start(root: &Path) -> Result<Self> {
+        Self::with_args(root, &[])
+    }
+
+    fn with_args(root: &Path, args: &[&str]) -> Result<Self> {
         let config = root.join("factory.json");
         fs::write(&config, json!({
             "version":1, "state_dir":"state",
@@ -40,6 +47,7 @@ impl Server {
             .arg("--config")
             .arg(config)
             .args(["console", "serve"])
+            .args(args)
             .stdout(Stdio::piped())
             .spawn()?;
         let mut url = String::new();

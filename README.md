@@ -476,6 +476,31 @@ To turn a requirement into a product plan, review an architecture decision or au
 
 Factory orders the steps of a software change. It provides no workflow library for applications. Policies default to [`feature.v1`](workflows/feature.v1.json). To select another workflow, set its ID in the policy’s `workflow` field. Pin imports outside Git checkouts by `path`, `version` and `sha256` in the operator configuration’s `workflows` array. Use `workflow list`, `workflow show feature.v1` and `workflow check` to inspect them. Preview a candidate with `plan --policy policy.json --workflow candidate.json`. Resuming requires the exact original bytes.
 
+### Inspect and compare workflow versions
+
+Open **Workflows** in the local console. A definition shows prerequisites and conditions. Start
+`metaphor-factory console serve --policy policy.json` to see the same execution order as
+`plan --policy policy.json`, including individual gates. The ordered list includes each dependency
+and stays visible on narrow screens. Run details use the recorded plan, checkpoint and gate receipts.
+When only a definition survives, the console labels it separately.
+
+To prepare a change, copy the source or export the exact bytes to a **new** path in your review checkout.
+For example, in a shell with overwrite protection enabled, use
+
+```sh
+set -C
+metaphor-factory workflow show feature.v1 --raw > draft.json
+# Edit draft.json and give the new version a distinct ID and version.
+metaphor-factory workflow edit-check feature.v1 draft.json --policy policy.json
+metaphor-factory console serve --candidate draft.json --policy policy.json
+```
+
+`edit-check` uses `workflow check` validation. It prints a unified diff only for a valid change.
+Omit `--policy` to check the definition alone. Open the original workflow and choose the draft under
+**Compare with** to see step, limit and transition changes. Restart the console after editing the draft.
+Review and commit the new file yourself. The console cannot save files or change workflow selection.
+Importing an approved version still requires a separate pinned copy outside the checkout.
+
 ### Prove a bug fix
 
 Select [`bugfix.v1`](workflows/bugfix.v1.json) and name one native gate without a baseline. Include the test paths in the allowed write scope. The following policy runs one Rust integration test.
