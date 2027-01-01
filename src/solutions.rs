@@ -206,6 +206,17 @@ impl<'a> Book<'a> {
     fn open(store: &'a Store, root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
         let group = Group::read(&store.path)?;
+        // Runs that a production error points to, in addition to the operator's list.
+        let mut faults = group.fault_runs;
+        faults.extend(
+            store
+                .connection
+                .prepare(
+                    "SELECT DISTINCT value FROM fault_groups, json_each(summary,'$.originals')",
+                )?
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
         let members = group
             .projects
             .into_iter()
@@ -218,7 +229,7 @@ impl<'a> Book<'a> {
             root,
             members,
             words: group.forbidden_words,
-            faults: group.fault_runs,
+            faults,
         })
     }
 

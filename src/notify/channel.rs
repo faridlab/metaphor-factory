@@ -15,6 +15,7 @@ pub(super) const MAX_BYTES: usize = 2048;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Channel {
+    Extension(crate::extensions::program::Reference),
     Command {
         program: PathBuf,
         #[serde(default)]
@@ -27,6 +28,7 @@ pub(super) enum Channel {
 impl Channel {
     pub(super) fn valid(&self) -> bool {
         match self {
+            Self::Extension(reference) => reference.valid(),
             Self::Command { program, args } => {
                 program.is_absolute()
                     && !program.as_os_str().as_encoded_bytes().contains(&0)
@@ -43,6 +45,7 @@ impl Channel {
         }
         let mut command;
         match self {
+            Self::Extension(reference) => return reference.deliver(text),
             Self::Command { program, args } => {
                 command = Command::new(program);
                 command.args(args).stdin(Stdio::piped());

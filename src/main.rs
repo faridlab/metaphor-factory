@@ -10,6 +10,10 @@ mod execution;
 #[cfg(unix)]
 mod explain_cli;
 #[cfg(unix)]
+mod extension_cli;
+#[cfg(unix)]
+mod fault_cli;
+#[cfg(unix)]
 mod findings_cli;
 #[cfg(unix)]
 mod health_cli;
@@ -29,6 +33,8 @@ mod prompt_cli;
 mod queue_cli;
 #[cfg(unix)]
 mod report_cli;
+#[cfg(unix)]
+mod weekly_cli;
 #[cfg(unix)]
 mod workflow_cli;
 mod workspace;
@@ -78,6 +84,12 @@ enum Command {
         all: bool,
         #[arg(long)]
         operator: String,
+    },
+    /// List or test installed gate and notification programs.
+    #[cfg(unix)]
+    Extension {
+        #[command(subcommand)]
+        action: extension_cli::Action,
     },
     /// List, inspect or validate operator agents.
     #[cfg(unix)]
@@ -183,6 +195,9 @@ enum Command {
         #[command(subcommand)]
         view: health_cli::View,
     },
+    /// Import approved fault data locally and preview backlog issues.
+    #[cfg(unix)]
+    Faults(fault_cli::Args),
     /// Inspect repeated review findings and propose prevention.
     #[cfg(unix)]
     Findings {
@@ -200,6 +215,12 @@ enum Command {
     Queue {
         #[command(subcommand)]
         view: queue_cli::View,
+    },
+    /// Plan, run or report on operator-configured weekly checks.
+    #[cfg(unix)]
+    Weekly {
+        #[command(subcommand)]
+        action: Option<metaphor_factory::workflow::weekly::Action>,
     },
     /// Preview retention cleanup of finished Factory runs.
     #[cfg(unix)]
@@ -522,6 +543,8 @@ fn main() -> anyhow::Result<()> {
             access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
         }
         #[cfg(unix)]
+        Command::Extension { action } => extension_cli::run(&action, &config()?, stdout),
+        #[cfg(unix)]
         Command::Agent { action } => agent_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
@@ -554,6 +577,8 @@ fn main() -> anyhow::Result<()> {
             console::run(view, config, out)
         }),
         #[cfg(unix)]
+        Command::Faults(args) => args.run(&config()?, stdout),
+        #[cfg(unix)]
         Command::Health { view } => health_cli::run(view, config, stdout),
         #[cfg(unix)]
         Command::Findings { view } => console::safely(config(), stdout, |config, out| {
@@ -585,6 +610,10 @@ fn main() -> anyhow::Result<()> {
         Command::Notify { action } => notify_cli::run(action, &config()?, stdout),
         #[cfg(unix)]
         Command::Queue { view } => queue(view, &cli.config, &config()?, stdout),
+        #[cfg(unix)]
+        Command::Weekly { action } => {
+            weekly_cli::run(action.unwrap_or_default(), &config()?, &cli.config, stdout)
+        }
         #[cfg(unix)]
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
@@ -1243,6 +1272,9 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
                 &approval,
                 complete_issue,
             )?;
+            if complete_issue {
+                store.record_fault_fix(id)?;
+            }
             store.record_publication(id, &publication.key)?;
         }
         approval
@@ -1323,13 +1355,13 @@ fn publish_integration(
             None => Tracker::Registered(task.tracker()),
         };
         metaphor_factory::safety::check()?;
-        tracker.publish_integration(
-            task.issue(),
-            &receipt,
-            policy.complete_on_merge
-                && matches!(pr.state, PullRequestState::Merged)
-                && !store.more_slices(id)?,
-        )?;
+        let complete = policy.complete_on_merge
+            && matches!(pr.state, PullRequestState::Merged)
+            && !store.more_slices(id)?;
+        tracker.publish_integration(task.issue(), &receipt, complete)?;
+        if complete {
+            store.record_fault_fix(id)?;
+        }
     }
     Ok(receipt)
 }

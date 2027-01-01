@@ -45,10 +45,10 @@ impl Server {
             "version":1, "state_dir":"state",
             "workspaces":{(HOSTILE):{"root":HOSTILE,"source":"git","environments":{(HOSTILE):{}}}}
         }).to_string())?;
-        Self::configured(&config)
+        Self::configured(&config, args)
     }
 
-    fn configured(config: &Path) -> Result<Self> {
+    fn configured(config: &Path, args: &[&str]) -> Result<Self> {
         let mut child = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
             .arg("--config")
             .arg(config)

@@ -87,7 +87,7 @@ impl Exception {
 }
 
 // Days since the Unix epoch, including the whole last UTC day of the exception.
-fn end_day(date: &str) -> Option<u64> {
+pub(crate) fn end_day(date: &str) -> Option<u64> {
     let number = |part: &str, width| {
         (part.len() == width && part.bytes().all(|ch| ch.is_ascii_digit()))
             .then(|| part.parse::<u64>().ok())

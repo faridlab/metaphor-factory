@@ -56,7 +56,7 @@ Repeat `--to` for multiple named projects. Use `--level own` without targets for
 
 Set `"context": {"solutions": true}` in the workflow policy. Use `plan --policy policy.json --root . --task task.md` to inspect matches. Omitting the task matches against the write paths alone. The saved run plan also includes matches. Factory ranks shared words and file extensions, breaks ties by newest record ID, and offers up to three suggestions. No model selects them.
 
-Implementation attempts receive whole suggestions as untrusted JSON within the remaining context budget. Each includes the source label, commit and UTC date. A record shows `check` if the commit cannot be reached from HEAD or a local reference, or if the operator adds its source run ID to `fault_runs`. This warning leaves the record available for review.
+Implementation attempts receive whole suggestions as untrusted JSON within the remaining context budget. Each includes the source label, commit and UTC date. A record shows `check` if the commit cannot be reached from HEAD or a local reference, if an imported production error points to its source run, or if the operator adds that run ID to `fault_runs`. This warning leaves the record available for review.
 
 ```sh
 metaphor-factory solution withdraw "$ID"

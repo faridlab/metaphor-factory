@@ -47,6 +47,7 @@ pub(crate) const INSTRUCTIONS_VERSION: u32 = 36;
 pub(crate) const REPORTS_VERSION: u32 = 38;
 pub(crate) const REWRITE_VERSION: u32 = 39;
 pub(crate) const SELECTION_VERSION: u32 = 40;
+pub(crate) const FAULTS_VERSION: u32 = 41;
 pub(crate) const SOLUTIONS_VERSION: u32 = 43;
 const SCHEMA_VERSION: u32 = SOLUTIONS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
@@ -438,7 +439,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 30] = [
+const ADDED_TABLES: [(u32, &str); 31] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -474,6 +475,7 @@ const ADDED_TABLES: [(u32, &str); 30] = [
         SELECTION_VERSION,
         include_str!("workflow/affected/schema.sql"),
     ),
+    (FAULTS_VERSION, include_str!("faults/schema.sql")),
     (SOLUTIONS_VERSION, include_str!("solutions/schema.sql")),
 ];
 

@@ -21,6 +21,9 @@ pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<serde_json::Value>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<crate::faults::Link>,
     pub version: u32,
     pub run: Run,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -920,6 +923,8 @@ impl Store {
         let mut report = RunAudit {
             #[cfg(unix)]
             route: self.saved_route(id)?,
+            #[cfg(unix)]
+            faults: crate::faults::run_links(&db, version, id.get())?,
             version: 1,
             run: self.run(id)?,
             p0_override_at: None,

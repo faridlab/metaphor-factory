@@ -228,9 +228,8 @@ impl Node {
     fn receipt<'a>(&self, saved: &'a Snapshot) -> Option<&'a (String, Option<String>)> {
         let key = match self.kind.as_str() {
             "browser_gate" | "migration_gate" | "hidden_gate" => &self.id,
-            "native_gate" | "orcargo_gate" | "ci_gate" | "completion_check" => {
-                self.name.as_ref()?
-            }
+            "native_gate" | "orcargo_gate" | "ci_gate" | "morse_gate" | "extension_gate"
+            | "completion_check" => self.name.as_ref()?,
             _ => return None,
         };
         saved.gates.get(key)

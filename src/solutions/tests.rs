@@ -317,6 +317,12 @@ fn approved_origin_is_bound_to_the_checkout_and_faults_are_advisory() -> Result<
     let record = source.describe(&source.owned(id)?)?;
     assert_eq!(record.commit, revision.as_str());
     assert_eq!(record.state, "active");
+    source.db.execute_batch(
+        r#"INSERT INTO fault_groups(tracker,fingerprint,summary) VALUES('fixture','f','{"originals":[1]}');"#,
+    )?;
+    let linked = fixture.book(0)?;
+    assert_eq!(linked.describe(&linked.owned(id)?)?.state, "check");
+    source.db.execute_batch("DELETE FROM fault_groups;")?;
     let file = fixture.state.path().join("solutions.json");
     let mut settings: Value = serde_json::from_slice(&fs::read(&file)?)?;
     settings["fault_runs"] = json!([1]);

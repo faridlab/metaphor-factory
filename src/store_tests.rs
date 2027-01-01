@@ -868,3 +868,25 @@ fn solution_upgrade_preserves_the_previous_audit() -> anyhow::Result<()> {
     )?;
     Ok(())
 }
+
+#[test]
+fn fault_upgrade_keeps_existing_audits_unchanged() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute_batch(
+        "DROP TABLE fault_fixes; DROP TABLE fault_groups; DROP TABLE fault_receipts;",
+    )?;
+    store
+        .connection
+        .pragma_update(None, "user_version", SELECTION_VERSION)?;
+    drop(store);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(id)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(id)?)?);
+    Ok(())
+}

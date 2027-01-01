@@ -62,6 +62,15 @@ struct Clock {
 }
 
 impl Settings {
+    /// Resolve a named notification program against the operator configuration.
+    #[must_use]
+    pub fn bind_extension(&mut self, registry: &crate::registry::Registry) -> bool {
+        if let Channel::Extension(reference) = &mut self.channel {
+            return reference.bind(registry, crate::extensions::program::Kind::Notification);
+        }
+        true
+    }
+
     #[must_use]
     pub fn valid(&self) -> bool {
         self.channel.valid()
@@ -87,6 +96,18 @@ impl Settings {
         } else {
             minute >= *start || minute < *end
         }
+    }
+
+    pub(crate) fn weekly(&self, store: &Store, counts: [usize; 4]) -> anyhow::Result<bool> {
+        let [green, red, skipped, decisions] = counts;
+        let minute = store.connection.query_row(
+            "SELECT strftime('%H','now','localtime')*60+strftime('%M','now','localtime')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(!self.quiet(minute) && self.channel.send(&format!(
+            "Factory weekly. {green} green, {red} red, {skipped} did not run, {decisions} decisions."
+        )))
     }
 
     #[must_use]

@@ -13,6 +13,7 @@ use crate::gates::{GateFailure, Operation};
 
 pub(super) mod chaos;
 mod failure;
+pub(super) use failure::failures;
 mod reuse;
 #[cfg(test)]
 mod tests;
