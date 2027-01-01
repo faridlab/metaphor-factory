@@ -58,6 +58,8 @@ pub struct Gate {
     operation: Operation,
     pub(crate) baseline: Option<Baseline>,
     #[serde(default)]
+    reuse_on_resume: bool,
+    #[serde(default)]
     environment_variables: GateEnvironment,
     #[serde(default)]
     resources: Vec<String>,
@@ -293,6 +295,10 @@ impl GateRecord {
         }
     }
 
+    pub(crate) fn bound_to(&self, policy: &str) -> bool {
+        self.diagnostics.as_ref().and_then(|d| d.policy.as_deref()) == Some(policy)
+    }
+
     pub(crate) fn redacted_log(&self) -> &str {
         &self.log
     }
@@ -403,6 +409,7 @@ impl Gate {
                 args: Vec::new(),
             },
             baseline: None,
+            reuse_on_resume: false,
             environment_variables: GateEnvironment::default(),
             resources: Vec::new(),
         }
@@ -475,6 +482,10 @@ impl Gate {
             stderr,
             failure,
         })
+    }
+
+    pub(crate) fn reusable(&self) -> bool {
+        self.reuse_on_resume && matches!(self.operation, Operation::Native { .. })
     }
 
     pub(crate) fn name(&self) -> &str {
