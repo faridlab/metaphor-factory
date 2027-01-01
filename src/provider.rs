@@ -336,6 +336,23 @@ pub enum ProviderError {
 }
 
 pub trait Adapter {
+    /// Perform a deferred sandbox probe before any model calls.
+    ///
+    /// # Errors
+    /// Returns an error if the implementation adapter cannot verify isolation.
+    #[cfg(unix)]
+    fn verify_worker_host(
+        &mut self,
+        _state: &Path,
+        _tracker: &crate::dit::Tracker<'_>,
+        _cancel: &AtomicBool,
+    ) -> Result<(), crate::isolation::IsolationError> {
+        Ok(())
+    }
+
+    /// Select the output schema for an independent review.
+    fn require_criteria(&mut self, _enabled: bool) {}
+
     /// Report installation capabilities and any available authentication status.
     ///
     /// # Errors
