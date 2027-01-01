@@ -39,3 +39,84 @@ Planning uses the Claude reviewer with tools disabled, even for a context review
 The answer must be one JSON object of at most 32 KiB. It contains an `approach` of up to 4096 bytes, 1–64 unique normalized `files` of up to 512 bytes each, and a nonnegative integer `estimated_lines`. The four lists `reused_code`, `risks`, `test_plan` and `open_questions` each allow up to 16 strings of 1024 bytes each. At least one test is required. Invalid paths, symlinks and out-of-scope files stop execution before implementation.
 
 Factory passes the validated plan to implementation and review as untrusted data. It compares the actual Git changes against the exact file list and tells the reviewer which files were absent from the plan. The reviewer also checks departures in approach and tests. The plan cannot authorize a wider scope, waive a gate or grant approval.
+
+## Set a review target and a hard limit
+
+No size is a proven limit. Choose numbers that suit your reviewers. This example uses both controls.
+
+```json
+{
+  "planning": {},
+  "change_size": {
+    "target": { "lines": 200, "files": 5 },
+    "limit": { "lines": 500, "files": 12 }
+  }
+}
+```
+
+Omit `change_size` to keep the existing workflow. Either control can stand alone. Within each, omit a dimension to leave it unbounded. A value exactly at the threshold passes. The target guides the planner when `planning` is enabled. The limit applies to actual changes even without planning. The existing `planning.above_lines` rule still applies independently.
+
+`run audit` and `console show` report the latest revision's size. Factory counts Git additions plus deletions from the approved base through all repairs. It uses Myers diff with the indent heuristic, rename detection, external diffs and text conversion disabled. Moving a file counts as deletion and addition. Binary files contribute a file and zero lines and appear in the binary list.
+
+Generated files and lockfiles have separate line counts, file counts and paths outside the thresholds. Factory reuses the context selector's filename and directory rules, including `*.lock`, `package-lock.json`, `generated/` and `*.gen.*`. It checks existing generated headers and tracked `linguist-generated` or `linguist-generated=true` attributes at the **base** revision. Adding a header or changing attributes in the proposed patch cannot exempt that change. Exclusions affect size only. All files still go through the normal scope, safety and review checks.
+
+If either limit is exceeded, the final review has a blocking `change-size` finding. The run waits in `changes_required`. Inspect the counts and the five largest counted files. Consider splitting the task. The runner never sends this finding to the implementer for repair.
+
+To make an exception, accept the finding on the exact tested revision and explain why. For example, after reviewing a mechanical change, an operator might run
+
+```sh
+metaphor-factory run finding accept "$RUN" change-size \
+  --revision "$TESTED" --operator "$OPERATOR" \
+  --reason "Reviewed the repeated call-site updates and checked the migration test"
+```
+
+Rejecting the finding cannot waive the limit. Acceptance records the operator, reason, time, revision and policy. All other findings, gates and the separate revision approval still apply.
+
+## Plan an ordered series
+
+Above the target, the planner should propose several independently usable slices. Start with one observable path through the system. An estimate over target without slices produces a finding at plan approval. The owner can approve the larger plan as written or reject it and revise the task. Every sliced plan also waits for owner approval.
+
+A planner can add a `slices` array to the normal plan. For a task without separate checkboxes, the array might look like this.
+
+```json
+[
+  {
+    "title": "Display a result",
+    "criteria": ["task"],
+    "files": ["src/main.rs", "tests/display.rs"],
+    "estimated_lines": 120,
+    "behaviour": "The reader sees the result on the terminal",
+    "test_plan": ["Run the display test with a sample input"],
+    "after": null
+  },
+  {
+    "title": "Export the result",
+    "criteria": ["task"],
+    "files": ["src/main.rs", "tests/export.rs"],
+    "estimated_lines": 90,
+    "behaviour": "The reader can save the same result as CSV",
+    "test_plan": ["Compare the exported CSV with the displayed result"],
+    "after": 1
+  }
+]
+```
+
+Use at least two slices. Each needs a title, observable behaviour, checks, an estimated line count and expected files from the overall plan. The file count follows from that list. The first has no predecessor. Every later `after` names the immediately preceding slice by its one-based position. This gives one order with no cycles. Factory rejects obvious layer-only descriptions such as “create a database table”. The owner checks that the first slice actually demonstrates working behaviour.
+
+Use the criterion IDs supplied in the prompt. With `review.require_criteria`, they come from the DIT snapshot. Otherwise Factory reads the task's acceptance checkboxes, falling back to the single ID `task`. Each slice needs at least one ID and every ID must appear. IDs can repeat across slices. Each run receives its own slice, criteria and checks. Configured gates still run in full. Required DIT evidence covers the selected IDs, and approval still checks the complete DIT snapshot for changes.
+
+## Continue or stop after integration
+
+1. Approve the plan and dispatch the original run as described above. This implements only the first slice. Review and approve its tested revision. Leave off `--complete-issue` until the final slice. Pull request completion also waits for the final slice.
+2. Integrate the approved commit. Update the source checkout on the policy's integration target, or on the original branch if there is no integration policy. The branch must contain the exact approved commit. A published branch or open pull request alone is insufficient. Squash and rebase merges that discard the approved commit cannot be verified this way.
+3. At the checkpoint, choose one command.
+
+```sh
+metaphor-factory run next-slice "$RUN" --base "$(git rev-parse HEAD)"
+# Or end the series here
+metaphor-factory run stop-series "$RUN"
+```
+
+Run the first command from the updated source checkout. It registers one linked run and prints its ID. Return the same DIT issue to pickable `todo` for the next dispatch. Use the new run ID and updated base with the usual `run execute` or `queue enqueue` command. Keep the task, policy, project, scope and environment unchanged. Factory reuses the approved plan and runs the checks and review again. There is no automatic continuation.
+
+Stopping records the stop and prints the remaining titles. It leaves integrated commits in place and prevents another slice from being registered. `run audit` shows each run's position, series root and preceding run. Inspect the original plan with `console show` on the root run for the remaining details.

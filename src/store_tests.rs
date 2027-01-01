@@ -89,7 +89,7 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
             .pragma_update(None, "user_version", version)?;
         drop(store);
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 25);
+        assert_eq!(schema_version(&upgraded.connection)?, 29);
         upgraded
             .connection
             .prepare("SELECT report FROM overlap_estimates")?;
@@ -117,7 +117,7 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 25);
+        assert_eq!(schema_version(db)?, 29);
         db.execute_batch("DROP TABLE technical_plans;")?;
         db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE criterion_gates; DROP TABLE local_reviews;")?;
         if version < 21 {
@@ -677,5 +677,27 @@ fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Resu
     }
     let store = Store::open_for_write(&path)?;
     assert_eq!(schema_version(&store.connection)?, SCHEMA_VERSION);
+    Ok(())
+}
+
+#[test]
+fn version_25_upgrades_without_losing_runs() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
+        .id;
+    store.connection.execute_batch("DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets; PRAGMA user_version=25;")?;
+    drop(store);
+    assert!(
+        Store::open_for_read(&path)?
+            .audit(run)?
+            .change_size
+            .is_none()
+    );
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, 29);
+    assert!(upgraded.audit(run)?.change_size.is_none());
     Ok(())
 }

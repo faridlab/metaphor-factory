@@ -34,7 +34,8 @@ pub(crate) const MIGRATIONS_VERSION: u32 = 21;
 pub(crate) const RECEIPTS_VERSION: u32 = 22;
 pub(crate) const OVERLAP_VERSION: u32 = 23;
 pub(crate) const PLANNING_VERSION: u32 = 25;
-const SCHEMA_VERSION: u32 = PLANNING_VERSION;
+pub(crate) const SIZE_VERSION: u32 = 29;
+const SCHEMA_VERSION: u32 = SIZE_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -316,7 +317,28 @@ const PLANNING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS technical_plans (
     approved_binding TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 19] = [
+const SIZE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS change_sizes (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    report TEXT NOT NULL CHECK(json_valid(report))
+) STRICT;
+CREATE TABLE IF NOT EXISTS plan_targets (
+    run_id INTEGER PRIMARY KEY REFERENCES technical_plans(run_id),
+    finding TEXT,
+    source TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    task_hash TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS slice_runs (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    root INTEGER NOT NULL REFERENCES plan_targets(run_id),
+    position INTEGER NOT NULL CHECK(position > 0),
+    previous INTEGER UNIQUE REFERENCES runs(id),
+    base TEXT NOT NULL,
+    stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
+    UNIQUE(root,position)
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 20] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -336,6 +358,7 @@ const ADDED_TABLES: [(u32, &str); 19] = [
     (RECEIPTS_VERSION, RECEIPTS_SCHEMA),
     (OVERLAP_VERSION, OVERLAP_SCHEMA),
     (PLANNING_VERSION, PLANNING_SCHEMA),
+    (SIZE_VERSION, SIZE_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

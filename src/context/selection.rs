@@ -143,6 +143,25 @@ fn tree(
     Ok(blobs)
 }
 
+/// Only headers already present in the approved tree may exempt a change.
+pub(crate) fn generated_at_base(
+    root: &Path,
+    base: &str,
+    paths: &[PathBuf],
+) -> Result<BTreeSet<String>, ContextError> {
+    let mut generated = BTreeSet::new();
+    for batch in paths.chunks(64) {
+        let blobs = tree(root, base, &mut Vec::new(), batch)?;
+        read_blobs(root, &blobs, |blob, text| {
+            if text == Err("generated") {
+                generated.insert(blob.path.clone());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(generated)
+}
+
 // Score a prefix of oversized files, but only list them after checking the
 // rest. End each chunk on a line boundary so scanner matches stay intact.
 fn checked_prefix<'a>(

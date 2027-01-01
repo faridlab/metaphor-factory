@@ -196,6 +196,20 @@ pub(crate) struct TechnicalPlan {
     pub(crate) test_plan: Vec<String>,
     pub(crate) open_questions: Vec<String>,
     pub(crate) estimated_lines: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) slices: Vec<PlanSlice>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanSlice {
+    pub(crate) title: String,
+    pub(crate) criteria: Vec<String>,
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) estimated_lines: u32,
+    pub(crate) behaviour: String,
+    pub(crate) test_plan: Vec<String>,
+    pub(crate) after: Option<usize>,
 }
 
 pub struct Request<'a> {

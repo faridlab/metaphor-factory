@@ -175,7 +175,9 @@ impl RecordedFinding {
     }
 
     pub(crate) fn blocks(&self, threshold: Severity) -> bool {
-        self.id.starts_with("ac-") || (!self.is_reuse() && self.details.severity >= threshold)
+        self.id == "change-size"
+            || self.id.starts_with("ac-")
+            || (!self.is_reuse() && self.details.severity >= threshold)
     }
 
     pub(crate) fn from_report(

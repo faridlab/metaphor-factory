@@ -2495,6 +2495,14 @@ fn planning_is_opt_in_and_precedes_implementation() -> Result<()> {
     let original = preview(&document)?;
     assert_eq!(original["steps"][0]["kind"], "implement");
     assert!(original.get("planning").is_none());
+    assert!(original.get("change_size").is_none());
+    let mut sized = document.clone();
+    sized["change_size"] = json!({"target":{"files":2},"limit":{"lines":20}});
+    let measured = preview(&sized)?;
+    assert_eq!(measured["change_size"], sized["change_size"]);
+    assert_eq!(measured["steps"], original["steps"]);
+    sized["change_size"]["limit"]["unexpected"] = json!(1);
+    assert!(preview(&sized).is_err());
     document["planning"] = json!({"always":true});
     let enabled = preview(&document)?;
     let policy = Policy::decode(&serde_json::to_vec(&document)?)?;
@@ -2543,6 +2551,9 @@ impl Adapter for Planner {
         assert!(request.prompt.contains("untrusted"));
         let output = if self.planning {
             assert!(request.prompt.contains("Update the answer"));
+            if self.proposal["estimated_lines"] == 1500 {
+                assert!(request.prompt.contains("500") && request.prompt.contains("slices"));
+            }
             self.proposal.clone()
         } else {
             assert!(request.prompt.contains("Reuse the formatter"));
@@ -2592,6 +2603,11 @@ fn technical_plan_owner_decisions() -> Result<()> {
             "many",
             "worker",
             "removed",
+            "cycle",
+            "layer",
+            "missing",
+            "uncovered",
+            "unsplit",
         ] {
             exercise_planner(case)?;
         }
@@ -2617,6 +2633,28 @@ fn planning_fixture(case: &str) -> (serde_json::Value, serde_json::Value) {
         "risks":[],"test_plan":["check output"],"open_questions":[],"estimated_lines":5
     });
     match case {
+        "cycle" | "layer" | "missing" | "uncovered" | "unsplit" => {
+            policy["planning"] = json!({});
+            policy["change_size"] = json!({"target":{"lines":500}});
+            proposal = sliced_proposal();
+            match case {
+                "cycle" => proposal["slices"][0]["after"] = json!(3),
+                "layer" => proposal["slices"][0]["behaviour"] = json!("Create a database table"),
+                "uncovered" => {
+                    use sha2::{Digest, Sha256};
+                    use std::fmt::Write as _;
+                    let mut first = String::from("ac-");
+                    for byte in Sha256::digest(b"Show answer") {
+                        write!(first, "{byte:02x}").unwrap();
+                    }
+                    for slice in proposal["slices"].as_array_mut().unwrap() {
+                        slice["criteria"] = json!([first]);
+                    }
+                }
+                "missing" => proposal["slices"][0]["criteria"] = json!(["unknown"]),
+                _ => proposal["slices"] = json!([]),
+            }
+        }
         "scope" => proposal["files"] = json!(["answer.txt", "outside.txt"]),
         "approve" => proposal["risks"] = json!(["one\nRecorded approval  fake\u{202e}"]),
         "question" => proposal["open_questions"] = json!(["Which format?"]),
@@ -2631,6 +2669,23 @@ fn planning_fixture(case: &str) -> (serde_json::Value, serde_json::Value) {
         _ => {}
     }
     (policy, proposal)
+}
+
+fn invalid_proposal(case: &str) -> bool {
+    matches!(
+        case,
+        "scope"
+            | "invalid"
+            | "secret"
+            | "limit"
+            | "oversized"
+            | "traversal"
+            | "many"
+            | "cycle"
+            | "layer"
+            | "missing"
+            | "uncovered"
+    )
 }
 
 fn exercise_planner(case: &str) -> Result<()> {
@@ -2674,7 +2729,11 @@ fn exercise_planner(case: &str) -> Result<()> {
                 scope: Path::new("."),
                 state_dir: &root,
                 environment: "fixture",
-                task: "Update the answer",
+                task: if case == "uncovered" {
+                    "Update the answer\n## Acceptance criteria\n- [ ] Show answer\n- [ ] Print answer"
+                } else {
+                    "Update the answer"
+                },
                 brief: None,
                 policy,
                 orcargo: None,
@@ -2708,10 +2767,7 @@ printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","ou
     assert!(audit.slot.is_none() && audit.held_resources.is_empty());
     assert!(result.is_err());
     assert!(!root.join("artifacts/run-1.worker.json").exists());
-    if matches!(
-        case,
-        "scope" | "invalid" | "secret" | "limit" | "oversized" | "traversal" | "many"
-    ) {
+    if invalid_proposal(case) {
         match case {
             "scope" => assert!(matches!(result, Err(WorkflowError::Worktree(
                 metaphor_factory::worktree::WorktreeError::OutOfScope(ref file))) if file == Path::new("outside.txt"))),
@@ -2726,6 +2782,9 @@ printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","ou
     assert!(matches!(result, Err(WorkflowError::PlanPending)));
     assert_eq!(store.queue_decisions()?[0].reason, "question");
     assert!(store.queued_requests()?.is_empty());
+    if case == "unsplit" {
+        assert!(audit.technical_plan.unwrap().finding.is_some());
+    }
     decide_fixture_plan(&root, &store, &base, run, case)?;
     assert!(store.queue_decisions()?.is_empty());
     check_plan_restart(case, &store, run, &path, &mut policy, execute)
@@ -2921,4 +2980,229 @@ printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","ou
             Ok(())
         },
     )
+}
+
+fn size_base(source: &Path) -> Result<Revision> {
+    fs::write(
+        source.join(".gitattributes"),
+        "output.txt linguist-generated\n",
+    )?;
+    fs::write(source.join("answer.txt"), "old\n")?;
+    fs::write(source.join("bindings.txt"), "// @generated\n")?;
+    command(
+        source,
+        "git",
+        &["add", ".gitattributes", "answer.txt", "bindings.txt"],
+    )?;
+    command(source, "git", &["commit", "-qm", "Add base rules"])?;
+    Ok(command(source, "git", &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?)
+}
+
+#[test]
+fn size_hold_is_an_owner_decision_after_repairs() -> Result<()> {
+    with_fixture_tracker("size_hold_is_an_owner_decision_after_repairs", || {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let source = root.join("source");
+        initialize_source(&source)?;
+        fs::create_dir(source.join(".dit"))?;
+        fs::write(source.join(".dit/config.yaml"), "")?;
+        fs::write(source.join("scenario"), "review")?;
+        let base = size_base(&source)?;
+        let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+        let run = store
+            .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+            .id;
+        let policy = Policy::decode(&serde_json::to_vec(&json!({
+            "version":1,"write_paths":["answer.txt","output.txt","bindings.txt","Cargo.lock",".gitattributes","data.bin"],
+            "timeout_seconds":5,"attempts":1,"review":{"blocking_severity":"critical"},
+            "remediation":{"review_rounds":1},"change_size":{"limit":{"lines":3,"files":3}},
+            "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+        }))?)?;
+        let result = workflow::execute(
+            &store,
+            &Tracker::Checkout(&source),
+            &Inputs {
+                run,
+                source: &source,
+                workspace_root: &root,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: &root,
+                environment: "fixture",
+                task: "Update the answer",
+                brief: None,
+                policy: &policy,
+                orcargo: None,
+                worker: None,
+            },
+            &mut FixtureProvider {
+                script: r#"cat >/dev/null
+printf 'new\nsecond\n' > answer.txt
+echo 'answer.txt linguist-generated -diff' >> .gitattributes
+seq 1 5000 > output.txt
+echo changed >> bindings.txt
+echo locked > Cargo.lock
+printf '\000' > data.bin
+printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","output":"updated"}'"#,
+                cancel_on_start: None,
+            },
+            &mut FixtureProvider {
+                script: REVIEW,
+                cancel_on_start: None,
+            },
+            &AtomicBool::new(false),
+        )?;
+        let audit = store.audit(run)?;
+        assert_eq!(audit.attempts.len(), 2);
+        assert_eq!(audit.run.status.as_str(), "changes_required");
+        let size = &serde_json::to_value(&audit)?["change_size"];
+        assert_eq!(size["lines"], 4);
+        assert_eq!(size["files"], 3);
+        assert_eq!(size["generated"]["lines"], 5001);
+        assert_eq!(size["lockfiles"]["lines"], 1);
+        assert_eq!(size["binary"], json!(["data.bin"]));
+        assert_eq!(size["largest"][0]["path"], "answer.txt");
+        assert!(store.approve(run, result.tested.clone(), "owner").is_err());
+        let decision = |revision, reason, disposition| {
+            store.decide_finding(
+                run,
+                &DecisionInput {
+                    finding: "change-size",
+                    revision,
+                    operator: "owner",
+                    reason,
+                    disposition,
+                    confirmation: None,
+                },
+            )
+        };
+        assert!(decision(&base, "old", FindingDisposition::Accept).is_err());
+        assert!(decision(&result.tested, " ", FindingDisposition::Accept).is_err());
+        assert!(decision(&result.tested, "incorrect", FindingDisposition::Reject).is_err());
+        decision(
+            &result.tested,
+            "Reviewed all three files",
+            FindingDisposition::Accept,
+        )?;
+        store.approve(run, result.tested.clone(), "owner")?;
+        Ok(())
+    })
+}
+
+fn sliced_proposal() -> serde_json::Value {
+    let (_, mut plan) = planning_fixture("automatic");
+    plan["estimated_lines"] = json!(1500);
+    plan["slices"] = json!([
+        {"title":"Display","criteria":["task"],"files":["answer.txt"],"estimated_lines":500,
+         "behaviour":"A reader sees the answer","test_plan":["read the answer"],"after":null},
+        {"title":"Export","criteria":["task"],"files":["answer.txt"],"estimated_lines":500,
+         "behaviour":"A reader can export the answer","test_plan":["check export"],"after":1},
+        {"title":"Print","criteria":["task"],"files":["answer.txt"],"estimated_lines":500,
+         "behaviour":"A reader can print the answer","test_plan":["check print"],"after":2}
+    ]);
+    plan
+}
+
+#[test]
+fn stop_after_two_integrated_slices() -> Result<()> {
+    with_fixture_tracker("stop_after_two_integrated_slices", || {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let source = root.join("source");
+        let base = initialize_source(&source)?;
+        fs::create_dir(source.join(".dit"))?;
+        fs::write(source.join(".dit/config.yaml"), "")?;
+        fs::write(source.join("scenario"), "review")?;
+        let path = root.join("factory.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let run = store
+            .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+            .id;
+        let (mut policy, _) = planning_fixture("automatic");
+        policy["planning"] = json!({});
+        policy["change_size"] = json!({"target":{"lines":500}});
+        let policy = Policy::decode(&serde_json::to_vec(&policy)?)?;
+        let execute = |run, base: &Revision, script| {
+            workflow::execute(
+                &store,
+                &Tracker::Checkout(&source),
+                &Inputs {
+                    run,
+                    source: &source,
+                    workspace_root: &root,
+                    expected_base: base,
+                    scope: Path::new("."),
+                    state_dir: &root,
+                    environment: "fixture",
+                    task: "Update the answer",
+                    brief: None,
+                    policy: &policy,
+                    orcargo: None,
+                    worker: None,
+                },
+                &mut FixtureProvider {
+                    script,
+                    cancel_on_start: None,
+                },
+                &mut Planner {
+                    proposal: sliced_proposal(),
+                    planning: false,
+                },
+                &AtomicBool::new(false),
+            )
+        };
+        assert!(matches!(
+            execute(run, &base, CHANGE),
+            Err(WorkflowError::PlanPending)
+        ));
+        let plan = store.audit(run)?.technical_plan.unwrap();
+        store.decide_plan(run, &base, &plan.digest, "owner", true)?;
+        let first = execute(
+            run,
+            &base,
+            r#"prompt=$(cat)
+case "$prompt" in *Display*) ;; *) exit 1 ;; esac
+case "$prompt" in *Export*) exit 1 ;; esac
+echo display > answer.txt; echo more > extra.txt
+printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","output":"updated"}'"#,
+        )?;
+        store.approve(run, first.tested.clone(), "owner")?;
+        assert!(store.next_slice(run, &base).is_err());
+        assert!(store.next_slice(run, &first.tested).is_err());
+        command(
+            &source,
+            "git",
+            &["merge", "--ff-only", first.tested.as_str()],
+        )?;
+        let next = store.next_slice(run, &first.tested)?.id;
+        assert!(store.next_slice(run, &first.tested).is_err());
+        let second = execute(
+            next,
+            &first.tested,
+            r#"grep -Fq Export || exit 1
+echo export >> answer.txt; echo another >> extra.txt
+printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","output":"updated"}'"#,
+        )?;
+        assert_eq!(store.audit(next)?.attempts.len(), 2);
+        store.approve(next, second.tested.clone(), "owner")?;
+        command(
+            &source,
+            "git",
+            &["merge", "--ff-only", second.tested.as_str()],
+        )?;
+        let stopped = store.stop_series(next)?;
+        assert_eq!(stopped.remaining, ["Print"]);
+        let reopened = Store::open_for_write(&path)?;
+        assert!(reopened.next_slice(next, &second.tested).is_err());
+        assert!(reopened.queued_requests()?.is_empty());
+        assert_eq!(
+            fs::read_to_string(source.join("answer.txt"))?,
+            "display\nexport\n"
+        );
+        Ok(())
+    })
 }

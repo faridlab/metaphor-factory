@@ -27,7 +27,20 @@ const PLAN_SCHEMA: &str = r#"{
         "risks":{"type":"array","items":{"type":"string"}},
         "test_plan":{"type":"array","items":{"type":"string"}},
         "open_questions":{"type":"array","items":{"type":"string"}},
-        "estimated_lines":{"type":"integer"}
+        "estimated_lines":{"type":"integer"},
+        "slices":{"type":"array","items":{
+            "type":"object","additionalProperties":false,
+            "required":["title","criteria","files","estimated_lines","behaviour","test_plan","after"],
+            "properties":{
+                "title":{"type":"string"},
+                "criteria":{"type":"array","items":{"type":"string"}},
+                "files":{"type":"array","items":{"type":"string"}},
+                "estimated_lines":{"type":"integer"},
+                "behaviour":{"type":"string"},
+                "test_plan":{"type":"array","items":{"type":"string"}},
+                "after":{"type":["integer","null"]}
+            }
+        }}
     }
 }"#;
 const REVIEW_SCHEMA: &str = r#"{
