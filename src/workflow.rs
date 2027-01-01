@@ -1562,6 +1562,7 @@ fn resume_review_locked(
     let tested: Revision = revision.try_into()?;
     let checkout = Path::new(&checkout);
     verify_revision(checkout, &tested)?;
+    resume::refresh_ci(store, input, checkout, &tested, cancel)?;
     let health = publication_health(input, checkout, &tested);
     let identity = store
         .issue_binding(input.run)?
@@ -1839,7 +1840,7 @@ fn stages(
             artifacts: &artifacts,
         };
         let task = if let Some((progress, _)) = &saved {
-            format!("{}{}", input.task, progress.baseline)
+            round.resumed_task(progress)?
         } else if baseline {
             let task = round.baseline_task()?;
             check_providers(implementation, reviewer)?;
@@ -2131,9 +2132,7 @@ impl Candidate {
         step.previous = Some(signature);
         let suffix = resume::Repair::Gate(repair::feedback(&failure)?);
         let checks = assess_checks(
-            round.store,
-            round.input,
-            round.checkout,
+            round,
             &self.changes,
             &self.directory,
             None,
@@ -2612,7 +2611,7 @@ impl Round<'_> {
                 .map_err(GateError::from)?;
             }
             self.store
-                .gate_event(input.run, "gate_started", gate.name())?;
+                .gate_event(input.run, "gate_started", &gate.event_name(None))?;
             let result = gate.run_in_slot(
                 self.checkout.path(),
                 revision,
@@ -2636,7 +2635,7 @@ impl Round<'_> {
             let finished = self.store.gate_checkpoint(
                 input.run,
                 "gate_finished",
-                gate.name(),
+                &gate.event_name(Some(&result)),
                 receipt.as_ref().map(|(key, value)| (*key, value.as_str())),
             );
             let record = result?;
@@ -2695,7 +2694,7 @@ impl Round<'_> {
                 if self.number.is_some() && gate.repairable(&record, input.worker.is_some()) {
                     return Ok(Some(record));
                 }
-                return Err(WorkflowError::GateHeld(record.name));
+                return Err(WorkflowError::GateHeld(record.hold_reason()));
             }
             evidence.push(record.evidence(artifact));
             records.push(record);

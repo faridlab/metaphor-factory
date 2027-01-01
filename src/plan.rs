@@ -70,6 +70,7 @@ pub(crate) enum StepKind {
     HiddenGate,
     NativeGate,
     OrcargoGate,
+    CiGate,
     Review,
     CompletionCheck,
     HumanApproval,
@@ -328,6 +329,14 @@ impl<'a> Plan<'a> {
     ) -> Self {
         self.gate_isolation = isolation;
         self.gate_guarantee = isolation.guarantee(limits);
+        if self
+            .steps
+            .iter()
+            .any(|step| matches!(step.kind, StepKind::CiGate))
+        {
+            self.gate_guarantee
+                .push_str(" Factory reads GitHub Actions results on the host through gh.");
+        }
         self
     }
 
