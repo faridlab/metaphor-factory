@@ -16,6 +16,7 @@ const PIN_ERROR: &str = "workflow version or SHA-256 does not match the operator
 const SHIPPED: &[&str] = &[
     include_str!("../../workflows/architecture.v1.json"),
     include_str!("../../workflows/security.v1.json"),
+    include_str!("../../workflows/product.v1.json"),
     include_str!("../../workflows/feature.v1.json"),
     include_str!("../../workflows/bugfix.v1.json"),
     include_str!("../../workflows/refactor.v1.json"),

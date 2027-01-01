@@ -117,6 +117,7 @@ struct PolicyDocument {
     workflow: Option<String>,
     architecture: Option<reports::Architecture>,
     security: Option<reports::Security>,
+    product: Option<reports::Product>,
     bugfix: Option<bugfix::Settings>,
     refactor: Option<refactor::Settings>,
     version: u32,
