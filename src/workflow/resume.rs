@@ -62,6 +62,14 @@ impl Store {
         if let Some(saved) = saved {
             let inputs: serde_json::Value = serde_json::from_str(&saved)?;
             check_templates(&inputs, policy)?;
+            if (inputs.get("route").is_some() || policy.route().is_some())
+                && (inputs["policy digest"] != policy.digest
+                    || policy
+                        .route()
+                        .is_some_and(|current| inputs.get("route") != Some(current)))
+            {
+                return Err(WorkflowError::Resume("route definition changed".into()));
+            }
             if inputs["workflow definition"] != policy.flow.text
                 || inputs["workflow sha256"] != policy.flow.sha256
             {
@@ -144,7 +152,7 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         .orcargo
         .map(|(file, target)| Ok::<_, std::io::Error>((file, target, digest(&fs::read(file)?))))
         .transpose()?;
-    Ok(serde_json::json!({
+    let mut inputs = serde_json::json!({
         "policy digest": policy.digest,
         "prompt templates": policy.document.prompts.fingerprint(),
         "slice position": position,
@@ -165,7 +173,11 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         "scenario digest": policy.scenario_digest(),
         "orcargo target": orcargo,
         "resolved environment or providers": policy.execution.as_ref().map(|(_,hash)|hash),
-    }))
+    });
+    if let Some(route) = policy.route() {
+        inputs["route"] = route.clone();
+    }
+    Ok(inputs)
 }
 
 pub(super) fn start(

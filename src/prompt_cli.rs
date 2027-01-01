@@ -37,13 +37,16 @@ pub(crate) fn run(action: &Action, config: &Path, mut stdout: impl Write) -> any
         .then(|| Config::load(config))
         .transpose()?;
     let imports = config.as_ref().map_or(&[][..], |c| c.workflows.as_slice());
-    let mut policy = Policy::decode_with_workflows(&read_input(path)?, imports)?;
+    let defaults = Registry::default();
+    let registry = config.as_ref().map_or(&defaults, |c| &c.providers);
+    let mut policy =
+        Policy::decode_scoped(&read_input(path)?, imports, registry, root, revision, None)?;
     policy.bind_path(root, path)?;
     if let Some(config) = &config {
         policy.bind_decision_sources(&config.decision_sources)?;
         policy.resolve_with_agents(&config.providers, &config.agents)?;
     } else {
-        policy.resolve_providers(&Registry::default())?;
+        policy.resolve_providers(registry)?;
     }
     let task = String::from_utf8(read_input(task)?)?;
     let prompt = policy.preview_prompt(

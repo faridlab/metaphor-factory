@@ -18,6 +18,8 @@ pub struct Plan<'a> {
     gate_guarantee: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     workflow: Option<&'a serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route: Option<&'a serde_json::Value>,
     policy: &'a str,
     write_paths: &'a [PathBuf],
     timeout_seconds: u64,
@@ -126,6 +128,7 @@ impl GateIsolation {
 #[derive(Clone, Copy)]
 pub(crate) struct Implementation<'a> {
     pub flow: &'a Program,
+    pub route: Option<&'a serde_json::Value>,
     pub attempts: u8,
     pub planning: Option<&'a crate::workflow::planning::Settings>,
     pub questions: Option<&'a crate::workflow::questions::Settings>,
@@ -310,6 +313,7 @@ impl<'a> Plan<'a> {
         }
         Self {
             version: 1,
+            route: implementation.route,
             gate_isolation: GateIsolation::TrustedLocal,
             gate_guarantee: GateIsolation::TrustedLocal.guarantee(None),
             workflow,

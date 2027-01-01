@@ -40,6 +40,11 @@ pub(crate) enum View {
         #[arg(long)]
         base: String,
     },
+    /// Compare finished routed runs for a UTC month (YYYY-MM).
+    Profiles {
+        #[arg(long)]
+        month: String,
+    },
     /// Count merged changes and answered questions per important area.
     Unread {
         #[arg(long, default_value_t = 30)]
@@ -76,6 +81,10 @@ pub(crate) fn run(
     let (source, base) = match view {
         View::Measure(source) => (source, None),
         View::Compare { source, base } => (source, Some(base)),
+        View::Profiles { month } => {
+            let store = Store::open_for_read(&load()?.database_path())?;
+            return write_json(out, &store.profile_month(&month)?);
+        }
         View::Unread { days } => {
             let store = Store::open_for_read(&load()?.database_path())?;
             return write_json(out, &store.unread(days)?);

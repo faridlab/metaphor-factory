@@ -589,6 +589,10 @@ To import a definition by reference, add an entry to the operator's `factory.jso
 
 Paths resolve relative to the configuration file. Keep imports under operator control. Factory reads local files up to 64 KiB, verifies the pin and scans for secrets without exceptions. JSON versions must match the configured version. The execution plan, context snapshots and `run audit` record the ID, version and SHA-256. Queued work checks those identities again before dispatch.
 
+### Route work by profile
+
+Use [profile routing](docs/routing.md) to choose economy, balanced or quality from a change policy and the committed write scope. Preview the decision with `plan` and compare finished runs with `health profiles --month YYYY-MM`.
+
 ### Select provider versions
 
 Without a registry, Factory uses the built-in IDs `codex` for implementation and `claude` for review. To give the installed tools other IDs, replace the built-in list with a `providers` array in the operator's `factory.json`. For example, these entries use an absolute executable for the writer and look up the reviewer on `PATH`.

@@ -29,9 +29,24 @@ pub(crate) struct Prepared<'a> {
 
 impl<'a> Prepared<'a> {
     pub(crate) fn read(spec: &'a ExecutionSpec, config: &'a Config) -> anyhow::Result<Self> {
+        Self::read_saved(spec, config, None)
+    }
+
+    pub(crate) fn read_saved(
+        spec: &'a ExecutionSpec,
+        config: &'a Config,
+        saved: Option<&serde_json::Value>,
+    ) -> anyhow::Result<Self> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
-        let mut decoded = Policy::decode_with_workflows(&policy, &config.workflows)?;
+        let mut decoded = Policy::decode_scoped(
+            &policy,
+            &config.workflows,
+            &config.providers,
+            &selected.project_root,
+            &spec.base,
+            saved,
+        )?;
         decoded.set_resource_limits(&config.resource_limits)?;
         decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
@@ -82,6 +97,9 @@ impl<'a> Prepared<'a> {
         let target = serde_json::to_vec(&self.selected)?;
         let mut digest = Sha256::new();
         digest.update(self.policy_digest);
+        if let Some(route) = self.policy.route() {
+            digest.update(serde_json::to_vec(route)?);
+        }
         if let Some(workflow) = self.policy.workflow_digest() {
             digest.update(workflow);
         }
@@ -133,6 +151,9 @@ impl<'a> Prepared<'a> {
         } else {
             String::new()
         };
+        if let Some(route) = self.policy.route() {
+            eprintln!("Factory route {route}");
+        }
         let fingerprint = self.fingerprint()?;
         self.policy.bind_execution(request, fingerprint);
         let record = store.run(id)?;
@@ -262,9 +283,14 @@ impl<'a> Prepared<'a> {
 
 pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::Result<()> {
     let mut config = path.try_exists()?.then(|| Config::load(path)).transpose()?;
-    let mut policy = Policy::decode_with_workflows(
+    let defaults = metaphor_factory::registry::Registry::default();
+    let mut policy = Policy::decode_scoped(
         bytes,
         config.as_ref().map_or(&[], |c| c.workflows.as_slice()),
+        config.as_ref().map_or(&defaults, |c| &c.providers),
+        std::path::Path::new("."),
+        "HEAD",
+        None,
     )?;
     if policy.requires_container() && config.is_none() {
         config = Some(Config::load(path)?);
@@ -281,7 +307,6 @@ pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::R
     } else {
         None
     };
-    let defaults = metaphor_factory::registry::Registry::default();
     let entries = match &config {
         Some(cfg) => policy.resolve_with_agents(&cfg.providers, &cfg.agents)?,
         None => policy.resolve_providers(&defaults)?,

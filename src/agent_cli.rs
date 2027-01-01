@@ -57,9 +57,13 @@ pub(crate) fn run(action: Action, config: &Path, stdout: impl Write) -> anyhow::
             let defaults = Registry::default();
             let registry = config.as_ref().map_or(&defaults, |c| &c.providers);
             let policy = match policy {
-                Some(file) => Some(Policy::decode_with_workflows(
+                Some(file) => Some(Policy::decode_scoped(
                     &read_input(&file)?,
                     config.as_ref().map_or(&[], |c| c.workflows.as_slice()),
+                    registry,
+                    Path::new("."),
+                    "HEAD",
+                    None,
                 )?),
                 None => None,
             };

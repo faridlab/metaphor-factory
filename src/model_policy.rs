@@ -35,7 +35,7 @@ impl Provider {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSelection {
     pub provider: String,
@@ -84,7 +84,7 @@ impl ModelSelection {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderSet {
     pub(crate) implement: ModelSelection,
@@ -106,7 +106,7 @@ impl ProviderSet {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderPolicy {
     pub(crate) current: ProviderSet,
