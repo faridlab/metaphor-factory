@@ -75,6 +75,7 @@ fn kind(path: &Path) -> Option<Kind> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Signal {
     Test,
+    TestName,
     Assertion,
     Skipped,
     Timeout,
@@ -86,7 +87,7 @@ enum Signal {
 impl Signal {
     fn summary(self) -> &'static str {
         match self {
-            Self::Test => "An existing test declaration disappeared",
+            Self::Test | Self::TestName => "An existing test declaration disappeared",
             Self::Assertion => "An assertion disappeared or was replaced with a weaker check",
             Self::Skipped => "A test was newly skipped, ignored or focused",
             Self::Timeout => "A check timeout increased",
@@ -148,6 +149,15 @@ pub(crate) fn assess(
                 ))
         {
             result.protected.insert(original.to_owned());
+        }
+        if old != new && test_path(original) && (!test_path(path) || kind(original) != kind(path)) {
+            result.changed_existing_tests.insert(path.to_owned());
+            result.add(
+                path,
+                1,
+                "A renamed test file no longer matches its test discovery pattern",
+                Severity::Critical,
+            );
         }
         let Some(file_kind) = kind(path).or_else(|| kind(original)) else {
             result.not_checked.insert(path.to_owned());
@@ -336,6 +346,10 @@ impl Assessment {
 
     fn compare_signals(&mut self, path: &Path, test_file: bool, old: &Signals, new: &Signals) {
         for signal in [Signal::Test, Signal::Assertion, Signal::CheckCommand] {
+            if signal == Signal::Test && self.report_missing_tests(path, old, new) {
+                continue;
+            }
+            // Keep the count check for declarations whose names we cannot read.
             let before = entries(old, signal);
             let after = entries(new, signal);
             if (test_file || signal == Signal::CheckCommand) && before.len() > after.len() {
@@ -376,6 +390,26 @@ impl Assessment {
         }
     }
 
+    fn report_missing_tests(&mut self, path: &Path, old: &Signals, new: &Signals) -> bool {
+        let before = entries(old, Signal::TestName);
+        let after = entries(new, Signal::TestName);
+        let missing = unmatched_entries(before, after);
+        if missing.is_empty() {
+            return false;
+        }
+        let added = unmatched_entries(after, before);
+        for &(line, name) in &missing {
+            let mut summary = format!("Test {name:?} disappeared");
+            if missing.len() == 1
+                && let [(_, replacement)] = added.as_slice()
+            {
+                summary = format!("{summary} (possible rename to {replacement:?})");
+            }
+            self.add(path, line, &summary, Severity::Critical);
+        }
+        true
+    }
+
     fn add(&mut self, path: &Path, line: u32, summary: &str, severity: Severity) {
         self.findings.push(ReportedFinding {
             severity, category: "weakened-check".to_owned(),
@@ -397,6 +431,16 @@ fn first(signals: &Signals<'_>, signal: Signal) -> u32 {
 }
 
 fn unmatched(primary: &[(u32, &str)], secondary: &[(u32, &str)]) -> u32 {
+    unmatched_entries(primary, secondary)
+        .first()
+        .map_or(1, |entry| entry.0)
+}
+
+fn unmatched_entries<'a>(
+    primary: &[(u32, &'a str)],
+    secondary: &[(u32, &str)],
+) -> Vec<(u32, &'a str)> {
+    let mut missing = Vec::new();
     let mut peers = BTreeMap::new();
     for (_, text) in secondary {
         *peers.entry(*text).or_insert(0_usize) += 1;
@@ -404,22 +448,33 @@ fn unmatched(primary: &[(u32, &str)], secondary: &[(u32, &str)]) -> u32 {
     for (line, text) in primary {
         let count = peers.entry(*text).or_default();
         if *count == 0 {
-            return *line;
+            missing.push((*line, *text));
+        } else {
+            *count -= 1;
         }
-        *count -= 1;
     }
-    1
+    missing
 }
 
 fn signals(kind: Kind, contents: &str) -> Signals<'_> {
     let mut result = BTreeMap::<_, Vec<_>>::new();
-    for (index, line) in contents.lines().enumerate() {
+    let mut lines = contents.lines().enumerate();
+    while let Some((index, line)) = lines.next() {
         let Ok(number) = u32::try_from(index.saturating_add(1)) else {
             break;
         };
         let line = line.trim();
+        if test(kind, line) {
+            result.entry(Signal::Test).or_default().push((number, line));
+            if let Some(declaration) = test_name(kind, index, line, lines.clone()) {
+                let names = result.entry(Signal::TestName).or_default();
+                // A PHP attribute and a test-prefixed method can identify the same test.
+                if names.last() != Some(&declaration) {
+                    names.push(declaration);
+                }
+            }
+        }
         for (matched, signal) in [
-            (test(kind, line), Signal::Test),
             (assertion(kind, line), Signal::Assertion),
             (skipped(kind, line), Signal::Skipped),
             (timeout(line).is_some(), Signal::Timeout),
@@ -469,6 +524,61 @@ fn test(kind: Kind, line: &str) -> bool {
         Kind::Php => has(line, &["function test", "#[Test]", "@test"]),
         _ => false,
     }
+}
+
+fn test_name<'a>(
+    kind: Kind,
+    index: usize,
+    line: &'a str,
+    mut following: impl Iterator<Item = (usize, &'a str)>,
+) -> Option<(u32, &'a str)> {
+    if kind == Kind::TypeScript {
+        let number = u32::try_from(index + 1).ok()?;
+        let mut argument = line.split_once('(')?.1.trim_start();
+        if argument.is_empty() {
+            argument = following.next()?.1.trim_start();
+        }
+        let quote = argument.chars().next()?;
+        if !matches!(quote, '\'' | '"' | '`') {
+            return None;
+        }
+        let name = &argument[1..];
+        let mut chars = name.char_indices();
+        while let Some((index, ch)) = chars.next() {
+            if ch == quote {
+                return Some((number, &name[..index]));
+            }
+            if ch == '\\' {
+                chars.next();
+            }
+        }
+        return None;
+    }
+
+    let keyword = if kind == Kind::Rust { "fn" } else { "function" };
+    for (index, text) in std::iter::once((index, line)).chain(following) {
+        let text = text.trim();
+        if text.is_empty()
+            || text.starts_with("//")
+            || text.starts_with("/*")
+            || text.starts_with('*')
+        {
+            continue;
+        }
+        let mut declaration = text;
+        while declaration.starts_with("#[") {
+            declaration = declaration.split_once(']')?.1.trim_start();
+        }
+        let mut words = declaration.split_whitespace();
+        if words.any(|word| word == keyword) {
+            let name = words.next()?.split('(').next()?;
+            return Some((u32::try_from(index + 1).ok()?, name));
+        }
+        if !text.starts_with("#[") {
+            break;
+        }
+    }
+    None
 }
 
 fn assertion(kind: Kind, line: &str) -> bool {
