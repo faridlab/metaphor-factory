@@ -421,6 +421,10 @@ impl RunAudit {
         if version >= crate::store::CONTROL_VERSION {
             self.read_controls(store)?;
         }
+        #[cfg(unix)]
+        if version >= crate::store::SLOT_VERSION {
+            self.read_resources(store)?;
+        }
         Ok(())
     }
 
@@ -733,10 +737,6 @@ impl Store {
             report.finding_decisions = crate::finding_decisions::history(&db, id)?;
         }
         report.read_status(self, version)?;
-        #[cfg(unix)]
-        if version >= crate::store::SLOT_VERSION {
-            report.read_resources(self)?;
-        }
         db.commit()?;
         Ok(report)
     }
