@@ -644,6 +644,7 @@ fn stages(
     if checkout.base() != input.expected_base {
         return Err(WorkflowError::Base);
     }
+    checkout.check_links(&input.policy.document.write_paths)?;
     for gate in &input.policy.document.gates {
         gate.verify_target(checkout.path(), input.orcargo)?;
     }

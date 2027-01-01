@@ -81,8 +81,10 @@ The image check rejects known credential-like environment names without
 logging values. The isolation relies on the host kernel and configured engine. Controller-side
 Git configuration must be trusted. It must not run executables from the task
 checkout through Git filters or other integrations. Factory refuses a change that
-creates a Git repository inside the checkout, and its status checks do not run Git
-inside nested repositories.
+creates a Git repository inside the checkout. A Git link (submodule) in the base
+must be outside the approved write paths, keep the same commit and remain an
+empty directory. Factory checks the outer repository and the directory without
+running Git inside the nested repository.
 
 Provide all test tools and fixtures in the worker image or checkout. Policies
 that request host variables, Orcargo or Metaphor completion are held. Direct
