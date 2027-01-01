@@ -25,6 +25,14 @@ bin_dir = root / "bin"
 for directory in (source, tracker, bin_dir):
     directory.mkdir()
 env = os.environ.copy()
+for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+            "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+    env.pop(key, None)
+for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+    directory = root / key
+    directory.mkdir()
+    (directory / "fixture-login").write_text(key)
+    env[key] = str(directory)
 env["XDG_CONFIG_HOME"] = str(root / "xdg")
 (root / "xdg").mkdir()
 env["PATH"] = f"{bin_dir}:{env['PATH']}"
@@ -44,10 +52,62 @@ def script(name, contents):
 script("dit", f'''printf '%s %s\\n' "$PWD" "$*" >> {shlex.quote(str(root / 'dit-debug'))}
 exec {shlex.quote(real_dit)} "$@" 2>> {shlex.quote(str(root / 'dit-debug'))}
 ''')
-script("codex", f'''case "$1" in
+probe_mode = root / "probe-mode"
+provider_calls = root / "provider-calls"
+gate_log = root / "gates"
+installed_codex = root / "installed tools" / "codex"
+installed_codex.parent.mkdir()
+(bin_dir / "codex").symlink_to(installed_codex)
+script(installed_codex, f'''if test "$1" = --version && test ! -e "$CODEX_HOME/fixture-login"; then
+    test "$0" = {shlex.quote(str(installed_codex))}
+    test "$(cat {shlex.quote(str(probe_mode))})" != binary-blocked || exit 71
+    echo "codex-cli 0.0.1"
+    exit 0
+fi
+if test "$1" = sandbox; then
+    test "$0" = {shlex.quote(str(installed_codex))}
+    test -z "$CLAUDE_CONFIG_DIR"
+    test ! -e "$CODEX_HOME/fixture-login"
+    case "$*" in
+        *'default_permissions="factory"'*'":minimal"="read"'*'":slash_tmp"="deny"'*'"'"$0"'"="read"'*'permissions.factory.network.enabled=false'*) ;;
+        *) exit 12;;
+    esac
+    while test "$1" != --; do shift; done
+    shift
+    test "$1" = /bin/sh
+    test "$#" -ge 10
+    test "$6" = "$0"
+    test "$(dirname "$7")" -ef /tmp
+    test "$(dirname "$8")" = "$(dirname "$(dirname "$PWD")")"
+    test -f "$(dirname "$9")/.dit/config.yaml"
+    (shift 6; for marker do test -f "$marker" || exit 13; done)
+    for last do :; done
+    test "$(dirname "$last")" = {shlex.quote(env["CLAUDE_CONFIG_DIR"])}
+    case "$(cat {shlex.quote(str(probe_mode))})" in
+        binary-blocked|tmp-readable) exec "$@";;
+        tmp-writable) printf tmp-write; exit 9;;
+        unavailable) exit 71;;
+        empty) exit 0;;
+        readable) exec "$1" "$2" "$3" "$4" "$5" "$6" /dev/null/hidden "$8" "$9" "$last";;
+        writable) printf write; exit 6;;
+        denied) "$6" --version >/dev/null; printf denied; exit 0;;
+        *) exit 14;;
+    esac
+fi
+echo "$0" >> {shlex.quote(str(provider_calls))}
+test "$(cat "$CODEX_HOME/fixture-login")" = CODEX_HOME
+test -z "$CLAUDE_CONFIG_DIR"
+case "$1" in
   --version) echo "codex-cli 0.0.1"; exit 0;;
   login) exit 0;;
 esac
+if test -f ../../../factory.json && grep -q unattended_worker ../../../factory.json; then
+    case "$*" in
+        *--sandbox*) exit 15;;
+        *'default_permissions="factory"'*'":minimal"="read"'*'":slash_tmp"="deny"'*'"'"$0"'"="read"'*'permissions.factory.network.enabled=false'*) ;;
+        *) exit 16;;
+    esac
+fi
 cat >/dev/null
 echo '{{"type":"thread.started","thread_id":"fixture"}}'
 if test -e {shlex.quote(str(root / 'pause'))} &&
@@ -68,7 +128,10 @@ printf 'changed\\n' > answer.txt
 echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"fixture changed"}}}}'
 echo '{{"type":"turn.completed"}}'
 ''')
-script("claude", f'''case "$1" in
+script("claude", f'''echo claude >> {shlex.quote(str(provider_calls))}
+test "$(cat "$CLAUDE_CONFIG_DIR/fixture-login")" = CLAUDE_CONFIG_DIR
+test -z "$CODEX_HOME"
+case "$1" in
   --version) echo "0.0.1 (Claude Code)"; exit 0;;
   --help) echo "--restricted --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json"; exit 0;;
   auth) echo '{{"loggedIn":true}}'; exit 0;;
@@ -96,7 +159,7 @@ elif args[0] == "ps":
     pass
 elif args[0] == "run":
     assert "--network=none" in args and "--cap-drop=ALL" in args and "--read-only" in args
-    for key in ("OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK"):
+    for key in ("OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         assert key not in os.environ
     mounts = [args[i+1] for i, arg in enumerate(args) if arg == "--mount"]
     assert all("dst=/work" in item and "bind-recursive=disabled" in item for item in mounts)
@@ -104,6 +167,9 @@ elif args[0] == "run":
         os.chdir(next(field.removeprefix("src=") for field in mounts[0].split(",") if field.startswith("src=")))
     index = args.index("--entrypoint")
     program = args[index+1]
+    assert program not in ("codex", "claude")
+    with open({str(gate_log)!r}, "a") as log:
+        print(os.getcwd(), program, file=log)
     environment = {{"PATH": {env['PATH']!r}, "XDG_CONFIG_HOME": {env['XDG_CONFIG_HOME']!r}}}
     os.execvpe(program, [program, *args[index+3:]], environment)
 else:
@@ -185,6 +251,61 @@ def remote_issue(issue):
     run(["git", "fetch", str(remote), "main"], cwd=tracker)
     run(["git", "checkout", "--detach", "FETCH_HEAD"], cwd=tracker)
     return json.loads(run([real_dit, "ai", "page", f"#{issue}", "--format", "json", "--budget", "0"], cwd=tracker).stdout)["issue"]
+
+direct = member("direct")
+direct_config = direct[0] / "factory.json"
+local_settings = json.loads(direct_config.read_text())
+del local_settings["shared_dit"]
+direct_config.write_text(json.dumps(local_settings))
+isolate(direct)
+direct_id = str(obj(direct, "run", "register", "--tracker", "dit-direct", "--issue", "1")["id"])
+execute = ("run", "execute", direct_id, "--workspace", "example", "--project", ".",
+           "--environment", "local", "--base", direct[1], "--policy", str(policy), "--task", str(task))
+for mode in ("binary-blocked", "tmp-readable", "tmp-writable", "unavailable", "empty", "readable", "writable"):
+    probe_mode.write_text(mode)
+    refused = output(direct, *execute, expected=1)
+    assert "Codex sandbox" in refused.stderr, refused.stderr
+    if mode == "binary-blocked":
+        assert "cannot start" in refused.stderr, refused.stderr
+    if mode.startswith("tmp-"):
+        assert "/tmp marker" in refused.stderr, refused.stderr
+    assert status(direct, direct_id) == "registered"
+    assert obj(direct, "run", "attempts", direct_id) == []
+    assert not provider_calls.exists()
+
+probe_mode.write_text("denied")
+access = obj(direct, "access-check", "--policy", str(policy), "--tracker", "dit-direct")
+assert access["gates"]["location"] == "offline container"
+assert access["codex"]["sandbox_probe"] == "passed" and access["claude"]["tools"] == []
+assert "/tmp" in access["codex"]["blocked"]
+assert not provider_calls.exists()
+output(direct, *execute)
+assert status(direct, direct_id) == "awaiting_approval"
+
+def check_gate(member, run_id, program="grep"):
+    checkout = member[0] / "state" / "worktrees" / f"run-{run_id}"
+    assert f"{checkout} {program}" in gate_log.read_text().splitlines()
+
+check_gate(direct, direct_id)
+# A policy with explicit models would spend compatibility calls before the first attempt.
+model_policy = root / "model-policy.json"
+model_policy.write_text(json.dumps({**json.loads(policy.read_text()), "providers": {"current": {
+    "implement": {"provider": "codex", "model": "fixture", "accepted_tool_version": "0.0.1"},
+    "review": {"provider": "claude", "model": "fixture", "accepted_tool_version": "0.0.1"},
+}}}))
+local_id = enqueue(direct, 2, execution_policy=model_policy)
+probe_mode.write_text("readable")
+before_calls = provider_calls.read_text()
+assert "Codex sandbox" in output(direct, "queue", "work", expected=1).stderr
+assert provider_calls.read_text() == before_calls
+assert obj(direct, "run", "attempts", local_id) == []
+assert obj(direct, "queue", "list")[0]["hold_reason"] == "isolation_required"
+probe_mode.write_text("denied")
+output(direct, "queue", "work")
+assert status(direct, local_id) == "awaiting_approval"
+check_gate(direct, local_id)
+assert set(provider_calls.read_text().splitlines()) == {str(installed_codex), "claude"}
+print("Direct and queued runs held unsafe sandboxes before any calls, then used host sign-in and offline gates.")
 
 first, second, third = [member(name) for name in ("first", "second", "third")]
 first_id, second_id, third_id = enqueue(first, 1), enqueue(second, 1), enqueue(third, 2)
@@ -498,6 +619,9 @@ with subprocess.Popen(cli(watcher, "queue", "work", "--watch", "--every", "1"), 
                  "watcher did not pick up new work and retry the restored input")
         assert len(obj(watcher, "run", "attempts", ready_id)) == 2
         assert len(obj(watcher, "run", "attempts", held_id)) == 2
+        check_gate(watcher, bad_id, "false")
+        check_gate(watcher, ready_id)
+        check_gate(watcher, held_id)
         shutting_down = True
     finally:
         if worker.poll() is None:
@@ -646,6 +770,7 @@ assert json.loads(scheduled.stdout)["outcome"] == "completed"
 self_approval.unlink()
 assert (root / "self-approval-denied").is_file()
 assert status(author, resolution) == "awaiting_approval"
+check_gate(author, resolution)
 assert remote_issue(28)["status"] == "review"
 assert remote_issue(31)["status"] == "backlog"
 backlog = next(item for item in obj(author, "queue", "list") if item["run"]["task"]["issue"] == 31)

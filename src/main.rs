@@ -43,11 +43,13 @@ struct Cli {
 enum Command {
     /// Validate the configuration file.
     CheckConfig,
-    /// Report the access allowed to an unattended worker.
+    /// Report gate and provider access. Supply a tracker to test the Codex sandbox.
     #[cfg(unix)]
     AccessCheck {
         #[arg(long)]
         policy: Option<PathBuf>,
+        #[arg(long)]
+        tracker: Option<String>,
     },
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
@@ -246,7 +248,9 @@ fn main() -> anyhow::Result<()> {
     let stdout = io::stdout().lock();
     match cli.command {
         #[cfg(unix)]
-        Command::AccessCheck { policy } => access_check(&config()?, policy.as_deref(), stdout),
+        Command::AccessCheck { policy, tracker } => {
+            access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
+        }
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
         Command::Plan {
@@ -332,6 +336,7 @@ fn main() -> anyhow::Result<()> {
 fn access_check(
     config: &Config,
     policy: Option<&std::path::Path>,
+    tracker: Option<&str>,
     stdout: impl Write,
 ) -> anyhow::Result<()> {
     let worker = config.unattended_worker.as_ref().ok_or_else(|| anyhow::anyhow!(
@@ -341,14 +346,50 @@ fn access_check(
         metaphor_factory::workflow::Policy::decode(&read_input(path)?)?.verify_worker()?;
     }
     worker.open()?;
+    if let Some(name) = tracker {
+        metaphor_factory::codex::Codex::verified_host(
+            config.state_dir(),
+            &metaphor_factory::dit::Tracker::Registered(name),
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+    }
+    let needed = ["dedicated worktree", "scratch home"];
+    let blocked = [
+        "host HOME",
+        "cloud credential files",
+        "database credentials",
+        "Git credentials",
+        "signed-in host tools",
+        "host sockets",
+        "network hosts",
+        "Factory state",
+        "DIT tracker",
+        "approval records",
+        "key enrollment",
+        "Codex sign-in",
+        "Claude sign-in",
+    ];
     write_json(
         stdout,
         &json!({
             "status": "isolated",
-            "needed": ["dedicated worktree", "scratch home"],
-            "blocked": ["host HOME", "cloud credential files", "database credentials", "Git credentials",
-                "signed-in host tools", "host sockets", "network hosts", "Factory state",
-                "DIT tracker", "approval records", "key enrollment"],
+            "needed": needed,
+            "blocked": blocked,
+            "gates": {"location": "offline container", "needed": needed, "blocked": blocked},
+            "codex": {
+                "location": "host",
+                "cli": ["Codex sign-in", "provider network"],
+                "commands": ["minimal system tools", "Codex executable", "dedicated worktree"],
+                "blocked": ["Factory state", "DIT tracker", "Claude sign-in", "/tmp", "command network"],
+                "sandbox_probe": if tracker.is_some() { "passed" } else { "required before dispatch" },
+            },
+            "claude": {
+                "location": "host",
+                "cli": ["Claude sign-in", "provider network"],
+                "reviewer": ["supplied review context"],
+                "tools": [],
+                "blocked": ["file tools", "shell", "MCP", "browser"],
+            },
         }),
     )
 }

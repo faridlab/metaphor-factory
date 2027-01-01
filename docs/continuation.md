@@ -25,14 +25,56 @@ Scheduled passes and queue watchers require an operator-configured worker. Set
 path to a trusted Docker client, the absolute `socket` path to its local engine,
 supporting non-recursive bind mounts, and the immutable `image` ID (`sha256:…`) already available on that engine.
 Use a local Linux VM-backed engine on macOS and rootless Docker on Linux.
-Run `access-check --policy path/to/policy.json` to check the image and policy and
-see the worker's access by name.
+Run `access-check --policy path/to/policy.json` to check the engine, image and
+policy. The report separates gates, Codex and Claude. The original top-level
+access lists describe gates. Add `--tracker NAME` to run the Codex checks against
+a registered DIT checkout once the state directory exists. Without a tracker,
+the report marks the sandbox check as pending. Neither form calls a model.
 
-Provider and gate commands have a scratch home and no network or host
-environment variables. They see the dedicated task checkout, with its Git
-pointer read-only and Git metadata held by the controller. The reviewer receives
-a read-only checkout. The controller retains the Factory database, tracker,
-approval records and enrollment data. Keep operator files and sockets outside
+### What runs where
+
+With a worker configured, `run execute`, `queue work`, watch and scheduled passes
+all use the same arrangement.
+
+* Every native gate runs in an offline container with a scratch home and no
+  host environment variables. Its only host mount is the dedicated task checkout.
+  The Git pointer is read-only. Git metadata stays with the controller.
+* The trusted Codex CLI runs on the host with its own sign-in and network.
+  Factory resolves `codex` on PATH once per worker run and follows symlinks.
+  Version, login, sandbox, model and implementation commands use that same
+  absolute path. Codex CLI 0.180.0 starts a copy of itself inside the sandbox
+  to load project instructions. Both profiles grant read access to that exact
+  executable. Its install directory and the rest of `~/.codex` stay private.
+  Factory holds the run if it cannot resolve the executable or safely express
+  its path as a literal TOML key.
+* Codex commands have minimal system access and no network. Both profiles
+  explicitly deny the shared `/tmp` directory. Keep Factory state and the
+  Codex installation outside `/tmp`. The compatibility check uses a read-only
+  temporary project under Factory state. Implementation can edit the task
+  checkout, with Git and agent configuration protected. Commands such as
+  `cargo` and `git status` may fail because tool directories and the user's
+  Git configuration are inaccessible. Factory runs gates in the container
+  and makes commits on the host.
+* The trusted Claude CLI runs on the host with its own sign-in and network.
+  The reviewer receives the supplied context and patch. Factory disables tools,
+  MCP integrations, browser access and session persistence.
+
+Before claiming a task, Factory runs `codex sandbox` with the same permission
+settings it passes to `codex exec`. Under each profile the canonical executable
+must start and report its version. Factory checks access to a temporary project
+and tries to open disposable markers for reading and writing in `/tmp`, Factory
+state, the registered DIT checkout, any private shared DIT checkout and the
+Claude config directory. Set `CLAUDE_CONFIG_DIR` to an absolute
+path or use the default `$HOME/.claude`. These directories must allow Factory
+to create temporary files. The probe uses an empty Codex home and never opens
+sign-in files. It tests sandboxed commands. The host CLIs, their installers,
+the operator's PATH and the host credential store must be trusted.
+
+If any check fails, Factory reports the reason before model checks or attempts.
+The direct run stays registered. Queued work shows `isolation_required`.
+Correct the cause and retry the same run. Each pass repeats the checks.
+
+Keep operator files and sockets outside
 the task checkout. Keep the runtime and image under operator control, and
 verify that the image contains no credentials in its files or tool configuration.
 The image check rejects known credential-like environment names without
@@ -48,14 +90,50 @@ destructive tools covered by the policy check produce a recorded hold. An
 operator must verify the exact target and perform any authorised destructive
 action separately. A worker has no way to approve one. A deliberately launched
 one-shot queue pass or direct `run execute` may still use the host when no
-worker is configured. With a worker configured, both use the same boundary. Real provider authentication needs a
-separate design before an offline worker can run signed-in providers.
+worker is configured.
+
+### Host checks with synthetic data
+
+Run these checks on the execution host before enabling signed-in work and
+after changing the CLI, sandbox or engine. Run from a checkout outside `/tmp`.
+The first test runs the installed Codex binary inside both sandbox profiles,
+checks that the shared `/tmp` marker and controller files are inaccessible,
+and requires no sign-in. The queue fixture
+uses fake providers, synthetic sign-ins and a container command spy.
+
+```sh
+~/.local/bin/cargo-gate factory-gate-containers test --locked --offline --lib \
+    codex::sandbox::tests::installed_codex_starts_and_denies_tmp_controller_tracker_and_claude -- --ignored --exact
+~/.local/bin/cargo-gate factory-gate-containers build --locked --offline
+python3 tests/shared_queue.py ~/.cache/cargo-gate/targets/factory-gate-containers/debug/metaphor-factory
+```
 
 To run the synthetic boundary regression on a local isolated engine, build the
 fixture in `tests/fixtures/isolated-worker` with
 `docker build --pull=false --network=none --iidfile /tmp/factory-fixture-image tests/fixtures/isolated-worker`.
 Use a preloaded `alpine:3.22` base. Write a temporary JSON file containing
 `runtime`, `socket` and the fixture image ID under `image`. Set
-`FACTORY_TEST_WORKER_CONFIG` to that file and run the ignored Rust library test
-`isolation::tests::isolated_provider_child_cannot_write_controller_or_tracker`.
-The fixture uses synthetic credentials and tools.
+`FACTORY_TEST_WORKER_CONFIG` to that file and run the gate and synthetic child checks.
+
+```sh
+~/.local/bin/cargo-gate factory-gate-containers test --locked --offline --lib \
+    isolation::tests::isolated_provider_child_cannot_write_controller_or_tracker -- --ignored --exact
+```
+
+### Owner checks with real sign-in
+
+1. Use the account and PATH that will run the schedule. Verify both host CLIs
+   are signed in. Keep all credentials out of the image, checkout and logs.
+2. With a disposable project and tracker, run
+   `access-check --policy POLICY --tracker NAME`. Require a passed Codex probe
+   and confirm that the report lists `/tmp` as blocked for Codex commands,
+   offline gates and a tool-free reviewer.
+3. Use a small approved task with explicit model versions and a native gate.
+   Run it once with `run execute`, then use separate tasks for `queue work`,
+   `queue work --watch` and a manual supervisor `tick` with the approved catalog.
+   These checks spend real provider calls. Confirm Codex loads `AGENTS.md`
+   and edits the fixture without a sandbox helper startup error. Verify each run reaches
+   `awaiting_approval`, with passing container gate evidence and two completed
+   attempts in `run audit`. Confirm DIT is in review and no approval was recorded.
+4. Stop the watcher and inspect the audit and supervisor logs for unexpected
+   access or credential disclosure before activating the schedule.

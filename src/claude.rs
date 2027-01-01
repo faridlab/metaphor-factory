@@ -239,3 +239,34 @@ fn unavailable(source: std::io::Error) -> ProviderError {
         source,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_has_no_tools_or_external_integrations() -> anyhow::Result<()> {
+        let request = Request {
+            role: Role::Review,
+            checkout: std::path::Path::new("."),
+            prompt: "Synthetic review",
+        };
+        let invocation = Claude::default().invocation(&request, None)?;
+        let args: Vec<_> = invocation.command.get_args().collect();
+        assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--permission-mode", "dontAsk"])
+        );
+        for flag in [
+            "--restricted",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--no-chrome",
+            "--no-session-persistence",
+        ] {
+            assert!(args.iter().any(|arg| *arg == flag));
+        }
+        Ok(())
+    }
+}

@@ -101,18 +101,17 @@ impl<'a> Prepared<'a> {
         } else {
             workflow::execute
         };
-        let mut implementation = worker
-            .as_ref()
-            .map_or_else(Codex::default, |worker| Codex::isolated(worker.clone()));
-        let mut reviewer = worker
-            .as_ref()
-            .map_or_else(Claude::default, |worker| Claude::isolated(worker.clone()));
+        let mut implementation = if worker.is_some() {
+            Codex::verified_host(self.config.state_dir(), tracker, cancel)?
+        } else {
+            Codex::default()
+        };
         let result = execute(
             store,
             tracker,
             &inputs,
             &mut implementation,
-            &mut reviewer,
+            &mut Claude::default(),
             cancel,
         );
         if let Some(worker) = &worker {
