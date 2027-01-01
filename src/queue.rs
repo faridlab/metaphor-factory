@@ -118,7 +118,7 @@ fn decision_query(version: u32) -> String {
               OR (r.status = 'registered' AND v.attempt_id IS NOT NULL)))
             OR (c.publication_key IS NOT NULL AND c.published_at IS NULL)
             OR q.hold_reason IN ('question','exception') OR x.conflict_at IS NOT NULL
-            OR (r.status = 'gate_held' AND x.waiting_since IS NOT NULL)"
+            OR (r.status IN ('gate_held','needs_input') AND x.waiting_since IS NOT NULL)"
     )
 }
 
@@ -193,7 +193,12 @@ impl Store {
             let pending_plan = audit.technical_plan.filter(|plan| {
                 plan.decision == "pending" && audit.run.status == RunStatus::GateHeld
             });
-            let hold_reason: Option<String> = if pending_plan.is_some() {
+            let hold_reason: Option<String> = if pending_plan.is_some()
+                || audit
+                    .questions
+                    .last()
+                    .is_some_and(|q| q.answered_at.is_none())
+            {
                 Some("question".into())
             } else {
                 audit.limit_hold.clone().or(row.get(2)?)
@@ -601,7 +606,7 @@ impl Store {
     pub fn pending_failure(&self, id: RunId) -> Result<bool, StoreError> {
         if self.held_result(id)? {
             return Ok(self.connection.query_row(
-                "SELECT status='cancelled' FROM held_results WHERE run_id=?1",
+                "SELECT status IN ('cancelled','needs_input') FROM held_results WHERE run_id=?1",
                 [id.get()],
                 |row| row.get(0),
             )?);

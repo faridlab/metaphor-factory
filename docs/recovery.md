@@ -21,6 +21,8 @@ Factory checks the original detached worktree and revision. For a [sliced plan](
 
 During verification, a native gate runs again by default. Add `"reuse_on_resume": true` to a gate only if its passing result remains valid across restarts. Factory checks the receipt, revision, policy digest, environment, worker image and slot before reuse. Orcargo, migration, browser and hidden checks always run again during verification. Repeating verification discards any unpublished review. After publication, Factory can finish the completion check or use its existing receipt for the reviewed revision.
 
+A run in `needs_input` waits across restarts. Use [`run questions` and `run answer`](questions.md) and repeat the original dispatch. Factory preserves the held worktree and restores the scoped edits for a fresh implementation session.
+
 ## Clear a hold without continuing
 
 Use `run recover` if you want to close the interruption or the run predates checkpoints. This clears the hold and leaves the run in its history. It cannot be resumed afterward.
@@ -53,7 +55,7 @@ After clearing a hold on a task with no completed approval, check the worktree a
 
 Keep a copy of the valid version 1 configuration at its original relative location or adjust its relative paths for the copy. Run `check-config` before resuming. An unsupported configuration version is rejected. The drill restored the known-good version 1 file. Only version 1 is currently supported.
 
-Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. The first write upgrades older databases to schema 32. Schema 28 adds run checkpoints and schema 29 adds size reports, planning targets and linked slices. Schema 30 adds health measurements and schema 32 adds the notification outbox and open operation failures. Versions 15 through 19 add provider limits, run slots, repeated findings, dependency holds and provider profiles, in that order. Verify the run's DIT reference and the database before and after migration.
+Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. The first write upgrades older databases to schema 34. Schema 28 adds run checkpoints and schema 29 adds size reports, planning targets and linked slices. Schema 30 adds health measurements and schema 32 adds the notification outbox and open operation failures. Schema 34 adds implementation questions and owner answers. Versions 15 through 19 add provider limits, run slots, repeated findings, dependency holds and provider profiles, in that order. Verify the run's DIT reference and the database before and after migration.
 
 ```sh
 sqlite3 "$COPY" 'PRAGMA user_version; PRAGMA integrity_check; PRAGMA foreign_key_check;'

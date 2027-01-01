@@ -148,7 +148,7 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
         issue_id: "fixture".into(),
     };
     store.bind_issue(run, &claim.issue_id)?;
-    resume::start(&store, &input, &claim)?;
+    resume::start(&store, &input, &claim, false)?;
     let mut provider = Script {
         scripts,
         prompts: std::cell::RefCell::default(),

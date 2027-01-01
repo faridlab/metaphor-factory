@@ -227,7 +227,7 @@ impl SharedTracker {
         &self,
         claim: &Claim,
         run: RunId,
-        disposition: Disposition,
+        disposition: Disposition<'_>,
         tested: Option<&Revision>,
     ) -> Result<(), DitError> {
         if run.get() != self.run_id.get() {
@@ -275,7 +275,7 @@ impl SharedTracker {
         issue: String,
         run: RunId,
         tested: Option<&Revision>,
-        disposition: Disposition,
+        disposition: Disposition<'_>,
     ) -> Result<(), DitError> {
         let claim = Claim {
             issue_id: issue,

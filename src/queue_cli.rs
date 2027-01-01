@@ -453,6 +453,7 @@ pub(crate) fn queue_counts(
                     | RunStatus::Checking
                     | RunStatus::Reviewing
                     | RunStatus::TrackerHeld
+                    | RunStatus::NeedsInput
                     | RunStatus::GateHeld
                     | RunStatus::Cancelling
                     | RunStatus::Interrupted,
@@ -506,16 +507,26 @@ pub(crate) fn resume(
             &cancel,
             Some(&tracker),
             Some(confirmed),
-        )?
+        )
     } else {
         anyhow::ensure!(
             config.shared_dit.is_none(),
             "shared DIT configuration changed"
         );
         let spec: ExecutionSpec = serde_json::from_str(&store.resume_request(id)?)?;
-        Prepared::read(&spec, config)?.execute(&store, id, &cancel, None, Some(confirmed))?
+        Prepared::read(&spec, config)?.execute(&store, id, &cancel, None, Some(confirmed))
     };
-    write_json(stdout, &result)
+    match result {
+        Err(error)
+            if matches!(
+                error.downcast_ref::<WorkflowError>(),
+                Some(WorkflowError::NeedsInput { .. })
+            ) =>
+        {
+            write_json(stdout, &crate::question_hold(&store, id)?)
+        }
+        result => write_json(stdout, &result?),
+    }
 }
 
 fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -950,9 +961,9 @@ fn dispatch(
     if let Err(error) = &result {
         if matches!(
             error.downcast_ref::<WorkflowError>(),
-            Some(WorkflowError::PlanPending)
+            Some(WorkflowError::PlanPending | WorkflowError::NeedsInput { .. })
         ) {
-            return crate::plan_hold(store, id);
+            return crate::question_hold(store, id);
         }
         if let Some(StoreError::Paused { until, provider }) = error.downcast_ref::<StoreError>() {
             store.hold_queued(id, QueueHold::RateLimited)?;
@@ -1054,13 +1065,19 @@ fn publication_result(
     match result {
         Ok(tested) => {
             let status = store.run(id)?.status;
-            if status == RunStatus::GateHeld
-                && store
-                    .audit(id)?
-                    .technical_plan
-                    .is_some_and(|plan| plan.decision == "pending")
+            if status == RunStatus::NeedsInput
+                || (status == RunStatus::GateHeld && {
+                    let audit = store.audit(id)?;
+                    audit
+                        .technical_plan
+                        .is_some_and(|plan| plan.decision == "pending")
+                        || audit
+                            .questions
+                            .last()
+                            .is_some_and(|q| q.answered_at.is_none())
+                })
             {
-                return crate::plan_hold(store, id);
+                return crate::question_hold(store, id);
             }
             store.record_review_hold(id, None)?;
             Ok(match tested {

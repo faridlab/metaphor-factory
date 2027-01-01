@@ -213,6 +213,7 @@ fn section(status: RunStatus, entry: &RunEntry) -> Section {
         | RunStatus::GateHeld
         | RunStatus::TrackerHeld
         | RunStatus::NotReproduced
+        | RunStatus::NeedsInput
         | RunStatus::ChangesRequired => Section::Blocked,
         RunStatus::Registered if entry.hold_reason.is_some() => Section::Blocked,
         RunStatus::Registered

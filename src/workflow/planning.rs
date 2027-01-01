@@ -323,7 +323,7 @@ impl Store {
             .is_some_and(|plan| plan.decision == "pending"))
     }
 
-    pub(super) fn hold_plan(&self, run: RunId) -> Result<(), StoreError> {
+    pub(super) fn hold_question(&self, run: RunId, status: RunStatus) -> Result<(), StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if self.cancel_requested(run)? {
             self.set_status(run, RunStatus::Cancelled)?;
@@ -332,7 +332,11 @@ impl Store {
                 crate::supervisor::ExecutionError::Cancelled,
             ));
         }
-        self.set_status(run, RunStatus::GateHeld)?;
+        self.set_status(run, status)?;
+        tx.execute(
+            "DELETE FROM held_results WHERE run_id=?1 AND status='needs_input'",
+            [run.get()],
+        )?;
         self.record_wait(run, Some("question"))?;
         tx.execute(
             "UPDATE queue_entries SET hold_reason='question' WHERE run_id=?1",

@@ -78,6 +78,8 @@ pub struct Draft {
     pub changed_files: Vec<PathBuf>,
     pub evidence: Vec<Evidence>,
     pub remaining_work: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
 }
 
 #[derive(Serialize)]

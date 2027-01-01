@@ -13,6 +13,7 @@ use crate::store::{Store, StoreError};
 pub(super) enum Kind {
     Approval,
     Plan,
+    Question,
     Held,
     Limit,
     Stop,
@@ -25,6 +26,7 @@ impl Kind {
         match self {
             Self::Approval => "approval",
             Self::Plan => "plan_approval",
+            Self::Question => "question",
             Self::Held => "run_held",
             Self::Limit => "provider_limit",
             Self::Stop => "emergency_stop",
@@ -37,6 +39,7 @@ impl Kind {
         match self {
             Self::Approval => "Approval needed.",
             Self::Plan => "Plan approval needed.",
+            Self::Question => "Answer needed.",
             Self::Held => "Run held.",
             Self::Limit => "Provider limit reached.",
             Self::Stop => "Emergency stop.",
@@ -155,7 +158,7 @@ impl Store {
              LEFT JOIN limit_holds l ON l.run_id=r.id AND l.released=0
              LEFT JOIN operation_failures i ON i.run_id=r.id AND i.operation='integration'
              LEFT JOIN operation_failures f ON f.run_id=r.id AND f.operation='queue'
-             WHERE r.status IN ('awaiting_approval','changes_required','gate_held','tracker_held','interrupted','not_reproduced')
+             WHERE r.status IN ('awaiting_approval','changes_required','gate_held','tracker_held','interrupted','not_reproduced','needs_input')
                 OR (r.status='registered' AND (q.hold_reason IS NOT NULL OR v.attempt_id IS NOT NULL))
                 OR c.conflict_at IS NOT NULL OR i.id IS NOT NULL OR f.id IS NOT NULL")?;
         let mut rows = query.query([])?;
@@ -215,6 +218,7 @@ fn add_run(facts: &mut Facts, row: &rusqlite::Row<'_>, run: i64) -> rusqlite::Re
     let attempt: i64 = row.get(13)?;
     match (status.as_str(), plan, hold.as_deref()) {
         ("awaiting_approval", _, _) => add(Kind::Approval, row.get::<_, i64>(12)?.to_string()),
+        ("needs_input", _, _) => add(Kind::Question, attempt.to_string()),
         ("gate_held", Some(id), _) => add(Kind::Plan, id.to_string()),
         ("gate_held", _, _) if row.get::<_, bool>(7)? => {
             add(Kind::Limit, format!("{attempt}:{waiting}"));

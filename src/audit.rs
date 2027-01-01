@@ -46,6 +46,9 @@ pub struct RunAudit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<serde_json::Value>,
     #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<crate::workflow::questions::Wait>,
+    #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_size: Option<crate::workflow::change_size::Report>,
     #[cfg(unix)]
@@ -765,7 +768,13 @@ fn read_review(
 
 impl Store {
     pub(crate) fn restarting(&self, id: RunId) -> rusqlite::Result<bool> {
-        if schema_version(&self.connection)? >= crate::store::PLANNING_VERSION
+        let version = schema_version(&self.connection)?;
+        if version >= crate::store::QUESTIONS_VERSION && self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run_questions WHERE run_id=?1 AND answered_at IS NOT NULL)",
+            [id.get()], |row| row.get::<_,bool>(0))? {
+            return Ok(true);
+        }
+        if version >= crate::store::PLANNING_VERSION
             && self.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM technical_plans WHERE run_id=?1 AND decision='approved')",
                 [id.get()], |row| row.get::<_, bool>(0))? {
@@ -802,6 +811,8 @@ impl Store {
             baseline: read_baseline(&db, id, version)?,
             technical_plan: self.technical_plan(id)?,
             health: None,
+            #[cfg(unix)]
+            questions: self.question_waits(id)?,
             #[cfg(unix)]
             change_size: self.change_size(id)?,
             #[cfg(unix)]

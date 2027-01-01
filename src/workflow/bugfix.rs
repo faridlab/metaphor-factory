@@ -241,7 +241,7 @@ impl Round<'_> {
             ""
         };
         let prompt = project.repair(&format!(
-            "\n\n{retry}Reproduce only. Add new regular test files only under {}. \
+            "\n\n{retry}Reproduce only. Do not return needs_input in this step. Add new regular test files only under {}. \
              Do not fix the code or edit existing files. The runner will run gate {} using {}. \
              Return only JSON {{\"status\":\"ready\",\"root_cause\":\"...\",\"reproduction\":[\"...\"]}} \
              or, without writing files, {{\"status\":\"cannot_reproduce\",\"evidence\":\"...\"}}. \
@@ -259,7 +259,7 @@ impl Round<'_> {
             &prompt.snapshot,
         )?;
         self.check_owner()?;
-        let result = self.invoke(adapter, &prompt.prompt, base, Some(&settings.test_paths))?;
+        let result = self.invoke(adapter, &prompt.prompt, step, Some(&settings.test_paths))?;
         self.check_owner()?;
         let diagnosis: Diagnosis = parse(self.input, result.output())?;
         let mut report = Report {

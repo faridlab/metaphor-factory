@@ -276,11 +276,13 @@ fn every_status_that_waits_for_the_owner_gives_one_notice() -> anyhow::Result<()
         (3, RunStatus::Interrupted),
         (4, RunStatus::ChangesRequired),
         (5, RunStatus::NotReproduced),
+        (6, RunStatus::NeedsInput),
     ] {
         f.run(issue, "sample", status)?;
     }
     f.tick(1, 600)?;
     f.tick(11, 600)?;
     assert_eq!(f.messages().matches("Run held.").count(), 5);
+    assert_eq!(f.messages().matches("Answer needed.").count(), 1);
     Ok(())
 }

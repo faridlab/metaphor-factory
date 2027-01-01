@@ -89,7 +89,7 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
             .pragma_update(None, "user_version", version)?;
         drop(store);
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 32);
+        assert_eq!(schema_version(&upgraded.connection)?, 34);
         upgraded
             .connection
             .prepare("SELECT report FROM overlap_estimates")?;
@@ -117,9 +117,9 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 32);
+        assert_eq!(schema_version(db)?, 34);
         db.execute_batch(
-            "DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets;
+            "DROP TABLE run_questions; DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets;
                           DROP TABLE run_checkpoints; DROP TABLE technical_plans;",
         )?;
         db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE criterion_gates; DROP TABLE local_reviews;")?;
@@ -700,7 +700,7 @@ fn health_upgrade_preserves_version_25_audit() -> anyhow::Result<()> {
     drop(db);
     let before = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
     let upgraded = Store::open_for_write(&path)?;
-    assert_eq!(schema_version(&upgraded.connection)?, 32);
+    assert_eq!(schema_version(&upgraded.connection)?, 34);
     assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
     upgraded
         .connection
@@ -719,7 +719,7 @@ fn versions_25_and_28_upgrade_without_losing_runs_or_checkpoints() -> anyhow::Re
             .id;
         let db = &store.connection;
         db.execute_batch(
-            "DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets;",
+            "DROP TABLE run_questions; DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets;",
         )?;
         if version == 25 {
             db.execute_batch("DROP TABLE run_checkpoints;")?;
@@ -736,9 +736,10 @@ fn versions_25_and_28_upgrade_without_losing_runs_or_checkpoints() -> anyhow::Re
                 .is_none()
         );
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 32);
+        assert_eq!(schema_version(&upgraded.connection)?, 34);
         let after = upgraded.audit(run)?;
         assert!(after.change_size.is_none() && after.slice.is_none());
+        assert!(after.questions.is_empty() && upgraded.questions(run)?.is_empty());
         upgraded
             .connection
             .prepare("SELECT progress, receipts, review_digest FROM run_checkpoints")?;

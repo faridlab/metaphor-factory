@@ -1,4 +1,4 @@
-//! Only committed rounds and receipts can cross a runner restart.
+//! Check committed rounds, held edits and receipts before restarting.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -166,7 +166,12 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
     }))
 }
 
-pub(super) fn start(store: &Store, input: &Inputs<'_>, claim: &Claim) -> Result<(), WorkflowError> {
+pub(super) fn start(
+    store: &Store,
+    input: &Inputs<'_>,
+    claim: &Claim,
+    keep_progress: bool,
+) -> Result<(), WorkflowError> {
     let inputs = bindings(store, input)?;
     let request = input
         .policy
@@ -178,18 +183,26 @@ pub(super) fn start(store: &Store, input: &Inputs<'_>, claim: &Claim) -> Result<
         .connection
         .unchecked_transaction()
         .map_err(StoreError::from)?;
-    tx.execute(
-        "INSERT OR REPLACE INTO run_checkpoints(run_id,actor,runner,inputs,request)
+    if keep_progress {
+        tx.execute(
+            "UPDATE run_checkpoints SET actor=?2,runner=?3 WHERE run_id=?1",
+            params![input.run.get(), claim.actor, safety::processes::runner()],
+        )
+        .map_err(StoreError::from)?;
+    } else {
+        tx.execute(
+            "INSERT OR REPLACE INTO run_checkpoints(run_id,actor,runner,inputs,request)
         VALUES(?1,?2,?3,?4,?5)",
-        params![
-            input.run.get(),
-            claim.actor,
-            safety::processes::runner(),
-            inputs.to_string(),
-            request
-        ],
-    )
-    .map_err(StoreError::from)?;
+            params![
+                input.run.get(),
+                claim.actor,
+                safety::processes::runner(),
+                inputs.to_string(),
+                request
+            ],
+        )
+        .map_err(StoreError::from)?;
+    }
     if input.policy.document.metaphor_done {
         store.require_completion(input.run)?;
     }
@@ -219,6 +232,8 @@ pub(super) struct Progress {
     pub resuming: bool,
     pub number: Option<u8>,
     pub parent: Revision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_tree: Option<Revision>,
     pub implementation: Option<Implementation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bugfix: Option<super::bugfix::Report>,
@@ -341,6 +356,80 @@ fn check_tree(
     Ok(())
 }
 
+fn check_bindings(store: &Store, input: &Inputs<'_>, inputs: &str) -> Result<(), WorkflowError> {
+    let saved: serde_json::Value = serde_json::from_str(inputs)?;
+    if saved["policy digest"] != input.policy.digest {
+        return Err(WorkflowError::Resume("policy digest changed".into()));
+    }
+    let now = bindings(store, input)?;
+    for (field, value) in now.as_object().ok_or(WorkflowError::Policy)? {
+        if field != "resolved environment or providers" && saved[field] != *value {
+            return Err(WorkflowError::Resume(format!("{field} changed")));
+        }
+    }
+    if saved["resolved environment or providers"] != now["resolved environment or providers"] {
+        return Err(WorkflowError::Resume(
+            "resolved environment or providers changed".into(),
+        ));
+    }
+    let head = crate::git::text(input.source, &["rev-parse", "HEAD"])
+        .map_err(super::WorktreeError::from)?;
+    if head.trim() != input.expected_base.as_str() {
+        return Err(WorkflowError::Resume(format!(
+            "source revision changed from {} to {}",
+            input.expected_base.as_str(),
+            head.trim()
+        )));
+    }
+    Ok(())
+}
+
+// An owner answer releases the old claim. Check the same inputs before
+// taking a fresh claim, without taking over the previous runner's identity.
+pub(super) fn after_answer(
+    store: &Store,
+    input: &Inputs<'_>,
+) -> Result<Option<Saved>, WorkflowError> {
+    let id = input.run;
+    let Some(record) = store.questions(id)?.pop() else {
+        return Ok(None);
+    };
+    let (inputs, progress): (String, String) = store
+        .connection
+        .query_row(
+            "SELECT inputs,progress FROM run_checkpoints WHERE run_id=?1",
+            [id.get()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(StoreError::from)?;
+    check_bindings(store, input, &inputs)?;
+    let saved: Saved = serde_json::from_str(&progress)?;
+    let step = &saved.0;
+    // A later provider limit can release this run again after the answer
+    // has already produced a committed round.
+    if step.held_tree.is_some() {
+        record.check_checkpoint(step, input.policy)?;
+    } else if store
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM limit_holds WHERE run_id=?1 AND released=1)",
+            [id.get()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(StoreError::from)?
+    {
+        return Ok(None);
+    } else {
+        return Err(WorkflowError::Resume("missing held edits".into()));
+    }
+    check_tree(store, input, step, true)?;
+    if let Some(tree) = &step.held_tree {
+        let path = input.state_dir.join(format!("worktrees/run-{}", id.get()));
+        super::questions::verify_held(&path, &step.parent, tree.as_str())?;
+    }
+    Ok(Some(saved))
+}
+
 pub(super) fn check(
     store: &Store,
     input: &Inputs<'_>,
@@ -388,36 +477,16 @@ pub(super) fn check(
     }
     safety::processes::check_stopped(input.state_dir, id, runner.as_deref(), confirmed)
         .map_err(|e| WorkflowError::Resume(e.to_string()))?;
-    let saved: serde_json::Value = serde_json::from_str(&inputs)?;
-    if saved["policy digest"] != input.policy.digest {
-        return Err(WorkflowError::Resume("policy digest changed".into()));
-    }
-    let now = bindings(store, input)?;
-    for (field, value) in now.as_object().ok_or(WorkflowError::Policy)? {
-        if field != "resolved environment or providers" && saved[field] != *value {
-            return Err(WorkflowError::Resume(format!("{field} changed")));
-        }
-    }
-    if saved["resolved environment or providers"] != now["resolved environment or providers"] {
-        return Err(WorkflowError::Resume(
-            "resolved environment or providers changed".into(),
-        ));
-    }
-    let head = crate::git::text(input.source, &["rev-parse", "HEAD"])
-        .map_err(super::WorktreeError::from)?;
-    if head.trim() != input.expected_base.as_str() {
-        return Err(WorkflowError::Resume(format!(
-            "source revision changed from {} to {}",
-            input.expected_base.as_str(),
-            head.trim()
-        )));
-    }
+    check_bindings(store, input, &inputs)?;
     let progress: Option<Saved> = progress.as_deref().map(serde_json::from_str).transpose()?;
     let claim = Claim {
         actor,
         issue_id: store.issue_binding(id)?.ok_or(StoreError::IssueBinding)?,
     };
-    let archive = progress.is_none() || provider;
+    let archive = progress
+        .as_ref()
+        .is_none_or(|(step, _)| step.held_tree.is_some())
+        || provider;
     if (reviewed || matches!(status, RunStatus::Checking | RunStatus::Reviewing))
         && progress
             .as_ref()
@@ -428,7 +497,14 @@ pub(super) fn check(
         ));
     }
     if let Some((step, _)) = &progress {
-        check_tree(store, input, step, provider)?;
+        if step.held_tree.is_some() {
+            store
+                .questions(id)?
+                .last()
+                .ok_or(WorkflowError::InvalidQuestion)?
+                .check_checkpoint(step, input.policy)?;
+        }
+        check_tree(store, input, step, archive)?;
     }
     Ok(Restart {
         claim,
@@ -706,6 +782,7 @@ impl Progress {
         let step = Self {
             resuming: false,
             parent,
+            held_tree: None,
             trees,
             baseline,
             number: round.number,
@@ -732,6 +809,7 @@ impl Progress {
         } else {
             String::new()
         };
+        self.held_tree = None;
         self.implementation = Some(Implementation {
             attempt: report.id,
             tested: tested.clone(),

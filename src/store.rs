@@ -38,7 +38,8 @@ pub(crate) const CHECKPOINT_VERSION: u32 = 28;
 pub(crate) const SIZE_VERSION: u32 = 29;
 pub(crate) const HEALTH_VERSION: u32 = 30;
 pub(crate) const NOTICE_VERSION: u32 = 32;
-const SCHEMA_VERSION: u32 = NOTICE_VERSION;
+pub(crate) const QUESTIONS_VERSION: u32 = 34;
+const SCHEMA_VERSION: u32 = QUESTIONS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -402,7 +403,24 @@ CREATE TABLE IF NOT EXISTS slice_runs (
     UNIQUE(root,position)
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 23] = [
+const QUESTIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_questions (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    revision TEXT NOT NULL,
+    tree TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    document TEXT NOT NULL,
+    digest TEXT NOT NULL UNIQUE,
+    over_limit INTEGER NOT NULL,
+    asked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    operator TEXT,
+    answer TEXT,
+    answered_at TEXT,
+    posted INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS questions_by_run ON run_questions(run_id, attempt_id);";
+
+const ADDED_TABLES: [(u32, &str); 24] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -426,6 +444,7 @@ const ADDED_TABLES: [(u32, &str); 23] = [
     (SIZE_VERSION, SIZE_SCHEMA),
     (HEALTH_VERSION, HEALTH_SCHEMA),
     (NOTICE_VERSION, NOTICE_SCHEMA),
+    (QUESTIONS_VERSION, QUESTIONS_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

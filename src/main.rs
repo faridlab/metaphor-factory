@@ -246,6 +246,12 @@ enum RunCommand {
     Attempts { id: RunId },
     /// Export redacted audit and resource metadata for a run.
     Audit { id: RunId },
+    /// Show local questions, their digests, revisions and operator decisions.
+    #[cfg(unix)]
+    Questions { id: RunId },
+    /// Answer the exact batch shown by run questions.
+    #[cfg(unix)]
+    Answer(AnswerArgs),
     /// Record an owner decision about one review finding.
     #[cfg(unix)]
     Finding {
@@ -315,6 +321,24 @@ enum RunCommand {
     /// Approve the reviewed revision or decide a technical plan.
     #[cfg(unix)]
     Approve(ApproveArgs),
+}
+
+#[cfg(unix)]
+#[derive(clap::Args)]
+struct AnswerArgs {
+    id: RunId,
+    #[arg(long)]
+    revision: String,
+    #[arg(long)]
+    question: String,
+    #[arg(long)]
+    operator: String,
+    /// One-based choice. Repeat once per question in order.
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    option: Vec<usize>,
+    /// One text decision covering the entire batch. Use - for standard input.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[cfg(unix)]
@@ -803,6 +827,13 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             write_json(stdout, &store.audit(id)?)
         }
         #[cfg(unix)]
+        RunCommand::Questions { id } => {
+            let store = Store::open_for_read(&config.database_path())?;
+            write_json(stdout, &store.questions(id)?)
+        }
+        #[cfg(unix)]
+        RunCommand::Answer(args) => answer(args, config, stdout),
+        #[cfg(unix)]
         RunCommand::Finding { decision } => decide_finding(decision, config, stdout),
         #[cfg(unix)]
         RunCommand::RaiseLimit {
@@ -840,19 +871,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         RunCommand::Recover {
             id,
             confirmed_stopped,
-        } => {
-            anyhow::ensure!(
-                confirmed_stopped,
-                "verify that the earlier provider processes stopped before recovery"
-            );
-            let store = Store::open_for_write(&config.database_path())?;
-            let recovered =
-                store.confirm_stopped_with_worker(id, config.unattended_worker.as_ref())?;
-            write_json(
-                stdout,
-                &json!({"recovered": recovered, "pending_failure": store.pending_failure(id)?}),
-            )
-        }
+        } => recover_run(config, id, confirmed_stopped, stdout),
         #[cfg(unix)]
         RunCommand::Integrate { id, policy } => integrate(id, &policy, config, stdout),
         #[cfg(unix)]
@@ -868,6 +887,25 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         #[cfg(unix)]
         RunCommand::Approve(args) => approve(args, config, stdout),
     }
+}
+
+#[cfg(unix)]
+fn recover_run(
+    config: &Config,
+    id: RunId,
+    confirmed_stopped: bool,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        confirmed_stopped,
+        "verify that the earlier provider processes stopped before recovery"
+    );
+    let store = Store::open_for_write(&config.database_path())?;
+    let recovered = store.confirm_stopped_with_worker(id, config.unattended_worker.as_ref())?;
+    write_json(
+        stdout,
+        &json!({"recovered": recovered, "pending_failure": store.pending_failure(id)?}),
+    )
 }
 
 #[cfg(unix)]
@@ -946,20 +984,29 @@ fn execute_workflow(
         Err(error)
             if matches!(
                 error.downcast_ref::<metaphor_factory::workflow::WorkflowError>(),
-                Some(metaphor_factory::workflow::WorkflowError::PlanPending)
+                Some(
+                    metaphor_factory::workflow::WorkflowError::PlanPending
+                        | metaphor_factory::workflow::WorkflowError::NeedsInput { .. }
+                )
             ) =>
         {
-            write_json(stdout, &plan_hold(&store, args.id)?)
+            write_json(stdout, &question_hold(&store, args.id)?)
         }
         Err(error) => Err(error),
     }
 }
 
 #[cfg(unix)]
-fn plan_hold(store: &Store, id: RunId) -> anyhow::Result<serde_json::Value> {
+fn question_hold(store: &Store, id: RunId) -> anyhow::Result<serde_json::Value> {
+    let audit = store.audit(id)?;
+    if let Some(wait) = audit.questions.last().filter(|q| q.answered_at.is_none()) {
+        return Ok(
+            json!({"run_id":id,"status":audit.run.status,"hold_reason":"question","question":wait}),
+        );
+    }
     Ok(
-        json!({"run_id": id, "status": store.run(id)?.status, "hold_reason": "question",
-        "technical_plan": store.audit(id)?.technical_plan}),
+        json!({"run_id": id, "status": audit.run.status, "hold_reason": "question",
+        "technical_plan": audit.technical_plan}),
     )
 }
 
@@ -979,6 +1026,34 @@ fn write_json(mut writer: impl Write, value: &impl Serialize) -> anyhow::Result<
     serde_json::to_writer(&mut writer, value)?;
     writeln!(writer)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn answer(args: AnswerArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    let store = Store::open_for_write(&config.database_path())?;
+    let mut text = String::new();
+    if let Some(path) = &args.file {
+        if path.as_os_str() == "-" {
+            io::stdin().lock().take(4099).read_to_string(&mut text)?;
+        } else {
+            File::open(path)?.take(4099).read_to_string(&mut text)?;
+        }
+        if text.ends_with('\n') {
+            text.pop();
+            if text.ends_with('\r') {
+                text.pop();
+            }
+        }
+    }
+    store.answer(
+        args.id,
+        &args.revision.try_into()?,
+        &args.question,
+        &args.operator,
+        &args.option,
+        args.file.as_ref().map(|_| text.as_str()),
+    )?;
+    write_json(stdout, &store.run(args.id)?)
 }
 
 #[cfg(unix)]
