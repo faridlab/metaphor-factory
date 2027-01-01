@@ -201,7 +201,9 @@ impl Round<'_> {
                     gate.verify_target(self.checkout.path(), self.input.orcargo)?;
                 }
                 let artifact = artifacts.join(format!("gate-{index}.json"));
-                let (saved, cache) = if policy.selecting() {
+                let (saved, cache) = if policy.requires_chaos(gate.name(), &current.changes.files) {
+                    (None, None)
+                } else if policy.selecting() {
                     selection.lookup(self, gate, tested, &artifact)?
                 } else {
                     (

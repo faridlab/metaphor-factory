@@ -102,6 +102,8 @@ impl Fixture {
             {
                 assert!(!prompt.contains("\"skipped\":"));
                 assert!(!prompt.contains("reused_from"));
+                assert!(!prompt.contains("morse"));
+                assert!(!prompt.contains("chaos"));
             }
         }
         Ok(result)
@@ -267,7 +269,7 @@ fn old_policy_keeps_its_gate_arguments_receipt_and_audit() -> Result<()> {
     fixture.run(1, &doc, false)??;
     let receipt = fixture.receipt(1, "gate-0")?;
     assert_eq!(receipt["command"], json!(["sh", "-ec", "true"]));
-    for key in ["skipped", "reused_from"] {
+    for key in ["skipped", "reused_from", "morse"] {
         assert!(receipt.get(key).is_none());
     }
     let audit = serde_json::to_value(fixture.store.audit(crate::run::RunId::new(1)?)?)?;
@@ -276,6 +278,8 @@ fn old_policy_keeps_its_gate_arguments_receipt_and_audit() -> Result<()> {
     )?)?;
     assert!(plan.get("selection").is_none());
     assert!(audit.get("gate_decisions").is_none());
+    assert!(audit.get("morse").is_none());
+    assert!(plan.get("chaos").is_none());
     Ok(())
 }
 
@@ -332,5 +336,21 @@ fn distinct_failures_allow_one_repair_and_reselect_the_new_revision() -> Result<
     assert_eq!(fixture.receipt(1, "round-1/base-0")?["outcome"], "failed");
     assert_eq!(fixture.receipt(1, "round-2/gate-0")?["outcome"], "passed");
     assert_eq!(fixture.receipt(1, "round-2/gate-2")?["outcome"], "skipped");
+    Ok(())
+}
+
+#[test]
+fn chaos_paths_force_a_fresh_gate_or_hold() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut doc = policy();
+    doc["chaos"] = json!([{"paths":["ans*"],"gate":"other"}]);
+    fixture.run(1, &doc, false)??;
+    assert_eq!(fixture.receipt(1, "gate-2")?["outcome"], "passed");
+    doc["chaos"][0]["gate"] = json!("absent");
+    assert!(
+        matches!(fixture.run(2,&doc,false)?, Err(WorkflowError::GateHeld(name)) if name.contains("absent"))
+    );
+    doc["chaos"][0]["paths"] = json!(["storage/**"]);
+    fixture.run(3, &doc, false)??;
     Ok(())
 }
