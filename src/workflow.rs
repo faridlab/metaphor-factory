@@ -38,6 +38,8 @@ use crate::{
 
 mod agents;
 mod browser;
+mod comparison;
+pub use comparison::compare_fixture;
 mod bugfix;
 #[cfg(test)]
 mod bugfix_tests;
@@ -122,6 +124,8 @@ struct PolicyDocument {
     architecture: Option<reports::Architecture>,
     security: Option<reports::Security>,
     product: Option<reports::Product>,
+    rewrite: Option<reports::rewrite::Scope>,
+    rewrite_slice: Option<reports::rewrite::Slice>,
     bugfix: Option<bugfix::Settings>,
     refactor: Option<refactor::Settings>,
     version: u32,
@@ -269,6 +273,7 @@ impl Policy {
             return Err(WorkflowError::Policy);
         }
         let mut document: PolicyDocument = serde_json::from_slice(bytes)?;
+        document.configure_rewrite()?;
         document.parallel.configure(&mut document.gates)?;
         if document
             .dependency_review
@@ -758,7 +763,9 @@ impl Policy {
         .with_context(
             self.document.context.as_ref(),
             self.agent_identities(),
-            self.document.prompts.identities(prompts::ALL),
+            self.document
+                .prompts
+                .identities(prompts::templates(self.document.uses_rewrite())),
             self.extension_plan(),
         )
     }
@@ -786,6 +793,7 @@ impl Inputs<'_> {
         resuming: bool,
     ) -> Result<crate::run::Run, WorkflowError> {
         let item = store.run(self.run)?;
+        store.check_rewrite(self)?;
         store.ensure_current(self.run)?;
         if !resuming {
             if item.status != RunStatus::Registered {
@@ -2537,6 +2545,7 @@ impl Round<'_> {
         if let Some(settings) = &self.input.policy.document.refactor {
             settings.check_staged(self.checkout.path(), parent == self.checkout.base())?;
         }
+        self.guard_old_files()?;
         // Attributes can hide text from the review diff. Scan the staged change
         // as text before committing, including lines later undone by a repair.
         let staged = crate::git::output(

@@ -668,3 +668,5 @@ fn dirty_checkout_stops_before_any_provider_call() -> Result<()> {
 }
 
 mod product;
+
+mod rewrite;

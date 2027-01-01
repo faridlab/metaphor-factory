@@ -17,6 +17,7 @@ const SHIPPED: &[&str] = &[
     include_str!("../../workflows/architecture.v1.json"),
     include_str!("../../workflows/security.v1.json"),
     include_str!("../../workflows/product.v1.json"),
+    include_str!("../../workflows/rewrite.v1.json"),
     include_str!("../../workflows/feature.v1.json"),
     include_str!("../../workflows/bugfix.v1.json"),
     include_str!("../../workflows/refactor.v1.json"),
