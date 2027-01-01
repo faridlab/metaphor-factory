@@ -497,14 +497,15 @@ impl Gate {
                 }
             },
         };
-        match verify_revision(root, revision) {
-            // A cancelled check can leave partial files behind.
-            Err(GateError::StaleRevision) if failure == Some(GateFailure::Cancelled) => {}
-            Err(GateError::StaleRevision) => {
-                outcome = GateOutcome::Unavailable;
-                failure = Some(GateFailure::StaleRevision);
+        // Partial files from a cancelled check may not even have UTF-8 names.
+        if failure != Some(GateFailure::Cancelled) {
+            match verify_revision(root, revision) {
+                Err(GateError::StaleRevision) => {
+                    outcome = GateOutcome::Unavailable;
+                    failure = Some(GateFailure::StaleRevision);
+                }
+                result => result?,
             }
-            result => result?,
         }
         Ok(GateRecord::from_check(
             self.name.clone(),

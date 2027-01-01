@@ -396,9 +396,9 @@ def check_worker_recovery():
     assert time.monotonic() - started < 10 and "timeout" in error and "rm" in error, error
     assert status(direct, run_id) == "checking" and ours.exists()
     engine_mode.write_text("normal")
-    assert obj(direct, *recover) == {"recovered": 1}
+    assert obj(direct, *recover)["recovered"] == 1
     assert not ours.exists() and other.exists()
-    assert obj(direct, *recover) == {"recovered": 0}
+    assert obj(direct, *recover)["recovered"] == 0
     assert status(direct, run_id) == "recovered"
     failed = enqueue(direct, 4)
     engine_mode.write_text("fail")
@@ -933,3 +933,185 @@ with subprocess.Popen(cli(operator, "queue", "work", "--watch", "--every", "1", 
         assert worker.returncode == 0, stderr
 assert obj(operator, "queue", "status")["worker_active"] is False
 print("Operator pause survived catalog reimports; independent work advanced and the resumed run executed exactly once.")
+
+# Shared publication, claim loss and cancellation without repair rounds.
+remote_issue(31)
+for title in ("Failed compatibility", "Probe timeout", "Probe cancellation",
+              "Lost during implementation", "Interrupted completion", "Lost during preflight",
+              "Old failure", "Old review", "Legacy failure", "Legacy review"):
+    run([real_dit, "issue", "new", title], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+recovery = member("recovery")
+spies = root / "queue-spies"
+spies.mkdir()
+env["PATH"] = f"{spies}:{env['PATH']}"
+paid = root / "paid"
+paid.touch()
+mode = root / "queue-mode"
+marker = root / "probe-started"
+for tool in ("codex", "claude"):
+    script(spies / tool, f'''mode=$(cat {shlex.quote(str(mode))})
+case "$mode:{tool}:$1" in
+    timeout:codex:--version|cancel:claude:auth)
+        touch {shlex.quote(str(marker))}
+        exec sleep 20;;
+esac
+case "$1" in
+    --version|--help|login|auth) ;;
+    *)
+        echo {tool} >> {shlex.quote(str(paid))}
+        if test "$mode" = fail; then
+            mv {shlex.quote(str(remote))} {shlex.quote(str(disconnected))}
+            exit 1
+        fi
+        if test "$mode" = review-outage && test {tool} = claude; then
+            mv {shlex.quote(str(remote))} {shlex.quote(str(disconnected))}
+        fi;;
+esac
+exec {shlex.quote(str(bin_dir / tool))} "$@"
+''')
+
+mode.write_text("fail")
+failed = enqueue(recovery, 32, execution_policy=model_policy)
+remote.rename(disconnected)
+try:
+    assert obj(recovery, "queue", "work")["status"] == "dit_unavailable"
+    assert paid.read_text() == ""
+finally:
+    disconnected.rename(remote)
+try:
+    assert "compatibility check failed" in output(recovery, "queue", "work", expected=1).stderr
+    assert paid.read_text().splitlines() == ["codex"]
+    assert obj(recovery, "run", "attempts", failed) == []
+    assert obj(recovery, "queue", "list")[0]["pending_failure"]
+    assert obj(recovery, "run", "recover", failed, "--confirmed-stopped")["pending_failure"]
+    assert obj(recovery, "queue", "work")["status"] == "dit_unavailable"
+finally:
+    disconnected.rename(remote)
+calls = provider_calls.read_text()
+assert obj(recovery, "queue", "work") == {
+    "run_id": int(failed), "status": "failed", "published_failure": True,
+}
+assert remote_issue(32)["status"] == "todo"
+assert run([real_dit, "issue", "show", "#32"], cwd=tracker).stdout.count("did not pass") == 1
+assert output(recovery, "queue", "work").stdout == ""
+assert provider_calls.read_text() == calls and paid.read_text().splitlines() == ["codex"]
+
+mode.write_text("timeout")
+short_policy = root / "short-policy.json"
+short_policy.write_text(json.dumps({**json.loads(model_policy.read_text()), "timeout_seconds": 1}))
+timed = enqueue(recovery, 33, execution_policy=short_policy)
+assert "timeout" in output(recovery, "queue", "work", expected=1).stderr
+assert status(recovery, timed) == "failed" and remote_issue(33)["status"] == "todo"
+marker.unlink()
+mode.write_text("cancel")
+cancelled = enqueue(recovery, 34, execution_policy=model_policy)
+with subprocess.Popen(cli(recovery, "queue", "work"), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+    wait_for(marker.exists, "Claude sign-in probe never started")
+    worker.send_signal(signal.SIGINT)
+    worker.communicate(timeout=6)
+assert status(recovery, cancelled) == "cancelled" and remote_issue(34)["status"] == "todo"
+assert paid.read_text().splitlines() == ["codex"]
+
+mode.write_text("normal")
+owner = member("lease-owner")
+owner_config = owner[0] / "factory.json"
+config = json.loads(owner_config.read_text())
+config["shared_dit"]["renew_interval_seconds"] = 1
+owner_config.write_text(json.dumps(config))
+for issue, profile in ((35, policy), (37, model_policy)):
+    lost = enqueue(owner, issue, execution_policy=profile)
+    paid.write_text("")
+    (root / "started").unlink(missing_ok=True)
+    (root / "pause").touch()
+    try:
+        with subprocess.Popen(cli(owner, "queue", "work"), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+            wait_for((root / "started").exists, "Codex never started")
+            remote_issue(issue)
+            run([real_dit, "claim", f"#{issue}", "--takeover", "--me", "peer-fixture"], cwd=tracker)
+            run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+            _, stderr = worker.communicate(timeout=10)
+            assert "claim or result is no longer current" in stderr, stderr
+    finally:
+        (root / "pause").unlink(missing_ok=True)
+    assert status(owner, lost) == "tracker_held"
+    assert paid.read_text().splitlines() == ["codex"]
+    assert obj(owner, "queue", "work")["status"] == "dit_claim_lost"
+    assert output(owner, "queue", "work").stdout == ""
+    assert remote_issue(issue)["claim"]["by"] == "peer-fixture"
+
+mode.write_text("review-outage")
+done_policy = root / "resume-policy.json"
+done_policy.write_text(json.dumps({**json.loads(policy.read_text()), "metaphor_done": True}))
+resuming = enqueue(recovery, 36, execution_policy=done_policy)
+try:
+    output(recovery, "queue", "work", expected=1)
+    assert status(recovery, resuming) == "tracker_held"
+finally:
+    disconnected.rename(remote)
+marker.unlink()
+script(spies / "metaphor", f'touch {shlex.quote(str(marker))}\nexec sleep 20\n')
+with subprocess.Popen(cli(recovery, "queue", "work"), env=env,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+    wait_for(marker.exists, "resumed completion never started")
+    worker.send_signal(signal.SIGINT)
+    worker.communicate(timeout=6)
+assert status(recovery, resuming) == "cancelled"
+receipt = recovery[0] / "state" / "artifacts" / f"run-{resuming}" / "completion.json"
+evidence = receipt.read_bytes()
+assert json.loads(evidence)["failure_reason"] == "cancelled"
+assert output(recovery, "queue", "work").stdout == "" and receipt.read_bytes() == evidence
+print("Shared failures published once, lost claims stopped providers, and cancelled checks retained evidence.")
+
+# Separate stores keep the earlier publication eligible even after a second run starts.
+prior = member("prior-owner")
+for issue, review, legacy in ((38, False, False), (39, True, False),
+                              (40, False, True), (41, True, True)):
+    mode.write_text("review-outage" if review else "fail")
+    earlier = enqueue(prior, issue, execution_policy=policy if review else model_policy)
+    try:
+        output(prior, "queue", "work", expected=1)
+        assert status(prior, earlier) == "tracker_held"
+    finally:
+        disconnected.rename(remote)
+    held_issue = remote_issue(issue)
+    actor = held_issue["claim"]["by"]
+    receipt_path = tracker / ".dit" / "factory" / f"{held_issue['id']}.json"
+    original = json.loads(receipt_path.read_text())
+    assert original["run_id"] == int(earlier)
+    mode.write_text("normal")
+    if legacy:
+        del original["run_id"]
+        receipt_path.write_text(json.dumps(original))
+        run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "commit", "-am", "Simulate a receipt without a run ID"], cwd=tracker)
+        run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+        calls = provider_calls.read_text()
+        event = obj(prior, "queue", "work")
+        assert event["status"] == ("awaiting_approval" if review else "dit_claim_lost")
+        assert remote_issue(issue)["status"] == ("review" if review else "in_progress")
+        assert provider_calls.read_text() == calls
+        continue
+
+    run([real_dit, f"--me={actor}", "issue", "set", held_issue["id"], "status=todo"], cwd=tracker)
+    run([real_dit, f"--me={actor}", "claim", held_issue["id"], "--release"], cwd=tracker)
+    run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+    later = enqueue(recovery, issue)
+    assert int(later) > int(earlier)
+    # Reuse the actor deliberately. Normal queue registration generates a fresh one.
+    with sqlite3.connect(recovery[0] / "state" / "factory.sqlite3") as db:
+        db.execute("UPDATE queue_entries SET request = json_set(request, '$.shared.actor', ?) "
+                   "WHERE run_id = ?", (actor, later))
+    with paused_queue(recovery, later):
+        current = remote_issue(issue)
+        assert current["status"] == "in_progress" and current["claim"]["by"] == actor
+        assert json.loads(receipt_path.read_text())["run_id"] == int(later)
+        claimed = run(["git", "rev-parse", "HEAD"], cwd=tracker).stdout
+        calls = provider_calls.read_text()
+        assert obj(prior, "queue", "work")["status"] == "dit_claim_lost"
+        assert output(prior, "queue", "work").stdout == ""
+        assert provider_calls.read_text() == calls
+        assert run(["git", "rev-parse", "refs/heads/main"], cwd=remote).stdout == claimed
+    assert status(recovery, later) == "awaiting_approval"
+print("Earlier failures and reviews left a newer run's claim intact even when the actor matched.")

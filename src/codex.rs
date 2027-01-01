@@ -1,6 +1,8 @@
 //! Codex CLI implementation adapter.
 
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -54,22 +56,32 @@ impl Codex {
 
 impl Adapter for Codex {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
-        let version = self
-            .execution
-            .probes(self.command(), &["--version"], Role::Implement)?
-            .output()
-            .map_err(unavailable)?;
+        self.probe_with_limits(Duration::from_secs(30), &AtomicBool::new(false))
+    }
+
+    fn probe_with_limits(
+        &self,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Capabilities, ProviderError> {
+        let probe = |args: &[&str]| {
+            self.execution.probe(
+                self.command(),
+                args,
+                Role::Implement,
+                EXECUTABLE,
+                timeout,
+                cancel,
+            )
+        };
+        let version = probe(&["--version"])?;
         let label = String::from_utf8_lossy(&version.stdout);
         let version = label
             .trim()
             .strip_prefix("codex-cli ")
             .filter(|value| version.status.success() && !value.is_empty())
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
-        let status = self
-            .execution
-            .probes(self.command(), &["login", "status"], Role::Implement)?
-            .output()
-            .map_err(unavailable)?;
+        let status = probe(&["login", "status"])?;
         let authentication = if status.status.success() {
             AuthStatus::ReportedAvailable
         } else {
@@ -101,6 +113,15 @@ impl Adapter for Codex {
         capabilities.require(request.role)?;
         selection.check_version(&capabilities.version)?;
         invocation(self, request, Some(selection), preflight)
+    }
+
+    fn prepare_probed(
+        &self,
+        request: &Request<'_>,
+        selection: Option<&ModelSelection>,
+        preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        invocation(self, request, selection, preflight)
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
@@ -210,13 +231,6 @@ fn field<'a>(value: &'a Value, name: &'static str) -> Result<&'a str, ProviderEr
         .get(name)
         .and_then(Value::as_str)
         .ok_or(ProviderError::InvalidField(name))
-}
-
-fn unavailable(source: std::io::Error) -> ProviderError {
-    ProviderError::Unavailable {
-        name: EXECUTABLE,
-        source,
-    }
 }
 
 impl VerifiedHost {

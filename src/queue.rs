@@ -10,7 +10,7 @@ use crate::store::{Store, StoreError, schema_version};
 pub struct QueueRequest {
     pub run: RunId,
     pub request: String,
-    pub resume_review: bool,
+    pub resume_publication: bool,
 }
 
 #[derive(Serialize)]
@@ -18,6 +18,7 @@ pub struct QueueItem {
     pub run: Run,
     pub dispatched: bool,
     pub current: bool,
+    pub pending_failure: bool,
     pub hold_reason: Option<String>,
     pub tested_revision: Option<String>,
     pub dit_publication: Option<PublicationStatus>,
@@ -179,29 +180,47 @@ impl Store {
         let mut query = self.connection.prepare(
             "SELECT q.run_id, q.request, q.dispatched
              FROM queue_entries q JOIN runs r ON r.id = q.run_id
-             WHERE (q.dispatched = 0 AND q.hold_reason IS NOT 'operator_paused') OR (
-                r.status IN ('reviewing', 'checking', 'tracker_held')
+             WHERE (q.dispatched = 0 AND r.status = 'registered' AND q.hold_reason IS NOT 'operator_paused') OR (
+                q.dispatched = 1 AND r.status IN ('reviewing', 'checking', 'tracker_held')
                 AND q.hold_reason IS NOT 'dit_claim_lost'
-                AND json_type(q.request, '$.shared') = 'object'
-                AND EXISTS (SELECT 1 FROM reviews WHERE run_id = q.run_id)
+                AND json_valid(q.request) AND json_type(q.request, '$.shared') = 'object'
+                AND (r.status = 'tracker_held' OR EXISTS (SELECT 1 FROM reviews WHERE run_id = q.run_id))
              ) ORDER BY q.run_id",
         )?;
         let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         let mut requests = Vec::new();
         for row in rows {
-            let (id, request, resume_review) = row?;
+            let (id, request, resume_publication) = row?;
             let run = RunId::new(id)?;
             match self.ensure_current(run) {
                 Ok(()) => requests.push(QueueRequest {
                     run,
                     request,
-                    resume_review,
+                    resume_publication,
                 }),
                 Err(StoreError::Superseded(_)) => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(requests)
+    }
+
+    /// A shared dispatch held without a review can only publish its failure.
+    ///
+    /// # Errors
+    /// Returns an error if the queue or the run cannot be read.
+    pub fn pending_failure(&self, id: RunId) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM queue_entries q JOIN runs r ON r.id = q.run_id
+                WHERE q.run_id = ?1 AND q.dispatched = 1 AND r.status = 'tracker_held'
+                AND q.hold_reason IS NOT 'dit_claim_lost'
+                AND json_valid(q.request) AND json_type(q.request, '$.shared') = 'object'
+                AND NOT EXISTS (SELECT 1 FROM reviews WHERE run_id = q.run_id)
+            )",
+            [id.get()],
+            |row| row.get(0),
+        )?)
     }
 
     /// Record a shared publication hold on a dispatched run.
@@ -242,10 +261,15 @@ impl Store {
                     Err(StoreError::Superseded(_)) => false,
                     Err(error) => return Err(error),
                 };
+                let pending_failure = current
+                    && dispatched
+                    && audit.run.status == RunStatus::TrackerHeld
+                    && self.pending_failure(audit.run.id)?;
                 Ok(QueueItem {
                     run: audit.run,
                     dispatched,
                     current,
+                    pending_failure,
                     hold_reason,
                     tested_revision: audit.review.map(|review| review.revision),
                     dit_publication: audit.dit_publication,

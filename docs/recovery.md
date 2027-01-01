@@ -10,6 +10,10 @@ For isolated runs, keep `artifacts/run-<id>.worker.json` in the state directory.
 
 Recovery also accounts for an interrupted check or review phase. An active Factory workflow holds a local run lease. Recovery returns an error while the lease is held.
 
+If `queue list` or `run recover` shows `pending_failure: true`, the shared run stopped before recording a review. Restore access to DIT and run `queue work`. Factory uses the original claim to publish the failure and return the issue to `todo`. It never calls a provider for this retry. If the claim has changed hands, the queue reports `dit_claim_lost` and stops retrying.
+
+A cancelled completion check keeps its evidence. To try the task again, inspect the issue and register a new run.
+
 If `run audit` shows pending DIT publication, repeat `run approve` with the original revision and operator. The receipt lets Factory recognize an existing DIT comment. For pull requests, omit `--complete-issue` and retry `run integrate` after publication succeeds. For other modes, repeat the original `--complete-issue` flag.
 
 If `integration-required.json` is unreadable or mismatched, restore the original marker before retrying approval. New reviews also record the pull request requirement in SQLite, so approval can proceed if the file is missing. Include the marker when restoring older runs that recorded the requirement only in this file.

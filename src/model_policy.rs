@@ -90,20 +90,28 @@ impl ProviderPolicy {
         &self,
         implementer: &mut impl Adapter,
         reviewer: &mut impl Adapter,
+        timeout: std::time::Duration,
         cancel: &std::sync::atomic::AtomicBool,
-    ) -> Result<(), crate::supervisor::ExecutionError> {
+        verify_claim: &dyn Fn() -> Result<(), crate::dit::DitError>,
+    ) -> Result<(), crate::workflow::WorkflowError> {
         use crate::provider::Request;
         use crate::supervisor::{ExecutionError, execute};
+        use crate::workflow::WorkflowError::ProviderCompatibility;
 
         for (adapter, role) in [
             (implementer as &dyn Adapter, Role::Implement),
             (reviewer as &dyn Adapter, Role::Review),
         ] {
-            let capabilities = adapter.probe()?;
-            capabilities.require(role)?;
-            self.current
-                .selection(role)
-                .check_version(&capabilities.version)?;
+            let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel)
+                .map_err(ProviderCompatibility)?;
+            capabilities
+                .require(role)
+                .and_then(|()| {
+                    self.current
+                        .selection(role)
+                        .check_version(&capabilities.version)
+                })
+                .map_err(|error| ProviderCompatibility(error.into()))?;
         }
         let fixture = tempfile::tempdir()?;
         let preflight = |role, selection: &ModelSelection, adapter: &mut dyn Adapter| {
@@ -112,7 +120,7 @@ impl ProviderPolicy {
                 checkout: fixture.path(),
                 prompt: "This is a synthetic model compatibility check. Do not use tools. Return an affirmative response. When a review schema is present, use an empty findings array.",
             };
-            let invocation = adapter.prepare_model(&request, selection, true)?;
+            let invocation = adapter.prepare_probed(&request, Some(selection), true)?;
             execute(
                 adapter,
                 invocation,
@@ -130,8 +138,11 @@ impl ProviderPolicy {
             })?;
             Ok::<(), ExecutionError>(())
         };
-        preflight(Role::Implement, &self.current.implement, implementer)?;
-        preflight(Role::Review, &self.current.review, reviewer)
+        verify_claim()?;
+        preflight(Role::Implement, &self.current.implement, implementer)
+            .map_err(ProviderCompatibility)?;
+        verify_claim()?;
+        preflight(Role::Review, &self.current.review, reviewer).map_err(ProviderCompatibility)
     }
 }
 
