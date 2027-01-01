@@ -582,6 +582,13 @@ fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         printable(&receipt.name),
         serde_json::to_string(&receipt.outcome)?.trim_matches('"')
     )?;
+    if let Some(hidden) = receipt.hidden {
+        writeln!(
+            out,
+            "  Private scenario details  {}",
+            printable(&hidden.details.to_string_lossy())
+        )?;
+    }
     if let Some(browser) = receipt.browser {
         let gallery = path.with_file_name("browser.html");
         if gallery.try_exists()? {

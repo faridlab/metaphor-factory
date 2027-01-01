@@ -289,6 +289,21 @@ impl Store {
                         Proof::NotProven {} => {}
                     }
                 }
+                // An unlisted criterion normally accepts any passed gate. Hidden
+                // scenarios prove only the criteria actually checked by this run.
+                for gate in input.gates {
+                    if let Some(hidden) = &gate.hidden
+                        && rows.iter().any(|row| {
+                            matches!(&row.evidence, Proof::Gate {gate:name} if name==&gate.name)
+                                && !hidden
+                                    .scenarios
+                                    .iter()
+                                    .any(|s| s.passed && s.criterion == row.id)
+                        })
+                    {
+                        return Err(ApprovalError::CriteriaOutput);
+                    }
+                }
                 let mut files = BTreeMap::new();
                 validate(
                     &serde_json::from_str(&saved)?,

@@ -106,7 +106,13 @@ impl ReviewCopy {
             !skip
         });
         rules.close()?;
-        copy.populate(source, &blobs, cancel)?;
+        Self::stream_blobs(
+            source,
+            artifacts,
+            &blobs,
+            cancel,
+            |reader, path, oid, size| copy.copy_blob(reader, path, oid, size),
+        )?;
         for path in copy.directories.iter().rev() {
             fs::set_permissions(path, Permissions::from_mode(0o500))?;
         }
@@ -114,13 +120,19 @@ impl ReviewCopy {
     }
 
     // One Git process for all files. Read at most one blob into memory at a time.
-    fn populate(
-        &mut self,
+    pub(super) fn stream_blobs(
         source: &Path,
+        scratch: &Path,
         blobs: &[(&Path, &str)],
         cancel: &AtomicBool,
+        mut consume: impl FnMut(
+            &mut BufReader<std::process::ChildStdout>,
+            &Path,
+            &str,
+            u64,
+        ) -> Result<(), WorkflowError>,
     ) -> Result<(), WorkflowError> {
-        let mut ids = tempfile::tempfile_in(self.path())?;
+        let mut ids = tempfile::tempfile_in(scratch)?;
         for (_, oid) in blobs {
             writeln!(ids, "{oid}")?;
         }
@@ -140,7 +152,7 @@ impl ReviewCopy {
                     .strip_prefix(&format!("{oid} blob "))
                     .and_then(|s| s.trim().parse::<u64>().ok())
                     .ok_or_else(invalid)?;
-                self.copy_blob(&mut reader, path, oid, size)?;
+                consume(&mut reader, path, oid, size)?;
                 let mut newline = [0];
                 reader.read_exact(&mut newline)?;
                 if newline != *b"\n" {

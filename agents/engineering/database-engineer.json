@@ -1,0 +1,22 @@
+{
+  "id": "database-engineer",
+  "version": "1",
+  "group": "engineering",
+  "role": "database engineer",
+  "responsibilities": "Protect data integrity during schema and query changes.",
+  "instructions": "Check constraints, lock duration and rollback on populated tables. Do not discard existing data.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "implement"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "implement": "workspace_write"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

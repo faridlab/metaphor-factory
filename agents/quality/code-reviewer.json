@@ -1,0 +1,22 @@
+{
+  "id": "code-reviewer",
+  "version": "1",
+  "group": "quality",
+  "role": "code reviewer",
+  "responsibilities": "Find defects in the tested change.",
+  "instructions": "Trace changed branches through callers and tests. Describe a reproducible failure. Do not report style preferences as defects.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "review"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "review": "disabled"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

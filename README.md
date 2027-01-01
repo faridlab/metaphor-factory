@@ -118,7 +118,7 @@ Add `"baseline": "observe"` to a gate to run it once on the approved base before
 
 To allow up to two gate repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 disables gate repairs. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
 
-A failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
+A hidden scenario mismatch, a failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. For hidden scenarios the only failure detail is the criterion ID. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
 
 To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
 
@@ -171,6 +171,8 @@ metaphor-factory findings stale-rules --days 90
 The start date belongs to the after period. Each period shows first matches on distinct issues and the number of reviewed runs in that tracker, including clean reviews. Fewer than three reviewed runs on either side produces a warning. The inactivity report also accepts `--json`. It suggests reviewing a rule for removal only if the rule was in place for the entire window and no finding matched, including repeats on earlier issues. A quiet period alone cannot tell you whether a rule helped. None of these commands edits rule files.
 
 ### Acceptance criteria
+
+Owners can add [hidden acceptance scenarios](docs/hidden-scenarios.md) before implementation. The reviewer sees whether scenarios were present and checks whether the solution generalizes beyond known examples.
 
 Set `review.require_criteria` to `true` to require independent evidence for every DIT requirement. Omit the setting to keep the original review schema and policy digest. The task file still describes the work. Factory reads checkbox items under an **Acceptance criteria** heading in the issue body and the strings in its AI context's `acceptance` list. It refuses empty or incomplete input before starting either provider.
 
@@ -429,6 +431,48 @@ metaphor-factory console follow "$RUN" --after "$LAST_EVENT"
 Factory saves the validated execution plan before invoking the implementer. `console plan` shows that snapshot for runs that recorded one.
 
 Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.
+
+### Choose agents for implementation and review
+
+The optional `agents` object in an execution policy assigns a specialist to either or both positions.
+
+```json
+{
+  "agents": {
+    "implement": "database-engineer",
+    "review": "security-engineer"
+  }
+}
+```
+
+```sh
+metaphor-factory agent list
+metaphor-factory agent show database-engineer
+metaphor-factory agent check
+metaphor-factory agent check candidate.json --policy policy.json
+```
+
+The [shipped definitions](agents) are strict JSON files embedded in the CLI. Each file names its group, role, responsibilities and instructions. Use the file for a similar specialist as a template. Give each agent a unique ID and a version string. Both use the provider ID syntax with a 64-byte limit. Instruction and skill references are identifiers for documentation. Factory does not load files or enable tools from those references.
+
+Each capability needs a matching entry in `tool_permissions`. Implementation requires `workspace_write` within the existing write scope. Review accepts `disabled` or, when `review.mode` is `context`, `filtered_read`. A tools-disabled reviewer gets no file tools even when the policy allows them. Use `context: "policy"` to follow the policy or `context: "patch_only"` on a tools-disabled reviewer to omit repository guidance as well. The lower of the policy and agent timeouts applies to each specialist call. Any provider or model preference must match the policy's resolved choice. Factory rejects excess permissions and incompatible assignments before a run.
+
+Without a path, `agent check` validates the catalogue. With a path it checks a candidate JSON file. Supply `--policy` to check against that policy's profiles and assignments. The default uses the built-in provider IDs and patch-only review.
+
+To import a definition by reference, add an entry to the operator's `factory.json`. Replace each sample hash with the lowercase SHA-256 of the exact file bytes. For existing UTF-8 instructions, also supply an ID and one capability. Factory treats the whole text as operator instructions and uses workspace write for implementation or disabled tools for review.
+
+```json
+{
+  "version": 1,
+  "state_dir": "state",
+  "agents": [
+    {"path": "specialists/storage.json", "version": "2", "sha256": "<file hash>"},
+    {"path": "specialists/guide.md", "version": "1", "sha256": "<file hash>",
+     "id": "local-reviewer", "capability": "review"}
+  ]
+}
+```
+
+Paths resolve relative to the configuration file. Keep imports under operator control. Factory reads local files up to 64 KiB, verifies the pin and scans for secrets without exceptions. JSON versions must match the configured version. The execution plan, context snapshots and `run audit` record the ID, version and SHA-256. Queued work checks those identities again before dispatch.
 
 ### Select provider versions
 

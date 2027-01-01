@@ -22,6 +22,9 @@ use serde_json::json;
 
 mod support;
 
+#[path = "fixtures/hidden.rs"]
+mod hidden;
+
 struct FixtureProvider<'a> {
     script: &'static str,
     cancel_on_start: Option<&'a AtomicBool>,
@@ -880,11 +883,16 @@ fn with_fixture_tracker(test: &str, cases: fn() -> Result<()>) -> Result<()> {
     fs::write(
         &dit,
         r#"#!/bin/sh
+if test -f scenario && test "$(cat scenario)" = hidden; then printf '%s\n' "$@" >>../dit-calls; fi
 case "$1" in
 ready) echo '{"schema":"dit.ready","version":1,"actor":"fixture","index":{"state":"current"},"ready":{"items":[{"number":1,"pickable":true,"status":"todo","locator":{"id":"01234567890123456789012345"}}]}}' ;;
 ai)
     if test "$(cat scenario)" = lost && test -f ../artifacts/run-1/round-1/gate-1.json; then
         echo '{"schema":"dit.issue-context","version":1,"issue":{"id":"01234567890123456789012345","number":1,"status":"in_progress","claim":{"by":"peer","state":"live"}}}'
+        exit 0
+    fi
+    if test "$(cat scenario)" = hidden; then
+        printf '%s\n' '{"schema":"dit.issue-context","version":1,"issue":{"id":"01234567890123456789012345","number":1,"status":"in_progress","claim":{"by":"fixture","state":"live"}},"sections":{"body":{"availability":"complete","text":" ## Acceptance criteria\n- [ ] Echo each line"}}}'
         exit 0
     fi
     actor=fixture
@@ -1081,7 +1089,17 @@ run)
     for flag in --memory=6144m --memory-swap=6144m --cpus=3 --pids-limit=768; do
         case " $* " in *" $flag "*) ;; *) exit 125 ;; esac
     done
-    while test "$1" != --entrypoint; do shift || exit 125; done
+    while test "$1" != --entrypoint; do
+        case "$1" in
+            type=bind,*,src=*,dst=/work) mount=${1#*,src=}; mount=${mount%,dst=*} ;;
+        esac
+        shift || exit 125
+    done
+    case "$2" in
+        ./visible|./echo-line)
+            cd "$mount" || exit 125
+            exec "$2" ;;
+    esac
     if test "$2" = /bin/sh; then
         printf '6442450944\n0\n300000 100000\n768\n'
         exit 0
@@ -2831,4 +2849,76 @@ fn check_plan_restart(
         assert_eq!(store.attempts(run)?.len(), 3);
     }
     Ok(())
+}
+
+#[test]
+fn agents_follow_their_positions_through_prompts_snapshots_and_audit() -> Result<()> {
+    with_fixture_tracker(
+        "agents_follow_their_positions_through_prompts_snapshots_and_audit",
+        || {
+            let fixture = tempfile::tempdir()?;
+            let root = fixture.path().canonicalize()?;
+            let source = root.join("source");
+            let base = initialize_source(&source)?;
+            fs::create_dir(source.join(".dit"))?;
+            fs::write(source.join(".dit/config.yaml"), "")?;
+            fs::write(source.join("scenario"), "review")?;
+            let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+            let run = store
+                .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+                .id;
+            let mut policy = Policy::decode(&serde_json::to_vec(&json!({
+                "version":1,"write_paths":["answer.txt"],"timeout_seconds":10,"attempts":1,
+                "agents":{"implement":"database-engineer","review":"security-engineer"},
+                "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+            }))?)?;
+            policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
+            workflow::execute(
+                &store,
+                &Tracker::Checkout(&source),
+                &Inputs {
+                    run,
+                    source: &source,
+                    workspace_root: &root,
+                    expected_base: &base,
+                    scope: Path::new("."),
+                    state_dir: &root,
+                    environment: "fixture",
+                    task: "Update the answer",
+                    brief: None,
+                    policy: &policy,
+                    orcargo: None,
+                    worker: None,
+                },
+                &mut FixtureProvider {
+                    script: r#"grep -F 'lock duration' >/dev/null || exit 1
+echo changed > answer.txt
+printf '%s\n' '{"event":"started","session":"implementation"}' '{"event":"completed","output":"updated"}'"#,
+                    cancel_on_start: None,
+                },
+                &mut FixtureProvider {
+                    script: r#"grep -F 'trust boundaries' >/dev/null || exit 1
+printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","output":"{\"summary\":\"checked\",\"findings\":[]}"}'"#,
+                    cancel_on_start: None,
+                },
+                &AtomicBool::new(false),
+            )?;
+            let audit = serde_json::to_value(store.audit(run)?)?;
+            for (index, role, id, name) in [
+                (0_usize, "implement", "database-engineer", "implementation"),
+                (1, "review", "security-engineer", "review"),
+            ] {
+                let snapshot: serde_json::Value = serde_json::from_slice(&fs::read(
+                    root.join(format!("artifacts/run-1/{name}-context.json")),
+                )?)?;
+                let attempt = &audit["attempts"][index];
+                assert_eq!(attempt["role"], role);
+                assert_eq!(attempt["agent"]["id"], id);
+                assert_eq!(attempt["agent"]["version"], "1");
+                assert_eq!(attempt["agent"]["sha256"].as_str().map(str::len), Some(64));
+                assert_eq!(attempt["agent"], snapshot["agent"]);
+            }
+            Ok(())
+        },
+    )
 }

@@ -207,6 +207,8 @@ impl Round<'_> {
         let mut options = self.attempt_options(Role::Review, false);
         options.round = None;
         options.planning = true;
+        // The tools-disabled planning call has its own instructions.
+        options.agent = None;
         // Supply only the scanned, committed context. No checkout or local rules
         // need to be discoverable from the provider's working directory.
         let empty = tempfile::tempdir()?;

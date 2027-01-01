@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
 
 use super::review_copy::ReviewCopy;
 use super::{MAX_INPUT_BYTES, Round, WorkflowError, write_record};
@@ -81,7 +80,8 @@ impl Round<'_> {
             checkout.path(),
             input.scope,
             body,
-            input.policy.review_with_files(),
+            input.policy.allows_review_files(),
+            input.policy.bound_agent(Role::Review)?,
         )
         .map_err(|error| match error {
             ContextError::ContextLimit => WorkflowError::ReviewHeld(
@@ -221,7 +221,7 @@ impl Round<'_> {
                     checkout: directory,
                     prompt,
                 },
-                Duration::from_secs(self.input.policy.document.timeout_seconds),
+                self.input.policy.agent_timeout(Role::Review),
                 self.cancel,
                 options,
             )
