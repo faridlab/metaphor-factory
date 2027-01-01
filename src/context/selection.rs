@@ -295,6 +295,33 @@ fn identifiers(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+pub(crate) fn task_references(task: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+    (tokens(task).collect(), named_symbols(task, false))
+}
+
+fn named_symbols(task: &str, include_paths: bool) -> BTreeSet<&str> {
+    let mut symbols: BTreeSet<_> = identifiers(task)
+        .filter(|word| word.contains('_') || word.chars().skip(1).any(char::is_uppercase))
+        .collect();
+    for (index, part) in task.split('`').enumerate() {
+        // A quoted path names a file. Its components can help context ranking
+        // but are too broad to count as symbols shared by two tasks.
+        if index % 2 == 1 && (include_paths || !part.contains(['/', '.'])) {
+            symbols.extend(identifiers(part).filter(|word| word.len() >= 3));
+        }
+    }
+    for (offset, _) in task.match_indices('(') {
+        if let Some(word) = task[..offset]
+            .rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .next()
+            && word.len() >= 3
+        {
+            symbols.insert(word);
+        }
+    }
+    symbols
+}
+
 struct Query<'a> {
     references: BTreeSet<&'a str>,
     symbols: BTreeSet<&'a str>,
@@ -303,23 +330,7 @@ struct Query<'a> {
 
 impl<'a> Query<'a> {
     fn new(task: &'a str) -> Self {
-        let mut symbols: BTreeSet<_> = identifiers(task)
-            .filter(|word| word.contains('_') || word.chars().skip(1).any(char::is_uppercase))
-            .collect();
-        for (index, part) in task.split('`').enumerate() {
-            if index % 2 == 1 {
-                symbols.extend(identifiers(part).filter(|word| word.len() >= 3));
-            }
-        }
-        for (offset, _) in task.match_indices('(') {
-            if let Some(word) = task[..offset]
-                .rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                .next()
-                && word.len() >= 3
-            {
-                symbols.insert(word);
-            }
-        }
+        let symbols = named_symbols(task, true);
         let terms = words(task).map(str::to_ascii_lowercase).collect();
         Self {
             references: tokens(task).collect(),
@@ -373,7 +384,7 @@ fn hint(root: &Path, file: Option<&Blob>, confirmed: &BTreeSet<&str>) -> CodeMap
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
         .args(["code", "users", "--", &file.path]);
-    match supervisor::capture(command, Duration::from_millis(500), &AtomicBool::new(false)) {
+    match supervisor::capture(command, Duration::from_secs(2), &AtomicBool::new(false)) {
         Ok(result) if result.status.success() => {
             let Ok(output) = std::str::from_utf8(&result.stdout) else {
                 return empty("invalid");

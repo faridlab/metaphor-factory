@@ -112,6 +112,7 @@ fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
     let database = config.database_path();
     if database.try_exists()? {
         let store = Store::open_for_read(&database)?;
+        show_overlap(config, &store, None, out)?;
         for id in store.recent_runs(12)? {
             let run = store.audit(id)?.run;
             writeln!(
@@ -133,6 +134,71 @@ fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
         out,
         "Use console show <run> for evidence or console --help for all views."
     )?;
+    Ok(())
+}
+
+fn show_overlap(
+    config: &Config,
+    store: &Store,
+    id: Option<RunId>,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    if config.overlap.mode != metaphor_factory::overlap::Mode::Off {
+        for report in store.overlap_estimates(id)? {
+            let action = if report["held"] == true {
+                "held"
+            } else {
+                "advisory"
+            };
+            let partial = if report["partial"] == true {
+                " (partial)"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "Run {}  overlap estimate  {}  {action}{partial}  {}",
+                report["run_id"],
+                report["estimate"].as_str().unwrap_or_default(),
+                printable(&report["files"].to_string())
+            )?;
+            if let Some(status) = report["pull_requests"].as_str() {
+                writeln!(out, "  Pull requests  {status}")?;
+            }
+            for pair in report["comparisons"].as_array().into_iter().flatten() {
+                let peer = pair["other_run"].as_i64().map_or_else(
+                    || format!("PR {}", pair["pull_request"]),
+                    |id| format!("run {id}"),
+                );
+                let evidence = pair["symbol"]
+                    .as_str()
+                    .or_else(|| pair["contract"].as_str())
+                    .unwrap_or_default();
+                writeln!(
+                    out,
+                    "  {peer}  {}  {}  {} / {}",
+                    pair["estimate"].as_str().unwrap_or_default(),
+                    printable(evidence),
+                    printable(&pair["files"].to_string()),
+                    printable(&pair["other_files"].to_string())
+                )?;
+                if let Some(revision) = pair["revision"].as_str() {
+                    writeln!(out, "    Revision  {}", printable(revision))?;
+                }
+                if let Some(order) = pair["order"].as_str() {
+                    writeln!(out, "    {}", printable(order))?;
+                }
+                if let Some(reason) = pair["override"]["reason"].as_str() {
+                    writeln!(
+                        out,
+                        "    Override  {}  {}",
+                        printable(&pair["override"]["operator"].to_string()),
+                        printable(reason)
+                    )?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -230,6 +296,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         audit.run.task.tracker(),
         audit.run.task.issue()
     )?;
+    show_overlap(config, &store, Some(id), out)?;
     if let Some(slot) = &audit.slot {
         show_slot(slot, out)?;
     }

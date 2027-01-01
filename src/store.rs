@@ -32,7 +32,8 @@ pub(crate) const PROFILES_VERSION: u32 = 19;
 pub(crate) const SAFETY_VERSION: u32 = 20;
 pub(crate) const MIGRATIONS_VERSION: u32 = 21;
 pub(crate) const RECEIPTS_VERSION: u32 = 22;
-const SCHEMA_VERSION: u32 = RECEIPTS_VERSION;
+pub(crate) const OVERLAP_VERSION: u32 = 23;
+const SCHEMA_VERSION: u32 = OVERLAP_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -285,7 +286,22 @@ CREATE TABLE IF NOT EXISTS local_reviews (
     digest BLOB NOT NULL
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 17] = [
+const OVERLAP_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS overlap_estimates (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    report TEXT NOT NULL CHECK(json_valid(report))
+) STRICT;
+CREATE TABLE IF NOT EXISTS overlap_overrides (
+    run_id INTEGER NOT NULL REFERENCES queue_entries(run_id),
+    other_run INTEGER NOT NULL REFERENCES runs(id) CHECK(other_run != run_id),
+    base TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    operator TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(run_id, other_run, base, revision)
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 18] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -303,6 +319,7 @@ const ADDED_TABLES: [(u32, &str); 17] = [
     (SAFETY_VERSION, SAFETY_SCHEMA),
     (MIGRATIONS_VERSION, MIGRATIONS_SCHEMA),
     (RECEIPTS_VERSION, RECEIPTS_SCHEMA),
+    (OVERLAP_VERSION, OVERLAP_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
