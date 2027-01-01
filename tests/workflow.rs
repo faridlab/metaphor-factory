@@ -883,7 +883,9 @@ fn with_fixture_tracker(test: &str, cases: fn() -> Result<()>) -> Result<()> {
     fs::write(
         &dit,
         r#"#!/bin/sh
+if test -f scenario && test "$(cat scenario)" = questions && test "$3" = comment; then printf '%s\n' "$5" >>../comments; fi
 if test -f scenario && test "$(cat scenario)" = hidden; then printf '%s\n' "$@" >>../dit-calls; fi
+if test -f fail-status && test "$5" = status=todo; then mv fail-status retried; exit 1; fi
 case "$1" in
 ready) echo '{"schema":"dit.ready","version":1,"actor":"fixture","index":{"state":"current"},"ready":{"items":[{"number":1,"pickable":true,"status":"todo","locator":{"id":"01234567890123456789012345"}}]}}' ;;
 ai)
@@ -3229,4 +3231,369 @@ printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","ou
         );
         Ok(())
     })
+}
+
+#[test]
+fn implementer_questions() -> Result<()> {
+    with_fixture_tracker("implementer_questions", || {
+        for case in [
+            "answer", "batch", "stale", "limit", "invalid", "control", "secret", "reason",
+            "legacy", "text", "retry", "access", "scope", "empty", "disabled", "reviewer", "long",
+        ] {
+            question_case(case)?;
+        }
+        Ok(())
+    })
+}
+
+fn question_output(case: &str) -> serde_json::Value {
+    let mut question = json!({
+        "reason":"conflicting_requirement", "question":"Which output format?",
+        "why":"The criteria require different formats", "options":["Plain text","JSON"],
+        "recommendation":1
+    });
+    match case {
+        "invalid" => question["recommendation"] = json!(3),
+        "control" => question["options"][0] = json!("one\ntwo"),
+        "secret" => question["why"] = json!("-----BEGIN PRIVATE KEY-----"),
+        "reason" | "scope" => question["reason"] = json!("changed_scope"),
+        "access" => question["reason"] = json!("missing_access"),
+        "long" => question["question"] = json!("x".repeat(513)),
+        _ => {}
+    }
+    let mut questions = vec![question];
+    if matches!(case, "batch" | "limit") {
+        questions.push(
+            json!({"reason":"missing_decision","question":"Which encoding?",
+            "why":"The export needs an encoding","options":["UTF-8","ASCII"],"recommendation":1}),
+        );
+    }
+    json!({"result":"needs_input","questions":questions,"done":"Started the export"})
+}
+
+const ASK_WRITER: &str = r#"set -e
+cat > ../../writer-prompt
+echo '{"event":"started","session":"writer"}'
+echo partial >> answer.txt
+cat ../../writer-event"#;
+const ANSWER_WRITER: &str = r#"set -e
+cat > ../../writer-prompt
+grep -Fq 'Operator decision' ../../writer-prompt
+grep -Fq 'Started the export' ../../writer-prompt
+grep -Eq 'Option 2: JSON|JSON with UTF-8' ../../writer-prompt
+test "$(cat answer.txt)" = partial
+echo finished >> answer.txt
+printf '%s\n' '{"event":"started","session":"next"}' '{"event":"completed","output":"{\"assumptions\":[\"Keep the default filename\"]}"}'"#;
+const ASSUMPTION_REVIEW: &str = r#"grep -Fq 'Keep the default filename' || exit 1
+printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","output":"{\"summary\":\"checked\",\"findings\":[]}"}'"#;
+
+fn question_fixture(case: &str) -> Result<(tempfile::TempDir, Revision, Policy)> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let source = root.join("source");
+    let base = initialize_source(&source)?;
+    fs::create_dir(source.join(".dit"))?;
+    fs::write(source.join(".dit/config.yaml"), "")?;
+    fs::write(source.join("scenario"), "questions")?;
+    fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
+    let path = root.join("factory.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    if case == "batch" {
+        store.enqueue_run(run, "01234567890123456789012345", "{}")?;
+    }
+    if case == "retry" {
+        fs::write(source.join("fail-status"), "")?;
+    }
+    let mut document = json!({
+        "version":1,"write_paths":["answer.txt"],"timeout_seconds":5,"attempts":1,
+        "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    if case != "legacy" {
+        document["questions"] = json!({"max_per_run": if case == "limit" {1} else {2},
+            "allowed_reasons":["conflicting_requirement","missing_decision"]});
+    }
+    if matches!(case, "access" | "scope") {
+        document["questions"] = json!({"max_per_run":1});
+    }
+    if case == "disabled" {
+        document["questions"] = json!({});
+    }
+    let policy = Policy::decode(&serde_json::to_vec(&document)?)?;
+    let output = if matches!(case, "legacy" | "text") {
+        "Which output format?".into()
+    } else {
+        question_output(case).to_string()
+    };
+    fs::write(
+        root.join("writer-event"),
+        format!("{}\n", json!({"event":"completed","output":output})),
+    )?;
+    Ok((fixture, base, policy))
+}
+
+fn question_case(case: &str) -> Result<()> {
+    let (fixture, base, policy) = question_fixture(case)?;
+    let root = fixture.path().canonicalize()?;
+    let source = root.join("source");
+    let path = root.join("factory.sqlite3");
+    let run = "1".parse()?;
+    let task = "Export the answer as JSON and only as plain text";
+    let execute = |policy: &Policy, script, review| {
+        let store = Store::open_for_write(&path)?;
+        let dispatch = if case == "batch" {
+            workflow::execute_queued
+        } else {
+            workflow::execute
+        };
+        dispatch(
+            &store,
+            &Tracker::Checkout(&source),
+            &Inputs {
+                run,
+                source: &source,
+                workspace_root: &root,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: &root,
+                environment: "fixture",
+                task,
+                brief: None,
+                policy,
+                orcargo: None,
+                worker: None,
+            },
+            &mut FixtureProvider {
+                script,
+                cancel_on_start: None,
+            },
+            &mut FixtureProvider {
+                script: review,
+                cancel_on_start: None,
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    if case == "reviewer" {
+        let reviewer = r#"cat >/dev/null; echo '{"event":"started","session":"review"}'; cat ../../writer-event"#;
+        assert!(execute(&policy, CHANGE, reviewer).is_err());
+        assert!(Store::open_for_read(&path)?.questions(run)?.is_empty());
+        return Ok(());
+    }
+    let script = if case == "empty" {
+        r#"cat >/dev/null; echo '{"event":"started","session":"writer"}'; cat ../../writer-event"#
+    } else {
+        ASK_WRITER
+    };
+    let first = execute(&policy, script, REVIEW);
+    if case == "retry" {
+        retry_question(&path, &source, run)?;
+    }
+    let store = Store::open_for_read(&path)?;
+    let audit = store.audit(run)?;
+    assert!(audit.slot.is_none() && audit.held_resources.is_empty());
+    let exported = serde_json::to_value(&audit)?;
+    if matches!(case, "legacy" | "text") {
+        first?;
+        assert!(exported.get("questions").is_none());
+        if case == "legacy" {
+            check_legacy_prompt(&policy, &root, &base, task)?;
+        }
+        return Ok(());
+    }
+    assert!(first.is_err(), "{case}");
+    assert_eq!(audit.attempts.len(), 1);
+    let tree = root.join("worktrees/run-1");
+    assert_eq!(
+        command(&tree, "git", &["rev-parse", "HEAD"])?.trim(),
+        base.as_str()
+    );
+    if case == "empty" {
+        assert!(!tree.join("answer.txt").exists());
+        assert_eq!(audit.run.status.as_str(), "needs_input");
+        return Ok(());
+    }
+    assert_eq!(fs::read_to_string(tree.join("answer.txt"))?, "partial\n");
+    if matches!(
+        case,
+        "invalid" | "control" | "secret" | "reason" | "disabled" | "long"
+    ) {
+        assert!(exported.get("questions").is_none(), "{case}");
+        return Ok(());
+    }
+    check_wait(&root, case, &exported)?;
+    assert_eq!(store.queue_decisions()?.len(), 1);
+    assert!(store.queued_requests()?.is_empty());
+    assert!(execute(&policy, CHANGE, REVIEW).is_err());
+    assert_eq!(store.attempts(run)?.len(), 1);
+    if case == "limit" {
+        return Ok(());
+    }
+    answer_question(&root, &base, case, &policy, execute)
+}
+
+fn answer_question(
+    root: &Path,
+    base: &Revision,
+    case: &str,
+    policy: &Policy,
+    execute: impl Fn(
+        &Policy,
+        &'static str,
+        &'static str,
+    ) -> Result<workflow::ReviewReady, WorkflowError>,
+) -> Result<()> {
+    let binary = env!("CARGO_BIN_EXE_metaphor-factory");
+    let show = || -> Result<serde_json::Value> {
+        Ok(serde_json::from_str(&command(
+            root,
+            binary,
+            &["--config", "config.json", "run", "questions", "1"],
+        )?)?)
+    };
+    let first = show()?;
+    let digest = first[0]["digest"].as_str().unwrap();
+    let answer = |revision: &str, args: &[&str]| answer_command(root, revision, digest, args);
+    assert!(answer(&"0".repeat(40), &["--option", "2"]).is_err());
+    assert!(answer(base.as_str(), &["--option", "3"]).is_err());
+    if case == "answer" {
+        let path = root.join("worktrees/run-1/answer.txt");
+        fs::write(&path, "tampered\n")?;
+        assert!(answer(base.as_str(), &["--option", "2"]).is_err());
+        fs::write(path, "partial\n")?;
+    }
+    if case == "scope" {
+        assert!(answer(base.as_str(), &["--option", "2"]).is_err());
+        assert!(show()?[0]["answer"].is_null());
+        return Ok(());
+    }
+    if case == "access" {
+        assert!(
+            first[0]["access"]
+                .as_str()
+                .unwrap()
+                .contains("cannot grant access")
+        );
+        fs::write(root.join("decision"), "one\ntwo")?;
+        assert!(answer(base.as_str(), &["--file", "decision"]).is_err());
+        fs::write(root.join("decision"), "-----BEGIN PRIVATE KEY-----")?;
+        assert!(answer(base.as_str(), &["--file", "decision"]).is_err());
+    }
+    if case == "batch" {
+        assert_eq!(first[0]["questions"].as_array().unwrap().len(), 2);
+        assert!(answer(base.as_str(), &["--option", "2"]).is_err());
+        fs::write(root.join("decision"), "JSON with UTF-8\n")?;
+        answer(base.as_str(), &["--file", "decision"])?;
+    } else if case == "retry" {
+        fs::write(root.join("decision"), "JSON with UTF-8\n")?;
+        answer(base.as_str(), &["--file", "-"])?;
+    } else {
+        answer(base.as_str(), &["--option", "2"])?;
+    }
+    assert!(answer(base.as_str(), &["--option", "1"]).is_err());
+    let store = Store::open_for_read(&root.join("factory.sqlite3"))?;
+    let audit = store.audit("1".parse()?)?;
+    assert_eq!(audit.run.status.as_str(), "registered");
+    assert!(audit.questions[0].answered_at.is_some());
+    assert_eq!(store.queued_requests()?.len(), usize::from(case == "batch"));
+    let changed = crate::policy("true")?;
+    assert!(execute(&changed, CHANGE, REVIEW).is_err());
+    if case == "stale" {
+        assert!(execute(policy, ASK_WRITER, REVIEW).is_err());
+        let next = show()?;
+        assert!(next[1]["digest"].is_string());
+        assert_ne!(next[1]["digest"], first[0]["digest"]);
+        assert!(answer(base.as_str(), &["--option", "1"]).is_err());
+        return Ok(());
+    }
+    let ready = execute(policy, ANSWER_WRITER, ASSUMPTION_REVIEW)?;
+    assert_eq!(
+        fs::read_to_string(ready.worktree.join("answer.txt"))?,
+        "partial\nfinished\n"
+    );
+    let handoff: serde_json::Value = serde_json::from_slice(&fs::read(ready.handoff)?)?;
+    assert_eq!(handoff["assumptions"][0], "Keep the default filename");
+    assert_eq!(show()?[0]["operator"], "owner");
+    Ok(())
+}
+
+fn check_wait(root: &Path, case: &str, exported: &serde_json::Value) -> Result<()> {
+    assert!(root.join("source/released").exists());
+    let comments = fs::read_to_string(root.join("comments"))?;
+    assert_eq!(comments.matches("Which output format?").count(), 1);
+    assert!(!comments.contains("partial") && !comments.contains("Started the export"));
+    if case == "access" {
+        assert!(comments.contains("must change the policy"));
+    }
+    assert!(exported["questions"][0]["wait_seconds"].is_number());
+    assert!(!exported.to_string().contains("Which output"));
+    if case == "limit" {
+        assert_eq!(exported["run"]["status"], "gate_held");
+        assert_eq!(exported["questions"][0]["over_limit"], true);
+    } else {
+        assert_eq!(exported["run"]["status"], "needs_input");
+    }
+    Ok(())
+}
+
+fn check_legacy_prompt(policy: &Policy, root: &Path, base: &Revision, task: &str) -> Result<()> {
+    let original = policy.implementation_context(
+        &root.join("source"),
+        Path::new("."),
+        base.as_str(),
+        task,
+        None,
+    )?;
+    assert_eq!(
+        fs::read_to_string(root.join("writer-prompt"))?,
+        original.prompt
+    );
+    Ok(())
+}
+
+fn retry_question(path: &Path, source: &Path, run: metaphor_factory::run::RunId) -> Result<()> {
+    let store = Store::open_for_write(path)?;
+    assert!(store.pending_failure(run)?);
+    workflow::resume_failure(
+        &store,
+        &Tracker::Checkout(source),
+        run,
+        &AtomicBool::new(false),
+    )?;
+    Ok(())
+}
+
+fn answer_command(root: &Path, revision: &str, digest: &str, args: &[&str]) -> Result<String> {
+    let binary = env!("CARGO_BIN_EXE_metaphor-factory");
+    let mut flags = vec![
+        "--config",
+        "config.json",
+        "run",
+        "answer",
+        "1",
+        "--operator",
+        "owner",
+        "--revision",
+        revision,
+        "--question",
+        digest,
+    ];
+    flags.extend_from_slice(args);
+    if args == ["--file", "-"] {
+        let output = Command::new(binary)
+            .current_dir(root)
+            .args(flags)
+            .stdin(fs::File::open(root.join("decision"))?)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(String::from_utf8(output.stdout)?);
+    }
+    command(root, binary, &flags)
 }

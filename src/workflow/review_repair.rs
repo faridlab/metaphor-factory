@@ -15,6 +15,8 @@ pub(super) struct History {
     #[serde(skip)]
     claims: Vec<String>,
     drafts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) assumptions: Vec<String>,
     requested_reuse: bool,
     #[serde(skip)]
     gate_reason: Option<String>,

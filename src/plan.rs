@@ -31,6 +31,8 @@ pub struct Plan<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<&'a crate::workflow::ContextPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    questions: Option<&'a crate::workflow::questions::Settings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     planning: Option<&'a crate::workflow::planning::Settings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     change_size: Option<&'a crate::workflow::change_size::Settings>,
@@ -106,6 +108,7 @@ impl GateIsolation {
 pub(crate) struct Implementation<'a> {
     pub change_size: Option<&'a crate::workflow::change_size::Settings>,
     pub flow: &'a Program,
+    pub questions: Option<&'a crate::workflow::questions::Settings>,
     pub planning: Option<&'a crate::workflow::planning::Settings>,
     pub attempts: u8,
     pub dependency_review: bool,
@@ -275,6 +278,7 @@ impl<'a> Plan<'a> {
             context: None,
             agents: BTreeMap::new(),
             planning: implementation.planning,
+            questions: implementation.questions,
             change_size: implementation.change_size,
             steps,
         }

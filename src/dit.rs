@@ -26,14 +26,15 @@ pub struct Claim {
 }
 
 #[derive(Clone, Copy)]
-pub enum Disposition {
+pub enum Disposition<'a> {
+    NeedsInput(&'a str),
     ReadyForReview,
     PlanPending,
     Failed,
     OwnerStopped,
 }
 
-impl Disposition {
+impl Disposition<'_> {
     fn evidence(
         self,
         id: RunId,
@@ -41,6 +42,7 @@ impl Disposition {
     ) -> (String, &'static str) {
         let (message, status) = match self {
             Self::ReadyForReview => ("is ready for review", "review"),
+            Self::NeedsInput(message) => (message, "todo"),
             Self::PlanPending => ("needs owner approval of the technical plan", "todo"),
             Self::OwnerStopped => ("was stopped by the owner", "todo"),
             Self::Failed => ("did not pass its required steps", "todo"),
@@ -277,7 +279,7 @@ impl Tracker<'_> {
         &self,
         claim: &Claim,
         id: RunId,
-        disposition: Disposition,
+        disposition: Disposition<'_>,
     ) -> Result<(), DitError> {
         self.record_with_revision(
             claim,
@@ -293,7 +295,7 @@ impl Tracker<'_> {
         &self,
         claim: &Claim,
         id: RunId,
-        disposition: Disposition,
+        disposition: Disposition<'_>,
         tested: Option<&crate::handoff::Revision>,
         #[cfg(unix)] local: Option<&Store>,
     ) -> Result<(), DitError> {
@@ -310,6 +312,10 @@ impl Tracker<'_> {
             &["comment", &claim.issue_id, &evidence],
         )?;
         #[cfg(unix)]
+        if let (Some(store), Disposition::NeedsInput(_)) = (local, disposition) {
+            Self::mark_question_posted(store, id)?;
+        }
+        #[cfg(unix)]
         if let (Some(store), Some(tested)) = (local, tested) {
             // A restart between the comment and the status change must not
             // post the comment again.
@@ -324,6 +330,30 @@ impl Tracker<'_> {
             self.save_review_receipt(store, &claim.issue_id, id, tested)?;
         }
         result
+    }
+
+    #[cfg(unix)]
+    fn mark_question_posted(store: &Store, run: RunId) -> Result<(), DitError> {
+        store.connection.execute(
+            "UPDATE run_questions SET posted=1 WHERE run_id=?1 AND answer IS NULL",
+            [run.get()],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn question_posted(&self, store: &Store, claim: &Claim, run: RunId) -> Result<bool, DitError> {
+        let (posted, key): (bool, String) = store.connection.query_row(
+            "SELECT posted,digest FROM run_questions WHERE run_id=?1 AND answer IS NULL",
+            [run.get()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if posted {
+            return Ok(true);
+        }
+        // The runner could have stopped after DIT committed the comment.
+        let history = self.invoke(None, "issue", &["show", &claim.issue_id])?;
+        Ok(String::from_utf8_lossy(&history).contains(&format!("question {key}")))
     }
 
     #[cfg(unix)]
@@ -393,10 +423,13 @@ impl Tracker<'_> {
         claim: &Claim,
         run: RunId,
         tested: Option<&crate::handoff::Revision>,
+        question: Option<&str>,
     ) -> Result<(), DitError> {
         let _mutation = self.lock_mutation()?;
         let disposition = if tested.is_some() {
             Disposition::ReadyForReview
+        } else if let Some(comment) = question {
+            Disposition::NeedsInput(comment)
         } else {
             Disposition::OwnerStopped
         };
@@ -407,6 +440,7 @@ impl Tracker<'_> {
         }
         let published = match tested {
             Some(revision) => self.review_published(store, &claim.issue_id, run, revision)?,
+            None if question.is_some() => self.question_posted(store, claim, run)?,
             None => false,
         };
         let result = if current.status == status && (published || tested.is_none()) {
@@ -427,6 +461,8 @@ impl Tracker<'_> {
                 )?;
                 if let Some(revision) = tested {
                     self.save_review_receipt(store, &claim.issue_id, run, revision)?;
+                } else if question.is_some() {
+                    Self::mark_question_posted(store, run)?;
                 }
             }
             self.status(claim, status)
@@ -481,7 +517,7 @@ impl Tracker<'_> {
         store: &Store,
         claim: &Claim,
         id: RunId,
-        disposition: Disposition,
+        disposition: Disposition<'_>,
         tested: Option<&crate::handoff::Revision>,
     ) -> Result<(), DitError> {
         match self {

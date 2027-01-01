@@ -113,6 +113,20 @@ impl<'a> Prepared<'a> {
         };
         let fingerprint = self.fingerprint()?;
         self.policy.bind_execution(request, fingerprint);
+        let record = store.run(id)?;
+        // A repeated execute must not probe a provider while waiting for an answer.
+        if matches!(
+            record.status,
+            metaphor_factory::run::RunStatus::NeedsInput
+                | metaphor_factory::run::RunStatus::GateHeld
+        ) && store
+            .audit(id)?
+            .questions
+            .last()
+            .is_some_and(|q| q.answered_at.is_none())
+        {
+            anyhow::bail!("run is waiting for the owner. Inspect it with run questions");
+        }
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
         }
@@ -129,7 +143,6 @@ impl<'a> Prepared<'a> {
                 config.open_with_cancel(cancel)
             })
             .transpose()?;
-        let record = store.run(id)?;
         let registered = Tracker::Registered(record.task.tracker());
         let tracker = queued_tracker.unwrap_or(&registered);
         let brief = if self.spec.with_metaphor_brief {
