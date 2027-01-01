@@ -3676,3 +3676,6 @@ fn answer_command(root: &Path, revision: &str, digest: &str, args: &[&str]) -> R
     }
     command(root, binary, &flags)
 }
+
+#[path = "workflow/rules.rs"]
+mod rules;

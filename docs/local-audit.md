@@ -157,6 +157,26 @@ With selection enabled, `context explain` warns on standard error if fewer than 
 
 Only the explicit `context explain` preview gives `dit code users` two seconds for the first eligible named file. The `dit_code` field records the outcome and only reports paths independently confirmed by a reference in the base tree. The index cannot change the ranking or hash. A preview uses the supplied task and policy. An actual run can have a different prompt if it includes a brief, previous findings, baseline results or repair instructions.
 
+### Instruction conflicts
+
+Set `"instruction_conflicts": {}` inside the policy's `context` object to check instructions, even with a zero file selection budget. Omitting it keeps the original prompts, audit format and execution path. Policy proposals leave it unset.
+
+Security policy comes first, followed by the owner's task, workspace, repository, folder and finally untrusted content. More local guidance wins for style and process only. The runner reads committed `CLAUDE.md` then `AGENTS.md` at the repository root and each directory down to the scope. It does not search the host for workspace or personal instructions. Guidance cannot change the command list, mandatory checks, commit subject set by policy or writable paths.
+
+Preview with `metaphor-factory context explain --policy policy.json --scope app --task task.md`. The `instruction_conflicts` report lists the base revision, scope, both sources, one-based lines, screened excerpts of at most 192 bytes and hashes of the complete lines. The `applies` field names the source that wins each comparison, either `first` or `second`. A security policy source represents one normalized policy constraint. Use `run audit ID` or the run form of `context` for the saved report, which identifies its own revision even if HEAD moves.
+
+The deterministic check recognizes single lines and list items. Examples include `Commit prefix: fix:`, `Commit messages must start with fix:`, `Never run npm publish`, `Require command: cargo test`, `Protect path: config`, `Write path: config/app.json`, `Required check: lint`, `Skip check: lint`, `Skip tests` and `Push changes`. It skips fenced and indented code. It does not interpret arbitrary prose or shell programs.
+
+Path rules compare case-sensitive components and ignore a trailing slash. For example, `Protect path: config/` covers `config` and `config/app.json` but leaves `config-backup/app.json` alone. Command rules compare the complete command and arguments.
+
+- `stricter` keeps a narrower prefix or extra restriction without a warning. If a folder forbids a command or protects a path that broader guidance requires, the restriction applies and the prompt omits the requirement.
+- `contradiction` warns with both sources. For style and process, the more local line applies. If a folder requests a forbidden command or a write to a protected path, the earlier restriction stays in the prompt and the runner omits the later request.
+- `asks_for_more` omits the request and puts the run in `needs_input` before provider probes. Examples include skipping mandatory checks, pushing or writing outside the approved paths. If the request also contradicts an earlier restriction, both results appear. Acknowledging the contradiction leaves the policy hold in place.
+
+Inspect the conflict ID with `run questions ID` on a hold or `run audit ID` for a warning. Record one decision with `metaphor-factory run decide-instruction ID --conflict HASH --operator owner --reason "Keep the required tests"`. For a contradiction the decision acknowledges the selected local rule (`local`) or confirms the existing restriction (`keep_restriction`). For `asks_for_more` it only records that the request is ignored (`ignore`). No decision grants permission. After the last pending request is ignored, dispatch the registered run again. Later runs in the same canonical project directory reuse the decision while both source names and line hashes match. The runner never rewrites an instruction file.
+
+Set `"instruction_conflicts": {"suggestions": true}` to send up to 8 KiB of unmatched excerpts to the tools-disabled reviewer in an empty directory. Execution accepts up to four suggestions from a response of at most 2 KiB. Suggestions appear only in the report. They never decide conflicts, enter the implementation prompt or hold a run. The call uses the normal provider limits and attempt history. Preview never calls a provider.
+
 ### Measuring file selection
 
 Run the ignored `replay_context_from_parents` test separately for each local repository. Set `FACTORY_CONTEXT_ROOT` to its root. The default is the Factory checkout. Set `FACTORY_CONTEXT_REPLAY` to a local JSON file containing an array of objects with string fields `commit` and `task`. Use the original task text where available. Keep private inputs outside the repository.

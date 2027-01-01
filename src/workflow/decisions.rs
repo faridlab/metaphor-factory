@@ -109,6 +109,7 @@ impl Policy {
             self.context_budget()
         };
         let mut source = context::Source::new(root, scope, base);
+        source.limits = self.instruction_limits();
         source.agent = self.bound_agent(crate::provider::Role::Implement)?;
         let mut result =
             context::implementation_with_feedback(&source, task, expanded_task, brief, budget)?;

@@ -119,12 +119,16 @@ impl<'a> Prepared<'a> {
             record.status,
             metaphor_factory::run::RunStatus::NeedsInput
                 | metaphor_factory::run::RunStatus::GateHeld
-        ) && store
-            .audit(id)?
-            .questions
-            .last()
-            .is_some_and(|q| q.answered_at.is_none())
-        {
+        ) && {
+            let audit = store.audit(id)?;
+            audit
+                .questions
+                .last()
+                .is_some_and(|q| q.answered_at.is_none())
+                || audit
+                    .instruction_conflicts
+                    .is_some_and(|report| report.pending())
+        } {
             anyhow::bail!("run is waiting for the owner. Inspect it with run questions");
         }
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
@@ -161,10 +165,14 @@ impl<'a> Prepared<'a> {
         } else {
             workflow::execute
         };
-        // The sandbox probe starts Codex. Criteria runs defer it until the
-        // workflow has stored the requirements from the claimed issue.
+        // The sandbox probe starts Codex. Defer it until required criteria
+        // and instruction checks have run under the claim.
         let [mut implementation, mut reviewer] = self.providers.map(Entry::install);
-        if resume.is_none() && worker.is_some() && !self.policy.requires_criteria() {
+        if resume.is_none()
+            && worker.is_some()
+            && !self.policy.requires_criteria()
+            && !self.policy.checks_instructions()
+        {
             implementation.verify_worker_host(self.config.state_dir(), tracker, cancel)?;
         }
         if let Some(confirmed) = resume {
