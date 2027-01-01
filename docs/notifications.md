@@ -1,0 +1,60 @@
+# Owner notifications
+
+Notifications are off by default. To enable them, add `notifications` to the operator's `factory.json`. Keep the configuration outside Git repositories and private to the operator. Factory ignores repository content when choosing a channel. A task, workflow or policy cannot opt in.
+
+On macOS, this configuration uses Notification Center.
+
+```json
+{
+  "version": 1,
+  "state_dir": "state",
+  "notifications": {
+    "channel": { "type": "macos" },
+    "quiet_hours": ["22:00", "07:00"],
+    "group_seconds": 10,
+    "reminder_seconds": 3600
+  }
+}
+```
+
+On Linux use a command. On macOS a command is also available. Replace the example path with an absolute path to an operator-controlled executable outside all checkouts.
+
+```json
+{
+  "channel": {
+    "type": "command",
+    "program": "/opt/owner/bin/deliver",
+    "args": ["--inbox", "factory"]
+  }
+}
+```
+
+The second example is the value of `notifications`. Factory launches the executable directly from `/` with an empty environment. It passes the arguments literally and writes the message to standard input until EOF. Exit zero means success. Factory discards standard output and standard error. A command runs with the operator's permissions. Get the owner's approval before forwarding anything to an outside service. Keep credentials in the delivery tool, outside Factory, its arguments and configuration.
+
+## Delivery and inspection
+
+Run these commands from the directory containing the operator's `factory.json`. With another file, add `--config "$CONFIG"` after `metaphor-factory`, including when following a command in a notice.
+
+```sh
+metaphor-factory notify test
+metaphor-factory notify run
+metaphor-factory notify list
+```
+
+- `test` sends only `Factory notification test.` immediately, even during quiet hours. It does not create a pending notice.
+- `run` collects current facts and delivers a due group. Repeat it after the grouping window for newly collected facts. Set `group_seconds` to zero for immediate delivery.
+- `list` reads the outbox without sending. It shows the kind, run ID when applicable, delivery state, attempts and Unix timestamps in seconds. A closed row no longer needs attention.
+
+`queue work` starts a separate notification process. It checks every ten seconds even during a long job or a longer queue polling interval. It checks again on exit and after the final grouping window. The queue never waits for the channel. For continuing coverage, leave `queue work --watch` active or schedule `notify run` every ten seconds. Direct runs, quiet-hour releases, retries and reminders need a running worker or another pass.
+
+A pass checks for approval waits, pending technical plans, held runs, provider limits, emergency stops, integration failures and queue passes with failures. Run notices include the project name, issue number, a fixed sentence and a command such as `metaphor-factory run audit 7`. Factory-wide notices use `metaphor-factory queue status`. Factory removes control characters, limits project names to 48 characters, substitutes `project` for unsafe or missing names and scans the complete message for secrets. Messages contain no task, finding, branch, log, stop reason or model text.
+
+**Approval requires the local CLI.** Inspect the current evidence and use the appropriate approval command. Replies, channel output and exit codes cannot approve work or change a run.
+
+## Timing and failures
+
+The first wait opens a grouping window of 10 seconds by default, configurable from 0 through 30. A group is limited to 2,048 bytes. Additional items wait for the next pass. Factory drops resolved or superseded waits before delivery. If the fact stays open, Factory sends one reminder 3,600 seconds after the first successful send. Set `reminder_seconds` to any positive number of seconds to change that delay.
+
+Omit `quiet_hours` for delivery at any hour. Otherwise give two different local times in 24-hour `HH:MM` form. Quiet hours include the start and exclude the end. Factory checks the local clock on each pass, including across midnight and skipped or repeated clock hours. An emergency stop bypasses both quiet hours and grouping delays.
+
+Each handoff has a three-second deadline. A failed handoff enters `retry` for at least 60 seconds. After three unsuccessful attempts the notice stays `failed`. Factory reserves the notice before launching the channel. If the process stops during delivery, `unknown` means the channel may have received the message. Factory leaves that handoff alone after restart to prevent duplicates.

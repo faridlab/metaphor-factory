@@ -43,6 +43,8 @@ pub mod isolation;
 pub mod limits;
 pub mod model_policy;
 #[cfg(unix)]
+pub mod notify;
+#[cfg(unix)]
 pub mod overlap;
 #[cfg(unix)]
 pub mod plan;

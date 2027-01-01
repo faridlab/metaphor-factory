@@ -647,7 +647,7 @@ fn work(
             }
             None => 0,
         };
-        let failures = work_pass(
+        let results = work_pass(
             config,
             &store,
             jobs,
@@ -656,6 +656,8 @@ fn work(
             &mut inspector,
             &mut stdout,
         )?;
+        let _ = store.record_queue_result(&results, intake.map(|_| intake_failures == 0));
+        let failures = results.iter().filter(|(_, success)| !success).count();
         if let Some(reason) = safety::reason(config.state_dir()) {
             return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
         }
@@ -730,14 +732,14 @@ fn work_pass(
     priority: Option<(RunId, &str)>,
     inspector: &mut Inspector<'_>,
     mut stdout: impl Write,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<Vec<(RunId, bool)>> {
     let path = config.database_path();
     let mut pending = pending_requests(config, store, priority)?;
     inspector.begin();
     inspector.refresh(store)?;
-    thread::scope(|scope| -> anyhow::Result<usize> {
+    thread::scope(|scope| -> anyhow::Result<Vec<(RunId, bool)>> {
         let mut active: Vec<(RunId, Resources)> = Vec::new();
-        let mut failures = 0;
+        let mut results = Vec::new();
         let (sender, receiver) = mpsc::channel();
         loop {
             while active.len() < jobs
@@ -803,14 +805,12 @@ fn work_pass(
                 });
             }
             if active.is_empty() {
-                return Ok(failures);
+                return Ok(results);
             }
             preview_busy(&pending, &active, inspector, store)?;
             let (id, result) = receiver.recv()?;
             active.retain(|(running, _)| running.get() != id.get());
-            if !report_result(store, &mut stdout, id, result)? {
-                failures += 1;
-            }
+            results.push((id, report_result(store, &mut stdout, id, result)?));
             inspector.refresh(store)?;
         }
     })

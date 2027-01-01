@@ -19,6 +19,9 @@ pub(crate) struct Config {
     allowed_git_filters: std::collections::BTreeSet<String>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) notifications: Option<metaphor_factory::notify::Settings>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) watchdog: metaphor_factory::safety::Watchdog,
     #[cfg(unix)]
     #[serde(default)]
@@ -75,6 +78,11 @@ pub(crate) enum ConfigError {
     },
     #[error("unsupported configuration version {0}; expected {VERSION}")]
     Version(u32),
+    #[cfg(unix)]
+    #[error(
+        "notifications require valid operator settings and configuration outside Git repositories"
+    )]
+    Notifications,
     #[error("state_dir must be a nonempty path")]
     EmptyStateDir,
     #[error("configuration file must have a parent directory")]
@@ -101,6 +109,20 @@ impl Config {
         }
         if config.state_dir.as_os_str().is_empty() {
             return Err(ConfigError::EmptyStateDir);
+        }
+        #[cfg(unix)]
+        if let Some(settings) = &config.notifications {
+            use std::os::unix::fs::MetadataExt;
+            let actual = path.canonicalize().map_err(ConfigError::Resolve)?;
+            if !settings.valid()
+                || actual.metadata().map_err(ConfigError::Resolve)?.nlink() != 1
+                || actual
+                    .ancestors()
+                    .skip(1)
+                    .any(|dir| dir.join(".git").try_exists().unwrap_or(true))
+            {
+                return Err(ConfigError::Notifications);
+            }
         }
         #[cfg(unix)]
         {

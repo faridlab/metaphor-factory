@@ -14,6 +14,8 @@ mod health_cli;
 #[cfg(unix)]
 mod intake;
 #[cfg(unix)]
+mod notify_cli;
+#[cfg(unix)]
 mod policy_cli;
 #[cfg(unix)]
 mod queue_cli;
@@ -31,8 +33,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use config::Config;
-#[cfg(unix)]
-use metaphor_factory::clean;
 use metaphor_factory::run::{Run, RunId, TaskRef};
 use metaphor_factory::store::{Store, StoreError};
 use metaphor_factory::{
@@ -160,6 +160,12 @@ enum Command {
     Findings {
         #[command(subcommand)]
         view: findings_cli::View,
+    },
+    /// Deliver or inspect one-way owner notifications.
+    #[cfg(unix)]
+    Notify {
+        #[command(subcommand)]
+        action: notify_cli::Action,
     },
     /// Dispatch scoped runs and inspect pending decisions.
     #[cfg(unix)]
@@ -516,15 +522,37 @@ fn main() -> anyhow::Result<()> {
         ),
         Command::Context { .. } => anyhow::bail!("context requires a target, run and role"),
         #[cfg(unix)]
-        Command::Queue { view } => queue_cli::run(view, &config()?, stdout),
+        Command::Notify { action } => notify_cli::run(action, &config()?, stdout),
         #[cfg(unix)]
-        Command::Clean { apply } => {
-            let config = config()?;
-            let report = clean::run(config.state_dir(), config.retention_days, apply)?;
-            write_json(stdout, &report)
-        }
+        Command::Queue { view } => queue(view, &cli.config, &config()?, stdout),
+        #[cfg(unix)]
+        Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn queue(
+    view: queue_cli::View,
+    path: &std::path::Path,
+    config: &Config,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let _notifier =
+        if matches!(view, queue_cli::View::Work { .. }) && config.notifications.is_some() {
+            notify_cli::watch(path).ok()
+        } else {
+            None
+        };
+    queue_cli::run(view, config, stdout)
+}
+
+#[cfg(unix)]
+fn clean(config: &Config, apply: bool, stdout: impl Write) -> anyhow::Result<()> {
+    write_json(
+        stdout,
+        &metaphor_factory::clean::run(config.state_dir(), config.retention_days, apply)?,
+    )
 }
 
 #[cfg(unix)]
@@ -1038,7 +1066,7 @@ fn integrate(
     config: &Config,
     stdout: impl Write,
 ) -> anyhow::Result<()> {
-    use metaphor_factory::{dit::Tracker, integration::PullRequestState, workflow::Policy};
+    use metaphor_factory::workflow::Policy;
 
     let document = Policy::decode_with_workflows(&read_input(path)?, &config.workflows)?;
     let (policy, _) = document
@@ -1046,10 +1074,25 @@ fn integrate(
         .ok_or_else(|| anyhow::anyhow!("policy does not authorize integration"))?;
     let store = Store::open_for_write(&config.database_path())?;
     let _lease = store.lock_workflow(id)?;
+    let result = publish_integration(&store, id, config, &document, policy);
+    let _ = store.record_integration_result(id, result.is_ok());
+    write_json(stdout, &result?)
+}
+
+#[cfg(unix)]
+fn publish_integration(
+    store: &Store,
+    id: RunId,
+    config: &Config,
+    document: &metaphor_factory::workflow::Policy,
+    policy: &metaphor_factory::integration::IntegrationPolicy,
+) -> anyhow::Result<metaphor_factory::integration::IntegrationReceipt> {
+    use metaphor_factory::{dit::Tracker, integration::PullRequestState};
+
     let target = if policy.mode == metaphor_factory::integration::Mode::PullRequest
-        || queue_cli::is_shared(&store, id)?
+        || queue_cli::is_shared(store, id)?
     {
-        queue_cli::approval_target(&store, id)?
+        queue_cli::approval_target(store, id)?
     } else {
         None
     };
@@ -1058,7 +1101,7 @@ fn integrate(
         _ => None,
     };
     let result =
-        store.integrate_with_tracker(id, &document, &integration_artifacts(config, id), shared);
+        store.integrate_with_tracker(id, document, &integration_artifacts(config, id), shared);
     if matches!(
         result,
         Err(metaphor_factory::integration::IntegrationError::Conflict)
@@ -1083,5 +1126,5 @@ fn integrate(
                 && !store.more_slices(id)?,
         )?;
     }
-    write_json(stdout, &receipt)
+    Ok(receipt)
 }

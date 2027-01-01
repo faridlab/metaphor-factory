@@ -18,7 +18,7 @@ use crate::{run::RunId, store::Store, workflow::slots};
 pub(crate) mod processes;
 pub use processes::stop_workers;
 
-const FLAG: &str = "stop-all";
+pub(crate) const FLAG: &str = "stop-all";
 const START: &str = "last-start";
 const UNREADABLE: &str = "unreadable Factory stop flag";
 
