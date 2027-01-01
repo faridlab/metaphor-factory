@@ -1001,6 +1001,43 @@ fn check_repair_case(
     Ok(())
 }
 
+#[test]
+fn console_patch_uses_the_latest_recorded_repair_without_a_handoff() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
+    let binary = env!("CARGO_BIN_EXE_metaphor-factory");
+    let args = ["--config", "config.json", "console", "patch", "1"];
+    let artifacts = root.join("artifacts/run-1");
+    for (round, patch) in [(1, "+first round\n"), (2, "+latest round\n")] {
+        let dir = artifacts.join(format!("round-{round}"));
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("changes.patch"), patch)?;
+    }
+    fs::create_dir(artifacts.join("round-3"))?;
+
+    let patch = command(root, binary, &args)?;
+    assert!(patch.contains("Round 2 patch was not reviewed."));
+    assert!(patch.contains("+latest round\n"));
+    assert!(!patch.contains("+first round"));
+    Ok(())
+}
+
+#[test]
+fn console_patch_explains_when_no_patch_was_recorded() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+        .current_dir(root)
+        .args(["--config", "config.json", "console", "patch", "1"])
+        .output()?;
+    assert!(!output.status.success());
+    let error = String::from_utf8(output.stderr)?;
+    assert!(error.contains("No patch recorded for run 1."), "{error}");
+    Ok(())
+}
+
 fn check_repair_console(root: &Path) -> Result<()> {
     fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
     let console = |view| {

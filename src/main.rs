@@ -443,7 +443,8 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
                 "verify that the earlier provider processes stopped before recovery"
             );
             let store = Store::open_for_write(&config.database_path())?;
-            let recovered = store.confirm_stopped(id)?;
+            let recovered =
+                store.confirm_stopped_with_worker(id, config.unattended_worker.as_ref())?;
             write_json(
                 stdout,
                 &json!({"recovered": recovered, "pending_failure": store.pending_failure(id)?}),

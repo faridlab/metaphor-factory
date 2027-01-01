@@ -102,6 +102,9 @@ pub enum StoreError {
     #[cfg(unix)]
     #[error(transparent)]
     Claim(Box<crate::dit::DitError>),
+    #[cfg(unix)]
+    #[error("worker recovery: {0}")]
+    Worker(#[from] crate::isolation::IsolationError),
     #[error("run {0} has been superseded")]
     Superseded(i64),
     #[error("replacement requires the same task and a completed review with open findings")]
@@ -596,9 +599,24 @@ impl Store {
     /// Returns an error if the run cannot be read, locked, or updated.
     #[cfg(unix)]
     pub fn confirm_stopped(&self, id: RunId) -> Result<usize, StoreError> {
+        self.confirm_stopped_with_worker(id, None)
+    }
+
+    /// Remove the run's recorded containers before clearing its restart hold.
+    ///
+    /// # Errors
+    /// Returns an error if the run cannot be locked, cleaned up, or updated.
+    #[cfg(unix)]
+    pub fn confirm_stopped_with_worker(
+        &self,
+        id: RunId,
+        config: Option<&crate::isolation::WorkerConfig>,
+    ) -> Result<usize, StoreError> {
         self.run(id)?;
         let _workflow = self.lock_workflow(id)?;
         let _lock = self.lock_and_reconcile(id)?;
+        let state = self.path.parent().ok_or(StoreError::MissingParent)?;
+        let cleaned = crate::isolation::Worker::recover(state, id, config)?;
         let attempts = self.connection.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
             [id.get()],
@@ -611,7 +629,7 @@ impl Store {
                   )))",
             [id.get()],
         )?;
-        Ok(attempts.max(phase))
+        Ok(attempts.max(phase).max(usize::from(cleaned)))
     }
 
     /// Hold the run's local lease across the full workflow or publication.
