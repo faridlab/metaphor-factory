@@ -39,6 +39,7 @@ pub(crate) const SIZE_VERSION: u32 = 29;
 pub(crate) const HEALTH_VERSION: u32 = 30;
 pub(crate) const NOTICE_VERSION: u32 = 32;
 pub(crate) const QUESTIONS_VERSION: u32 = 34;
+pub(crate) const EXPLANATION_VERSION: u32 = 35;
 pub(crate) const INSTRUCTIONS_VERSION: u32 = 36;
 const SCHEMA_VERSION: u32 = INSTRUCTIONS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
@@ -421,7 +422,16 @@ const QUESTIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_questions (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS questions_by_run ON run_questions(run_id, attempt_id);";
 
-const ADDED_TABLES: [(u32, &str); 25] = [
+const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    document TEXT NOT NULL,
+    commits TEXT NOT NULL,
+    choice TEXT CHECK(choice IN ('answered','explanation-requested','skipped')),
+    merged_at INTEGER,
+    merge_revision TEXT
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 26] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -446,6 +456,7 @@ const ADDED_TABLES: [(u32, &str); 25] = [
     (HEALTH_VERSION, HEALTH_SCHEMA),
     (NOTICE_VERSION, NOTICE_SCHEMA),
     (QUESTIONS_VERSION, QUESTIONS_SCHEMA),
+    (EXPLANATION_VERSION, EXPLANATION_SCHEMA),
     (INSTRUCTIONS_VERSION, include_str!("instructions.sql")),
 ];
 

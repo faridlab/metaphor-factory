@@ -152,7 +152,10 @@ impl Document {
             } else if !kinds.insert(s.kind) {
                 errors.push(Problem::new(&s.id, "duplicate step kind"));
             }
-            if matches!(s.kind, Kind::Implement | Kind::Plan | Kind::Reproduce) {
+            if matches!(
+                s.kind,
+                Kind::Implement | Kind::Plan | Kind::Reproduce | Kind::Describe
+            ) {
                 if self.inputs.task != "text" {
                     errors.push(Problem::new(&s.id, "task input must be text"));
                 }
@@ -198,8 +201,58 @@ impl Document {
                 Self::validate_proof(policy, &named, &mut errors);
             }
         }
+        self.validate_comparison(&kinds, &named, policy, &mut errors);
         self.paths(&ids, &mut errors);
         errors
+    }
+
+    fn validate_comparison(
+        &self,
+        kinds: &BTreeSet<Kind>,
+        named: &BTreeSet<&String>,
+        policy: Option<&PolicyDocument>,
+        errors: &mut Vec<Problem>,
+    ) {
+        if !kinds.contains(&Kind::Describe)
+            && !kinds.contains(&Kind::Compare)
+            && policy.is_none_or(|p| p.refactor.is_none())
+        {
+            return;
+        }
+        for kind in [Kind::Describe, Kind::Compare] {
+            if !kinds.contains(&kind) {
+                errors.push(Problem::new(kind.name(), "missing mandatory step"));
+            }
+        }
+        if kinds.contains(&Kind::Reproduce) || kinds.contains(&Kind::Prove) {
+            errors.push(Problem::new(
+                "compare",
+                "cannot combine refactor and bugfix steps",
+            ));
+        }
+        if let Some(policy) = policy {
+            if let Some(settings) = &policy.refactor {
+                if settings.tests_first
+                    && self.steps.iter().any(|s| {
+                        s.kind == Kind::Plan
+                            && (matches!(s.when, When::Always) || policy.planning.is_some())
+                    })
+                {
+                    errors.push(Problem::new(
+                        "describe",
+                        "tests_first requires the first provider call. Plan slices separately",
+                    ));
+                }
+                if let Err(reason) = settings.validate(policy, named) {
+                    errors.push(Problem::new("compare", reason));
+                }
+            } else {
+                errors.push(Problem::new(
+                    "describe",
+                    "policy requires refactor settings",
+                ));
+            }
+        }
     }
 
     fn validate_proof(
@@ -294,14 +347,16 @@ impl Document {
 impl Step {
     fn must_precede(&self, next: &Self) -> bool {
         use Kind::{
-            Approval, Gates, Implement, Integrate, Plan, Prove, Reproduce, Review, Tracker,
+            Approval, Compare, Describe, Gates, Implement, Integrate, Plan, Prove, Reproduce,
+            Review, Tracker,
         };
         match next.kind {
             Plan | Reproduce => false,
-            Implement => matches!(self.kind, Plan | Reproduce),
-            Prove => self.kind == Implement,
+            Describe => self.kind == Plan,
+            Implement => matches!(self.kind, Plan | Reproduce | Describe),
+            Prove | Compare => self.kind == Implement,
             Gates => {
-                matches!(self.kind, Implement | Prove)
+                matches!(self.kind, Implement | Prove | Compare)
                     || (next.gate.is_none() && self.gate.is_some())
             }
             Review => self.kind == Gates,
@@ -316,6 +371,8 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Plan => "plan",
+            Self::Describe => "describe",
+            Self::Compare => "compare",
             Self::Reproduce => "reproduce",
             Self::Prove => "prove",
             Self::Implement => "implement",

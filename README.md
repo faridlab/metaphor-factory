@@ -102,6 +102,8 @@ Set the optional `commit_subject` when the project requires a descriptive subjec
 
 For work that needs an approach agreed before implementation, enable [technical planning](docs/planning.md). See the [example policy](docs/planning-policy.json). To let an implementer pause for an owner decision during the work, enable [implementation questions](docs/questions.md).
 
+Enable [change explanations](docs/explanations.md) to find the reason for a line, review important areas before approval and see monthly reading counts.
+
 ```sh
 metaphor-factory plan --policy policy.json
 ```
@@ -499,6 +501,45 @@ The first implementation call may add only new regular test files. Factory runs 
 For Cargo, use the standard output with one named test, a matching summary and a single `Running` line that identifies the new test file. For a different native runner, use a rule such as `{"kind":"expected_text","failed":"empty input assertion failed","passed":"empty input assertion passed"}`. Choose two distinct, exact output lines that only the executed assertion can produce. A matching line must occur once and agree with the exit status. Output that looks like a setup failure, such as “not found” or “timed out”, is inconclusive for this kind of rule. Inconclusive results, including truncated output, timeouts and empty test selections, stop the run as unproven.
 
 The final `bugfix.json` receipt and `run audit` include the base, test and fixed revisions, matched results, receipt paths and scanned report. The gate’s `reuse_on_resume` setting applies to both proofs. Approval verifies the receipts and logs. The existing DIT approval comment includes the root cause, fix and prevention.
+
+### Refactor without changing behaviour
+
+Select [`refactor.v1`](workflows/refactor.v1.json) for a change that preserves existing behaviour. Choose checks that exercise the affected code, including edge cases. For example, this policy asks for new integration tests before simplifying a Rust library.
+
+```json
+{
+  "version": 1,
+  "workflow": "refactor.v1",
+  "write_paths": ["src", "tests"],
+  "timeout_seconds": 120,
+  "attempts": 1,
+  "refactor": {
+    "test_paths": ["tests"],
+    "gates": ["examples"],
+    "tests_first": true
+  },
+  "gates": [{
+    "name": "examples",
+    "operation": {"kind": "native", "program": "cargo", "args": ["test", "--locked"]}
+  }]
+}
+```
+
+The owner decides whether the area needs more tests. With `tests_first`, the first provider call can only add regular files under `test_paths` within the write scope. Factory commits them separately and runs the comparison gates on the base plus that commit. Choose gates that discover the new files. With `tests_first` omitted or false, Factory uses the original base directly. The refactor must leave protected paths, existing tests and check files unchanged. Review focuses on behaviour and architecture rules. New features are findings.
+
+List at least one policy gate in `refactor.gates`. All comparison gates must pass on both revisions. Other policy gates still run on the final revision. Include a benchmark gate when available and let it enforce any performance budget. An optional `coverage_gate` names a separate gate to record. Factory does not calculate coverage. Each gate name must appear only once across the comparison settings.
+
+For a native `cargo test` gate, use standard named test output. With `tests_first`, each such comparison gate must run at least one active test on the base. Factory counts passed and ignored tests by name across test binaries. When comparing documentation tests, it ignores source line numbers and keeps the item name and test mode. A lower count for a name or a newly ignored test produces a finding. Quiet output without names and truncated comparison output cannot establish the test inventory. Split large suites across gates.
+
+Factory compares explicit Rust `pub` headers in changed files using the code index lexer. It ignores whitespace, comments and function bodies. A removed or changed declaration, including a move between files, is a critical finding. This check can flag parameter renames. It does not resolve exports, expand macros, evaluate conditional compilation or reliably compare complex syntax, enum variants or implicit trait members. For other languages or a more precise check, add `"interface_gates": ["exports"]` to `refactor` and define a native gate called `exports`. Print one deterministic signature per line on stdout. Factory compares distinct nonempty lines in any order. Keep diagnostics on stderr.
+
+Inspect the paired outcomes, durations, test names, interface findings and receipt paths under `refactor.gates` and `refactor.interface` in `run audit`. The run also saves `refactor.json`. The gate's `reuse_on_resume` setting applies to both revisions. Approval verifies the reviewed checkpoint, receipts and logs. To accept an intentional interface change, repeat the exact critical finding summary and give a reason for that revision.
+
+```sh
+metaphor-factory run finding accept "$RUN" "$FINDING" --revision "$TESTED_COMMIT" --operator "$OPERATOR" --reason "$REASON" --confirm-finding "$SUMMARY"
+```
+
+Each step makes at most one commit. The shipped workflow disables automatic repair rounds. Use plan slices for large refactors so each slice runs its own gates and review. When tests must come first, plan the slices separately so planning does not take the first provider call.
 
 ### Choose agents for implementation and review
 

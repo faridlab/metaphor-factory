@@ -478,22 +478,32 @@ pub(crate) fn blocker(id: &str, text: &str) -> RecordedFinding {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct Claims {
     changed_files: BTreeSet<String>,
     gates_run: BTreeSet<String>,
 }
 
-// Retain only the two claim lists consumed by the reviewer.
+// Keep only the requested fields, never the raw provider reply.
 pub(crate) fn checkpoint_claims(
     output: &str,
     scanner: Scanner<'_>,
+    criteria: bool,
+    explain: bool,
 ) -> Result<String, WorkflowError> {
-    let Ok(claims) = serde_json::from_str::<Claims>(output) else {
-        return Ok(String::new());
+    let claims = match serde_json::from_str::<Claims>(output) {
+        Ok(claims) => claims,
+        Err(_) if criteria => return Ok(String::new()),
+        Err(_) => Claims::default(),
     };
     for name in claims.changed_files.iter().chain(&claims.gates_run) {
         scanner.check("implementation claim", name)?;
+    }
+    if explain {
+        let explanation = crate::explanation::Explanation::parse(output, scanner)?;
+        let mut report = serde_json::to_value(claims)?;
+        report["explanation"] = serde_json::to_value(explanation)?;
+        return Ok(serde_json::to_string(&report)?);
     }
     Ok(serde_json::to_string(&claims)?)
 }
@@ -529,21 +539,23 @@ pub(crate) fn claim_findings(
         for name in claimed {
             scanner.check("implementation claim", &name)?;
             if !actual.contains(name.as_str()) {
-                findings.push(ReportedFinding {
-                    severity: Severity::Major,
-                    category: "implementation_claim".into(),
-                    file: None,
-                    line: None,
-                    summary: format!("Unverified {kind} claim: {name}"),
-                    failure_scenario:
-                        "The implementation report disagrees with the recorded handoff.".into(),
-                    suggested_fix: "Check the tested revision and the runner's gate receipts."
-                        .into(),
-                });
+                findings.push(unsupported(format!("Unverified {kind} claim: {name}")));
             }
         }
     }
     Ok(findings)
+}
+
+pub(crate) fn unsupported(summary: String) -> ReportedFinding {
+    ReportedFinding {
+        severity: Severity::Major,
+        category: "implementation_claim".into(),
+        file: None,
+        line: None,
+        summary,
+        failure_scenario: "The implementation report disagrees with the recorded handoff.".into(),
+        suggested_fix: "Check the tested revision and the runner's gate receipts.".into(),
+    }
 }
 
 #[cfg(test)]

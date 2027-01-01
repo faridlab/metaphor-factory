@@ -695,7 +695,7 @@ fn health_upgrade_preserves_version_25_audit() -> anyhow::Result<()> {
         .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
         .id;
     db.connection.execute_batch(
-        "DROP TABLE health_runs; DROP TABLE health_weeks; DROP TABLE health_samples; PRAGMA user_version=25;",
+        "DROP TABLE health_runs; DROP TABLE health_weeks; DROP TABLE health_samples; DROP TABLE run_explanations; PRAGMA user_version=25;",
     )?;
     drop(db);
     let before = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
@@ -705,6 +705,9 @@ fn health_upgrade_preserves_version_25_audit() -> anyhow::Result<()> {
     upgraded
         .connection
         .prepare("SELECT revision FROM health_samples")?;
+    upgraded
+        .connection
+        .prepare("SELECT document,choice,merged_at FROM run_explanations")?;
     Ok(())
 }
 

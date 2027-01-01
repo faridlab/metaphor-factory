@@ -15,11 +15,10 @@ pub(super) enum Runner {
 
 impl Runner {
     pub(super) fn accepts(&self, operation: &Operation) -> bool {
-        let Operation::Native { program, args } = operation else {
+        let Operation::Native { .. } = operation else {
             return false;
         };
-        let cargo = Path::new(program).file_name().is_some_and(|p| p == "cargo")
-            && args.first().is_some_and(|a| a == "test");
+        let cargo = operation.cargo_test();
         let valid = |s: &str| {
             !s.is_empty() && s.trim() == s && s.len() <= 256 && !s.chars().any(char::is_control)
         };

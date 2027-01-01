@@ -8,6 +8,8 @@ mod console;
 #[cfg(unix)]
 mod execution;
 #[cfg(unix)]
+mod explain_cli;
+#[cfg(unix)]
 mod findings_cli;
 #[cfg(unix)]
 mod health_cli;
@@ -323,6 +325,9 @@ enum RunCommand {
     /// Stop after this integrated slice and report the remaining titles.
     #[cfg(unix)]
     StopSeries { id: RunId },
+    /// Find the reason for a line or inspect a review before approval.
+    #[cfg(unix)]
+    Explain(explain_cli::Args),
     /// Approve the reviewed revision or decide a technical plan.
     #[cfg(unix)]
     Approve(ApproveArgs),
@@ -356,6 +361,9 @@ struct ApproveArgs {
     operator: String,
     #[arg(long)]
     complete_issue: bool,
+    /// Record one choice for the review's reading questions.
+    #[arg(long, value_enum, conflicts_with = "plan")]
+    reading: Option<metaphor_factory::explanation::Choice>,
     /// Decide this technical plan digest at the given base revision.
     #[arg(long, conflicts_with = "complete_issue")]
     plan: Option<String>,
@@ -851,6 +859,8 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         #[cfg(unix)]
         RunCommand::DecideInstruction(args) => instruction_cli::decide(&args, config, stdout),
         #[cfg(unix)]
+        RunCommand::Explain(args) => explain_cli::run(&args, config, stdout),
+        #[cfg(unix)]
         RunCommand::Answer(args) => answer(args, config, stdout),
         #[cfg(unix)]
         RunCommand::Finding { decision } => decide_finding(decision, config, stdout),
@@ -1090,6 +1100,7 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
         revision,
         operator,
         complete_issue,
+        reading,
         plan,
         reject,
     } = args;
@@ -1125,7 +1136,8 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
         } else {
             None
         };
-        let (approval, publication) = store.approve_for_tracker(id, revision, operator, shared)?;
+        let (approval, publication) =
+            store.approve_for_tracker_with_reading(id, revision, operator, shared, reading)?;
         if !publication.published {
             let tracker = match &target {
                 Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
@@ -1148,7 +1160,7 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
             !queue_cli::is_shared(&store, id)?,
             "shared queue approval requires --complete-issue"
         );
-        store.approve(id, revision, operator)?
+        store.approve_with_reading(id, revision, operator, reading)?
     };
     write_json(stdout, &approval)
 }
