@@ -132,6 +132,11 @@ impl WorkspaceConfig {
         self.environments.keys()
     }
 
+    #[cfg(unix)]
+    pub(crate) fn orcargo_environment(&self, name: &str) -> Option<&str> {
+        Some(&self.environments.get(name)?.orcargo.as_ref()?.environment)
+    }
+
     pub(crate) fn select<'a>(
         &'a self,
         project: &str,

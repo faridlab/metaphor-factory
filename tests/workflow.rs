@@ -2420,6 +2420,7 @@ fn reuse_advice_rides_an_existing_gate_repair_and_never_requests_a_review_repair
             let run = store
                 .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
                 .id;
+            store.record_target(run, "demo", ".")?;
             let policy = Policy::decode(&serde_json::to_vec(&json!({
                 "version":1,"write_paths":["added.rs"],"timeout_seconds":10,"attempts":1,
                 "context":{},"review":{"blocking_severity":"nit"},
@@ -2461,7 +2462,7 @@ printf '%s\n' '{"event":"started","session":"implement"}' '{"event":"completed",
                 &mut FixtureProvider {
                     script: r#"set -e
 prompt=$(cat)
-for word in 'shared.rs:1 weighted_total' 'added.rs:1 batch_total' 'separate protocol versions'; do
+for word in 'Advisory health' 'shared.rs:1 weighted_total' 'added.rs:1 batch_total' 'separate protocol versions'; do
     printf '%s' "$prompt" | grep -q "$word"
 done
 printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","output":"{\"summary\":\"checked\",\"findings\":[]}"}'
@@ -2475,6 +2476,14 @@ printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","ou
                 matches!(&ready.review.findings[..], [Finding::Structured(row)] if row.anchored && row.id.starts_with("reuse-"))
             );
             assert_eq!(store.attempts(run)?.len(), 3);
+            let audit = serde_json::to_value(store.audit(run)?)?;
+            let copies = audit["health"]["added"]["copies"].as_array().unwrap();
+            assert_eq!(copies.len(), 1);
+            assert_eq!(copies[0]["sites"][0]["path"], "added.rs");
+            assert_eq!(copies[0]["existing"][0]["path"], "shared.rs");
+            let trend = store.health_trend("demo", ".", "repair")?;
+            assert_eq!(trend["places"][0]["runs"], json!([run]));
+            assert_eq!(trend["points"].as_array().unwrap().len(), 2);
             Ok(())
         },
     )
@@ -3001,6 +3010,76 @@ printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","ou
                 assert_eq!(attempt["agent"]["sha256"].as_str().map(str::len), Some(64));
                 assert_eq!(attempt["agent"], snapshot["agent"]);
             }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn large_run_audits_health_skip_without_a_partial_sample() -> Result<()> {
+    with_fixture_tracker(
+        "large_run_audits_health_skip_without_a_partial_sample",
+        || {
+            let fixture = tempfile::tempdir()?;
+            let root = fixture.path().canonicalize()?;
+            let source = root.join("source");
+            initialize_source(&source)?;
+            fs::create_dir(source.join(".dit"))?;
+            fs::write(source.join(".dit/config.yaml"), "")?;
+            fs::write(source.join("scenario"), "review")?;
+            for i in 0..513 {
+                fs::write(source.join(format!("module_{i}.rs")), "fn small() {}\n")?;
+            }
+            command(&source, "git", &["add", "--", "*.rs"])?;
+            command(&source, "git", &["commit", "-qm", "Add modules"])?;
+            let base = command(&source, "git", &["rev-parse", "HEAD"])?
+                .trim()
+                .to_owned()
+                .try_into()?;
+            let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+            let run = store
+                .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+                .id;
+            store.record_target(run, "demo", ".")?;
+            let ready = workflow::execute(
+                &store,
+                &Tracker::Checkout(&source),
+                &Inputs {
+                    run,
+                    source: &source,
+                    workspace_root: &root,
+                    expected_base: &base,
+                    scope: Path::new("."),
+                    state_dir: &root,
+                    environment: "fixture",
+                    task: "Set the answer",
+                    brief: None,
+                    policy: &policy("true")?,
+                    orcargo: None,
+                    worker: None,
+                },
+                &mut FixtureProvider {
+                    script: CHANGE,
+                    cancel_on_start: None,
+                },
+                &mut FixtureProvider {
+                    script: REVIEW,
+                    cancel_on_start: None,
+                },
+                &AtomicBool::new(false),
+            )?;
+            assert!(!ready.review.blocks_approval());
+            assert_eq!(store.attempts(run)?.len(), 2);
+            let audit = store.audit(run)?.health.unwrap();
+            assert_eq!(audit["status"], "skipped");
+            let reason = audit["reason"].as_str().unwrap();
+            for expected in ["file limit", "512", "513", "health compare"] {
+                assert!(reason.contains(expected), "{reason}");
+            }
+            assert_eq!(
+                store.health_trend("demo", ".", "repair")?["points"],
+                json!([])
+            );
             Ok(())
         },
     )

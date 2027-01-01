@@ -89,7 +89,7 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
             .pragma_update(None, "user_version", version)?;
         drop(store);
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 29);
+        assert_eq!(schema_version(&upgraded.connection)?, 32);
         upgraded
             .connection
             .prepare("SELECT report FROM overlap_estimates")?;
@@ -117,7 +117,7 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 29);
+        assert_eq!(schema_version(db)?, 32);
         db.execute_batch(
             "DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets;
                           DROP TABLE run_checkpoints; DROP TABLE technical_plans;",
@@ -687,6 +687,28 @@ fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Resu
 }
 
 #[test]
+fn health_upgrade_preserves_version_25_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let db = Store::open_for_write(&path)?;
+    let run = db
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    db.connection.execute_batch(
+        "DROP TABLE health_runs; DROP TABLE health_weeks; DROP TABLE health_samples; PRAGMA user_version=25;",
+    )?;
+    drop(db);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, 32);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded
+        .connection
+        .prepare("SELECT revision FROM health_samples")?;
+    Ok(())
+}
+
+#[test]
 fn versions_25_and_28_upgrade_without_losing_runs_or_checkpoints() -> anyhow::Result<()> {
     for version in [25, 28] {
         let dir = tempfile::tempdir()?;
@@ -714,7 +736,7 @@ fn versions_25_and_28_upgrade_without_losing_runs_or_checkpoints() -> anyhow::Re
                 .is_none()
         );
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 29);
+        assert_eq!(schema_version(&upgraded.connection)?, 32);
         let after = upgraded.audit(run)?;
         assert!(after.change_size.is_none() && after.slice.is_none());
         upgraded

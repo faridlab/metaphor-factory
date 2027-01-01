@@ -797,6 +797,9 @@ impl Restart {
                 .progress
                 .as_ref()
                 .and_then(|(_, history)| history.owner_note()),
+            // Publishing the saved review above already recorded its health.
+            health: None,
+            measurement: None,
         })
     }
 }

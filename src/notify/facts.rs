@@ -1,0 +1,241 @@
+use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
+
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+
+use crate::run::RunId;
+use crate::secret_scan::Scanner;
+use crate::store::{Store, StoreError};
+
+// Add agent questions here when there is a durable question and resolution.
+// The queue's manual "question" hold has no agent question attached to it.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Approval,
+    Plan,
+    Held,
+    Limit,
+    Stop,
+    Integration,
+    Queue,
+}
+
+impl Kind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::Plan => "plan_approval",
+            Self::Held => "run_held",
+            Self::Limit => "provider_limit",
+            Self::Stop => "emergency_stop",
+            Self::Integration => "integration_failed",
+            Self::Queue => "queue_failed",
+        }
+    }
+
+    fn sentence(self) -> &'static str {
+        match self {
+            Self::Approval => "Approval needed.",
+            Self::Plan => "Plan approval needed.",
+            Self::Held => "Run held.",
+            Self::Limit => "Provider limit reached.",
+            Self::Stop => "Emergency stop.",
+            Self::Integration => "Integration failed.",
+            Self::Queue => "Queue finished with failures.",
+        }
+    }
+}
+
+pub(super) struct Fact {
+    pub kind: Kind,
+    pub run: i64,
+    pub text: String,
+}
+
+type Facts = BTreeMap<String, Fact>;
+
+fn project(name: &str) -> String {
+    let leaf = name.rsplit('/').next().unwrap_or_default();
+    let clean: String = leaf.chars().filter(|c| !c.is_control()).collect();
+    if clean.is_empty()
+        || clean == ".."
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c))
+        || Scanner::default().check("project", &clean).is_err()
+    {
+        return "project".into();
+    }
+    clean.chars().take(48).collect()
+}
+
+// Only the identity of an open failure survives. No error, branch or receipt is copied.
+fn outcome(db: &Connection, operation: &str, run: i64, success: bool) -> rusqlite::Result<()> {
+    let sql = if success {
+        "DELETE FROM operation_failures WHERE operation=?1 AND run_id=?2"
+    } else {
+        "INSERT INTO operation_failures(operation,run_id)
+         SELECT ?1,?2 WHERE ?2=0 OR EXISTS(SELECT 1 FROM runs WHERE id=?2)
+         ON CONFLICT(operation,run_id) DO NOTHING"
+    };
+    db.execute(sql, (operation, run))?;
+    Ok(())
+}
+
+impl Store {
+    /// Remember an unsuccessful delivery until a successful retry.
+    ///
+    /// # Errors
+    /// Returns an error if the outcome cannot be saved.
+    pub fn record_integration_result(&self, id: RunId, success: bool) -> rusqlite::Result<()> {
+        outcome(&self.connection, "integration", id.get(), success)
+    }
+
+    /// Save the outcomes together at the end of a queue pass.
+    ///
+    /// # Errors
+    /// Returns an error if the outcomes cannot be saved.
+    pub fn record_queue_result(
+        &self,
+        results: &[(RunId, bool)],
+        intake: Option<bool>,
+    ) -> rusqlite::Result<()> {
+        if results.is_empty() && intake.is_none() {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        for &(id, success) in results {
+            outcome(&tx, "queue", id.get(), success)?;
+        }
+        if let Some(success) = intake {
+            outcome(&tx, "queue", 0, success)?;
+        }
+        tx.commit()
+    }
+
+    pub(super) fn facts(&self) -> anyhow::Result<Facts> {
+        let mut facts = Facts::new();
+        let state = self.state_dir()?;
+        if crate::safety::reason(state).is_some() {
+            let generation = state
+                .join(crate::safety::FLAG)
+                .symlink_metadata()
+                .map_or_else(
+                    |_| "unknown".into(),
+                    |m| format!("{}-{}-{}", m.ino(), m.ctime(), m.ctime_nsec()),
+                );
+            global(&mut facts, Kind::Stop, &generation);
+        }
+        let db = &self.connection;
+        let mut query = db.prepare(
+            "SELECT r.id, r.issue,
+                CASE WHEN approved.run_id IS NOT NULL THEN 'approved'
+                     WHEN r.status='registered' AND v.attempt_id IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM attempt_events e
+                            WHERE e.attempt_id=v.attempt_id AND e.name='round_reviewed')
+                     THEN CASE WHEN coalesce(v.blocking_findings,v.findings)=0
+                          THEN 'awaiting_approval' ELSE 'changes_required' END
+                     ELSE r.status END,
+                COALESCE(c.project, CASE WHEN json_valid(q.request) THEN
+                    json_extract(q.request,'$.spec.target.project') END, ''),
+                COALESCE(c.workspace, CASE WHEN json_valid(q.request) THEN
+                    json_extract(q.request,'$.spec.target.workspace') END, ''),
+                q.hold_reason, p.attempt_id, l.run_id IS NOT NULL,
+                COALESCE(c.waiting_since, ''), c.conflict_at, i.id, f.id,
+                COALESCE((SELECT max(e.id) FROM attempt_events e
+                    WHERE e.attempt_id=v.attempt_id AND e.name='approval_requested'),v.attempt_id,0),
+                COALESCE(a.id,0)
+             FROM runs r
+             LEFT JOIN attempts a ON a.id=(SELECT max(id) FROM attempts WHERE run_id=r.id)
+             LEFT JOIN approvals approved ON approved.run_id=r.id AND approved.attempt_id=a.id
+             LEFT JOIN run_controls c ON c.run_id=r.id
+             LEFT JOIN queue_entries q ON q.run_id=r.id
+             LEFT JOIN reviews v ON v.run_id=r.id AND v.attempt_id=a.id
+             LEFT JOIN technical_plans p ON p.run_id=r.id AND p.decision='pending'
+             LEFT JOIN limit_holds l ON l.run_id=r.id AND l.released=0
+             LEFT JOIN operation_failures i ON i.run_id=r.id AND i.operation='integration'
+             LEFT JOIN operation_failures f ON f.run_id=r.id AND f.operation='queue'
+             WHERE r.status IN ('awaiting_approval','changes_required','gate_held','tracker_held','interrupted')
+                OR (r.status='registered' AND (q.hold_reason IS NOT NULL OR v.attempt_id IS NOT NULL))
+                OR c.conflict_at IS NOT NULL OR i.id IS NOT NULL OR f.id IS NOT NULL")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = RunId::new(row.get(0)?)?;
+            match self.ensure_current(id) {
+                Err(StoreError::Superseded(_)) => continue,
+                result => result?,
+            }
+            add_run(&mut facts, row, id.get())?;
+        }
+        let intake: Option<i64> = db.query_row(
+            "SELECT max(id) FROM operation_failures WHERE operation='queue' AND run_id=0",
+            [],
+            |row| row.get(0),
+        )?;
+        if let Some(id) = intake {
+            global(&mut facts, Kind::Queue, &id.to_string());
+        }
+        Ok(facts)
+    }
+}
+
+fn global(facts: &mut Facts, kind: Kind, generation: &str) {
+    facts.insert(
+        format!("{}:{generation}", kind.name()),
+        Fact {
+            kind,
+            run: 0,
+            text: format!("{} metaphor-factory queue status", kind.sentence()),
+        },
+    );
+}
+
+fn add_run(facts: &mut Facts, row: &rusqlite::Row<'_>, run: i64) -> rusqlite::Result<()> {
+    let issue: u32 = row.get(1)?;
+    let status: String = row.get(2)?;
+    let name = row.get_ref(3)?.as_str().unwrap_or_default();
+    let workspace = row.get_ref(4)?.as_str().unwrap_or_default();
+    let name = project(if name == "." { workspace } else { name });
+    let mut add = |kind: Kind, source: String| {
+        facts.insert(
+            format!("{}:{run}:{source}", kind.name()),
+            Fact {
+                kind,
+                run,
+                text: format!(
+                    "{name} #{issue} {} metaphor-factory run audit {run}",
+                    kind.sentence()
+                ),
+            },
+        );
+    };
+    let hold: Option<String> = row.get(5)?;
+    let plan: Option<i64> = row.get(6)?;
+    let waiting: String = row.get(8)?;
+    let attempt: i64 = row.get(13)?;
+    match (status.as_str(), plan, hold.as_deref()) {
+        ("awaiting_approval", _, _) => add(Kind::Approval, row.get::<_, i64>(12)?.to_string()),
+        ("gate_held", Some(id), _) => add(Kind::Plan, id.to_string()),
+        ("gate_held", _, _) if row.get::<_, bool>(7)? => {
+            add(Kind::Limit, format!("{attempt}:{waiting}"));
+        }
+        ("registered", _, Some("rate_limited")) => add(Kind::Limit, attempt.to_string()),
+        ("gate_held" | "tracker_held" | "interrupted" | "changes_required", _, _)
+        | ("registered", _, Some(_)) => add(Kind::Held, format!("{status}:{attempt}:{waiting}")),
+        _ => {}
+    }
+    if let Some(id) = row.get::<_, Option<i64>>(10)? {
+        add(Kind::Integration, id.to_string());
+    } else if let Some(time) = row.get::<_, Option<String>>(9)? {
+        add(Kind::Integration, time);
+    }
+    if let Some(id) = row.get::<_, Option<i64>>(11)?
+        && !matches!(
+            status.as_str(),
+            "approved" | "cancelled" | "recovered" | "awaiting_approval"
+        )
+    {
+        add(Kind::Queue, id.to_string());
+    }
+    Ok(())
+}

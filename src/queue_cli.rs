@@ -18,7 +18,7 @@ use metaphor_factory::{
     handoff::Revision,
     isolation::IsolationError,
     overlap::{Inspector, Mode, Work},
-    queue::{Decision, QueueHold, QueueRequest},
+    queue::{Decision, QueueHold, QueueItem, QueueRequest},
     run::{RunId, RunStatus},
     safety,
     shared_dit::{SharedConfig, SharedTracker},
@@ -27,14 +27,16 @@ use metaphor_factory::{
     worktree::WorktreeError,
 };
 
+mod health;
+
 use crate::execution::{Prepared, cancellation};
 use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DecisionLimits {
-    total: NonZeroUsize,
-    per_project: NonZeroUsize,
+    pub(crate) total: NonZeroUsize,
+    pub(crate) per_project: NonZeroUsize,
 }
 
 impl Default for DecisionLimits {
@@ -311,16 +313,22 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
         return write_json(stdout, &json!([]));
     }
     let store = Store::open_for_read(&path)?;
+    let health = health::preview(config, &store)?;
     if decisions {
         let decisions = store.queue_decisions()?;
-        if config.overlap.mode == Mode::Off {
+        if config.overlap.mode == Mode::Off && health.is_empty() {
             return write_json(stdout, &decisions);
         }
         let mut rows: Vec<_> = decisions
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()?;
-        for report in store.overlap_estimates(None)? {
+        let estimates = if config.overlap.mode == Mode::Off {
+            Vec::new()
+        } else {
+            store.overlap_estimates(None)?
+        };
+        for report in estimates {
             if let Some(row) = rows
                 .iter_mut()
                 .find(|row| row["run"]["id"] == report["run_id"])
@@ -334,28 +342,42 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
                 }));
             }
         }
+        rows.extend(health);
         write_json(stdout, &rows)
     } else {
-        write_json(stdout, &store.queue_items()?)
+        let mut items = store.queue_items()?;
+        for report in health {
+            if report["held"] == true
+                && let Some(item) = items
+                    .iter_mut()
+                    .find(|item| report["run_id"] == item.run.id.get())
+            {
+                item.hold_reason
+                    .get_or_insert_with(|| "health_limit".into());
+            }
+        }
+        write_json(stdout, &items)
     }
 }
 
 #[derive(Default, Serialize)]
-struct Status {
-    worker_active: bool,
+pub(crate) struct Status {
+    pub(crate) worker_active: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    stopped: bool,
+    pub(crate) stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_reason: Option<String>,
-    running: usize,
-    pending: usize,
-    paused: usize,
-    held: usize,
-    decisions: usize,
+    pub(crate) running: usize,
+    pub(crate) pending: usize,
+    pub(crate) paused: usize,
+    pub(crate) held: usize,
+    pub(crate) decisions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     decision_limit: Option<Blockers>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     overlap_estimates: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    health: Vec<serde_json::Value>,
 }
 
 fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -379,7 +401,10 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     write_json(stdout, &summary)
 }
 
-fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
+pub(crate) fn queue_counts(
+    config: &Config,
+    summary: &mut Status,
+) -> anyhow::Result<Vec<QueueItem>> {
     let path = config.database_path();
     if path.try_exists()? {
         let store = Store::open_for_read(&path)?;
@@ -387,16 +412,25 @@ fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
         if config.overlap.mode != Mode::Off {
             summary.overlap_estimates = store.overlap_estimates(None)?;
         }
+        summary.health = health::preview(config, &store)?;
         summary.decisions = decisions.len();
         summary.decision_limit = config.decision_limits.blockers(&decisions);
         summary.stopped |= store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
-        for item in store.queue_items()?.into_iter().filter(|item| item.current) {
+        let items = store.queue_items()?;
+        for item in items.iter().filter(|item| item.current) {
             match (
                 item.dispatched,
                 item.hold_reason.as_deref(),
                 item.run.status,
             ) {
+                (false, None, _)
+                    if summary.health.iter().any(|report| {
+                        report["run_id"] == item.run.id.get() && report["held"] == true
+                    }) =>
+                {
+                    summary.held += 1;
+                }
                 (false, None, _) => summary.pending += 1,
                 (false, Some("operator_paused"), _) => summary.paused += 1,
                 (
@@ -428,8 +462,9 @@ fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
                 _ => {}
             }
         }
+        return Ok(items);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 pub(crate) fn resume(
@@ -617,7 +652,7 @@ fn work(
             }
             None => 0,
         };
-        let failures = work_pass(
+        let results = work_pass(
             config,
             &store,
             jobs,
@@ -626,6 +661,8 @@ fn work(
             &mut inspector,
             &mut stdout,
         )?;
+        let _ = store.record_queue_result(&results, intake.map(|_| intake_failures == 0));
+        let failures = results.iter().filter(|(_, success)| !success).count();
         if let Some(reason) = safety::reason(config.state_dir()) {
             return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
         }
@@ -700,14 +737,14 @@ fn work_pass(
     priority: Option<(RunId, &str)>,
     inspector: &mut Inspector<'_>,
     mut stdout: impl Write,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<Vec<(RunId, bool)>> {
     let path = config.database_path();
     let mut pending = pending_requests(config, store, priority)?;
     inspector.begin();
     inspector.refresh(store)?;
-    thread::scope(|scope| -> anyhow::Result<usize> {
+    thread::scope(|scope| -> anyhow::Result<Vec<(RunId, bool)>> {
         let mut active: Vec<(RunId, Resources)> = Vec::new();
-        let mut failures = 0;
+        let mut results = Vec::new();
         let (sender, receiver) = mpsc::channel();
         loop {
             while active.len() < jobs
@@ -732,6 +769,12 @@ fn work_pass(
                     break;
                 };
                 let id = entry.run;
+                if let Some(report) = health::choice(config, store, &entry, true)? {
+                    write_json(&mut stdout, &report)?;
+                    if report["held"] == true {
+                        continue;
+                    }
+                }
                 if !entry.resume_publication
                     && let Some(work) = &resources.work
                 {
@@ -767,14 +810,12 @@ fn work_pass(
                 });
             }
             if active.is_empty() {
-                return Ok(failures);
+                return Ok(results);
             }
             preview_busy(&pending, &active, inspector, store)?;
             let (id, result) = receiver.recv()?;
             active.retain(|(running, _)| running.get() != id.get());
-            if !report_result(store, &mut stdout, id, result)? {
-                failures += 1;
-            }
+            results.push((id, report_result(store, &mut stdout, id, result)?));
             inspector.refresh(store)?;
         }
     })
@@ -946,6 +987,9 @@ fn execution_result(
                 "status": store.run(id)?.status,
                 "tested_revision": ready.tested,
             });
+            if let Some(health) = ready.health {
+                output["health"] = health;
+            }
             if let Some(note) = ready.draft_decision_for_owner {
                 output["draft_decision_for_owner"] = json!(note);
             }

@@ -85,6 +85,9 @@ fn decision_attempts(version: u32) -> &'static str {
         AND a.id = (SELECT MAX(id) FROM attempts WHERE run_id = a.run_id))"
 }
 
+pub(crate) const TARGET_COLUMNS: &str = "CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.workspace') ELSE x.workspace END,
+            CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.project') ELSE x.project END";
+
 fn decision_query(version: u32) -> String {
     let controls = if version >= crate::store::CONTROL_VERSION {
         "run_controls"
@@ -100,8 +103,7 @@ fn decision_query(version: u32) -> String {
     let attempts = decision_attempts(version);
     format!(
         "SELECT r.id, COALESCE(q.dispatched, 1), q.hold_reason, x.conflict_at IS NOT NULL,
-            CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.workspace') ELSE x.workspace END,
-            CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.project') ELSE x.project END,
+            {TARGET_COLUMNS},
             COALESCE(x.conflict_at, x.waiting_since, a.finished_at, a.started_at),
             {severity}, v.held_revision
          FROM runs r LEFT JOIN queue_entries q ON q.run_id = r.id
@@ -507,7 +509,11 @@ impl Store {
     /// # Errors
     /// Returns an error if the queue cannot be read.
     pub fn queued_requests(&self) -> Result<Vec<QueueRequest>, StoreError> {
-        let held = if schema_version(&self.connection)? >= crate::store::SAFETY_VERSION {
+        let version = schema_version(&self.connection)?;
+        if version < 6 {
+            return Ok(Vec::new());
+        }
+        let held = if version >= crate::store::SAFETY_VERSION {
             "EXISTS (SELECT 1 FROM held_results h WHERE h.run_id=q.run_id)"
         } else {
             "0"
