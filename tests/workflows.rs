@@ -237,7 +237,7 @@ fn malformed_oversized_or_positional_json_cannot_be_checked() -> Result<()> {
         QUICK.replace("\"steps\":", "\"extra\":true,\"steps\":"),
         QUICK.replace("{\"timeout_seconds\": 15}", "[15,1,0,0]"),
     ] {
-        assert!(!preview(&text)?["errors"].as_array().unwrap().is_empty());
+        assert!(preview(&text)?["errors"][0].is_object());
     }
     Ok(())
 }
