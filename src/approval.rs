@@ -426,6 +426,7 @@ impl Store {
         let tx = self.connection.unchecked_transaction()?;
         let approval = self.approve_current(run, tested, operator, None, reading)?;
         tx.commit()?;
+        self.end_preview(run);
         Ok(approval)
     }
 
@@ -559,6 +560,7 @@ impl Store {
         let approval = self.approve_current(run, tested, operator, shared, reading)?;
         let publication = self.prepare_publication(run)?;
         tx.commit()?;
+        self.end_preview(run);
         Ok((approval, publication))
     }
 }

@@ -120,7 +120,7 @@ fn pin(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-fn outside_git(path: &Path) -> bool {
+pub(crate) fn outside_git(path: &Path) -> bool {
     path.canonicalize().is_ok_and(|real| {
         real.ancestors().all(|dir| {
             dir.file_name().is_none_or(|n| n != ".git")

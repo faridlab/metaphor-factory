@@ -30,7 +30,17 @@ impl Html {
     }
 
     pub fn text(&mut self, value: impl Display) {
-        for ch in printable(&value.to_string()).chars() {
+        self.escape(&printable(&value.to_string()));
+    }
+
+    pub fn source(&mut self, text: &str) {
+        self.markup("<pre><code>");
+        self.escape(&super::multiline(text));
+        self.markup("</code></pre>");
+    }
+
+    fn escape(&mut self, text: &str) {
+        for ch in text.chars() {
             match ch {
                 '&' => self.markup("&amp;"),
                 '<' => self.markup("&lt;"),

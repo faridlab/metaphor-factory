@@ -358,19 +358,9 @@ impl Settings {
     }
 
     fn command(&self, root: &Path, port: u16) -> Option<Command> {
-        let args = self.start.as_ref()?;
-        let mut cmd = Command::new(&args[0]);
-        GateEnvironment::default().apply(&mut cmd);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .current_dir(root)
-            .env("FACTORY_PORT_START", port.to_string())
-            .args(
-                args.iter()
-                    .skip(1)
-                    .map(|a| a.replace("{port}", &port.to_string())),
-            );
-        Some(cmd)
+        self.start
+            .as_ref()
+            .map(|args| app_command(args, root, port))
     }
 
     fn walk(
@@ -458,6 +448,21 @@ impl Settings {
         }
         Err(ExecutionError::TimedOut)
     }
+}
+
+pub(crate) fn app_command(args: &[String], root: &Path, port: u16) -> Command {
+    let mut cmd = Command::new(&args[0]);
+    GateEnvironment::default().apply(&mut cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .current_dir(root)
+        .env("FACTORY_PORT_START", port.to_string())
+        .args(
+            args.iter()
+                .skip(1)
+                .map(|a| a.replace("{port}", &port.to_string())),
+        );
+    cmd
 }
 
 struct Limit<'a> {
