@@ -232,7 +232,7 @@ fn expired_preview_ends_without_a_second_command() -> Result<()> {
 #[test]
 fn newer_head_marks_preview_outdated() -> Result<()> {
     let fixture = Fixture::new()?;
-    let server = super::Server::configured(&fixture.root.path().join("factory.json"))?;
+    let server = super::Server::configured(&fixture.root.path().join("factory.json"), &[])?;
     let cookie = server.cookie()?;
     let page = || server.request("GET", "/runs/1", &cookie);
     assert!(page()?.contains("preview start 1"));
