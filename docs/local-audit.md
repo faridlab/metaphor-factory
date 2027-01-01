@@ -121,6 +121,41 @@ For the first eligible named file, Factory gives `dit code users` 500 ms. The `d
 
 The ignored `replay_context_from_parents` test reads a JSON array from the file named by `FACTORY_CONTEXT_REPLAY`. Each object has a `commit` and the original `task` text. Run with `--ignored --nocapture` to see per-case paths and totals. Selection runs at each first parent before examining the diff. The report counts only changed paths that existed at that parent and separates full files, listed paths and misses. The replay measures coverage without a pass threshold. Ordinary fixture tests check the ranking signals and exclusions.
 
+### Decisions and standards
+
+These settings are optional. In the policy, list paths in the project and any names approved in the operator's `factory.json`. Either list can be omitted.
+
+```json
+{
+  "context": {
+    "decision_paths": ["docs/adr", "docs/standards.md"],
+    "decision_sources": ["handbook"]
+  }
+}
+```
+
+For another repository, add a source to `factory.json`. Resolve `root` relative to that configuration file or use an absolute path. Replace the example commit with the full result of `git rev-parse HEAD` in that repository. All document paths are relative to their own Git root.
+
+```json
+{
+  "decision_sources": {
+    "handbook": {
+      "root": "../workspace",
+      "commit": "755bbfd43dbd0ee094da3362f9a0aa3153cac0ae",
+      "paths": ["docs/handbook/adr", "docs/handbook/rust-rules.md"]
+    }
+  }
+}
+```
+
+Preview with `metaphor-factory --config factory.json context explain --task task.md --policy policy.json --base "$BASE_COMMIT"`. Factory reads local documents at the approved base and external documents at the configured commit. Moving a branch or editing a working file leaves these versions unchanged. A change to a named source's configuration changes the queue fingerprint.
+
+Factory reads regular Markdown and text files up to 64 KiB with the same exclusions and secret checks as optional repository files. A folder's README is skipped unless explicitly listed. It checks status and replacement links in header fields and Markdown sections before ranking. Draft, proposed, rejected and replaced records are excluded. Unrecognized or absent status is labeled `status unknown`. Configured documents cannot also enter the prompt as whole optional files.
+
+The implementation uses the task and planned write paths. Review uses the task and actual changed paths for all passes, including synthesis. Both use the same word and path matching, including language names inferred from file extensions and root manifests. The selection uses at most five records and 8 KiB within the context allowance. Rules on the same page compete individually. Each ID can appear once per source. Extracts use up to 1536 bytes, including a `[cut]` marker when shortened. Factory prefers a paragraph boundary, then a complete line, sentence or word. It skips records with no decision text. Snapshots list source versions under `decision_commits` and each selection under `decisions`, including its ID, title, status, source, path, commit, blob, reason and byte count.
+
+For a violation, the reviewer cites `[decision: ID]` in the finding summary. Factory also checks plain ADR numbers and Rust rule codes. An ID outside the selection adds an unverified citation warning and retains the finding's severity. An implementer can include a `new_decision` string in its JSON report. After a secret check, the run output shows this as `draft_decision_for_owner`. Factory creates no decision file.
+
 ## Gate repairs
 
 With repairs enabled, each attempt has a round number recorded before the provider starts. Provider retries keep that number. The review belongs to the last passing round. The run retains its approved base throughout, so review and `console patch` cover the complete change. An interrupted implementation or verification still requires [operator recovery](recovery.md). Recovery never replays a round.

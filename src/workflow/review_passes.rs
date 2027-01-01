@@ -8,7 +8,7 @@ use super::{MAX_INPUT_BYTES, Round, WorkflowError, write_record};
 use crate::acceptance::{GroupEvidence, SYNTHESIS, group_label};
 use crate::approval::{ApprovalError, ReviewInput, checked_review, validate_handoff};
 use crate::check_changes::Assessment;
-use crate::context::{Context, InstructionSource};
+use crate::context::{self, Context, ContextError, InstructionSource};
 use crate::gates::GateRecord;
 use crate::handoff::Handoff;
 use crate::provider::{Adapter, ProviderError, Request, Role};
@@ -61,6 +61,41 @@ pub(super) fn review_parts(patch: &str, overhead: usize) -> Result<Vec<&str>, Wo
 }
 
 impl Round<'_> {
+    // Select once for the whole change, before budgeting any group or synthesis.
+    pub(super) fn prepare_review(
+        &self,
+        changes: &crate::worktree::Changes,
+        body: &str,
+    ) -> Result<(Context, usize), WorkflowError> {
+        let input = self.input;
+        let checkout = self.checkout;
+        let (mut review, offset) = context::review_prompt(
+            checkout.path(),
+            input.scope,
+            body,
+            input.policy.review_with_files(),
+        )
+        .map_err(|error| match error {
+            ContextError::ContextLimit => WorkflowError::ReviewHeld(
+                "review instructions and handoff exceed the 256 KiB prompt limit".into(),
+            ),
+            other => other.into(),
+        })?;
+        if review.snapshot.revision != changes.tested.as_str() {
+            return Err(WorkflowError::ReviewMismatch);
+        }
+        if let Some(settings) = input.policy.decisions() {
+            review.add_decisions(
+                checkout.path(),
+                changes.base.as_str(),
+                input.task,
+                &changes.files,
+                settings,
+            )?;
+        }
+        Ok((review, offset))
+    }
+
     pub(super) fn review_passes(
         &self,
         reviewer: &mut impl Adapter,
@@ -109,7 +144,7 @@ impl Round<'_> {
             plan,
             review.prompt.len(),
             checks,
-            &mut review.snapshot.instructions,
+            &mut review.snapshot,
             |content, pass| {
                 let prompt = format!("{prefix}{content}{suffix}");
                 let attempt = self.review_attempt(reviewer, directory, &prompt, pass);
@@ -190,12 +225,12 @@ impl Round<'_> {
         plan: &Plan<'_>,
         overhead: usize,
         checks: &mut Assessment,
-        context: &mut Vec<InstructionSource>,
+        snapshot: &mut context::Snapshot,
         mut attempt: impl FnMut(&str, Option<String>) -> PassResult,
     ) -> Result<(RecordedAttempt, GroupEvidence), WorkflowError> {
         if plan.patch.len() <= MAX_INPUT_BYTES.saturating_sub(overhead) {
             let (result, opened) = attempt(plan.patch, None)?;
-            context.extend(opened);
+            snapshot.instructions.extend(opened);
             return Ok((result, GroupEvidence::new()));
         }
         let notice = if self.input.policy.requires_criteria() {
@@ -206,7 +241,7 @@ impl Round<'_> {
         let parts = review_parts(plan.patch, overhead + notice.len())?;
         let mut reports = Vec::new();
         let mut groups = GroupEvidence::new();
-        let guidance = context.len();
+        let guidance = snapshot.instructions.len();
         let scanner = self.input.scanner();
         for (index, part) in parts.iter().enumerate() {
             let label = group_label(index + 1, parts.len());
@@ -214,7 +249,7 @@ impl Round<'_> {
                 &format!("{GROUP_INSTRUCTION}{notice}{part}"),
                 Some(label.clone()),
             )?;
-            let report = checked_review(scanner, result.output())?;
+            let report = checked_review(scanner, result.output(), snapshot.decision_selection())?;
             // Patch-only passes share scoped guidance. Context passes can cite
             // files they opened themselves, never a different group's reads.
             let input = ReviewInput {
@@ -227,7 +262,7 @@ impl Round<'_> {
                 reviewed_context: if guidance == 0 {
                     &opened
                 } else {
-                    &context[..guidance]
+                    &snapshot.instructions[..guidance]
                 },
             };
             let passed = validate_handoff(self.input.run, &input)?;
@@ -242,7 +277,7 @@ impl Round<'_> {
                     Some(part),
                 )?,
             );
-            context.extend(opened);
+            snapshot.instructions.extend(opened);
             reports.push(report);
         }
         let combined = format!(
@@ -255,7 +290,7 @@ impl Round<'_> {
             checks.findings.extend(report.findings);
         }
         let (result, opened) = attempt(&combined, Some(SYNTHESIS.to_owned()))?;
-        context.extend(opened);
+        snapshot.instructions.extend(opened);
         Ok((result, groups))
     }
 }

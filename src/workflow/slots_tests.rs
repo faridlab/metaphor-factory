@@ -456,6 +456,7 @@ fn reviewed_result_survives_pending_cleanup_and_recovery() -> Result<()> {
                 handoff: handoff.clone(),
                 worktree: root.to_owned(),
                 review: serde_json::from_value(json!({"summary":"checked","findings":[]}))?,
+                draft_decision_for_owner: None,
             })
         },
     )?;

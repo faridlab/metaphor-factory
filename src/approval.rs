@@ -23,6 +23,12 @@ use crate::{
 
 pub use crate::review::Findings;
 
+#[derive(Default)]
+pub(crate) struct ReviewPasses<'a> {
+    pub groups: GroupEvidence,
+    pub decisions: Option<&'a [crate::context::Decision]>,
+}
+
 pub struct ReviewInput<'a> {
     pub checkout: &'a Path,
     pub policy: &'a str,
@@ -122,7 +128,7 @@ impl Store {
             checks,
             false,
             Scanner::default(),
-            GroupEvidence::new(),
+            ReviewPasses::default(),
         )
         .map(|(review, _)| review)
     }
@@ -134,7 +140,7 @@ impl Store {
         checks: Assessment,
         requires_pull_request: bool,
         scanner: Scanner<'_>,
-        groups: GroupEvidence,
+        passes: ReviewPasses<'_>,
     ) -> Result<(Findings, Vec<u8>), ApprovalError> {
         let handoff = input.handoff.details();
         let actual = validate_handoff(run, input)?;
@@ -146,10 +152,10 @@ impl Store {
         let checkout = checkout.to_str().ok_or(ApprovalError::Path)?;
         let attempt = self.review_attempt(run, input.result)?;
 
-        let report = checked_review(scanner, input.result.output())?;
+        let report = checked_review(scanner, input.result.output(), passes.decisions)?;
         let final_rows =
             self.check_evidence(run, input, report.criteria, &actual, scanner, None)?;
-        let criteria = combine_evidence(groups, final_rows)?;
+        let criteria = combine_evidence(passes.groups, final_rows)?;
         let mut identities = BTreeMap::new();
         let mut findings = Vec::new();
         for (id, criterion) in &criteria {
@@ -400,12 +406,13 @@ pub(crate) fn validate_handoff<'a>(
 pub(crate) fn checked_review(
     scanner: Scanner<'_>,
     text: &str,
+    decisions: Option<&[crate::context::Decision]>,
 ) -> Result<ReviewOutput, ApprovalError> {
     // Check decoded strings too. JSON escapes can split a credential in the wire format.
     scanner.check("review-details.json", text)?;
-    let report: ReviewOutput = serde_json::from_str(text)?;
+    let mut report: ReviewOutput = serde_json::from_str(text)?;
     scanner.check("review-details.json", &report.summary)?;
-    for item in &report.findings {
+    for item in &mut report.findings {
         for field in [
             &item.category,
             &item.summary,
@@ -416,6 +423,9 @@ pub(crate) fn checked_review(
         }
         if let Some(file) = &item.file {
             scanner.check("review-details.json", &file.to_string_lossy())?;
+        }
+        if let Some(selected) = decisions {
+            item.check_citations(selected);
         }
     }
     Ok(report)

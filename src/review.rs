@@ -210,3 +210,44 @@ impl Findings {
             .map_or(!self.findings.is_empty(), |count| count > 0)
     }
 }
+
+#[cfg(unix)]
+impl ReportedFinding {
+    pub(crate) fn check_citations(&mut self, selected: &[crate::context::Decision]) {
+        let known = |id: &str| {
+            selected
+                .iter()
+                .any(|record| record.id.eq_ignore_ascii_case(id))
+        };
+        let unverified = [
+            &self.summary,
+            &self.category,
+            &self.failure_scenario,
+            &self.suggested_fix,
+        ]
+        .iter()
+        .any(|field| {
+            let lower = field.to_ascii_lowercase();
+            // The explicit form also covers IDs derived from standard page names.
+            lower
+                .split("[decision:")
+                .skip(1)
+                .filter_map(|part| part.split_once(']'))
+                .any(|(id, _)| !known(id.trim()))
+                || lower
+                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+                    .any(|id| {
+                        id.strip_prefix("adr-")
+                            .or_else(|| id.strip_prefix("ns"))
+                            .is_some_and(|number| {
+                                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                            })
+                            && !known(id)
+                    })
+        });
+        if unverified {
+            self.summary
+                .insert_str(0, "[unverified decision citation] ");
+        }
+    }
+}

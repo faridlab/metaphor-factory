@@ -234,7 +234,23 @@ impl Adapter for OfflineReviewer {
         } else {
             "Read"
         };
-        let findings = if prompts.len() == 1 && self.rows.is_empty() {
+        let findings = if request
+            .prompt
+            .contains("Filter every ledger query by tenant.")
+        {
+            if request.prompt.contains("+SELECT * FROM ledger")
+                && request.prompt.contains("ADR-0001")
+            {
+                serde_json::json!([
+                    {"severity":"major","category":"tenancy","file":"src/ledger.rs","line":1,
+                     "summary":"ADR-0001 missing tenant filter","failure_scenario":"Cross-tenant reads","suggested_fix":"Filter"},
+                    {"severity":"major","category":"tenancy","file":"src/ledger.rs","line":1,
+                     "summary":"ADR-9999 missing limit","failure_scenario":"Slow reads","suggested_fix":"Limit rows"}
+                ])
+            } else {
+                serde_json::json!([])
+            }
+        } else if prompts.len() == 1 && self.rows.is_empty() {
             serde_json::json!([{"severity":"major","category":"regression","file":"src/invoice_batch.py","line":2,
                 "summary":"Caller assertion fails","failure_scenario":"The caller requires four","suggested_fix":"Restore four"}])
         } else {
@@ -702,4 +718,121 @@ fn invalid_group_or_synthesis_cannot_be_rescued_by_other_passes() -> anyhow::Res
         ));
     }
     Ok(())
+}
+
+#[test]
+fn review_reselects_on_the_real_patch_and_checks_decision_citations() -> anyhow::Result<()> {
+    let (repo, _) = fixture()?;
+    let source = repo.path();
+    git::output(source, &["config", "user.name", "Fixture"])?;
+    git::output(source, &["config", "user.email", "test@example.invalid"])?;
+    fs::write(
+        source.join("fence.md"),
+        include_str!("../../tests/fixtures/decisions/0001-fence.md"),
+    )?;
+    let base = commit_fixture(source)?;
+    let state = tempfile::tempdir()?;
+    let root = state.path();
+    let store = Store::open_for_write(&root.join("state.sqlite3"))?;
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context"},"context":{"decision_paths":["fence.md"]}}"#)?;
+    let task = "Change reporting";
+    let initial =
+        policy.implementation_context(source, Path::new("."), base.as_str(), task, None)?;
+    assert!(!initial.prompt.contains("Filter every ledger"));
+    let run = store
+        .register(crate::run::TaskRef::new(
+            "fixture".into(),
+            10_u32.try_into()?,
+        )?)?
+        .id;
+    let checkout = Worktree::allocate(source, &root.join("worktrees"), run)?;
+    fs::write(
+        checkout.path().join("src/ledger.rs"),
+        "SELECT * FROM ledger\n",
+    )?;
+    for index in 0..3 {
+        fs::write(
+            checkout.path().join(format!("src/{index}.txt")),
+            "x".repeat(100 * 1024),
+        )?;
+    }
+    let changes = checkout.commit(&[PathBuf::from("src")])?;
+    let input = Inputs {
+        run,
+        source,
+        workspace_root: root,
+        expected_base: &base,
+        scope: Path::new("."),
+        state_dir: root,
+        environment: "fixture",
+        task,
+        brief: None,
+        policy: &policy,
+        orcargo: None,
+        worker: None,
+    };
+    let artifacts = PathBuf::from(format!("artifacts/run-{}", run.get()));
+    fs::create_dir_all(root.join(&artifacts))?;
+    let round = Round {
+        slot: None,
+        store: &store,
+        input: &input,
+        checkout: &checkout,
+        cancel: &AtomicBool::new(false),
+        verify_claim: &|| Ok(()),
+        number: None,
+        artifacts: &artifacts,
+    };
+    let gate: GateRecord = serde_json::from_value(
+        serde_json::json!({"name":"fixture","environment":"fixture","revision":changes.tested,"outcome":"passed","exit_code":0}),
+    )?;
+    let evidence = gate.evidence(artifacts.join("gate.json"));
+    let mut reviewer = OfflineReviewer::default();
+    let ready = round.review(
+        &changes,
+        &mut reviewer,
+        &[gate],
+        vec![evidence],
+        &checkout.patch(&changes.tested)?,
+        r#"{"new_decision":"Adopt a scoped reader."}"#,
+    )?;
+    let prompts = reviewer.prompts.borrow();
+    assert!(prompts.len() >= 3);
+    for prompt in prompts.iter() {
+        assert!(prompt.contains("Filter every ledger query by tenant."));
+        assert!(prompt.contains(base.as_str()));
+        assert!(!prompt.contains("Adopt a scoped reader"));
+    }
+    assert!(ready.review.blocks_approval());
+    verify_decision_output(&serde_json::to_value(&ready)?);
+    Ok(())
+}
+
+fn verify_decision_output(output: &serde_json::Value) {
+    assert!(
+        output["draft_decision_for_owner"]
+            .as_str()
+            .unwrap()
+            .contains("Adopt a scoped reader")
+    );
+    let findings = output["review"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("ADR-0001")
+    );
+    assert!(
+        !findings[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("unverified")
+    );
+    assert!(
+        findings[1]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("unverified")
+    );
 }
