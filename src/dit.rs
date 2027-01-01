@@ -29,6 +29,7 @@ pub struct Claim {
 pub enum Disposition {
     ReadyForReview,
     PlanPending,
+    NotReproduced,
     Failed,
     OwnerStopped,
 }
@@ -41,6 +42,10 @@ impl Disposition {
     ) -> (String, &'static str) {
         let (message, status) = match self {
             Self::ReadyForReview => ("is ready for review", "review"),
+            Self::NotReproduced => (
+                "could not reproduce the fault. Please provide a failing example and exact reproduction steps. See the evidence in the run audit",
+                "todo",
+            ),
             Self::PlanPending => ("needs owner approval of the technical plan", "todo"),
             Self::OwnerStopped => ("was stopped by the owner", "todo"),
             Self::Failed => ("did not pass its required steps", "todo"),
@@ -399,6 +404,8 @@ impl Tracker<'_> {
         let _mutation = self.lock_mutation()?;
         let disposition = if tested.is_some() {
             Disposition::ReadyForReview
+        } else if store.not_reproduced(run)? {
+            Disposition::NotReproduced
         } else {
             Disposition::OwnerStopped
         };
@@ -570,6 +577,10 @@ impl Tracker<'_> {
             approval.policy,
             key
         );
+        if let Some(comment) = &approval.bugfix {
+            evidence.push(' ');
+            evidence.push_str(comment);
+        }
         if !approval.accepted_findings.is_empty() {
             use std::fmt::Write as _;
             evidence.push_str(" Accepted findings by severity:");

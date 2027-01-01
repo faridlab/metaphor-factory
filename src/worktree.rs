@@ -263,13 +263,18 @@ impl Worktree {
     // Only the fresh, detached checkout may discard files left by a baseline gate.
     #[cfg(unix)]
     pub(crate) fn restore_baseline(&self) -> Result<(), WorktreeError> {
+        self.restore(&self.base)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn restore(&self, revision: &Revision) -> Result<(), WorktreeError> {
         self.verify_location()?;
         git::output(
             &self.path,
-            &["checkout", "--detach", "--force", self.base.as_str()],
+            &["checkout", "--detach", "--force", revision.as_str()],
         )?;
         git::output(&self.path, &["clean", "-fdx"])?;
-        self.require_detached_head(&self.base)
+        self.require_detached_head(revision)
     }
 
     pub(crate) fn check_links(&self, allowed: &[PathBuf]) -> Result<(), WorktreeError> {

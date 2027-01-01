@@ -49,6 +49,8 @@ pub struct Approval {
     pub recorded_at: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub accepted_findings: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bugfix: Option<String>,
     #[serde(skip)]
     pub(crate) criteria: crate::acceptance::Criteria,
 }
@@ -61,6 +63,8 @@ pub enum ApprovalError {
     Stale,
     #[error("the review policy, handoff, or mandatory gate evidence does not match this run")]
     Evidence,
+    #[error("fault not proven: missing or mismatched regression evidence")]
+    Unproven,
     #[error("review criteria must cover every ID exactly once with valid evidence")]
     CriteriaOutput,
     #[error("an unproven criterion requires explicit acceptance with a reason")]
@@ -290,6 +294,7 @@ impl Store {
                     params![run.get(), attempt, serde_json::to_string(&review.criteria)?],
                 )?;
             }
+            self.bind_proof(run, attempt)?;
             if requires_pull_request {
                 tx.execute(
                     "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
@@ -396,6 +401,7 @@ impl Store {
             return Err(ApprovalError::CompletionRequired);
         }
         let criteria = self.verify_criteria(run, attempt, shared)?;
+        let bugfix = self.approved_bugfix(run, attempt, &tested, &policy)?;
         verify_checkout(Path::new(&checkout), &revision)?;
         self.connection.execute(
             "INSERT INTO approvals (run_id, attempt_id, revision, policy, operator) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -424,6 +430,7 @@ impl Store {
             operator,
             recorded_at,
             accepted_findings,
+            bugfix,
             criteria,
         })
     }

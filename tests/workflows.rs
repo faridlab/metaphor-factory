@@ -241,3 +241,48 @@ fn malformed_oversized_or_positional_json_cannot_be_checked() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn catalogue_checks_keep_feature_policies_usable_and_validate_bugfix_paths() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let check = |policy: &Value| -> Result<std::process::Output> {
+        fs::write(dir.path().join("policy.json"), serde_json::to_vec(policy)?)?;
+        Ok(Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(dir.path())
+            .args(["workflow", "check", "--policy", "policy.json"])
+            .output()?)
+    };
+    let mut policy = json!({"version":1,"write_paths":["src"],"attempts":1,"timeout_seconds":20,
+        "gates":[{"name":"two","operation":{"kind":"native","program":"true","args":[]}}]});
+    let output = check(&policy)?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("bugfix.v1"));
+    policy["workflow"] = json!("bugfix.v1");
+    let output = check(&policy)?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("test_paths"));
+    Ok(())
+}
+
+#[test]
+fn bugfix_paths_cannot_skip_reproduction_or_proof() -> Result<()> {
+    let mut definition: Value = serde_json::from_str(include_str!("../workflows/bugfix.v1.json"))?;
+    definition["steps"][1]["after"] = json!([]);
+    definition["steps"][3]["after"] = json!(["fix"]);
+    let result = preview(&definition.to_string())?;
+    for (step, required) in [("fix", "reproduce"), ("gates", "prove")] {
+        assert!(
+            result["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["step"] == step && e["reason"].as_str().unwrap().contains(required)),
+            "{result}"
+        );
+    }
+    Ok(())
+}

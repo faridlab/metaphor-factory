@@ -37,6 +37,9 @@ use crate::{
 
 mod agents;
 mod browser;
+mod bugfix;
+#[cfg(test)]
+mod bugfix_tests;
 pub mod change_size;
 mod decisions;
 pub mod definition;
@@ -97,6 +100,7 @@ fn default_context_budget() -> usize {
 #[serde(deny_unknown_fields)]
 struct PolicyDocument {
     workflow: Option<String>,
+    bugfix: Option<bugfix::Settings>,
     version: u32,
     write_paths: Vec<PathBuf>,
     commit_subject: Option<String>,
@@ -857,6 +861,10 @@ pub enum WorkflowError {
     AlreadyStarted,
     #[error("retry budget exhausted: {0}")]
     Exhausted(#[source] StoreError),
+    #[error(
+        "fault not reproduced: {0}. Ask the reporter for a failing example and exact steps. See the run audit for evidence"
+    )]
+    NotReproduced(&'static str),
     #[error("mandatory quality gate did not pass: {0}")]
     GateHeld(String),
     #[error("could not record the worker for recovery: {0}")]
@@ -1179,6 +1187,7 @@ fn publish_result(
     let disposition = match &run {
         Ok(_) => Disposition::ReadyForReview,
         Err(WorkflowError::PlanPending) => Disposition::PlanPending,
+        Err(WorkflowError::NotReproduced(_)) => Disposition::NotReproduced,
         Err(_) => Disposition::Failed,
     };
     let tested = run.as_ref().ok().map(|ready| &ready.tested);
@@ -1288,6 +1297,7 @@ fn final_status(
             ),
             Ok(()),
         ) => RunStatus::GateHeld,
+        (Err(WorkflowError::NotReproduced(_)), Ok(())) => RunStatus::NotReproduced,
         (Err(_), Ok(())) => RunStatus::Failed,
     }
 }
@@ -1342,6 +1352,8 @@ impl Store {
                 Disposition::ReadyForReview
             } else if self.held_result(run)? {
                 Disposition::OwnerStopped
+            } else if self.not_reproduced(run).map_err(StoreError::from)? {
+                Disposition::NotReproduced
             } else if self.plan_pending(run)? {
                 Disposition::PlanPending
             } else {
@@ -1405,6 +1417,8 @@ pub fn resume_failure(
     store.publish_held(tracker, identity, run, None)?;
     let status = if store.cancel_requested(run)? {
         RunStatus::Cancelled
+    } else if store.not_reproduced(run).map_err(StoreError::from)? {
+        RunStatus::NotReproduced
     } else if store.plan_pending(run)? {
         store.hold_plan(run)?;
         return Ok(());
@@ -1891,7 +1905,7 @@ fn implementation_task(store: &Store, input: &Inputs<'_>) -> Result<Option<Strin
             "\n\nHidden scenarios will check the acceptance criteria after the visible gates.",
         );
     }
-    if input.policy.requires_criteria() {
+    if input.policy.requires_criteria() && input.policy.document.bugfix.is_none() {
         task.get_or_insert_with(|| input.task.to_owned())
             .push_str(context::REPORT_REQUEST);
     }
@@ -1942,7 +1956,19 @@ fn implement_round(
         changes
     } else {
         let current = repaired.as_ref().unwrap_or(project);
-        let (changes, report) = round.implement(implementation, &current.prompt, &step.parent)?;
+        let fix = step
+            .bugfix
+            .as_ref()
+            .map(|b| b.fix_context(current, round))
+            .transpose()?;
+        let (changes, report) = round.implement(
+            implementation,
+            &fix.as_ref().unwrap_or(current).prompt,
+            &step.parent,
+        )?;
+        if let Some(bug) = &mut step.bugfix {
+            bug.record_fix(round, &changes, report.output())?;
+        }
         round.history.claim(round.input, report.output())?;
         step.implemented(round, &changes.tested, &report)?;
         changes
@@ -2068,15 +2094,9 @@ fn run_rounds(
     // The workflow validator requires planning before implementation. Apply
     // the selected slice once, including when restoring a repair round.
     let mut operations = round.input.policy.flow.steps.as_slice();
-    if let [
-        definition::Operation {
-            kind: Kind::Plan, ..
-        },
-        rest @ ..,
-    ] = operations
-    {
+    if operations.first().is_some_and(|op| op.kind == Kind::Plan) {
         round.proposal = round.plan(reviewer, original_task)?;
-        operations = rest;
+        operations = &operations[1..];
     }
     let task = round
         .proposal
@@ -2093,6 +2113,13 @@ fn run_rounds(
         ..round
     };
     let project = round.implementation_context()?;
+    if operations
+        .first()
+        .is_some_and(|op| op.kind == Kind::Reproduce)
+    {
+        round.reproduce(&mut step, &project, implementation)?;
+        operations = &operations[1..];
+    }
     loop {
         let mut candidate = None;
         let mut outcome = None;
@@ -2104,9 +2131,14 @@ fn run_rounds(
                         implement_round(&mut round, &mut step, &project, implementation)?;
                     candidate = Some(Candidate::prepare(&round, &mut step, directory, changes)?);
                 }
-                Kind::Gates => {
+                Kind::Prove | Kind::Gates => {
                     let current = candidate.as_mut().ok_or(WorkflowError::Policy)?;
-                    if let Some(failure) = round.verify(current, operation)? {
+                    let failure = if operation.kind == Kind::Prove {
+                        round.prove(&mut step, current)?
+                    } else {
+                        round.verify(current, operation)?
+                    };
+                    if let Some(failure) = failure {
                         repair = Some(current.gate_repair(&round, &mut step, failure)?);
                         break;
                     }
@@ -2128,7 +2160,7 @@ fn run_rounds(
                         &current.records,
                         std::mem::take(&mut current.evidence),
                         &current.patch,
-                        &report.claims,
+                        (&report.claims, step.bugfix.as_ref()),
                     )?;
                     if more {
                         let advice = review_repair::review_advice(&ready.review);
@@ -2141,7 +2173,9 @@ fn run_rounds(
                 // Return to the dispatcher for publication after releasing the slot.
                 // Approval and integration each require a separate operator command.
                 Kind::Tracker => return outcome.ok_or(WorkflowError::ReviewMismatch),
-                Kind::Plan | Kind::Approval | Kind::Integrate => return Err(WorkflowError::Policy),
+                Kind::Plan | Kind::Reproduce | Kind::Approval | Kind::Integrate => {
+                    return Err(WorkflowError::Policy);
+                }
             }
         }
         let changes = candidate.ok_or(WorkflowError::Policy)?.changes;
@@ -2350,14 +2384,27 @@ impl Round<'_> {
         self.input
             .scanner()
             .check("implementation prompt", prompt)?;
-        let report = self.invoke(adapter, prompt, parent)?;
+        let report = self.invoke(adapter, prompt, parent, None)?;
         self.check_owner()?;
         let subject = policy
             .commit_subject
             .as_deref()
             .unwrap_or("Apply scoped Factory task");
         self.input.scanner().check("commit subject", subject)?;
-        let empty = self.checkout.stage(&policy.write_paths, parent)?;
+        let changes = self.commit_change(&policy.write_paths, subject, parent)?;
+        Ok((changes, report))
+    }
+
+    fn commit_change(
+        &self,
+        paths: &[PathBuf],
+        subject: &str,
+        parent: &Revision,
+    ) -> Result<Changes, WorkflowError> {
+        let empty = self.checkout.stage(paths, parent)?;
+        if let Some(settings) = &self.input.policy.document.bugfix {
+            settings.check_staged(self.checkout.path(), parent == self.checkout.base())?;
+        }
         // Attributes can hide text from the review diff. Scan the staged change
         // as text before committing, including lines later undone by a repair.
         let staged = crate::git::output(
@@ -2380,11 +2427,7 @@ impl Round<'_> {
         self.input
             .scanner()
             .patch(&String::from_utf8_lossy(&staged))?;
-        Ok((
-            self.checkout
-                .commit_staged(&policy.write_paths, subject, parent, empty)?,
-            report,
-        ))
+        Ok(self.checkout.commit_staged(paths, subject, parent, empty)?)
     }
 
     fn invoke(
@@ -2392,6 +2435,7 @@ impl Round<'_> {
         adapter: &mut impl Adapter,
         prompt: &str,
         parent: &Revision,
+        test_paths: Option<&[PathBuf]>,
     ) -> Result<RecordedAttempt, WorkflowError> {
         let Self {
             store,
@@ -2409,17 +2453,18 @@ impl Round<'_> {
         let limit = input.policy.document.attempts;
         for attempt in 1..=limit {
             store.ensure_current(input.run)?;
-            if self.number.is_some() {
+            if self.number.is_some() || input.policy.document.bugfix.is_some() {
                 verify_revision(checkout.path(), parent)?;
             }
-            let targets = checkout.link_targets(parent, &input.policy.document.write_paths)?;
+            let paths = test_paths.unwrap_or(&input.policy.document.write_paths);
+            let targets = checkout.link_targets(parent, paths)?;
             let result = store.execute_round(
                 input.run,
                 adapter,
                 &request,
                 timeout,
                 cancel,
-                self.attempt_options(Role::Implement, attempt == 1),
+                self.attempt_options(Role::Implement, test_paths.is_none() && attempt == 1),
             );
             match result {
                 Ok(result) => {
@@ -2613,7 +2658,7 @@ impl Round<'_> {
         records: &[GateRecord],
         evidence: Vec<Evidence>,
         patch: &str,
-        implementation: &str,
+        implementation: (&str, Option<&bugfix::Report>),
     ) -> Result<(ReviewReady, bool), WorkflowError> {
         safety::check()?;
         let Self {
@@ -2790,7 +2835,7 @@ impl Round<'_> {
 
 fn review_body(
     input: &Inputs<'_>,
-    implementation: &str,
+    (implementation, bug): (&str, Option<&bugfix::Report>),
     handoff: &Handoff,
     checks: &mut check_changes::Assessment,
     history: &review_repair::History,
@@ -2811,6 +2856,9 @@ fn review_body(
         "Hidden scenarios: no. "
     });
     instructions.push_str("Does the code solve the general case or only the known examples?\n\n");
+    if let Some(report) = bug {
+        report.review(&mut instructions)?;
+    }
     instructions.push_str(&history.instructions()?);
     if let Some(plan) = proposal {
         plan.review(&mut instructions, &handoff.details().changed_files)?;
