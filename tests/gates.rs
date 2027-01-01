@@ -77,6 +77,22 @@ fn native_gate_records_failure_and_rejects_uncommitted_inputs() -> Result<()> {
 
 #[test]
 fn cancelling_a_gate_that_changed_files_is_recorded_as_cancelled() -> Result<()> {
+    cancel_writing_gate("echo partial > generated; sleep 20")
+}
+
+#[test]
+fn cancelled_gate_with_non_utf8_index_path_keeps_cancellation() -> Result<()> {
+    // The index can hold this path even on filesystems that require UTF-8.
+    cancel_writing_gate(
+        r#"set -e
+blob=$(git hash-object -w --stdin </dev/null)
+git update-index --add --cacheinfo "100644,$blob,$(printf 'bad\377')"
+touch generated
+sleep 20"#,
+    )
+}
+
+fn cancel_writing_gate(script: &str) -> Result<()> {
     let repo = tempfile::tempdir()?;
     let root = repo.path();
     let git = |args: &[&str]| -> Result<String> {
@@ -100,7 +116,7 @@ fn cancelling_a_gate_that_changed_files_is_recorded_as_cancelled() -> Result<()>
         "name": "writes files",
         "operation": {
             "kind": "native", "program": "/bin/sh",
-            "args": ["-c", "echo partial > generated; sleep 20"]
+            "args": ["-c", script]
         }
     }))?;
     let cancel = AtomicBool::new(false);

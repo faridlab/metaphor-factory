@@ -20,7 +20,8 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
+pub(crate) const CHECKS_VERSION: u32 = 10;
 const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
     attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
     provider TEXT NOT NULL,
@@ -69,11 +70,26 @@ const FINDING_DECISIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS finding_decis
     FOREIGN KEY (attempt_id, finding_id) REFERENCES review_findings(attempt_id, id)
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 4] = [
+const CHECKS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gate_baselines (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    name TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('passed','failed','unavailable')),
+    tested TEXT,
+    after_change TEXT CHECK(after_change IN ('passed','failed','unavailable')),
+    PRIMARY KEY (run_id, name)
+) STRICT;
+CREATE TABLE IF NOT EXISTS provider_checks (
+    profile BLOB PRIMARY KEY,
+    checked_at INTEGER NOT NULL
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 5] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
     (9, FINDING_DECISIONS_SCHEMA),
+    (CHECKS_VERSION, CHECKS_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -99,6 +115,9 @@ pub enum StoreError {
     #[cfg(unix)]
     #[error("an interrupted attempt needs operator recovery before another attempt can start")]
     RecoveryRequired,
+    #[cfg(unix)]
+    #[error(transparent)]
+    Claim(Box<crate::dit::DitError>),
     #[cfg(unix)]
     #[error("worker recovery: {0}")]
     Worker(#[from] crate::isolation::IsolationError),
@@ -197,6 +216,13 @@ impl RecordedAttempt {
     pub fn output(&self) -> &str {
         &self.completion.output
     }
+}
+
+#[cfg(unix)]
+pub(crate) struct AttemptOptions<'a> {
+    pub selection: Option<&'a ModelSelection>,
+    pub round: Option<u8>,
+    pub verify_claim: &'a dyn Fn() -> Result<(), crate::dit::DitError>,
 }
 
 impl Store {
@@ -471,7 +497,18 @@ impl Store {
         cancel: &AtomicBool,
         selection: Option<&ModelSelection>,
     ) -> Result<RecordedAttempt, StoreError> {
-        self.execute_round(id, adapter, request, timeout, cancel, (selection, None))
+        self.execute_round(
+            id,
+            adapter,
+            request,
+            timeout,
+            cancel,
+            AttemptOptions {
+                selection,
+                round: None,
+                verify_claim: &|| Ok(()),
+            },
+        )
     }
 
     #[cfg(unix)]
@@ -482,7 +519,11 @@ impl Store {
         request: &Request<'_>,
         timeout: Duration,
         cancel: &AtomicBool,
-        (selection, round): (Option<&ModelSelection>, Option<u8>),
+        AttemptOptions {
+            selection,
+            round,
+            verify_claim,
+        }: AttemptOptions<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
         self.run(id)?;
         let _lock = self.lock_and_reconcile(id)?;
@@ -494,7 +535,11 @@ impl Store {
         if interrupted {
             return Err(StoreError::RecoveryRequired);
         }
-        let capabilities = adapter.probe();
+        let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel);
+        // A claim can change hands during a slow sign-in probe.
+        if capabilities.is_ok() {
+            verify_claim().map_err(|error| StoreError::Claim(Box::new(error)))?;
+        }
         let tool_version = capabilities
             .as_ref()
             .ok()
@@ -522,38 +567,36 @@ impl Store {
                 crate::context::PROMPT_VERSION],
         )?;
         tx.commit()?;
-        let invocation = match selection {
-            Some(selection) => capabilities.and_then(|value| {
+        let invocation = capabilities.and_then(|value| {
+            value.require(request.role)?;
+            if let Some(selection) = selection {
                 selection.check_version(&value.version)?;
-                adapter.prepare_model(request, selection, false)
-            }),
-            None => adapter.prepare(request),
-        };
-        let outcome = invocation
-            .map_err(ExecutionError::from)
-            .and_then(|invocation| {
-                supervisor::execute(adapter, invocation, timeout, cancel, |event, model| {
-                    let tx = self
-                        .connection
-                        .unchecked_transaction()
-                        .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+            }
+            Ok(adapter.prepare_probed(request, selection, false)?)
+        });
+        let outcome = invocation.and_then(|invocation| {
+            supervisor::execute(adapter, invocation, timeout, cancel, |event, model| {
+                let tx = self
+                    .connection
+                    .unchecked_transaction()
+                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                tx.execute(
+                    "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
+                    params![attempt, event],
+                )
+                .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                if let Some(model) = model {
                     tx.execute(
-                        "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
-                        params![attempt, event],
+                        "UPDATE attempt_models SET reported_model = ?2 WHERE attempt_id = ?1",
+                        params![attempt, model],
                     )
                     .map_err(|error| ExecutionError::Record(Box::new(error)))?;
-                    if let Some(model) = model {
-                        tx.execute(
-                            "UPDATE attempt_models SET reported_model = ?2 WHERE attempt_id = ?1",
-                            params![attempt, model],
-                        )
-                        .map_err(|error| ExecutionError::Record(Box::new(error)))?;
-                    }
-                    tx.commit()
-                        .map_err(|error| ExecutionError::Record(Box::new(error)))?;
-                    Ok(())
-                })
-            });
+                }
+                tx.commit()
+                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                Ok(())
+            })
+        });
         let status = match &outcome {
             Ok(_) => "completed",
             Err(ExecutionError::TimedOut) => "timed_out",

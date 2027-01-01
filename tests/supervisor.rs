@@ -26,7 +26,7 @@ impl Adapter for OfflineProvider<'_> {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         Ok(Capabilities {
             version: "test".to_owned(),
-            roles: vec![Role::Implement],
+            roles: vec![Role::Implement, Role::Review],
             authentication: AuthStatus::Unknown,
         })
     }
