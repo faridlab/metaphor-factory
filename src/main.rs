@@ -10,6 +10,8 @@ mod execution;
 #[cfg(unix)]
 mod findings_cli;
 #[cfg(unix)]
+mod health_cli;
+#[cfg(unix)]
 mod intake;
 #[cfg(unix)]
 mod policy_cli;
@@ -29,6 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use config::Config;
+#[cfg(unix)]
+use metaphor_factory::clean;
 use metaphor_factory::run::{Run, RunId, TaskRef};
 use metaphor_factory::store::{Store, StoreError};
 use metaphor_factory::{
@@ -144,6 +148,12 @@ enum Command {
     Console {
         #[command(subcommand)]
         view: Option<console::View>,
+    },
+    /// Inspect committed code health and local trends.
+    #[cfg(unix)]
+    Health {
+        #[command(subcommand)]
+        view: health_cli::View,
     },
     /// Inspect repeated review findings and propose prevention.
     #[cfg(unix)]
@@ -466,6 +476,8 @@ fn main() -> anyhow::Result<()> {
             console::run(view, config, out)
         }),
         #[cfg(unix)]
+        Command::Health { view } => health_cli::run(view, config, stdout),
+        #[cfg(unix)]
         Command::Findings { view } => console::safely(config(), stdout, |config, out| {
             findings_cli::run(view, config, out)
         }),
@@ -508,10 +520,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Clean { apply } => {
             let config = config()?;
-            write_json(
-                stdout,
-                &metaphor_factory::clean::run(config.state_dir(), config.retention_days, apply)?,
-            )
+            let report = clean::run(config.state_dir(), config.retention_days, apply)?;
+            write_json(stdout, &report)
         }
         Command::Run { command } => run_command(command, &config()?, stdout),
     }

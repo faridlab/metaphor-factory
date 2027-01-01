@@ -507,7 +507,11 @@ impl Store {
     /// # Errors
     /// Returns an error if the queue cannot be read.
     pub fn queued_requests(&self) -> Result<Vec<QueueRequest>, StoreError> {
-        let held = if schema_version(&self.connection)? >= crate::store::SAFETY_VERSION {
+        let version = schema_version(&self.connection)?;
+        if version < 6 {
+            return Ok(Vec::new());
+        }
+        let held = if version >= crate::store::SAFETY_VERSION {
             "EXISTS (SELECT 1 FROM held_results h WHERE h.run_id=q.run_id)"
         } else {
             "0"

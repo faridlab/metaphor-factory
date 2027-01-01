@@ -300,6 +300,18 @@ fn show_limits(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) 
     Ok(())
 }
 
+fn show_health(health: &serde_json::Value, out: &mut impl Write) -> io::Result<()> {
+    if let Some(reason) = health["reason"].as_str() {
+        writeln!(out, "Health comparison skipped  {}", printable(reason))
+    } else {
+        writeln!(
+            out,
+            "Advisory health additions  {}",
+            printable(&health["added"].to_string())
+        )
+    }
+}
+
 fn show_planning(
     audit: &metaphor_factory::audit::RunAudit,
     out: &mut impl Write,
@@ -344,6 +356,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_slot(slot, out)?;
     }
     show_limits(&audit, out)?;
+    if let Some(health) = &audit.health {
+        show_health(health, out)?;
+    }
     show_planning(&audit, out)?;
     for attempt in &audit.attempts {
         show_attempt(out, attempt)?;

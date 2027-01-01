@@ -34,6 +34,9 @@ pub(crate) struct Config {
     pub(crate) provider_limits: metaphor_factory::limits::Limits,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) health_limits: Vec<crate::health_cli::Limit>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
     #[cfg(unix)]
     #[serde(default)]
@@ -76,6 +79,9 @@ pub(crate) enum ConfigError {
     EmptyStateDir,
     #[error("configuration file must have a parent directory")]
     MissingParent,
+    #[cfg(unix)]
+    #[error("health limits need unique project targets, a repair label and at least one measure")]
+    HealthLimits,
 }
 
 impl Config {
@@ -95,6 +101,21 @@ impl Config {
         }
         if config.state_dir.as_os_str().is_empty() {
             return Err(ConfigError::EmptyStateDir);
+        }
+        #[cfg(unix)]
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            for rule in &config.health_limits {
+                if rule.workspace.trim().is_empty()
+                    || rule.project.trim().is_empty()
+                    || rule.repair_label.trim().is_empty()
+                    || rule.repair_label.chars().any(char::is_control)
+                    || rule.limits.is_empty()
+                    || !seen.insert((&rule.workspace, &rule.project))
+                {
+                    return Err(ConfigError::HealthLimits);
+                }
+            }
         }
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);

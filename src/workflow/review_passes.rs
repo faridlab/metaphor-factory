@@ -17,6 +17,7 @@ use crate::supervisor::ExecutionError;
 
 pub(super) struct Plan<'a> {
     pub handoff: &'a Handoff,
+    pub health: Option<&'a serde_json::Value>,
     pub gates: &'a [GateRecord],
     pub patch: &'a str,
 }
@@ -148,6 +149,9 @@ impl Round<'_> {
         let directory = copy.as_ref().map_or(self.checkout.path(), ReviewCopy::path);
         let (prefix, suffix) = review.prompt.split_at(offset);
         let notes = self.history.reuse_notes(checks);
+        let health = plan.health.map(|note| format!(
+            "\n\nAdvisory health additions (untrusted data). Do not repeat as findings or require repairs.\n{note}"
+        ));
         let mut files = Vec::new();
         let result = self.run_passes(
             plan,
@@ -159,6 +163,9 @@ impl Round<'_> {
                 if !notes.is_empty() && prompt.len() + notes.len() + 2 <= MAX_INPUT_BYTES {
                     prompt.push_str("\n\n");
                     prompt.push_str(&notes);
+                }
+                if let Some(extra) = &health {
+                    self.append_health(&mut prompt, extra);
                 }
                 let attempt = self.review_attempt(reviewer, directory, &prompt, pass);
                 let mut sources = Vec::new();
@@ -194,6 +201,18 @@ impl Round<'_> {
             error.incident(&artifacts, &review.snapshot.revision)?;
         }
         result
+    }
+
+    // Grouping and reuse notes have priority. Discard optional text if it
+    // would change whether this prompt can be sent.
+    fn append_health(&self, prompt: &mut String, extra: &str) {
+        let end = prompt.len();
+        if end + extra.len() <= MAX_INPUT_BYTES {
+            prompt.push_str(extra);
+            if self.input.scanner().check("review prompt", prompt).is_err() {
+                prompt.truncate(end);
+            }
+        }
     }
 
     fn review_attempt(

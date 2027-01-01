@@ -13,7 +13,8 @@ use crate::{
 };
 
 mod definitions;
-mod reuse;
+pub(crate) mod reuse;
+pub(crate) use definitions::imports;
 
 pub(crate) use reuse::IntendedCopy;
 
@@ -39,8 +40,8 @@ pub enum CheckChangesError {
     Change,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Kind {
     Rust,
     TypeScript,
     Php,
@@ -119,7 +120,7 @@ fn function_keyword(kind: Kind) -> &'static str {
     if kind == Kind::Rust { "fn" } else { "function" }
 }
 
-fn source_kind(path: &str) -> Option<Kind> {
+pub(crate) fn source_kind(path: &str) -> Option<Kind> {
     let path = Path::new(path);
     kind(path).filter(|k| !matches!(k, Kind::Configuration | Kind::Snapshot) && !test_path(path))
 }
