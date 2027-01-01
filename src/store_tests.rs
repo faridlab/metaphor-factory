@@ -66,8 +66,44 @@ fn paths_are_relative_bounded_and_redacted() -> anyhow::Result<()> {
 }
 
 #[test]
+fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::Result<()> {
+    for version in [19, 20] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let run = store
+            .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+            .id;
+        let nonce = |db: &Store| {
+            db.connection
+                .query_row("SELECT nonce FROM slot_store", [], |row| {
+                    row.get::<_, String>(0)
+                })
+        };
+        let prefix = nonce(&store)?;
+        store
+            .connection
+            .execute_batch("DROP TABLE migration_databases;")?;
+        store
+            .connection
+            .pragma_update(None, "user_version", version)?;
+        drop(store);
+        let upgraded = Store::open_for_write(&path)?;
+        assert_eq!(schema_version(&upgraded.connection)?, 21);
+        assert_eq!(nonce(&upgraded)?, prefix);
+        upgraded.ensure_resources_released(run)?;
+        upgraded.connection.execute(
+            "INSERT INTO migration_databases VALUES (?1,'{}')",
+            [run.get()],
+        )?;
+        assert!(upgraded.ensure_resources_released(run).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> anyhow::Result<()> {
-    for version in 14..=19 {
+    for version in 14..=20 {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("state.sqlite3");
         let store = Store::open_for_write(&path)?;
@@ -75,10 +111,13 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 20);
-        db.execute_batch(
-            "DROP TABLE watchdog_runs; DROP TABLE factory_creations; DROP TABLE held_results;",
-        )?;
+        assert_eq!(schema_version(db)?, 21);
+        db.execute_batch("DROP TABLE migration_databases;")?;
+        if version < 20 {
+            db.execute_batch(
+                "DROP TABLE watchdog_runs; DROP TABLE factory_creations; DROP TABLE held_results;",
+            )?;
+        }
         if version < 19 {
             db.execute_batch("DROP TABLE attempt_profiles;")?;
         }

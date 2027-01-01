@@ -1,0 +1,8 @@
+{
+  "kind": "implementation", "work": "documentation", "source": "fixture",
+  "task": "Document the preview command in guide.md.",
+  "criteria": ["Show the exact command tool --preview in inline code.", "Explain what happens when the input is empty."],
+  "write_paths": ["guide.md"],
+  "gates": [{"name": "Preview example", "operation": {"kind": "native", "program": "grep", "args": ["-q", "tool --preview", "guide.md"]}}],
+  "hidden": "hidden.py", "faults": []
+}

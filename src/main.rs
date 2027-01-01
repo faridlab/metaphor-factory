@@ -402,9 +402,13 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
-        Command::Console { view } => console::run(view, &config()?, stdout),
+        Command::Console { view } => console::safely(config(), stdout, |config, out| {
+            console::run(view, config, out)
+        }),
         #[cfg(unix)]
-        Command::Findings { view } => findings_cli::run(view, &config()?, stdout),
+        Command::Findings { view } => console::safely(config(), stdout, |config, out| {
+            findings_cli::run(view, config, out)
+        }),
         #[cfg(unix)]
         Command::Context {
             action:
@@ -418,15 +422,7 @@ fn main() -> anyhow::Result<()> {
             ..
         } => {
             let task = String::from_utf8(read_input(&task)?)?;
-            let prepared = if let Some(path) = policy {
-                let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(&path)?)?;
-                if !policy.decision_sources().is_empty() {
-                    policy.bind_decision_sources(&config()?.decision_sources)?;
-                }
-                policy.implementation_context(&root, &scope, &base, &task, None)?
-            } else {
-                context::implementation(&root, &scope, &base, &task, None, context::DEFAULT_BUDGET)?
-            };
+            let prepared = explain_context(policy.as_deref(), &root, &scope, &base, &task, config)?;
             write_json(stdout, &prepared.snapshot)
         }
         Command::Context {
@@ -458,6 +454,28 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn explain_context(
+    policy: Option<&std::path::Path>,
+    root: &std::path::Path,
+    scope: &std::path::Path,
+    base: &str,
+    task: &str,
+    config: impl FnOnce() -> Result<Config, config::ConfigError>,
+) -> anyhow::Result<context::Context> {
+    let Some(path) = policy else {
+        let budget = context::DEFAULT_BUDGET;
+        return Ok(context::implementation(
+            root, scope, base, task, None, budget,
+        )?);
+    };
+    let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+    if !policy.decision_sources().is_empty() {
+        policy.bind_decision_sources(&config()?.decision_sources)?;
+    }
+    Ok(policy.implementation_context(root, scope, base, task, None)?)
 }
 
 fn describe_context(

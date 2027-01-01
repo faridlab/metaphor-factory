@@ -13,7 +13,7 @@ concurrency:
 jobs:
   quality:
     name: Factory quality (${{ matrix.platform }})
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -56,3 +56,4 @@ jobs:
           cargo build --locked
           python3 tests/shared_queue.py target/debug/metaphor-factory
           python3 tests/continuation.py
+          python3 tests/benchmark.py target/debug/metaphor-factory

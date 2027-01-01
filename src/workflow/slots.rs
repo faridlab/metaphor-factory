@@ -367,7 +367,7 @@ pub(crate) struct Slot {
     removal_policy: Option<PathBuf>,
 }
 
-fn mark(store: &Store, run: RunId) -> Result<String, StoreError> {
+pub(super) fn mark(store: &Store, run: RunId) -> Result<String, StoreError> {
     let nonce: String = store.connection.query_row(
         "SELECT nonce FROM slot_store WHERE singleton=1",
         [],
@@ -564,7 +564,7 @@ pub(super) fn with_slot<T>(
     result
 }
 
-fn state(store: &Store) -> Result<PathBuf, WorkflowError> {
+pub(super) fn state(store: &Store) -> Result<PathBuf, WorkflowError> {
     let root = store.state_dir()?;
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(WorkflowError::Resources("unsafe state directory".into()));
@@ -574,7 +574,20 @@ fn state(store: &Store) -> Result<PathBuf, WorkflowError> {
 
 impl Store {
     pub(crate) fn ensure_resources_released(&self, run: RunId) -> Result<(), StoreError> {
-        if crate::store::schema_version(&self.connection)? >= crate::store::SLOT_VERSION
+        let version = crate::store::schema_version(&self.connection)?;
+        if version >= crate::store::MIGRATIONS_VERSION
+            && self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM migration_databases WHERE run_id=?1)",
+                [run.get()],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(StoreError::Resources(
+                run.get(),
+                "migration database cleanup pending".into(),
+            ));
+        }
+        if version >= crate::store::SLOT_VERSION
             && self.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run_slots WHERE run_id=?1)
              OR EXISTS(SELECT 1 FROM gate_resources WHERE run_id=?1)",
@@ -593,6 +606,7 @@ pub(crate) fn cleanup(
     run: RunId,
     policy: Option<&Policy>,
 ) -> Result<bool, StoreError> {
+    let database = super::migrations::cleanup(store, run, policy)?;
     let released = release(store, run)?;
     let Some((first, last, record)) = store
         .connection
@@ -609,7 +623,7 @@ pub(crate) fn cleanup(
         )
         .optional()?
     else {
-        return Ok(released != 0);
+        return Ok(database || released != 0);
     };
     let remove = || -> Result<(), WorkflowError> {
         let mut slot: Slot = serde_json::from_str(&record)?;
@@ -700,17 +714,7 @@ impl Slot {
             let policy = if let Some(policy) = policy {
                 policy
             } else {
-                let mut bytes = Vec::new();
-                let file = OpenOptions::new()
-                    .read(true)
-                    .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-                    .open(path)?;
-                if !file.metadata()?.is_file() {
-                    return Err(WorkflowError::Policy);
-                }
-                file.take((MAX_INPUT_BYTES + 1) as u64)
-                    .read_to_end(&mut bytes)?;
-                restored = Policy::decode(&bytes)?;
+                restored = recovery_policy(path)?;
                 &restored
             };
             if policy.digest != self.policy {
@@ -737,6 +741,20 @@ impl Slot {
         }
         Ok(())
     }
+}
+
+pub(super) fn recovery_policy(path: &Path) -> Result<Policy, WorkflowError> {
+    let mut bytes = Vec::new();
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(WorkflowError::Policy);
+    }
+    file.take((MAX_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    Policy::decode(&bytes)
 }
 
 #[cfg(test)]

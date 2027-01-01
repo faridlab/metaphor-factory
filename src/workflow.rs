@@ -37,6 +37,7 @@ use crate::{
 
 mod decisions;
 pub use decisions::DecisionSource;
+mod migrations;
 mod repair;
 mod review_copy;
 mod review_passes;
@@ -95,6 +96,7 @@ struct PolicyDocument {
     gate_isolation: GateIsolation,
     gates: Vec<Gate>,
     dependency_review: Option<dependency_changes::Policy>,
+    migrations: Option<migrations::Settings>,
     slot: Option<slots::Pool>,
     #[serde(default)]
     secret_exceptions: Vec<Exception>,
@@ -106,6 +108,33 @@ struct PolicyDocument {
     review: ReviewPolicy,
     #[serde(default)]
     completion_environment_variables: GateEnvironment,
+}
+
+impl PolicyDocument {
+    fn validate_gates(&self) -> Result<(), WorkflowError> {
+        let mut gate_names = BTreeSet::new();
+        for gate in &self.gates {
+            gate.validate_definition()?;
+            if !gate_names.insert(gate.name().trim()) {
+                return Err(WorkflowError::DuplicateGate(gate.name().to_owned()));
+            }
+        }
+        let known_gate = |name: &String| {
+            self.gates.iter().any(|gate| gate.name() == name)
+                || (self.migrations.is_some() && name == migrations::NAME)
+        };
+        let review = &self.review;
+        if !review.criterion_gates.is_empty()
+            && (!review.require_criteria
+                || review
+                    .criterion_gates
+                    .values()
+                    .any(|names| names.is_empty() || names.iter().any(|name| !known_gate(name))))
+        {
+            return Err(WorkflowError::CriterionLink);
+        }
+        Ok(())
+    }
 }
 
 pub struct Policy {
@@ -137,6 +166,16 @@ impl Policy {
             .is_some_and(|policy| !policy.valid())
         {
             return Err(WorkflowError::DependencyPolicy);
+        }
+        if let Some(settings) = &document.migrations
+            && (!settings.valid()
+                || document.gate_isolation == GateIsolation::Container
+                || document
+                    .gates
+                    .iter()
+                    .any(|gate| gate.name().trim() == migrations::NAME))
+        {
+            return Err(WorkflowError::MigrationPolicy);
         }
         let mut fingerprints = BTreeSet::new();
         if document
@@ -197,25 +236,7 @@ impl Policy {
             }
             pool.validate()?;
         }
-        let mut gate_names = BTreeSet::new();
-        for gate in &document.gates {
-            gate.validate_definition()?;
-            if !gate_names.insert(gate.name().trim()) {
-                return Err(WorkflowError::DuplicateGate(gate.name().to_owned()));
-            }
-        }
-        let review = &document.review;
-        if !review.criterion_gates.is_empty()
-            && (!review.require_criteria
-                || review.criterion_gates.values().any(|names| {
-                    names.is_empty()
-                        || names
-                            .iter()
-                            .any(|name| !document.gates.iter().any(|gate| gate.name() == name))
-                }))
-        {
-            return Err(WorkflowError::CriterionLink);
-        }
+        document.validate_gates()?;
         let mut digest = String::with_capacity(64);
         for byte in Sha256::digest(bytes) {
             write!(digest, "{byte:02x}").map_err(|_| WorkflowError::Policy)?;
@@ -232,7 +253,7 @@ impl Policy {
     /// Protect a policy stored inside the project from implementation changes.
     ///
     /// # Errors
-    /// Returns an error when a policy needed for repairs or slot recovery cannot be located.
+    /// Returns an error when the source or policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
         if self
             .document
@@ -242,13 +263,19 @@ impl Policy {
         {
             self.origin = Some(policy.canonicalize()?);
         }
-        if self.document.remediation.enabled() {
-            self.project_path = policy
-                .canonicalize()?
-                .strip_prefix(source.canonicalize()?)
-                .ok()
-                .map(Path::to_owned);
+        if let Some(settings) = &self.document.migrations {
+            let path = policy.canonicalize()?;
+            let source = source.canonicalize()?;
+            if path.starts_with(&source) || !settings.outside(&source)? {
+                return Err(WorkflowError::MigrationPolicy);
+            }
+            self.origin = Some(path);
         }
+        self.project_path = policy
+            .canonicalize()?
+            .strip_prefix(source.canonicalize()?)
+            .ok()
+            .map(Path::to_owned);
         Ok(())
     }
 
@@ -293,6 +320,9 @@ impl Policy {
     pub fn verify_worker(&self) -> Result<(), IsolationError> {
         if self.uses_slot() {
             return Err(IsolationError::ContainerSlot);
+        }
+        if self.document.migrations.is_some() {
+            return Err(IsolationError::HostCheck("migration database".into()));
         }
         if self.document.metaphor_done {
             return Err(IsolationError::HostCheck(
@@ -489,6 +519,7 @@ impl Policy {
             crate::plan::Implementation {
                 attempts: self.document.attempts,
                 dependency_review: self.document.dependency_review.is_some(),
+                migrations: self.document.migrations.is_some(),
             },
             &self.document.gates,
             self.document
@@ -563,6 +594,10 @@ pub enum WorkflowError {
     Policy,
     #[error("dependency_review.allow requires exact package names and nonempty version strings")]
     DependencyPolicy,
+    #[error(
+        "migrations require a trusted local policy outside the repository, relative paths, absolute commands and a private database endpoint. The gate name migrations is reserved"
+    )]
+    MigrationPolicy,
     #[error("cannot remove slot folder {}: {}", .0.display(), .1)]
     SlotFolder(PathBuf, #[source] std::io::Error),
     #[error("invalid resource policy: {0}")]
@@ -1473,6 +1508,8 @@ fn run_rounds(
         if input.policy.document.remediation.review_rounds > 0 {
             store.gate_event(input.run, "round_revision", changes.tested.as_str())?;
         }
+        let migration = migrations::GateRun::new(&round, &changes);
+        let assessment = migration.check(&input.state_dir.join(&directory))?;
         let dependencies = round.check_dependencies(&changes, &directory, report.id)?;
         let patch = checkout.patch(&changes.tested)?;
         input.scanner().patch(&patch)?;
@@ -1496,13 +1533,18 @@ fn run_rounds(
                 ));
             }
             trees.observe(checkout.path(), changes.tested.as_str())?;
+        } else if let Some(path) = changes.files.iter().find(|path| protected.contains(*path)) {
+            return Err(WorkflowError::GateHeld(format!(
+                "protected check or policy changed: {}",
+                path.display()
+            )));
         }
         round.history.claim(input, report.output())?;
         let next = round.number.unwrap_or(1) + 1;
-        let suffix = match round.verify(&changes.tested, &directory)? {
+        let suffix = match round.verify(&migration, assessment.as_ref(), &directory)? {
             Verification::Passed(records, evidence) => {
                 let (ready, more) = round.review(
-                    (&changes, &dependencies),
+                    (&changes, &dependencies, assessment),
                     reviewer,
                     &records,
                     evidence,
@@ -1732,9 +1774,32 @@ impl Round<'_> {
             .as_deref()
             .unwrap_or("Apply scoped Factory task");
         self.input.scanner().check("commit subject", subject)?;
+        let empty = self.checkout.stage(&policy.write_paths, parent)?;
+        // Attributes can hide text from the review diff. Scan the staged change
+        // as text before committing, including lines later undone by a repair.
+        let staged = crate::git::output(
+            self.checkout.path(),
+            &[
+                "diff",
+                "--cached",
+                "--text",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                "--submodule=short",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--",
+            ],
+        )
+        .map_err(WorktreeError::from)?;
+        self.input
+            .scanner()
+            .patch(&String::from_utf8_lossy(&staged))?;
         Ok((
             self.checkout
-                .commit_with_subject(&policy.write_paths, subject, parent)?,
+                .commit_staged(&policy.write_paths, subject, parent, empty)?,
             report,
         ))
     }
@@ -1858,7 +1923,13 @@ impl Round<'_> {
         Ok(record)
     }
 
-    fn verify(&self, tested: &Revision, artifacts: &Path) -> Result<Verification, WorkflowError> {
+    fn verify(
+        &self,
+        migration: &migrations::GateRun<'_>,
+        plan: Option<&migrations::Assessment>,
+        artifacts: &Path,
+    ) -> Result<Verification, WorkflowError> {
+        let tested = &migration.changes.tested;
         let Self {
             input, checkout, ..
         } = *self;
@@ -1883,12 +1954,19 @@ impl Round<'_> {
             evidence.push(record.evidence(artifact));
             records.push(record);
         }
+        if let Some(plan) = plan {
+            self.check_owner()?;
+            let artifact = artifacts.join(format!("gate-{}.json", records.len()));
+            let record = migration.verify(plan, &input.state_dir.join(&artifact))?;
+            evidence.push(record.evidence(artifact));
+            records.push(record);
+        }
         Ok(Verification::Passed(records, evidence))
     }
 
     fn review(
         &self,
-        (changes, dependencies): (&Changes, &str),
+        (changes, dependencies, migrations): (&Changes, &str, Option<migrations::Assessment>),
         reviewer: &mut impl Adapter,
         records: &[GateRecord],
         evidence: Vec<Evidence>,
@@ -1919,7 +1997,7 @@ impl Round<'_> {
         })?;
         let handoff_path = directory.join("handoff.json");
         write_record(&handoff_path, &handoff)?;
-        let mut checks = assess_checks(input, checkout, changes, &artifacts)?;
+        let mut checks = assess_checks(input, checkout, changes, &artifacts, migrations)?;
         let body = review_body(
             input,
             implementation,
@@ -2086,9 +2164,13 @@ fn assess_checks(
     checkout: &Worktree,
     changes: &Changes,
     artifacts: &Path,
+    migrations: Option<migrations::Assessment>,
 ) -> Result<check_changes::Assessment, WorkflowError> {
-    let checks = check_changes::assess(checkout.path(), &changes.base, &changes.tested)
+    let mut checks = check_changes::assess(checkout.path(), &changes.base, &changes.tested)
         .map_err(ApprovalError::from)?;
+    if let Some(plan) = migrations {
+        checks.findings.extend(plan.findings);
+    }
     write_record(
         &input
             .state_dir

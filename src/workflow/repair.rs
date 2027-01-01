@@ -31,7 +31,6 @@ impl Round<'_> {
         let base = self.checkout.base();
         let mut summary = Vec::new();
         let mut blocked = None;
-        let git_file = std::fs::read(self.checkout.path().join(".git"))?;
         for (index, gate) in input.policy.document.gates.iter().enumerate() {
             let Some(mode) = gate.baseline else { continue };
             self.check_owner()?;
@@ -39,7 +38,7 @@ impl Round<'_> {
             let receipt = self.run_gate(gate, base, &artifact);
             // A gate may leave generated files even on timeout or cancellation.
             crate::safety::check()?;
-            self.checkout.restore_baseline(&git_file)?;
+            self.checkout.restore_baseline()?;
             verify_revision(self.checkout.path(), base)?;
             let record = receipt?;
             let outcome = outcome_name(record.outcome);
@@ -109,9 +108,6 @@ impl Round<'_> {
 
 pub(super) fn definitions(policy: &Policy, root: &Path) -> BTreeSet<PathBuf> {
     let mut paths = BTreeSet::new();
-    if !policy.document.remediation.enabled() {
-        return paths;
-    }
     paths.extend(policy.project_path.iter().cloned());
     for path in policy
         .document

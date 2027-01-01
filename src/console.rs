@@ -67,7 +67,7 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
             let store = Store::open_for_read(&config.database_path())?;
             let task = store.run(id)?.task;
             let details = Tracker::Registered(task.tracker()).describe(task.issue())?;
-            writeln!(out, "{}", printable(&details))?;
+            writeln!(out, "{}", multiline(&details))?;
             Ok(())
         }
         Some(View::Agents) => agents(config, &mut out),
@@ -186,15 +186,17 @@ fn directory(config: &Config, id: RunId) -> PathBuf {
 fn plan(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> {
     Store::open_for_read(&config.database_path())?.run(id)?;
     let path = directory(config, id).join("plan.json");
-    let mut file = match File::open(path) {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             anyhow::bail!("no execution plan recorded for run {}", id.get());
         }
         Err(error) => return Err(error.into()),
     };
-    io::copy(&mut file, out)?;
-    writeln!(out)?;
+    // Keep UTF-8 characters whole when passing the stored JSON to the terminal.
+    for line in io::BufReader::new(file).lines() {
+        writeln!(out, "{}", line?)?;
+    }
     Ok(())
 }
 
@@ -576,7 +578,7 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
                 .ok_or_else(|| anyhow::anyhow!("No patch recorded for run {}.", id.get()))?;
             let bytes = fs::read(path)?;
             writeln!(out, "Round {round} patch was not reviewed.")?;
-            writeln!(out, "{}", printable(&String::from_utf8_lossy(&bytes)))?;
+            writeln!(out, "{}", multiline(&String::from_utf8_lossy(&bytes)))?;
             return Ok(());
         }
         Err(error) => return Err(error),
@@ -594,7 +596,7 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
     let repaired = artifacts.join("round-1").try_exists()?;
     let base = repaired.then_some(&details.base);
     let patch = metaphor_factory::worktree::show_patch(&root, base, &details.tested)?;
-    writeln!(out, "{}", printable(&String::from_utf8_lossy(&patch)))?;
+    writeln!(out, "{}", multiline(&String::from_utf8_lossy(&patch)))?;
     Ok(())
 }
 
@@ -737,8 +739,53 @@ fn watch(
     }
 }
 
+fn unsafe_char(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}'
+            | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
+fn multiline(text: &str) -> String {
+    text.chars().filter(|&c| !unsafe_char(c)).collect()
+}
+
 fn printable(text: &str) -> String {
-    text.chars()
-        .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect()
+    multiline(text).replace(['\n', '\t'], " ")
+}
+
+// Filter both the view and its error. Either can repeat untrusted text.
+pub(super) fn safely<W: Write>(
+    config: Result<Config, impl Into<anyhow::Error>>,
+    out: W,
+    view: impl FnOnce(&Config, Terminal<W>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    config
+        .map_err(Into::into)
+        .and_then(|config| view(&config, Terminal(out)))
+        .map_err(|error| anyhow::anyhow!("{}", multiline(&format!("{error:#}"))))
+}
+
+// Console views write formatted text or JSON string fragments. Escape controls
+// in JSON too, preserving the exact value for readers that parse the output.
+pub(super) struct Terminal<W>(pub(super) W);
+
+impl<W: Write> Write for Terminal<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+        let mut start = 0;
+        for (offset, c) in text.char_indices().filter(|&(_, c)| unsafe_char(c)) {
+            self.0.write_all(&bytes[start..offset])?;
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                write!(self.0, "\\u{unit:04x}")?;
+            }
+            start = offset + c.len_utf8();
+        }
+        self.0.write_all(&bytes[start..])?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }

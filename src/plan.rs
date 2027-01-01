@@ -46,6 +46,8 @@ struct RepairPlan {
 pub(crate) enum StepKind {
     Implement,
     DependencyReview,
+    MigrationCheck,
+    MigrationGate,
     NativeGate,
     OrcargoGate,
     Review,
@@ -90,6 +92,40 @@ impl GateIsolation {
 pub(crate) struct Implementation {
     pub attempts: u8,
     pub dependency_review: bool,
+    pub migrations: bool,
+}
+
+impl Implementation {
+    fn append_steps(self, steps: &mut Vec<Step<'_>>) {
+        append(
+            steps,
+            "implement".to_owned(),
+            StepKind::Implement,
+            "Implement with Codex",
+            None,
+            None,
+        );
+        if self.migrations {
+            append(
+                steps,
+                "migration-check".into(),
+                StepKind::MigrationCheck,
+                "Check migration order and released files",
+                None,
+                None,
+            );
+        }
+        if self.dependency_review {
+            append(
+                steps,
+                "dependency-review".to_owned(),
+                StepKind::DependencyReview,
+                "Check dependency changes before gates",
+                None,
+                None,
+            );
+        }
+    }
 }
 
 impl<'a> Plan<'a> {
@@ -115,24 +151,7 @@ impl<'a> Plan<'a> {
                 );
             }
         }
-        append(
-            &mut steps,
-            "implement".to_owned(),
-            StepKind::Implement,
-            "Implement with Codex",
-            None,
-            None,
-        );
-        if implementation.dependency_review {
-            append(
-                &mut steps,
-                "dependency-review".to_owned(),
-                StepKind::DependencyReview,
-                "Check dependency changes before gates",
-                None,
-                None,
-            );
-        }
+        implementation.append_steps(&mut steps);
         for (index, gate) in gates.iter().enumerate() {
             append(
                 &mut steps,
@@ -140,6 +159,16 @@ impl<'a> Plan<'a> {
                 gate.step_kind(),
                 gate.name(),
                 Some(gate.environment_variables().plan(check_shell)),
+                None,
+            );
+        }
+        if implementation.migrations {
+            append(
+                &mut steps,
+                "migrations".into(),
+                StepKind::MigrationGate,
+                "Prove changed migrations on empty and populated databases",
+                None,
                 None,
             );
         }

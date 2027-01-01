@@ -347,7 +347,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
         };
         let result = round
             .review(
-                (&changes, "new direct dependency example@1.0.0"),
+                (&changes, "new direct dependency example@1.0.0", None),
                 &mut reviewer,
                 &[gate],
                 vec![evidence],
@@ -624,7 +624,7 @@ fn criteria_review_with_suffix(
     patch.push_str(suffix);
     let result = round
         .review(
-            (&changes, "new direct dependency example@1.0.0"),
+            (&changes, "new direct dependency example@1.0.0", None),
             &mut reviewer,
             &[gate],
             vec![evidence],
@@ -806,7 +806,7 @@ fn review_reselects_on_the_real_patch_and_checks_decision_citations() -> anyhow:
     let evidence = gate.evidence(artifacts.join("gate.json"));
     let mut reviewer = OfflineReviewer::default();
     let (ready, _) = round.review(
-        (&changes, "new direct dependency example@1.0.0"),
+        (&changes, "new direct dependency example@1.0.0", None),
         &mut reviewer,
         &[gate],
         vec![evidence],
