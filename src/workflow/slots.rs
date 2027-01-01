@@ -41,7 +41,23 @@ impl Policy {
     /// Returns an error for missing or invalid resource counts.
     pub fn set_resource_limits(&mut self, limits: &ResourceLimits) -> Result<(), WorkflowError> {
         self.resource_limits = limits.clone();
+        self.apply_parallel_counts();
         self.validate_resources()
+    }
+
+    pub(super) fn apply_parallel_counts(&mut self) {
+        if self.document.parallel.enabled() {
+            for name in self
+                .document
+                .gates
+                .iter()
+                .flat_map(crate::gates::Gate::resources)
+            {
+                if name != "rust-build" {
+                    self.resource_limits.counts.entry(name.clone()).or_insert(1);
+                }
+            }
+        }
     }
 
     pub(super) fn validate_resources(&self) -> Result<(), WorkflowError> {
@@ -61,7 +77,7 @@ impl Policy {
     }
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), WorkflowError> {
+pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<(), WorkflowError> {
     supervisor::check_cancel(cancel).map_err(|error| match error {
         ExecutionError::Cancelled => WorkflowError::Cancelled,
         other => StoreError::Execution(other).into(),
@@ -83,6 +99,15 @@ fn wait(
 }
 
 impl ResourceLimits {
+    pub(super) fn check_disk(&self, root: &Path) -> Result<(), WorkflowError> {
+        if free_disk(root)? < u128::from(self.min_free_disk_bytes) {
+            return Err(WorkflowError::Resources(
+                "minimum free disk space for gate worktrees".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn count(&self, name: &str) -> u32 {
         let configured = self.counts.get(name).copied();
         if name == "rust-build" {
@@ -92,14 +117,14 @@ impl ResourceLimits {
         }
     }
 
-    pub(super) fn run(
+    pub(super) fn run<T>(
         &self,
         store: &Store,
         run: RunId,
         names: &[String],
         cancel: &AtomicBool,
-        execute: impl FnOnce() -> Result<GateRecord, WorkflowError>,
-    ) -> Result<GateRecord, WorkflowError> {
+        execute: impl FnOnce() -> Result<T, WorkflowError>,
+    ) -> Result<T, WorkflowError> {
         let mut previous = None;
         loop {
             check_cancel(cancel)?;

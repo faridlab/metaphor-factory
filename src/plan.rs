@@ -26,6 +26,8 @@ pub struct Plan<'a> {
     remediation: Option<RepairPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     slot: Option<SlotPlan<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel: Option<&'a crate::workflow::parallel::Settings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     gate_resources: BTreeMap<&'a str, &'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,6 +287,7 @@ impl<'a> Plan<'a> {
             implementation_attempts: implementation.attempts,
             remediation: None,
             slot: None,
+            parallel: None,
             gate_resources: BTreeMap::new(),
             context: None,
             questions: implementation.questions,
@@ -296,7 +299,13 @@ impl<'a> Plan<'a> {
         }
     }
 
-    pub(crate) fn with_resources(mut self, slot: Option<&'a Pool>, gates: &'a [Gate]) -> Self {
+    pub(crate) fn with_resources(
+        mut self,
+        slot: Option<&'a Pool>,
+        gates: &'a [Gate],
+        parallel: &'a crate::workflow::parallel::Settings,
+    ) -> Self {
+        self.parallel = parallel.enabled().then_some(parallel);
         self.slot = slot.map(Pool::plan);
         self.gate_resources = gates
             .iter()

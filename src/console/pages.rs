@@ -754,7 +754,7 @@ fn budgets(h: &mut Html, limits: &Limits) -> Result<()> {
         h.note("No budget configured here. Check provider and policy limits before dispatch.");
         return Ok(());
     }
-    h.table(&["Scope", "Attempts", "Seconds", "Tokens", "USD"]);
+    h.table(&["Scope", "Sessions", "Attempts", "Seconds", "Tokens", "USD"]);
     for (scope, budget) in limits {
         let data = serde_json::to_value(budget)?;
         let value = |key: &str| {
@@ -766,6 +766,7 @@ fn budgets(h: &mut Html, limits: &Limits) -> Result<()> {
         };
         h.row(&[
             &scope.to_string(),
+            &value("sessions"),
             &value("attempts"),
             &value("wall_seconds"),
             &value("tokens"),
