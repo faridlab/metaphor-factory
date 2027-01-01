@@ -38,7 +38,7 @@ use crate::{
 
 pub(crate) mod affected;
 mod agents;
-mod browser;
+pub(crate) mod browser;
 mod comparison;
 pub use comparison::compare_fixture;
 mod bugfix;
@@ -57,6 +57,7 @@ mod instructions;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
 mod migrations;
+mod morse;
 pub(crate) mod parallel;
 #[cfg(test)]
 mod parallel_tests;
@@ -144,6 +145,8 @@ struct PolicyDocument {
     #[serde(default)]
     gate_isolation: GateIsolation,
     gates: Vec<Gate>,
+    #[serde(default)]
+    chaos: Vec<affected::chaos::Rule>,
     selection: Option<affected::Mode>,
     graph: Option<affected::Probe>,
     #[serde(default)]
@@ -185,6 +188,7 @@ struct PolicyDocument {
 
 impl PolicyDocument {
     fn validate_gates(&self) -> Result<(), WorkflowError> {
+        self.validate_morse()?;
         let mut gate_names = BTreeSet::new();
         for gate in &self.gates {
             gate.validate_definition()?;
@@ -406,6 +410,7 @@ impl Policy {
     /// Returns an error when the source or policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
         self.flow.outside(source)?;
+        self.document.bind_morse()?;
         if self.extensions().is_some() && !crate::extensions::operator_file(policy) {
             return Err(crate::agent::AgentError::Registration.into());
         }
@@ -836,6 +841,7 @@ impl Inputs<'_> {
         self.policy.flow.outside(self.source)?;
         self.policy.verify_extensions(self.source)?;
         self.policy.validate_worker(self.worker)?;
+        self.policy.document.morse_fingerprint()?;
         if self.policy.document.hidden_scenarios.is_some() {
             self.policy
                 .hidden
@@ -2222,6 +2228,7 @@ impl Candidate {
             round,
             &self.changes,
             &self.directory,
+            &self.records,
             None,
             step.refactor.as_ref(),
         )?;
@@ -2704,14 +2711,7 @@ impl Round<'_> {
             }
             self.store
                 .gate_event(input.run, "gate_started", &gate.event_name(None))?;
-            let result = gate.run_in_slot(
-                self.checkout.path(),
-                revision,
-                input.environment,
-                Duration::from_secs(input.policy.document.timeout_seconds),
-                self.cancel,
-                (input.worker, input.scanner(), self.slot),
-            );
+            let result = self.execute_gate(gate, revision);
             self.finish_gate(gate, artifact, checkpoint, result)
         };
         let record = if self.slot.is_some() || !gate.resources().is_empty() {
@@ -2813,14 +2813,13 @@ impl Round<'_> {
         implementation: (&str, Option<&resume::Progress>),
     ) -> Result<(ReviewReady, bool), WorkflowError> {
         safety::check()?;
-        let Self {
-            store,
-            input,
-            checkout,
-            ..
-        } = *self;
+        let (store, input, checkout) = (self.store, self.input, self.checkout);
         let artifacts = self.review_directory();
         let directory = input.state_dir.join(&artifacts);
+        input
+            .policy
+            .document
+            .check_required(checkout.path(), changes, records)?;
         let (version, source, reviewer_id) = input.policy.handoff_providers();
         let handoff = Handoff::try_from(Draft {
             version,
@@ -2835,12 +2834,12 @@ impl Round<'_> {
             remaining_work: Vec::new(),
             assumptions: self.history.assumptions.clone(),
         })?;
-        let handoff_path = directory.join("handoff.json");
-        write_record(&handoff_path, &handoff)?;
+        write_record(&directory.join("handoff.json"), &handoff)?;
         let mut checks = assess_checks(
             self,
             changes,
             &artifacts,
+            records,
             migrations,
             implementation.1.and_then(|step| step.refactor.as_ref()),
         )?;
@@ -3072,6 +3071,7 @@ fn assess_checks(
     round: &Round<'_>,
     changes: &Changes,
     artifacts: &Path,
+    records: &[GateRecord],
     migrations: Option<migrations::Assessment>,
     comparison: Option<&refactor::Report>,
 ) -> Result<check_changes::Assessment, WorkflowError> {
@@ -3086,6 +3086,9 @@ fn assess_checks(
         &peers,
     )
     .map_err(ApprovalError::from)?;
+    for receipt in records.iter().filter_map(|record| record.morse.as_ref()) {
+        checks.findings.extend(receipt.findings.iter().cloned());
+    }
     if let Some(report) = comparison {
         report.review(&mut checks);
     }
