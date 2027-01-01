@@ -600,6 +600,24 @@ impl Gate {
         }
     }
 
+    pub(crate) fn reserve_build(&mut self) {
+        let Operation::Native { program, args } = &self.operation else {
+            return;
+        };
+        let builds = std::iter::once(program).chain(args).any(|word| {
+            word.split(|c: char| c.is_ascii_whitespace() || "'\";&|()".contains(c))
+                .any(|part| {
+                    matches!(
+                        Path::new(part).file_name().and_then(|name| name.to_str()),
+                        Some("cargo" | "rustc" | "cargo-gate" | "cargo-nextest" | "cargo-clippy")
+                    )
+                })
+        });
+        if builds && !self.resources.iter().any(|name| name == "rust-build") {
+            self.resources.push("rust-build".into());
+        }
+    }
+
     pub(crate) fn resources(&self) -> &[String] {
         &self.resources
     }

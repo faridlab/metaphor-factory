@@ -23,6 +23,9 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
+#[cfg(unix)]
+pub(crate) mod reviews;
+
 pub(crate) const ACCEPTANCE_VERSION: u32 = 14;
 pub(crate) const LIMITS_VERSION: u32 = 15;
 pub(crate) const SLOT_VERSION: u32 = 16;
@@ -627,6 +630,7 @@ impl RecordedAttempt {
 }
 
 #[cfg(unix)]
+#[derive(Clone, Copy)]
 pub(crate) struct RoundMarker {
     pub number: u8,
     pub start: bool,
@@ -1295,11 +1299,12 @@ impl Store {
     }
 
     #[cfg(unix)]
-    pub(crate) fn execute_prepared(
+    fn reserve_call(
         &self,
-        adapter: &mut dyn Adapter,
+        adapter: &dyn Adapter,
         timeout: Duration,
-        cancel: &AtomicBool,
+        redactor: &Redactor,
+        reservation: Option<crate::limits::Reservation>,
         PreparedCall {
             id,
             request,
@@ -1311,27 +1316,30 @@ impl Store {
             review_pass,
             version,
             compatibility,
-            invocation,
-        }: PreparedCall<'_>,
-    ) -> Result<RecordedAttempt, StoreError> {
+            ..
+        }: &PreparedCall<'_>,
+    ) -> Result<i64, StoreError> {
         crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
-        let redactor = Redactor::for_process();
+
         let tool_version = safe_identifier(version)
-            .filter(|value| safe_label(value, &redactor))
+            .filter(|value| safe_label(value, redactor))
             .unwrap_or("unknown");
         let provider = adapter.provider_id();
         let hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
         let project_id: String =
             self.connection
                 .query_row("SELECT lower(hex(?1))", [hash.as_slice()], |row| row.get(0))?;
-        let tx = self.admission(id, &project_id, adapter)?;
+        let tx = match reservation {
+            Some(value) => self.reserve_admission(*id, &project_id, adapter, Some(value))?,
+            None => self.admission(*id, &project_id, adapter)?,
+        };
         let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
             params![
                 id.get(),
-                if compatibility {
+                if *compatibility {
                     "compatibility"
-                } else if planning {
+                } else if *planning {
                     "plan"
                 } else {
                     request.role.as_str()
@@ -1350,7 +1358,7 @@ impl Store {
                 i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
             ),
         )?;
-        record_markers(&tx, attempt, round, agent.as_ref(), review_pass.as_deref())?;
+        record_markers(&tx, attempt, *round, agent.as_ref(), review_pass.as_deref())?;
         tx.execute(
             "INSERT INTO attempt_models (attempt_id, provider, tool_version, requested_model, effort, prompt_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1362,9 +1370,36 @@ impl Store {
         tx.execute(
             "INSERT INTO attempt_profiles (attempt_id, adapter, permission_profile) VALUES (?1, ?2, ?3)",
             params![attempt, adapter.adapter_name(),
-                adapter.permission_profile(compatibility)],
+                adapter.permission_profile(*compatibility)],
         )?;
+        if let Some(value) = reservation {
+            let data = serde_json::to_string(&value)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            append_event(&tx, attempt, "review_reservation", Some(&data))?;
+        }
         tx.commit()?;
+        Ok(attempt)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn execute_prepared(
+        &self,
+        adapter: &mut dyn Adapter,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        call: PreparedCall<'_>,
+    ) -> Result<RecordedAttempt, StoreError> {
+        let redactor = Redactor::for_process();
+        let attempt = self.reserve_call(adapter, timeout, &redactor, None, &call)?;
+        let PreparedCall {
+            id,
+            request,
+            selection,
+            agent,
+            compatibility,
+            invocation,
+            ..
+        } = call;
         let mut started = false;
         // Charge the identity event to the routine budget, preserving the
         // reserved terminal, gate and approval events.

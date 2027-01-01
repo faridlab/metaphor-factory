@@ -46,6 +46,72 @@ Omit them for projects without external resources.
 }
 ```
 
+## Parallel work inside one run
+
+The optional policy section below allows up to three simultaneous checks
+within one gates step. It also requests two independent read-only review
+passes on each patch or file group. Omit `reviewers` to keep one reviewer.
+
+```json
+{
+  "parallel": {
+    "max": 3,
+    "reviewers": ["correctness", "compatibility"],
+    "reservation": {"tokens": 12000, "cost_usd": 0.50}
+  }
+}
+```
+
+`max` ranges from 1 to 4. Omitting the section or using `{"max":1}`
+keeps the original serial workflow. Separate workflow steps, implementation,
+planning, approval, tracker updates and integration stay in sequence.
+
+Factory batches adjacent trusted local native gates in policy order. Each
+gets a disposable checkout of the tested commit with its own Git metadata.
+Generated files, including ignored files and dependencies installed in the
+original checkout, are absent. Allow space for up to `max` extra copies on
+the state volume. Factory checks free space before the batch and after
+each checkout. A local command still has the operator's host permissions.
+Use only trusted commands and keep inputs in the tested tree or in
+explicitly approved external locations.
+
+Declare every shared service, directory or other external dependency in
+the gate's `resources`, for example `["port:8080", "database"]`. This
+includes any shared slot variables that lead two gates to the same files
+or service. A shared name ends the batch even if its host count is larger
+than one. Each batch takes its permits together and releases them after
+all processes stop. Orcargo, baseline comparisons, reproduction and
+refactoring proofs, browser walks, migrations, hidden scenarios and
+container gates stay serial. Container cleanup and mounts belong to the run.
+
+With parallel work enabled, Factory adds `rust-build` for visible Cargo
+and rustc commands. Add it explicitly to scripts, aliases and other
+commands that can build Rust behind the scenes. This allows one build per
+run and at most three across runs sharing the same state database. Use the
+host's build limiter as well for builds outside this store.
+
+A mandatory failure stops the other running process groups and waits for
+them to exit. Receipts follow policy order. A stopped gate has outcome
+`unavailable` and failure reason `cancelled`. Only passing receipts that
+match the original revision, policy, environment and slot can be reused
+when `reuse_on_resume` is enabled. An interruption before a batch writes
+its receipts causes those checks to run again.
+
+Supply two to `max` distinct review focus names of up to 32 characters.
+These name independent sessions of the same approved review provider and
+model. Each receives the same revision and a focus in its prompt. Each
+session must satisfy the normal evidence and resolution checks. Factory
+keeps findings in policy order, joins matching identities at the highest
+reported severity and records their sources in `reviewers`. See
+`review.unique_findings` in `run audit` for each focus's contribution.
+
+The optional `reservation` gives a positive token and USD estimate per
+session. Factory counts running estimates against both operator and
+provider limits before starting new calls. Reported usage replaces the
+estimate when the attempt finishes. Estimates cannot cap a live call.
+Without estimates, any token or price limit makes the review passes run
+one at a time. See [provider limits](local-audit.md#provider-limits).
+
 ## Gate variables
 
 List only the names a gate needs in its `environment_variables`. Generated
@@ -104,7 +170,8 @@ runners sharing a store.
 
 Each listed gate resource costs one unit. Counts must be positive.
 `rust-build` defaults to three and can be lowered. Higher values still allow
-only three. Other resources require an explicit count. All names are taken
+only three. Other resources require an explicit count in serial policies.
+When parallel work is enabled they default to one. All names are taken
 together for one gate invocation and released when it stops. A waiting gate
 holds no named permits. Gates using a slot or named resources also check
 available space on the state volume and memory when reported. Linux uses
