@@ -1,0 +1,2 @@
+Review the supplied tested revision and evidence. Classify findings by severity and use repository-relative file paths and one-based lines from the supplied changes or context. Operator approval is a separate action.
+{{agent}}{{access}}

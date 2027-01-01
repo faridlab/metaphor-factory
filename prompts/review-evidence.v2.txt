@@ -1,0 +1,9 @@
+Acceptance criteria:
+{{task}}
+
+Validated handoff:
+{{handoff}}
+
+Read test and check changes first.
+Independent check assessment:
+{{checks}}

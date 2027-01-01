@@ -2,15 +2,15 @@
 //! policy supplies commands. The independent reader can link only search hits.
 use super::{
     Adapter, BTreeMap, BTreeSet, Deserialize, DitError, Files, InvalidReport, Path, PathBuf,
-    Policy, Role, Scanner, Serialize, Session, Value, WorkflowError, check_strings, digest, json,
-    paths, safe_path,
+    Policy, Scanner, Serialize, Session, Value, WorkflowError, check_strings, digest, json, paths,
+    safe_path,
 };
 use crate::dit::Search;
+use crate::{prompts, provider::Role};
 use plan::Plan;
 
 mod actions;
 mod plan;
-mod prompts;
 mod search;
 pub(super) use actions::{tasks, verify_links};
 
@@ -98,6 +98,45 @@ pub(super) fn start(
     Ok((report, None))
 }
 
+fn request(
+    policy: &Policy,
+    product: &Product,
+    files: &Files,
+    requirement: &Value,
+    decisions: &Value,
+    remaining: usize,
+) -> Value {
+    let gates: Vec<_> = policy
+        .document
+        .gates
+        .iter()
+        .map(crate::gates::Gate::name)
+        .collect();
+    json!({"requirement":requirement,"files":files,"allowed_paths":product.allowed_paths,
+        "gates":gates,"owner_decisions":decisions,"question_rounds_left":remaining})
+}
+
+/// The first data of a role. Before a run there are no tasks to compare.
+pub(super) fn preview(
+    policy: &Policy,
+    product: &Product,
+    files: &Files,
+    role: Role,
+    requirement: &str,
+) -> Value {
+    match role {
+        Role::Implement => request(
+            policy,
+            product,
+            files,
+            &json!(requirement),
+            &json!([]),
+            product.max_question_rounds.into(),
+        ),
+        Role::Review => json!({"tasks":[],"candidates":{},"omitted_matches":{}}),
+    }
+}
+
 fn round(
     session: &Session<'_>,
     files: &Files,
@@ -115,16 +154,16 @@ fn round(
     let remaining = usize::from(product.max_question_rounds)
         .checked_sub(used)
         .ok_or(InvalidReport)?;
-    let gates: Vec<_> = doc.gates.iter().map(crate::gates::Gate::name).collect();
-    let data = json!({"requirement":report["requirement"],"files":files,"allowed_paths":product.allowed_paths,
-        "gates":gates,"owner_decisions":report["owner_decisions"],"question_rounds_left":remaining});
-    let (response, _) = session.ask::<Response>(
-        author,
-        Role::Implement,
-        "product-analyst",
-        prompts::PRODUCT,
-        &data,
-    )?;
+    let data = request(
+        session.policy,
+        product,
+        files,
+        &report["requirement"],
+        &report["owner_decisions"],
+        remaining,
+    );
+    let (response, _) =
+        session.ask::<Response>(author, "product-analyst", prompts::PRODUCT, &data)?;
     match response {
         Response::Questions(questions) => {
             if remaining == 0
@@ -153,13 +192,8 @@ fn round(
             check_strings(&candidates, scanner)?;
             let comparison =
                 json!({"tasks":plan.tasks,"candidates":candidates,"omitted_matches":omitted});
-            let (review, _) = session.ask::<Review>(
-                critic,
-                Role::Review,
-                "domain-expert",
-                prompts::COMPARE,
-                &comparison,
-            )?;
+            let (review, _) =
+                session.ask::<Review>(critic, "domain-expert", prompts::COMPARE, &comparison)?;
             review.classify(&plan, &candidates, report)?;
             report["policies"] = json!(policies);
             report["document"] = json!(plan.document()?);

@@ -1,0 +1,1 @@
+Review only these files for defensive control failures. Return {"findings":[{"title":"...","severity":"high","file":"...","line":1,"attack_path":"...","proof":"..."}]}. Use high, medium or low. Describe the precondition and impact, without exploit instructions. Give code evidence. Return at most 64 findings.

@@ -454,7 +454,7 @@ pub(in crate::context) fn select(
         if layer.len() + entry.len() > limit || !included.insert((&record.source, &record.id)) {
             continue;
         }
-        layer.push_str(&entry);
+        layer.push_str(&crate::prompts::data(&entry));
         snapshot.decisions.push(Decision {
             source: record.source.clone(),
             commit: commit.clone(),

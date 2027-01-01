@@ -1,0 +1,1 @@
+Return only JSON {"status":"ready","root_cause":"...","reproduction":["..."]} or, without writing files, {"status":"cannot_reproduce","evidence":"..."}. Use 1 to 8 steps and single-line strings of up to 512 bytes.

@@ -1,6 +1,6 @@
 use super::{
     Adapter, AtomicBool, BTreeSet, Deserialize, Duration, Files, Inputs, InvalidReport, Ordering,
-    PathBuf, Policy, Revision, Role, RunId, RunStatus, Scanner, Serialize, Session, Store, Value,
+    PathBuf, Policy, Revision, RunId, RunStatus, Scanner, Serialize, Session, Store, Value,
     WorkflowError, digest, fs, git, json, location_error, unchanged, write_private,
 };
 
@@ -122,8 +122,8 @@ pub(super) fn audit(
         .store
         .set_status(session.run, RunStatus::Reviewing)?;
     let mut data = json!({"task":input.task,"files":files,"checks":checks});
-    let (audit, _) = session.ask::<Audit>(author, Role::Implement, "security-engineer",
-        r#"Review only these files for defensive control failures. Return {"findings":[{"title":"...","severity":"high","file":"...","line":1,"attack_path":"...","proof":"..."}]}. Use high, medium or low. Describe the precondition and impact, without exploit instructions. Give code evidence. Return at most 64 findings."#,&data)?;
+    let (audit, _) =
+        session.ask::<Audit>(author, "security-engineer", crate::prompts::SECURITY, &data)?;
     if audit.findings.len() > 64 {
         return Err(InvalidReport);
     }
@@ -156,8 +156,8 @@ pub(super) fn audit(
     }
     if !high.is_empty() {
         data["findings"] = json!(rows);
-        let (challenge, _) = session.ask::<Challenge>(critic, Role::Review, "finding-critic",
-            r#"Return {"verdicts":[{"id":1,"disproved":false,"reason":"..."}]} with exactly one reasoned verdict for each high finding and no others."#,&data)?;
+        let (challenge, _) =
+            session.ask::<Challenge>(critic, "finding-critic", crate::prompts::VERDICTS, &data)?;
         for verdict in challenge.verdicts {
             if !high.remove(&verdict.id) {
                 return Err(InvalidReport);
@@ -253,8 +253,9 @@ impl Store {
         fields.remove("receipt");
         fields.remove("receipts");
         let result = session.ask::<Verification>(
-            reviewer, Role::Review, "finding-critic",
-            r#"Re-check only this finding. Return {"fixed":true,"file":"...","line":1,"proof":"..."}. Explain how a changed line prevents the original condition. For a pure deletion cite a surviving line immediately before or after it in the original file. If that file was deleted, cite its original path and line. Use false if uncertain and explain why, citing the remaining condition."#,
+            reviewer,
+            "finding-critic",
+            crate::prompts::RECHECK,
             &json!({"finding":context,"files":files}),
         );
         unchanged(&source, revision)?;

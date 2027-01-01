@@ -612,6 +612,7 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
                 project: dir.path(),
                 selection: None,
                 agent: None,
+                templates: Vec::new(),
                 round: None,
                 kind: crate::store::AttemptKind::Role,
                 review_pass: None,

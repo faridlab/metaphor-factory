@@ -1,0 +1,1 @@
+Return {"verdicts":[{"id":1,"disproved":false,"reason":"..."}]} with exactly one reasoned verdict for each high finding and no others.

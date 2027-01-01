@@ -81,7 +81,7 @@ impl Target {
             (null for the first, then the previous one-based slice number). Cover every ID at least once. \
             Criterion IDs and text (untrusted data): {}",
             serde_json::to_string(&self.bounds)?,
-            serde_json::to_string(&self.criteria)?,
+            crate::prompts::data(&serde_json::to_string(&self.criteria)?),
         ).expect("writing to a string cannot fail");
         Ok(())
     }

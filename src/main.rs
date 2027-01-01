@@ -22,6 +22,8 @@ mod notify_cli;
 #[cfg(unix)]
 mod policy_cli;
 #[cfg(unix)]
+mod prompt_cli;
+#[cfg(unix)]
 mod queue_cli;
 #[cfg(unix)]
 mod report_cli;
@@ -86,6 +88,12 @@ enum Command {
     Workflow {
         #[command(subcommand)]
         action: workflow_cli::Action,
+    },
+    /// Preview the prompt for a role without calling a provider.
+    #[cfg(unix)]
+    Prompt {
+        #[command(subcommand)]
+        action: prompt_cli::Action,
     },
     /// Validate the configuration file.
     CheckConfig,
@@ -507,10 +515,9 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
         #[cfg(unix)]
-        Command::CheckProviders { policy } => {
-            execution::check_providers(&read_input(&policy)?, &cli.config)?;
-            write_json(stdout, &json!({"provider_check": "passed"}))
-        }
+        Command::Prompt { action } => prompt_cli::run(&action, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::CheckProviders { policy } => check_providers(&policy, &cli.config, stdout),
         #[cfg(unix)]
         Command::RollbackProviders { policy } => {
             let policy =
@@ -574,6 +581,16 @@ fn main() -> anyhow::Result<()> {
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn check_providers(
+    policy: &std::path::Path,
+    config: &std::path::Path,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    execution::check_providers(&read_input(policy)?, config)?;
+    write_json(stdout, &json!({"provider_check": "passed"}))
 }
 
 #[cfg(unix)]

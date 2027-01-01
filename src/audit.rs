@@ -200,6 +200,8 @@ pub enum PublicationStatus {
 
 #[derive(Serialize)]
 pub struct AttemptAudit {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<crate::context::TemplateIdentity>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_calls: Vec<serde_json::Value>,
@@ -694,6 +696,13 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
     } else {
         "NULL"
     };
+    let templates = if version >= TELEMETRY_VERSION {
+        "(SELECT json_group_array(json(d.summary) ORDER BY e.id)
+          FROM attempt_events e JOIN event_details d ON d.event_id=e.id
+          WHERE e.attempt_id=a.id AND e.name='prompt_template')"
+    } else {
+        "'[]'"
+    };
     // Workflow events can arrive long after the attempt, for example on resume.
     // They share its cursor but do not change the provider attempt's audit.
     let mut query = db.prepare(&format!(
@@ -703,7 +712,7 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
                  AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested')),
                 (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
                  WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-9]' ORDER BY e.id LIMIT 1),
-                {metadata}, {project}, {agent}, {usage}
+                {metadata}, {project}, {agent}, {templates}, {usage}
          FROM attempts a {joins} {join} WHERE a.run_id = ?1 ORDER BY a.id"
     ))?;
     query
@@ -735,7 +744,14 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
                         })
                     })
                     .transpose()?,
-                usage: read_usage(row, 18)?,
+                templates: serde_json::from_str(&row.get::<_, String>(18)?).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        18,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
+                usage: read_usage(row, 19)?,
                 role: row.get(1)?,
                 status: row.get(2)?,
                 started_at: row.get(3)?,

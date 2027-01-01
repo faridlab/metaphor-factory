@@ -212,6 +212,7 @@ impl ProviderPolicy {
                         project,
                         selection: Some(selection),
                         agent: None,
+                        templates: Vec::new(),
                         round: None,
                         kind: crate::store::AttemptKind::Compatibility,
                         review_pass: None,

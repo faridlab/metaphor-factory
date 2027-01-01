@@ -52,6 +52,7 @@ pub mod notify;
 pub mod overlap;
 #[cfg(unix)]
 pub mod plan;
+mod prompts;
 pub mod provider;
 #[cfg(unix)]
 pub mod queue;

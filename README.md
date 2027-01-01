@@ -112,6 +112,8 @@ The versioned JSON plan shows the write scope, timeout, implementation attempt l
 
 Add `"context": {}` to the policy for up to 64 KiB of implementation context. This includes whole committed files and a short ranked list of additional paths with reasons. The implementer can open those files in the checkout. The selection can miss relevant files. Set `"context": {"budget_bytes": 32768}` for a smaller allowance. Omitting `context` or setting the budget to zero keeps the original prompt. The reviewer still receives the tested patch, handoff and scoped guidance. To include relevant [decisions and standards](docs/local-audit.md#decisions-and-standards) in both roles, add `context.decision_paths` for project files or `context.decision_sources` for named repositories pinned by the operator.
 
+Use [prompt preview](docs/prompts.md) to inspect a compiled role prompt locally or pin a project template by SHA-256.
+
 Preview the selection from a project checkout without starting a run or printing file contents.
 
 ```sh
