@@ -271,6 +271,7 @@ impl Fixture {
             .current_dir(root)
             .env("PATH", paths)
             .env("FIXTURE", root)
+            .env("GIT_TRACE", root.join("git.trace"))
             .args(args)
             .output()?;
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -389,6 +390,69 @@ fn legacy_review_resumes_with_its_existing_marker_and_receipt() -> anyhow::Resul
     let approval = f.approve(false, None)?;
     assert_eq!(f.approve(false, None)?, approval);
     check_comments(&f, &[])?;
+    Ok(())
+}
+
+#[test]
+fn patches_and_delivery_do_not_recurse_into_git_links() -> anyhow::Result<()> {
+    let mut f = Fixture::prepare()?;
+    let source = f.root.path().join("source");
+    git(
+        &source,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            &f.base,
+            "vendor/sub",
+        ],
+    )?;
+    git(&source, &["commit", "-qm", "Add an out-of-scope link"])?;
+    f.base = git(&source, &["rev-parse", "HEAD"])?;
+    git(&source, &["config", "diff.submodule", "diff"])?;
+    git(&source, &["config", "push.recurseSubmodules", "on-demand"])?;
+    let f = f.review(None)?;
+    let root = f.root.path();
+    let trace = root.join("git.trace");
+    let patch = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+        .current_dir(root)
+        .env("GIT_TRACE", &trace)
+        .args(["console", "patch", "1"])
+        .output()?;
+    anyhow::ensure!(
+        patch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&patch.stderr)
+    );
+    assert!(String::from_utf8(patch.stdout)?.contains("+// updated"));
+
+    let file = root.join("state/worktrees/run-1/vendor/sub/extra");
+    fs::write(&file, "unreviewed")?;
+    f.approve(false, Some("clean worktree"))?;
+    fs::remove_file(&file)?;
+    f.approve(false, None)?;
+    fs::write(&file, "unreviewed")?;
+    f.integrate(Some("clean worktree"))?;
+    f.assert_no_delivery()?;
+    fs::remove_file(&file)?;
+    f.integrate(Some("GitHub CLI operation failed"))?;
+    assert_eq!(f.integrate(None)?["revision"], f.revision);
+    let commands = fs::read_to_string(trace)?;
+    for command in ["git diff ", "git show "] {
+        assert!(
+            commands.lines().any(|line| line.contains(command)
+                && line.contains("--no-textconv")
+                && line.contains("--submodule=short")),
+            "{commands}"
+        );
+    }
+    assert!(
+        commands
+            .lines()
+            .any(|line| line.contains("git push ") && line.contains("--no-recurse-submodules")),
+        "{commands}"
+    );
     Ok(())
 }
 

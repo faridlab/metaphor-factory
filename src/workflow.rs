@@ -67,7 +67,7 @@ struct PolicyDocument {
 pub struct Policy {
     document: PolicyDocument,
     digest: String,
-    policy_path: Option<PathBuf>,
+    project_path: Option<PathBuf>,
 }
 
 impl Policy {
@@ -131,7 +131,7 @@ impl Policy {
         Ok(Self {
             document,
             digest,
-            policy_path: None,
+            project_path: None,
         })
     }
 
@@ -141,7 +141,7 @@ impl Policy {
     /// Returns an error when an enabled repair policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
         if self.document.remediation.gate_attempts > 0 {
-            self.policy_path = policy
+            self.project_path = policy
                 .canonicalize()?
                 .strip_prefix(source.canonicalize()?)
                 .ok()
@@ -690,6 +690,7 @@ fn stages(
     if checkout.base() != input.expected_base {
         return Err(WorkflowError::Base);
     }
+    checkout.check_links(&input.policy.document.write_paths)?;
     for gate in &input.policy.document.gates {
         gate.verify_target(checkout.path(), input.orcargo)?;
     }

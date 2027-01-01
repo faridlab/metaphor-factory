@@ -19,7 +19,7 @@ pub(super) fn definitions(policy: &Policy, root: &Path) -> BTreeSet<PathBuf> {
     if policy.document.remediation.gate_attempts == 0 {
         return paths;
     }
-    paths.extend(policy.policy_path.iter().cloned());
+    paths.extend(policy.project_path.iter().cloned());
     for path in policy
         .document
         .gates

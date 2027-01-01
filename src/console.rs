@@ -1,7 +1,6 @@
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -454,34 +453,11 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
         .state_dir()
         .join("worktrees")
         .join(format!("run-{}", id.get()));
-    let mut git = Command::new("git");
-    let cumulative = directory(config, id).join("round-1").try_exists()?;
-    git.args([
-        "--no-pager",
-        if cumulative { "diff" } else { "show" },
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-    ]);
-    if cumulative {
-        git.args(["--no-renames", details.base.as_str()]);
-    }
-    let result = git
-        .args([details.tested.as_str(), "--"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .current_dir(root)
-        .output()?;
-    anyhow::ensure!(
-        result.status.success(),
-        "could not read the tested Git patch"
-    );
-    writeln!(
-        out,
-        "{}",
-        printable(&String::from_utf8_lossy(&result.stdout))
-    )?;
+    // Repairs add commits, so show the whole change since the approved base.
+    let repaired = directory(config, id).join("round-1").try_exists()?;
+    let base = repaired.then_some(&details.base);
+    let patch = metaphor_factory::worktree::show_patch(&root, base, &details.tested)?;
+    writeln!(out, "{}", printable(&String::from_utf8_lossy(&patch)))?;
     Ok(())
 }
 
