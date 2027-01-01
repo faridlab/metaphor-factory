@@ -33,6 +33,7 @@ impl<'a> Prepared<'a> {
         let policy = read_input(&spec.policy)?;
         let mut decoded = Policy::decode(&policy)?;
         decoded.set_resource_limits(&config.resource_limits)?;
+        decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
         Ok(Self {
             config,
@@ -61,6 +62,11 @@ impl<'a> Prepared<'a> {
         digest.update(Sha256::digest(&self.task));
         digest.update(Sha256::digest(target));
         digest.update(Sha256::digest(orcargo.as_deref().unwrap_or_default()));
+        for name in self.policy.decision_sources() {
+            digest.update(Sha256::digest(serde_json::to_vec(
+                &self.config.decision_sources[name],
+            )?));
+        }
         Ok(digest.finalize().into())
     }
 

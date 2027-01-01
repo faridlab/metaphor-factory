@@ -34,6 +34,8 @@ use crate::{
     worktree::{Changes, RepositoryWriter, Worktree, WorktreeError},
 };
 
+mod decisions;
+pub use decisions::DecisionSource;
 mod repair;
 mod review_copy;
 mod review_passes;
@@ -64,7 +66,13 @@ pub const MAX_INPUT_BYTES: usize = context::CONTEXT_LIMIT;
 #[serde(deny_unknown_fields)]
 pub(crate) struct ContextPolicy {
     #[serde(default = "default_context_budget")]
-    budget_bytes: usize,
+    pub(crate) budget_bytes: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) decision_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) decision_sources: Vec<String>,
+    #[serde(skip)]
+    pub(crate) bound: std::collections::BTreeMap<String, DecisionSource>,
 }
 
 fn default_context_budget() -> usize {
@@ -147,7 +155,7 @@ impl Policy {
             || document
                 .context
                 .as_ref()
-                .is_some_and(|policy| policy.budget_bytes > MAX_INPUT_BYTES)
+                .is_some_and(|policy| !policy.valid())
             || !(1..=3600).contains(&document.timeout_seconds)
             || !(1..=3).contains(&document.attempts)
             || document.gates.is_empty()
@@ -536,6 +544,8 @@ pub struct ReviewReady {
     pub worktree: PathBuf,
     pub handoff: PathBuf,
     pub review: Findings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_decision_for_owner: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -1427,14 +1437,13 @@ impl Round<'_> {
         let input = self.input;
         let checkout = self.checkout;
         let implementation_task = implementation_task(self.store, input)?;
-        let project = context::implementation_with_feedback(
+        let project = input.policy.implementation_with_feedback(
             checkout.path(),
             input.scope,
             checkout.base().as_str(),
             input.task,
             implementation_task.as_deref(),
             input.brief,
-            input.policy.context_budget(),
         )?;
         write_record(
             &input
@@ -1765,21 +1774,7 @@ impl Round<'_> {
             &self.history,
             dependencies,
         )?;
-        let (mut review, offset) = context::review_prompt(
-            checkout.path(),
-            input.scope,
-            &body,
-            input.policy.review_with_files(),
-        )
-        .map_err(|error| match error {
-            ContextError::ContextLimit => WorkflowError::ReviewHeld(
-                "review instructions and handoff exceed the 256 KiB prompt limit".into(),
-            ),
-            other => other.into(),
-        })?;
-        if review.snapshot.revision != changes.tested.as_str() {
-            return Err(WorkflowError::ReviewMismatch);
-        }
+        let (mut review, offset) = self.prepare_review(changes, &body)?;
         write_record(&directory.join("review-context.json"), &review.snapshot)?;
         store.ensure_current(input.run)?;
         store.set_status(input.run, RunStatus::Reviewing)?;
@@ -1881,6 +1876,7 @@ impl Round<'_> {
                 worktree: receipt.checkout.to_path_buf(),
                 handoff: root.join("handoff.json"),
                 review,
+                draft_decision_for_owner: self.history.owner_note(),
             },
             more,
         ))

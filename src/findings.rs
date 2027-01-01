@@ -103,7 +103,7 @@ fn suggestion(category: &str) -> Suggestion {
 fn normalized_cause(title: &str) -> Option<String> {
     let mut words = Vec::new();
     let mut code = false;
-    for token in title.split_whitespace() {
+    for token in crate::review::identity_summary(title).split_whitespace() {
         let quoted = code || token.contains('`');
         if !token.matches('`').count().is_multiple_of(2) {
             code = !code;

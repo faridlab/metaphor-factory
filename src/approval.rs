@@ -136,7 +136,7 @@ impl Store {
         }
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
         let scanner = Scanner::default();
-        let report = checked_review(scanner, input.result.output())?;
+        let report = checked_review(scanner, input.result.output(), None)?;
         if report.resolutions.is_some() {
             return Err(ApprovalError::Evidence);
         }
@@ -447,15 +447,16 @@ pub(crate) fn validate_handoff<'a>(
 pub(crate) fn checked_review(
     scanner: Scanner<'_>,
     text: &str,
+    decisions: Option<&[crate::context::Decision]>,
 ) -> Result<ReviewOutput, ApprovalError> {
     // Check decoded strings too. JSON escapes can split a credential in the wire format.
     scanner.check("review-details.json", text)?;
-    let report: ReviewOutput = serde_json::from_str(text)?;
+    let mut report: ReviewOutput = serde_json::from_str(text)?;
     scanner.check("review-details.json", &report.summary)?;
     for row in report.resolutions.iter().flatten() {
         scanner.check("review-details.json", &row.id)?;
     }
-    for item in &report.findings {
+    for item in &mut report.findings {
         for field in [
             &item.category,
             &item.summary,
@@ -466,6 +467,9 @@ pub(crate) fn checked_review(
         }
         if let Some(file) = &item.file {
             scanner.check("review-details.json", &file.to_string_lossy())?;
+        }
+        if let Some(selected) = decisions {
+            item.check_citations(selected);
         }
     }
     Ok(report)

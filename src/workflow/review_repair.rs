@@ -12,6 +12,7 @@ pub(super) struct History {
     repairs: u8,
     survived: BTreeSet<String>,
     claims: Vec<String>,
+    drafts: Vec<String>,
 }
 
 impl History {
@@ -48,11 +49,22 @@ impl History {
     }
 
     pub(super) fn claim(&mut self, input: &Inputs<'_>, report: &str) -> Result<(), WorkflowError> {
+        let mut claims = None;
+        if let Some((note, rest)) = super::decisions::split_owner_note(input, report)? {
+            self.drafts.retain(|earlier| earlier != &note);
+            self.drafts.insert(0, note);
+            claims = Some(rest);
+        }
         if self.following_up() {
             input.scanner().check("implementation claims", report)?;
-            self.claims.push(report.to_owned());
+            self.claims
+                .push(claims.unwrap_or_else(|| report.to_owned()));
         }
         Ok(())
+    }
+
+    pub(super) fn owner_note(&self) -> Option<String> {
+        (!self.drafts.is_empty()).then(|| self.drafts.join("\n"))
     }
 
     pub(super) fn instructions(&self) -> Result<String, WorkflowError> {

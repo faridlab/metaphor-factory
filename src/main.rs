@@ -360,13 +360,16 @@ fn main() -> anyhow::Result<()> {
                 }),
             ..
         } => {
-            let budget = match policy {
-                Some(path) => metaphor_factory::workflow::Policy::decode(&read_input(&path)?)?
-                    .context_budget(),
-                None => context::DEFAULT_BUDGET,
-            };
             let task = String::from_utf8(read_input(&task)?)?;
-            let prepared = context::implementation(&root, &scope, &base, &task, None, budget)?;
+            let prepared = if let Some(path) = policy {
+                let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(&path)?)?;
+                if !policy.decision_sources().is_empty() {
+                    policy.bind_decision_sources(&config()?.decision_sources)?;
+                }
+                policy.implementation_context(&root, &scope, &base, &task, None)?
+            } else {
+                context::implementation(&root, &scope, &base, &task, None, context::DEFAULT_BUDGET)?
+            };
             write_json(stdout, &prepared.snapshot)
         }
         Command::Context {

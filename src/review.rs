@@ -145,6 +145,13 @@ pub struct RecordedFinding {
     pub details: ReportedFinding,
 }
 
+const CITATION_WARNING: &str = "[unverified decision citation] ";
+
+// Selection can change between rounds. Keep citation warnings out of finding identities.
+pub(crate) fn identity_summary(summary: &str) -> &str {
+    summary.trim_start_matches(CITATION_WARNING)
+}
+
 impl RecordedFinding {
     pub(crate) fn blocks(&self, threshold: Severity) -> bool {
         self.id.starts_with("ac-") || self.details.severity >= threshold
@@ -176,7 +183,7 @@ impl RecordedFinding {
                 .as_deref()
                 .and_then(Path::to_str)
                 .unwrap_or_default(),
-            details.summary.as_str(),
+            identity_summary(&details.summary),
         ] {
             for word in part.split_whitespace() {
                 digest.update(word.to_lowercase());
@@ -241,5 +248,45 @@ impl Findings {
     pub fn blocks_approval(&self) -> bool {
         self.blocking_findings
             .map_or(!self.findings.is_empty(), |count| count > 0)
+    }
+}
+
+#[cfg(unix)]
+impl ReportedFinding {
+    pub(crate) fn check_citations(&mut self, selected: &[crate::context::Decision]) {
+        let known = |id: &str| {
+            selected
+                .iter()
+                .any(|record| record.id.eq_ignore_ascii_case(id))
+        };
+        let unverified = [
+            &self.summary,
+            &self.category,
+            &self.failure_scenario,
+            &self.suggested_fix,
+        ]
+        .iter()
+        .any(|field| {
+            let lower = field.to_ascii_lowercase();
+            // The explicit form also covers IDs derived from standard page names.
+            lower
+                .split("[decision:")
+                .skip(1)
+                .filter_map(|part| part.split_once(']'))
+                .any(|(id, _)| !known(id.trim()))
+                || lower
+                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+                    .any(|id| {
+                        id.strip_prefix("adr-")
+                            .or_else(|| id.strip_prefix("ns"))
+                            .is_some_and(|number| {
+                                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                            })
+                            && !known(id)
+                    })
+        });
+        if unverified && !self.summary.starts_with(CITATION_WARNING) {
+            self.summary.insert_str(0, CITATION_WARNING);
+        }
     }
 }
