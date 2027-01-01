@@ -75,7 +75,7 @@ impl Total {
 }
 
 #[derive(Debug, Error)]
-#[error("{scope} {metric} limit reached (used {used}, limit {limit}){warning}")]
+#[error("provider limit reached for {scope} {metric} (used {used}, limit {limit}){warning}")]
 pub struct Reached {
     pub scope: Scope,
     pub metric: &'static str,
@@ -460,7 +460,7 @@ impl Store {
         reason: &str,
     ) -> anyhow::Result<()> {
         let _lease = self.lock_workflow(id)?;
-        anyhow::ensure!(value.len() <= 64, "invalid limit value");
+        anyhow::ensure!(value.len() <= 64, "invalid provider limit value");
         let scanner = crate::secret_scan::Scanner::new(self.state_dir()?, &[]);
         for (name, text) in [("operator", operator), ("reason", reason)] {
             anyhow::ensure!(
@@ -480,7 +480,9 @@ impl Store {
             .effective_limits(id)?
             .get_mut(&scope)
             .and_then(|cap| cap.raise(metric, value))
-            .ok_or_else(|| anyhow::anyhow!("supply a higher value for a configured limit"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("supply a higher value for a configured provider limit")
+            })?;
         tx.execute(
             "INSERT INTO limit_raises(run_id,scope,metric,previous,value,operator,reason)
             VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -504,7 +506,7 @@ impl Store {
     /// Recheck a held run on the next dispatch, for example after midnight.
     ///
     /// # Errors
-    /// Only an idle run held for a resource limit can be released.
+    /// Only an idle run held for a provider limit can be released.
     pub fn release_limit(&self, id: RunId) -> anyhow::Result<()> {
         let _lease = self.lock_workflow(id)?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
@@ -522,7 +524,7 @@ impl Store {
                     "UPDATE limit_holds SET released=1 WHERE run_id=?1 AND released=0",
                     [id.get()]
                 )? == 1,
-            "run is not held for a resource limit"
+            "run is not held for a provider limit"
         );
         self.set_status(id, RunStatus::Registered)?;
         self.connection.execute(

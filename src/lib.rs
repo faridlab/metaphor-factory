@@ -16,9 +16,13 @@ mod completion;
 pub mod context;
 #[cfg(unix)]
 pub mod coordination;
+#[cfg(unix)]
+mod dependency_changes;
 pub mod dit;
 #[cfg(unix)]
 pub mod finding_decisions;
+#[cfg(unix)]
+pub mod findings;
 #[cfg(unix)]
 mod gate_diagnostics;
 #[cfg(unix)]

@@ -346,6 +346,10 @@ impl Cleanup<'_> {
                 .any(|attempt| attempt.status == "running" || attempt.status == "interrupted"),
             "an unfinished attempt needs recovery"
         );
+        ensure!(
+            audit.slot.is_none() && audit.held_resources.is_empty(),
+            "recorded resources need recovery"
+        );
         let worker = self.artifacts.with_extension("worker.json");
         ensure!(
             inside(self.root, &worker)?.is_none(),
@@ -611,7 +615,8 @@ impl Cleanup<'_> {
         let gate = stem.strip_prefix("gate-").is_some_and(|index| {
             !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
         });
-        let completion = stem == "completion" && receipt.parent() == Some(self.artifacts.as_path());
+        let completion = matches!(stem, "completion" | "slot-prepare" | "slot-remove")
+            && receipt.parent() == Some(self.artifacts.as_path());
         if receipt.extension().is_none_or(|ext| ext != "json") || !(gate || completion) {
             return Ok(None);
         }
@@ -784,7 +789,7 @@ fn git_directory(checkout: &Path) -> Result<PathBuf> {
     Ok(admin)
 }
 
-fn identity(meta: &Metadata) -> String {
+pub(crate) fn identity(meta: &Metadata) -> String {
     format!("{}:{}", meta.dev(), meta.ino())
 }
 

@@ -103,6 +103,8 @@ Set the top-level policy field `"gate_isolation": "container"` to require the [o
 
 Omitting the field or choosing `"trusted_local"` permits gates to run with the operator's file and network access. A configured `unattended_worker` still enforces container gates for every policy. Container gates default to 4096 MiB of memory, 4 CPUs and 1024 processes. For a larger Rust link step, set `"limits": {"memory_mib": 8192}` inside `unattended_worker` in `factory.json`. See the [worker example and ranges](docs/continuation.md#gate-limits). A preview without a worker configuration labels the container limits as defaults.
 
+Enable [dependency review](docs/dependency-review.md) to hold new or changed packages before gates run on the implementation.
+
 Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
 Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
 
@@ -135,6 +137,30 @@ Set `review.blocking_severity` to `critical`, `major`, `minor`, or `nit` to choo
 If a review leaves blocking findings, return the DIT issue to the ready queue and register the new run with `--supersedes "$PREVIOUS_RUN"` against the same tracker and issue. Factory links the runs and includes the recorded findings with the new task. Execute the replacement with its own reviewed task, policy and base.
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
+
+### Repeated review findings
+
+```sh
+metaphor-factory findings repeated
+metaphor-factory findings repeated --json
+metaphor-factory findings propose "$GROUP"
+```
+
+Copy a group ID from the report into `GROUP`. These commands read local history without calling a model or DIT. Within each tracker, three distinct issues must share the category, severity and ordered words of the finding summary. Factory strips paths, numbers and code identifiers, skips ambiguous titles and excludes rejected findings. Matching wording is a lead to investigate. It does not establish a common cause.
+
+Each case links the first matching run, review attempt, finding and issue. Use `metaphor-factory console show "$RUN" --findings` to inspect the current review. Several rounds of the same issue count once. The suggested prevention comes from a fixed category table.
+
+Review the preview before running `metaphor-factory findings propose "$GROUP" --create`. This writes one backlog issue in the registered DIT workspace for the group. The secret scan checks the title and body. A long evidence list ends at a complete entry and the local report retains the full list. Leave the marker in the body so a retry can find the issue if the local receipt was lost.
+
+After the owner introduces a rule, record its UTC start date and read the report again.
+
+```sh
+metaphor-factory findings record-rule "$GROUP" --date 2026-12-01
+metaphor-factory findings repeated
+metaphor-factory findings stale-rules --days 90
+```
+
+The start date belongs to the after period. Each period shows first matches on distinct issues and the number of reviewed runs in that tracker, including clean reviews. Fewer than three reviewed runs on either side produces a warning. The inactivity report also accepts `--json`. It suggests reviewing a rule for removal only if the rule was in place for the entire window and no finding matched, including repeats on earlier issues. A quiet period alone cannot tell you whether a rule helped. None of these commands edits rule files.
 
 ### Acceptance criteria
 
@@ -186,6 +212,8 @@ approved SHA, uses a new delivery branch, records `integration.json`, and
 publishes PR state to DIT. Open and closed PRs stay in review. Integration
 never merges a pull request.
 
+
+Use [run slots and gate limits](docs/run-slots.md) to give parallel local runs separate ports, test databases and scratch directories, and to bound simultaneous builds.
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 

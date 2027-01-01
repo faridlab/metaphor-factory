@@ -16,6 +16,11 @@ pub struct RunAudit {
     pub p0_override_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<SlotAudit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_resources: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_hold: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -38,6 +43,14 @@ pub struct RunAudit {
     pub token_usage: Option<TokenUsage>,
     pub cost: Option<Cost>,
     pub remaining_quota: Option<u64>,
+}
+
+#[cfg(unix)]
+#[derive(Serialize)]
+pub struct SlotAudit {
+    pub first_port: u16,
+    pub last_port: u16,
+    pub recovery_required: bool,
 }
 
 #[derive(Serialize)]
@@ -344,6 +357,57 @@ pub(crate) fn attempt_usage(
 }
 
 impl RunAudit {
+    fn read_usage(&mut self, db: &Connection, version: u32) -> Result<(), StoreError> {
+        self.attempts = read_attempts(db, self.run.id, version)?;
+        let mut total = UsageTotal::default();
+        for attempt in &self.attempts {
+            total.add(attempt.usage.as_ref());
+        }
+        self.token_usage = total.token_usage;
+        self.cost = total.cost;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn read_resources(&mut self, store: &Store) -> Result<(), StoreError> {
+        let id = self.run.id;
+        let db = &store.connection;
+        self.held_resources = db
+            .prepare("SELECT name FROM gate_resources WHERE run_id=?1 ORDER BY name")?
+            .query_map([id.get()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let ports = db
+            .query_row(
+                "SELECT first_port,last_port FROM run_slots WHERE run_id=?1",
+                [id.get()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if ports.is_some() || !self.held_resources.is_empty() {
+            let recovery_required = !store.active_run(id)?;
+            self.slot = ports.map(|(first_port, last_port)| SlotAudit {
+                first_port,
+                last_port,
+                recovery_required,
+            });
+            // Pending cleanup is separate from a completed workflow's outcome.
+            if recovery_required
+                && (self.run.status != RunStatus::Registered || !store.restarting(id)?)
+                && matches!(
+                    self.run.status,
+                    RunStatus::Registered
+                        | RunStatus::Implementing
+                        | RunStatus::Checking
+                        | RunStatus::Reviewing
+                        | RunStatus::Cancelling
+                )
+            {
+                self.run.status = RunStatus::Interrupted;
+            }
+        }
+        Ok(())
+    }
+
     fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
         if version >= crate::store::LIMITS_VERSION {
             self.read_limits(store)?;
@@ -575,12 +639,15 @@ impl Store {
     /// Returns an error if the run or its audit metadata cannot be read.
     pub fn audit(&self, id: RunId) -> Result<RunAudit, StoreError> {
         let db = self.connection.unchecked_transaction()?;
-        let version = schema_version(&db)?;
+        let (version, attempt_version) = crate::store::schema_versions(&db)?;
         let mut report = RunAudit {
             version: 1,
             run: self.run(id)?,
             p0_override_at: None,
             cancel_requested_at: None,
+            #[cfg(unix)]
+            slot: None,
+            held_resources: Vec::new(),
             limit_hold: None,
             limit_warning: None,
             #[cfg(unix)]
@@ -599,17 +666,11 @@ impl Store {
             remaining_quota: None,
         };
         if version >= 2 {
-            report.attempts = read_attempts(&db, id, version)?;
-            let mut total = UsageTotal::default();
-            for attempt in &report.attempts {
-                total.add(attempt.usage.as_ref());
-            }
-            report.token_usage = total.token_usage;
-            report.cost = total.cost;
+            report.read_usage(&db, attempt_version)?;
         }
-        report.rounds = read_rounds(&db, id, version, &report.attempts)?;
+        report.rounds = read_rounds(&db, id, attempt_version, &report.attempts)?;
         if version >= 3 {
-            report.review = read_review(&db, id, version)?;
+            report.review = read_review(&db, id, attempt_version)?;
             if version >= crate::store::ACCEPTANCE_VERSION
                 && let Some(review) = &mut report.review
             {
@@ -672,6 +733,10 @@ impl Store {
             report.finding_decisions = crate::finding_decisions::history(&db, id)?;
         }
         report.read_status(self, version)?;
+        #[cfg(unix)]
+        if version >= crate::store::SLOT_VERSION {
+            report.read_resources(self)?;
+        }
         db.commit()?;
         Ok(report)
     }
@@ -748,15 +813,27 @@ impl Store {
         } else {
             ("NULL, 1, NULL", "")
         };
+        // Initial waits precede every attempt for this run. Their count is fixed
+        // once the first attempt starts, so existing event cursors stay stable.
+        let (initial, offset) = if version >= crate::store::SLOT_VERSION {
+            (
+                "SELECT position, 0, 'resource_wait', observed_at, NULL, summary, 1, NULL
+              FROM initial_waits WHERE run_id=?1 AND position>?2 UNION ALL",
+                "(SELECT count(*) FROM initial_waits WHERE run_id=?1)",
+            )
+        } else {
+            ("", "0")
+        };
         let mut query = self.connection.prepare(&format!(
-            "SELECT e.id, e.attempt_id, e.name, e.observed_at, {role}, {detail}
+            "{initial} SELECT e.id + {offset}, e.attempt_id, e.name, e.observed_at, {role}, {detail}
              FROM attempt_events e JOIN attempts a ON a.id = e.attempt_id {join}
-             WHERE a.run_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT 64"
+             WHERE a.run_id = ?1 AND e.id > ?2 - {offset} ORDER BY 1 LIMIT 64"
         ))?;
         let rows = query.query_map((id.get(), after), |row| {
             let name: String = row.get(2)?;
             let stage = match name.as_str() {
-                "gate_started" | "gate_finished" => "checking".into(),
+                "gate_started" | "gate_finished" | "resource_wait" => "checking".into(),
+                "slot_cleanup_pending" => "cleanup".into(),
                 "approval_requested" => "approval".into(),
                 _ => row
                     .get::<_, Option<String>>(4)?

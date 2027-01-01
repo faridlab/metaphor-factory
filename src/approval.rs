@@ -258,20 +258,7 @@ impl Store {
             let summary = format!("{count} findings, {blocking} blocking");
             crate::store::append_event(&tx, attempt, "review_finding", Some(&summary))?;
         }
-        for finding in &review.findings {
-            if let Finding::Structured(finding) = finding {
-                let details = &finding.details;
-                tx.execute(
-                    "INSERT INTO review_findings
-                     (attempt_id, id, severity, category, file, line, anchored, summary, failure_scenario, suggested_fix)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(attempt_id, id) DO NOTHING",
-                    params![attempt, finding.id, details.severity.as_str(), details.category,
-                        details.file.as_deref().and_then(Path::to_str), details.line, finding.anchored,
-                        details.summary, details.failure_scenario, details.suggested_fix],
-                )?;
-            }
-        }
+        record_findings(&tx, attempt, review)?;
         tx.commit()?;
         Ok(details)
     }
@@ -332,6 +319,7 @@ impl Store {
         shared: Option<&crate::shared_dit::SharedTracker>,
     ) -> Result<Approval, ApprovalError> {
         self.ensure_current(run)?;
+        self.ensure_resources_released(run)?;
         let operator = operator.trim();
         Scanner::new(self.state_dir()?, &[]).check("approval operator", operator)?;
         if operator.is_empty() || operator.chars().any(char::is_control) {
@@ -489,6 +477,28 @@ pub(crate) fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), App
     let revisions: Vec<_> = head.split_ascii_whitespace().collect();
     if revisions.first() != Some(&revision) || !git::is_clean(checkout, &revisions)? {
         return Err(ApprovalError::Stale);
+    }
+    Ok(())
+}
+
+pub(crate) fn record_findings(
+    tx: &rusqlite::Connection,
+    attempt: i64,
+    review: &Findings,
+) -> rusqlite::Result<()> {
+    for finding in &review.findings {
+        if let Finding::Structured(finding) = finding {
+            let details = &finding.details;
+            tx.execute(
+                "INSERT INTO review_findings
+                 (attempt_id, id, severity, category, file, line, anchored, summary, failure_scenario, suggested_fix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(attempt_id, id) DO NOTHING",
+                params![attempt, finding.id, details.severity.as_str(), details.category,
+                    details.file.as_deref().and_then(Path::to_str), details.line, finding.anchored,
+                    details.summary, details.failure_scenario, details.suggested_fix],
+            )?;
+        }
     }
     Ok(())
 }

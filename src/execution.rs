@@ -32,6 +32,7 @@ impl<'a> Prepared<'a> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
         let mut decoded = Policy::decode(&policy)?;
+        decoded.set_resource_limits(&config.resource_limits)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
         Ok(Self {
             config,

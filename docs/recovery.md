@@ -6,6 +6,8 @@ DIT #29 · Recovery of the local runner and a disposable environment
 
 Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its host provider and gate processes have stopped. Recovery cannot stop host processes.
 
+For [local run slots](run-slots.md), inspect `run audit <id>` for `slot` and `held_resources`. A slot with `recovery_required` stays reserved until cleanup succeeds. After confirming all earlier processes have stopped, use `run recover <id> --confirmed-stopped`. This releases the stopped gate's permits and retries pending removal before clearing the hold. Keep the original policy at its original path. Factory checks its digest before launching the removal command. Restore the policy or repair the external cleanup program if necessary, then retry. If a folder has been replaced or linked elsewhere, inspect its ownership before restoring the original directory. Retention leaves the run alone while resources remain recorded.
+
 For isolated runs, keep `artifacts/run-<id>.worker.json` in the state directory. Before clearing the hold, `run recover` uses the configured engine on the original socket to remove only containers with the label in that file. Each cleanup command has a four-second timeout. If cleanup fails, restore engine access and retry recovery. Factory deletes the file after successful cleanup. For older runs without a recorded label, check for leftover containers manually before reusing the checkout.
 
 Recovery also accounts for an interrupted check or review phase. An active Factory workflow holds a local run lease. Recovery returns an error while the lease is held.
@@ -32,7 +34,7 @@ For an interrupted task with no completed approval, check the worktree and claim
 
 Keep a copy of the valid version 1 configuration at its original relative location or adjust its relative paths for the copy. Run `check-config` before resuming. An unsupported configuration version is rejected. The drill restored the known-good version 1 file. Only version 1 is currently supported.
 
-Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. A write transaction migrates SQLite schema 1 to the current schema. Verify the run's DIT reference and the database before and after migration.
+Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. The first write upgrades older databases to schema 19. Versions 15 through 19 add provider limits, run slots, repeated findings, dependency holds and provider profiles, in that order. Verify the run's DIT reference and the database before and after migration.
 
 ```sh
 sqlite3 "$COPY" 'PRAGMA user_version; PRAGMA integrity_check; PRAGMA foreign_key_check;'

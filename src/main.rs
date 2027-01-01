@@ -6,6 +6,8 @@ mod console;
 #[cfg(unix)]
 mod execution;
 #[cfg(unix)]
+mod findings_cli;
+#[cfg(unix)]
 mod intake;
 #[cfg(unix)]
 mod queue_cli;
@@ -99,6 +101,12 @@ enum Command {
         #[command(subcommand)]
         view: Option<console::View>,
     },
+    /// Inspect repeated review findings and propose prevention.
+    #[cfg(unix)]
+    Findings {
+        #[command(subcommand)]
+        view: findings_cli::View,
+    },
     /// Dispatch scoped runs and inspect pending decisions.
     #[cfg(unix)]
     Queue {
@@ -187,7 +195,7 @@ enum RunCommand {
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
-    /// Increase a configured limit for one run and record the reason.
+    /// Increase a configured provider limit for one run and record the reason.
     #[cfg(unix)]
     RaiseLimit {
         id: RunId,
@@ -202,7 +210,7 @@ enum RunCommand {
         #[arg(long)]
         reason: String,
     },
-    /// Release a limit hold for a fresh dispatch under the current limits.
+    /// Release a provider hold for a fresh dispatch under the current provider limits.
     #[cfg(unix)]
     ReleaseLimit { id: RunId },
     /// Ask the active worker to stop this run.
@@ -339,6 +347,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Console { view } => console::run(view, &config()?, stdout),
         #[cfg(unix)]
+        Command::Findings { view } => findings_cli::run(view, &config()?, stdout),
+        #[cfg(unix)]
         Command::Context {
             action:
                 Some(ContextCommand::Explain {
@@ -442,6 +452,9 @@ fn preview_plan(
     policy.resolve_providers(config.as_ref().map_or(&defaults, |cfg| &cfg.providers))?;
     let mut plan = policy.plan_with_environment(check_environment);
     if let Some(worker) = config.and_then(|cfg| cfg.unattended_worker) {
+        if policy.uses_slot() {
+            policy.verify_worker()?;
+        }
         plan = plan.with_worker_limits(worker.limits());
     }
     write_json(stdout, &plan)
@@ -534,7 +547,10 @@ fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
             .any(|key| std::env::var_os(key).is_some()),
         "an interactive operator terminal is required"
     );
-    anyhow::ensure!(!action.chars().any(char::is_control), "invalid limit");
+    anyhow::ensure!(
+        !action.chars().any(char::is_control),
+        "invalid provider limit"
+    );
     eprintln!(
         "{action} for run {}. Held work will restart from the base on the next dispatch. Type the run ID to confirm.",
         id.get()
@@ -543,7 +559,7 @@ fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
     io::BufReader::new(io::stdin().lock().take(64)).read_line(&mut answer)?;
     anyhow::ensure!(
         answer.trim_end() == id.get().to_string(),
-        "limit change was not confirmed"
+        "provider limit change was not confirmed"
     );
     Ok(())
 }
@@ -596,15 +612,18 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             operator,
             reason,
         } => {
-            confirm_limit(id, &format!("Raise {scope} {metric} to {value}"))?;
-            let store =
-                Store::open_for_write(&config.database_path())?.with_limits(config.limits.clone());
+            confirm_limit(
+                id,
+                &format!("Raise provider limit for {scope} {metric} to {value}"),
+            )?;
+            let store = Store::open_for_write(&config.database_path())?
+                .with_limits(config.provider_limits.clone());
             store.raise_limit(id, scope, &metric, &value, &operator, &reason)?;
             write_json(stdout, &store.audit(id)?.limit_raises)
         }
         #[cfg(unix)]
         RunCommand::ReleaseLimit { id } => {
-            confirm_limit(id, "Release limit hold")?;
+            confirm_limit(id, "Release provider limit hold")?;
             let store = Store::open_for_write(&config.database_path())?;
             store.release_limit(id)?;
             write_json(stdout, &store.run(id)?)
@@ -692,7 +711,8 @@ fn execute_workflow(
         "use queue enqueue and queue work with a shared DIT workspace"
     );
     let prepared = execution::Prepared::read(&args.spec, config)?;
-    let store = Store::open_for_write(&config.database_path())?.with_limits(config.limits.clone());
+    let store =
+        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
     let cancel = execution::cancellation(terminal)?;
     store.record_target(
         args.id,
