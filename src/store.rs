@@ -10,20 +10,24 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
+#[cfg(unix)]
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::run::{Run, RunError, RunId, RunStatus, TaskRef};
 #[cfg(unix)]
 use crate::{
+    gate_diagnostics::Redactor,
     model_policy::{ModelSelection, safe_identifier},
     provider::{Adapter, Completion, Request},
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 13;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
+pub(crate) const TELEMETRY_VERSION: u32 = 13;
 const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
     attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
     provider TEXT NOT NULL,
@@ -125,7 +129,34 @@ CREATE TABLE IF NOT EXISTS queue_stop (
     immediate INTEGER NOT NULL
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 7] = [
+// Keep the original event IDs as immutable cursors, including across upgrades.
+// The trigger covers both workflow completion and later finding decisions.
+const TELEMETRY_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS attempt_usage (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    project TEXT NOT NULL,
+    source TEXT CHECK(source = 'reported'),
+    input_tokens INTEGER CHECK(input_tokens >= 0),
+    cached_input_tokens INTEGER CHECK(cached_input_tokens >= 0),
+    output_tokens INTEGER CHECK(output_tokens >= 0),
+    reasoning_tokens INTEGER CHECK(reasoning_tokens >= 0),
+    cost_usd REAL CHECK(cost_usd >= 0),
+    cost_source TEXT CHECK(cost_source = 'estimated')
+) STRICT;
+CREATE TABLE IF NOT EXISTS event_details (
+    event_id INTEGER PRIMARY KEY REFERENCES attempt_events(id) ON DELETE CASCADE,
+    summary TEXT NOT NULL CHECK(length(CAST(summary AS BLOB)) <= 256),
+    version INTEGER NOT NULL DEFAULT 1
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS approval_event AFTER UPDATE OF status ON runs
+WHEN NEW.status = 'awaiting_approval' AND OLD.status != NEW.status
+BEGIN
+    INSERT INTO attempt_events(attempt_id, name)
+    SELECT attempt_id, 'approval_requested' FROM reviews WHERE run_id = NEW.id
+    AND (SELECT count(*) FROM attempt_events WHERE attempt_id = reviews.attempt_id) < 768;
+END;";
+
+const ADDED_TABLES: [(u32, &str); 8] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -133,6 +164,7 @@ const ADDED_TABLES: [(u32, &str); 7] = [
     (CHECKS_VERSION, CHECKS_SCHEMA),
     (RETENTION_VERSION, RETENTION_SCHEMA),
     (CONTROL_VERSION, CONTROL_SCHEMA),
+    (TELEMETRY_VERSION, TELEMETRY_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -253,6 +285,7 @@ pub struct Attempt {
     pub effort: String,
     pub prompt_version: String,
     pub model_mismatch: bool,
+    pub usage: Option<crate::audit::UsageReport>,
 }
 
 #[cfg(unix)]
@@ -271,12 +304,183 @@ impl RecordedAttempt {
 
 #[cfg(unix)]
 pub(crate) struct AttemptOptions<'a> {
+    pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
     pub round: Option<u8>,
     pub verify_claim: &'a dyn Fn() -> Result<(), crate::dit::DitError>,
 }
 
+#[cfg(unix)]
+fn safe_summary(text: &str, redactor: &Redactor) -> Option<String> {
+    if text.is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
+        return None;
+    }
+    let summary = redactor.text(text);
+    (summary.len() <= 256).then_some(summary)
+}
+
+#[cfg(unix)]
+fn safe_label(value: &str, redactor: &Redactor) -> bool {
+    !Path::new(value).is_absolute() && redactor.text(value) == value
+}
+
+#[cfg(unix)]
+fn file_summary(checkout: &Path, value: &str, redactor: &Redactor) -> Option<String> {
+    use std::path::Component;
+    let path = Path::new(value);
+    let root = checkout.canonicalize().ok()?;
+    let relative = if path.is_absolute() {
+        path.strip_prefix(&root)
+            .or_else(|_| path.strip_prefix(checkout))
+            .ok()?
+    } else {
+        path
+    };
+    // Reject symlinks, including dangling links. New and deleted files can
+    // have missing components, so canonicalizing just the final path is unsafe.
+    let mut current = root;
+    let mut name = PathBuf::new();
+    for part in relative.components() {
+        if part == Component::CurDir {
+            continue;
+        }
+        let Component::Normal(component) = part else {
+            return None;
+        };
+        name.push(component);
+        if name.as_os_str().len() > 256 {
+            return None;
+        }
+        current.push(component);
+        match current.symlink_metadata() {
+            Ok(info) if !info.is_symlink() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+    }
+    let text = name.to_str()?;
+    if text.contains(['\\', ':']) {
+        return None;
+    }
+    safe_summary(text, redactor)
+}
+
+#[cfg(unix)]
+pub(crate) fn append_event(
+    db: &Connection,
+    attempt: i64,
+    name: &'static str,
+    summary: Option<&str>,
+) -> rusqlite::Result<()> {
+    // Reserve the last slot for the approval transition and leave room for
+    // gate pairs even if provider output exhausted its own budget.
+    let inserted = db.execute(
+        "INSERT INTO attempt_events (attempt_id, name)
+         SELECT ?1, ?2 WHERE (SELECT count(*) FROM attempt_events WHERE attempt_id = ?1) < 767",
+        params![attempt, name],
+    )?;
+    if inserted != 0
+        && let Some(summary) = summary
+    {
+        db.execute(
+            "INSERT INTO event_details(event_id,summary) VALUES (?1,?2)",
+            params![db.last_insert_rowid(), summary],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct Progress {
+    previous: Option<(&'static str, Option<String>)>,
+    count: usize,
+}
+
+#[cfg(unix)]
+impl Progress {
+    fn record(
+        &mut self,
+        store: &Store,
+        attempt: i64,
+        checkout: &Path,
+        redactor: &Redactor,
+        event: supervisor::Observation<'_>,
+    ) -> rusqlite::Result<()> {
+        // Allow a round marker, terminal report, 256 gate pairs and approval
+        // within the 768-event limit even on a busy implementation attempt.
+        const ROUTINE_LIMIT: usize = 253;
+        let terminal = matches!(event.name, "provider_completed" | "provider_failed");
+        if self.count >= ROUTINE_LIMIT && !terminal {
+            return Ok(());
+        }
+        let summary = event
+            .path
+            .and_then(|path| file_summary(checkout, path, redactor));
+        let current = (event.name, summary);
+        if self.previous.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        let tx = store.connection.unchecked_transaction()?;
+        append_event(&tx, attempt, event.name, current.1.as_deref())?;
+        // Save the report before waiting for process exit or cancellation.
+        if let Some(usage) = event.usage {
+            let count = |value: Option<u64>| value.and_then(|count| i64::try_from(count).ok());
+            tx.execute(
+                "UPDATE attempt_usage SET source='reported', input_tokens=?2, cached_input_tokens=?3,
+                 output_tokens=?4, reasoning_tokens=?5, cost_usd=?6,
+                 cost_source=CASE WHEN ?6 IS NOT NULL THEN 'estimated' END
+                 WHERE attempt_id=?1",
+                params![
+                    attempt,
+                    count(usage.input_tokens),
+                    count(usage.cached_input_tokens),
+                    count(usage.output_tokens),
+                    count(usage.reasoning_tokens),
+                    usage.cost_usd,
+                ],
+            )?;
+        }
+        if let Some(model) = event.model.filter(|value| safe_label(value, redactor)) {
+            tx.execute(
+                "UPDATE attempt_models SET reported_model = ?2 WHERE attempt_id = ?1",
+                params![attempt, model],
+            )?;
+        }
+        tx.commit()?;
+        self.previous = Some(current);
+        self.count += 1;
+        Ok(())
+    }
+}
+
 impl Store {
+    #[cfg(unix)]
+    pub(crate) fn gate_event(
+        &self,
+        run: RunId,
+        name: &'static str,
+        gate: &str,
+    ) -> Result<(), StoreError> {
+        let summary = safe_summary(gate, &Redactor::for_process());
+        // Gates on the approved base run before the first provider attempt.
+        let Some(attempt) = self
+            .connection
+            .query_row(
+                "SELECT id FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
+                [run.get()],
+                |row| row.get(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
+        let tx = self.connection.unchecked_transaction()?;
+        append_event(&tx, attempt, name, summary.as_deref())?;
+        tx.commit()?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     pub(crate) fn state_dir(&self) -> Result<&Path, StoreError> {
         self.path.parent().ok_or(StoreError::MissingParent)
@@ -482,7 +686,8 @@ impl Store {
         let mut attempts = self.connection.prepare(query)?;
         let mut events = self
             .connection
-            .prepare("SELECT name FROM attempt_events WHERE attempt_id = ?1 ORDER BY id")?;
+            .prepare("SELECT name FROM attempt_events WHERE attempt_id = ?1
+                      AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested') ORDER BY id")?;
         let mut rows = attempts.query([id.get()])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
@@ -515,6 +720,7 @@ impl Store {
                 effort: text(8)?,
                 prompt_version: text(9)?,
                 model_mismatch,
+                usage: crate::audit::attempt_usage(&self.connection, version, attempt_id)?,
             });
         }
         Ok(result)
@@ -566,6 +772,7 @@ impl Store {
             timeout,
             cancel,
             AttemptOptions {
+                project: request.checkout,
                 selection,
                 round: None,
                 verify_claim: &|| Ok(()),
@@ -582,6 +789,7 @@ impl Store {
         timeout: Duration,
         cancel: &AtomicBool,
         AttemptOptions {
+            project,
             selection,
             round,
             verify_claim,
@@ -602,16 +810,24 @@ impl Store {
         if capabilities.is_ok() {
             verify_claim().map_err(|error| StoreError::Claim(Box::new(error)))?;
         }
+        let redactor = Redactor::for_process();
         let tool_version = capabilities
             .as_ref()
             .ok()
             .and_then(|value| safe_identifier(&value.version))
+            .filter(|value| safe_label(value, &redactor))
             .unwrap_or("unknown");
         let tx = self.connection.unchecked_transaction()?;
         let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
             params![id.get(), request.role.as_str()],
             |row| row.get(0),
+        )?;
+        // Group attempts by their source repository without exporting a local path.
+        let project_id = Sha256::digest(project.as_os_str().as_encoded_bytes());
+        tx.execute(
+            "INSERT INTO attempt_usage(attempt_id, project) VALUES (?1, lower(hex(?2)))",
+            params![attempt, project_id.as_slice()],
         )?;
         // Commit the round with the running attempt, before the provider can start.
         if let Some(round) = round {
@@ -637,26 +853,11 @@ impl Store {
             Ok(adapter.prepare_probed(request, selection, false)?)
         });
         let outcome = invocation.and_then(|invocation| {
-            supervisor::execute(adapter, invocation, timeout, cancel, |event, model| {
-                let tx = self
-                    .connection
-                    .unchecked_transaction()
-                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
-                tx.execute(
-                    "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
-                    params![attempt, event],
-                )
-                .map_err(|error| ExecutionError::Record(Box::new(error)))?;
-                if let Some(model) = model {
-                    tx.execute(
-                        "UPDATE attempt_models SET reported_model = ?2 WHERE attempt_id = ?1",
-                        params![attempt, model],
-                    )
-                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
-                }
-                tx.commit()
-                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
-                Ok(())
+            let mut progress = Progress::default();
+            supervisor::execute_observed(adapter, invocation, timeout, cancel, |event| {
+                progress
+                    .record(self, attempt, request.checkout, &redactor, event)
+                    .map_err(|error| ExecutionError::Record(Box::new(error)))
             })
         });
         let status = match &outcome {
@@ -666,10 +867,15 @@ impl Store {
             Err(ExecutionError::Cleanup { .. }) => "interrupted",
             Err(_) => "failed",
         };
-        self.connection.execute(
+        let finished = self.connection.unchecked_transaction()?;
+        if outcome.is_err() {
+            append_event(&finished, attempt, "error", Some(status))?;
+        }
+        finished.execute(
             "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![status, attempt],
         )?;
+        finished.commit()?;
         Ok(RecordedAttempt {
             id: attempt,
             completion: outcome?,
@@ -812,3 +1018,7 @@ impl Store {
 pub(crate) fn schema_version(connection: &Connection) -> rusqlite::Result<u32> {
     connection.pragma_query_value(None, "user_version", |row| row.get(0))
 }
+
+#[cfg(all(test, unix))]
+#[path = "store_tests.rs"]
+mod tests;

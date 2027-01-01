@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::provider::{
-    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, ProviderExecution,
-    Request, Role, provider_process,
+    Activity, Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError,
+    ProviderExecution, Request, Role, Usage, provider_process,
 };
 
 use crate::model_policy::{ModelSelection, Provider};
@@ -172,21 +172,19 @@ impl Adapter for Claude {
                     None => Event::Started { session },
                 }
             }
-            "assistant" | "stream_event" => Event::Progress,
+            "system" if subtype == Some("thinking_tokens") => Activity::Thinking.event(None),
+            "assistant" => event["message"]["content"]
+                .as_array()
+                .and_then(|blocks| blocks.iter().find_map(activity))
+                .unwrap_or(Event::Progress),
+            "stream_event" => activity(&event["event"]["content_block"]).unwrap_or(Event::Progress),
             "result"
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
             {
-                let review = ReviewOutput::deserialize(
-                    event
-                        .get("structured_output")
-                        .ok_or(ProviderError::InvalidField("structured_output"))?,
-                )?;
-                Event::Completed {
-                    output: serde_json::to_string(&review)?,
-                }
+                usage(&event).complete(review_output(&event))?
             }
-            "result" => Event::Failed,
+            "result" => usage(&event).failed(),
             _ => return Ok(None),
         };
         Ok(Some(normalized))
@@ -229,6 +227,52 @@ impl Claude {
             command: self.execution.command(command, Role::Review)?,
             stdin: request.prompt.as_bytes().to_vec(),
         })
+    }
+}
+
+fn review_output(event: &Value) -> Result<String, ProviderError> {
+    let review = ReviewOutput::deserialize(
+        event
+            .get("structured_output")
+            .ok_or(ProviderError::InvalidField("structured_output"))?,
+    )?;
+    Ok(serde_json::to_string(&review)?)
+}
+
+// Use result.usage once. Assistant snapshots and modelUsage overlap it.
+fn usage(event: &Value) -> Usage {
+    let counters = &event["usage"];
+    let reads = Usage::counter(&counters["cache_read_input_tokens"]);
+    let writes = Usage::counter(&counters["cache_creation_input_tokens"]);
+    let input_tokens = Usage::counter(&counters["input_tokens"])
+        .and_then(|base| base.checked_add(reads?))
+        .and_then(|subtotal| subtotal.checked_add(writes?))
+        .filter(|total| i64::try_from(*total).is_ok());
+    Usage {
+        input_tokens,
+        cached_input_tokens: reads,
+        output_tokens: Usage::counter(&counters["output_tokens"]),
+        reasoning_tokens: Usage::counter(&counters["output_tokens_details"]["thinking_tokens"]),
+        cost_usd: event["total_cost_usd"]
+            .as_f64()
+            .filter(|cost| cost.is_finite() && *cost >= 0.0),
+    }
+}
+
+// The capture lacks stream_event, tool_use, structured_output and error results.
+fn activity(block: &Value) -> Option<Event> {
+    match block["type"].as_str()? {
+        "thinking" => Some(Activity::Thinking.event(None)),
+        "tool_use" => {
+            let path = block["input"]["file_path"].as_str();
+            match block["name"].as_str()? {
+                "Read" => Some(Activity::Reading.event(path)),
+                "Write" | "Edit" => Some(Activity::Editing.event(path)),
+                "Bash" => Some(Activity::RunningCommand.event(None)),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

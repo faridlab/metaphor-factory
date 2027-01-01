@@ -27,6 +27,8 @@ pub(super) enum View {
     Agents,
     /// Show configured workspaces and local state paths.
     Settings,
+    /// Total reported usage by run, issue, source project ID, provider and UTC week.
+    Usage,
     /// Inspect a run and its current evidence.
     Show {
         id: RunId,
@@ -70,6 +72,10 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
         }
         Some(View::Agents) => agents(&mut out),
         Some(View::Settings) => settings(config, &mut out),
+        Some(View::Usage) => {
+            let store = Store::open_for_read(&config.database_path())?;
+            super::write_json(out, &store.usage_totals()?)
+        }
         Some(View::Show { id, findings }) => show(config, id, findings, &mut out),
         Some(View::Plan { id }) => plan(config, id, &mut out),
         Some(View::Patch { id }) => patch(config, id, &mut out),
@@ -218,6 +224,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
             duration,
             attempt.event_count
         )?;
+        show_usage(out, attempt)?;
     }
     if let Some(review) = &audit.review {
         writeln!(out, "Tested revision  {}", printable(&review.revision))?;
@@ -281,6 +288,21 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         } else {
             writeln!(out, "Review text unavailable for this run.")?;
         }
+    }
+    Ok(())
+}
+
+fn show_usage(
+    out: &mut impl Write,
+    attempt: &metaphor_factory::audit::AttemptAudit,
+) -> anyhow::Result<()> {
+    if let Some(usage) = &attempt.usage {
+        writeln!(
+            out,
+            "  Usage  {}  {}",
+            printable(attempt.provider.as_deref().unwrap_or("unknown")),
+            serde_json::to_string(usage)?
+        )?;
     }
     Ok(())
 }
@@ -557,7 +579,7 @@ fn execute(args: &ExecuteArgs, config: &Config, out: impl Write) -> anyhow::Resu
     thread::scope(|scope| {
         let monitor = scope.spawn(|| watch(config, args.id, 0, &done, &mut io::stderr()));
         let result = execute_workflow(args, config, out, true);
-        done.store(true, Ordering::Relaxed);
+        done.store(true, Ordering::Release);
         if let Ok(Err(error)) = monitor.join() {
             eprintln!("Live view unavailable: {}", printable(&error.to_string()));
         }
@@ -575,6 +597,8 @@ fn watch(
     let store = Store::open_for_read(&config.database_path())?;
     let mut previous = None;
     loop {
+        // Once the worker is done, drain all committed pages before exiting.
+        let finished = done.load(Ordering::Acquire);
         let status = store.audit(id)?.run.status;
         if previous != Some(status) {
             writeln!(out, "Run {}  {}", id.get(), status.as_str())?;
@@ -585,12 +609,26 @@ fn watch(
         for event in events {
             writeln!(
                 out,
-                "{}  {}  attempt {}  {}",
+                "{}  {}  attempt {}  {}  {}  {}  {}",
                 event.id,
                 printable(&event.observed_at),
                 event.attempt,
-                printable(&event.name)
+                printable(&event.stage),
+                printable(&event.source),
+                printable(&event.name),
+                printable(event.summary.as_deref().unwrap_or_default())
             )?;
+            if matches!(
+                event.name.as_str(),
+                "provider_completed" | "provider_failed"
+            ) && let Some(attempt) = store
+                .audit(id)?
+                .attempts
+                .iter()
+                .find(|entry| entry.id == event.attempt)
+            {
+                show_usage(out, attempt)?;
+            }
             after = event.id;
         }
         out.flush()?;
@@ -605,7 +643,7 @@ fn watch(
                 | RunStatus::Cancelling
                 | RunStatus::Reviewing
         );
-        if done.load(Ordering::Relaxed) || !active {
+        if finished || !active {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(350));

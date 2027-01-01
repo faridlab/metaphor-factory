@@ -1,9 +1,89 @@
 use metaphor_factory::claude::Claude;
-use metaphor_factory::provider::{Adapter, AuthStatus, Event, Request, Role, Stream};
+use metaphor_factory::provider::{
+    Activity, Adapter, AuthStatus, Event, ProviderError, Request, Role, Stream, Usage,
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
+
+#[test]
+fn claude_2_1_358_reports_usage_even_without_a_structured_review() -> anyhow::Result<()> {
+    let mut adapter = Claude::default();
+    let mut activities = Vec::new();
+    let mut report = None;
+    let mut ignored = 0;
+    for line in include_str!("fixtures/provider-events/claude.jsonl").lines() {
+        match adapter.decode(line) {
+            Ok(Some(Event::StartedWithModel { model, .. })) => assert_eq!(model, "claude-opus-5-6"),
+            Ok(Some(Event::Activity { kind, path: None })) => activities.push(kind),
+            Ok(Some(Event::Progress)) => {}
+            Ok(None) => {
+                assert_eq!(
+                    serde_json::from_str::<Value>(line)?["type"],
+                    "rate_limit_event"
+                );
+                ignored += 1;
+            }
+            // This capture has a plain result. Only structured reviews can pass.
+            Err(ProviderError::InvalidCompletion { usage, error }) => {
+                assert!(matches!(
+                    *error,
+                    ProviderError::InvalidField("structured_output")
+                ));
+                assert!(report.replace(*usage).is_none());
+            }
+            other => anyhow::bail!("unexpected Claude event: {other:?}"),
+        }
+    }
+    assert_eq!(ignored, 1);
+    assert_eq!(activities, [Activity::Thinking; 4]);
+    assert_eq!(
+        report,
+        Some(Usage {
+            input_tokens: Some(209_381),
+            cached_input_tokens: Some(0),
+            output_tokens: Some(351),
+            reasoning_tokens: Some(244),
+            cost_usd: Some(1.682_193_4),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn claude_needs_all_three_input_counters() -> anyhow::Result<()> {
+    let mut adapter = Claude::default();
+    let result = json!({
+        "type":"result", "subtype":"success", "is_error":false,
+        "structured_output":{"summary":"Reviewed","findings":[]},
+        "usage":{"input_tokens":2, "cache_creation_input_tokens":3, "cache_read_input_tokens":7, "output_tokens":0}
+    });
+    for (missing, expected) in [
+        (None, Some(12)),
+        (Some("input_tokens"), None),
+        (Some("cache_read_input_tokens"), None),
+        (Some("cache_creation_input_tokens"), None),
+    ] {
+        let mut sample = result.clone();
+        if let Some(key) = missing {
+            sample["usage"].as_object_mut().unwrap().remove(key);
+        }
+        let Some(Event::Completed {
+            usage: Some(usage), ..
+        }) = adapter.decode(&sample.to_string())?
+        else {
+            anyhow::bail!("expected a report with an explicit output count")
+        };
+        assert_eq!(usage.input_tokens, expected);
+        assert_eq!(
+            usage.cached_input_tokens,
+            (missing != Some("cache_read_input_tokens")).then_some(7)
+        );
+        assert_eq!(usage.output_tokens, Some(0));
+    }
+    Ok(())
+}
 
 #[test]
 fn accepts_only_a_structured_review_result() -> anyhow::Result<()> {
@@ -26,7 +106,7 @@ fn accepts_only_a_structured_review_result() -> anyhow::Result<()> {
     assert_eq!(
         adapter
             .decode(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#)?,
-        Some(Event::Failed)
+        Some(Event::Failed { usage: None })
     );
     Ok(())
 }
@@ -46,7 +126,7 @@ fn parses_a_structured_finding_and_rejects_unknown_severity() -> anyhow::Result<
         }
     });
     assert!(
-        matches!(Claude::default().decode(&result.to_string())?, Some(Event::Completed { output })
+        matches!(Claude::default().decode(&result.to_string())?, Some(Event::Completed { output, usage: None })
         if output.contains("src/net.rs") && output.contains("critical"))
     );
     result["structured_output"]["findings"][0]["severity"] = json!("info");

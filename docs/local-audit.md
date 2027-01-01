@@ -11,6 +11,14 @@ The export identifies the run and DIT reference. It includes attempt roles, outc
 
 The allowlist excludes prompts, provider output, findings text, local checkout and artifact paths, environment variable values and operator aliases. The operator identity remains in the local approval record. Treat a tracker name, environment, or Git revision as internal project metadata when sharing the export.
 
+## Progress and usage
+
+Run `console follow <run> --after <id>` with the last displayed event ID to resume. IDs are shared across runs, so gaps are normal. Each attempt keeps up to 768 events with summaries of at most 256 bytes. The runner combines consecutive identical provider updates and stops recording routine progress after 253 entries to leave space for completion and checks. Gate and approval events remain in the timeline when a workflow resumes. They do not change the original attempt counts. Treat progress as untrusted status information. Use the review and gate receipts to verify outcomes.
+
+Run `console usage` to total the fields providers reported across attempts, including failures and cancellations. The groups cover runs, tracker and issue numbers, projects, providers and UTC weeks starting on Monday. Match the project ID to the one in `run audit`. It hashes the source root, so moving the repository changes the ID. A total can be partial when providers omit fields. Each field stays null until a provider supplies it. Claude Code’s USD cost is an estimate. Factory does not infer quota.
+
+`input_tokens` counts all input, including cache reads and writes once. Factory uses the Codex input total directly. For Claude Code it adds the final result’s input, cache read and cache creation counts. If any of those three counts is missing, the attempt’s input total is null. `cached_input_tokens` shows the cache reads separately. Reasoning tokens are part of output. Factory ignores interim thinking estimates, per-model breakdowns and rate-limit events.
+
 ## Execution boundaries
 
 - Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and a single provider execution lock per state database.

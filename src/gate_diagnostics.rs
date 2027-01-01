@@ -236,7 +236,7 @@ impl Redactor {
         args
     }
 
-    fn text(&self, input: &str) -> String {
+    pub(crate) fn text(&self, input: &str) -> String {
         let mut state = RedactionState::default();
         input
             .split_inclusive('\n')

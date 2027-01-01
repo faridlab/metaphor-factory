@@ -202,6 +202,10 @@ impl Store {
                 params![attempt, crate::integration::PULL_REQUEST_REQUIRED],
             )?;
         }
+        if count > 0 {
+            let summary = format!("{count} findings, {blocking} blocking");
+            crate::store::append_event(&tx, attempt, "review_finding", Some(&summary))?;
+        }
         for finding in &review.findings {
             if let Finding::Structured(finding) = finding {
                 let details = &finding.details;
