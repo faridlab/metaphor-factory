@@ -44,13 +44,31 @@ pub(crate) enum Action {
         #[arg(long)]
         policy: PathBuf,
     },
-    /// Approve the exact product plan shown by the local report.
+    /// Show the current evidence table for a rewrite list.
+    Progress { id: RunId },
+    /// Authorize one registered removal run at an integrated base.
+    ApproveRemoval {
+        id: RunId,
+        #[arg(long)]
+        run: RunId,
+        #[arg(long)]
+        hash: String,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        operator: String,
+    },
+    /// Approve the exact product plan or rewrite list shown by the local report.
     Approve {
         id: RunId,
         #[arg(long)]
         hash: String,
         #[arg(long)]
         operator: String,
+        #[arg(long)]
+        change: Vec<String>,
+        #[arg(long)]
+        drop: Vec<String>,
     },
     /// Write approved product task and policy files without replacing existing files.
     Export {
@@ -80,9 +98,26 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
     if let Action::Show { id } = action {
         return write_json(stdout, &Store::open_for_read(&path)?.local_report(id)?);
     }
+    if let Action::Progress { id } = action {
+        return progress(&Store::open_for_read(&path)?, id, stdout);
+    }
     let store = Store::open_for_write(&path)?.with_limits(config.provider_limits.clone());
     let id = match action {
-        Action::Show { .. } => unreachable!(),
+        Action::Show { .. } | Action::Progress { .. } => unreachable!(),
+        Action::ApproveRemoval {
+            id,
+            run,
+            hash,
+            base,
+            operator,
+        } => {
+            metaphor_factory::safety::require_operator()?;
+            store.approve_removal(id, run, &hash, &base.try_into()?, &operator)?;
+            return write_json(
+                stdout,
+                &serde_json::json!({"report":id,"removal_run":run,"hash":hash}),
+            );
+        }
         Action::Decide {
             id,
             accept,
@@ -94,9 +129,23 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
             store.decide_report(id, accept.as_deref(), &operator, &reason)?;
             id
         }
-        Action::Approve { id, hash, operator } => {
+        Action::Approve {
+            id,
+            hash,
+            operator,
+            change,
+            drop,
+        } => {
             metaphor_factory::safety::require_operator()?;
-            store.approve_product(id, &hash, &operator)?;
+            if store.local_report(id)?["kind"] == "rewrite" {
+                store.approve_rewrite(id, &hash, &operator, &change, &drop)?;
+            } else {
+                ensure!(
+                    change.is_empty() && drop.is_empty(),
+                    "change and drop require a rewrite report"
+                );
+                store.approve_product(id, &hash, &operator)?;
+            }
             id
         }
         Action::Export {
@@ -125,42 +174,29 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
             advance(&store, id, &policy, config)?;
             id
         }
-        Action::CreateIssues { id } => {
-            let task = store.run(id)?.task;
-            let target = approval_target(&store, id)?;
-            let tracker = match &target {
-                Some(ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
-                Some(ApprovalTarget::Local(path)) => Tracker::Checkout(path),
-                None => Tracker::Registered(task.tracker()),
-            };
-            return write_json(stdout, &store.create_report_issues(id, &tracker)?);
-        }
+        Action::CreateIssues { id } => return create_issues(&store, id, stdout),
         Action::Recheck {
             id,
             finding,
             revision,
             policy,
         } => {
-            let mut policy =
-                Policy::decode_with_workflows(&read_input(&policy)?, &config.workflows)?;
-            let [_, review] = policy.resolve_with_agents(&config.providers, &config.agents)?;
-            let cancel = execution::cancellation(true)?;
-            let fixed = store.recheck_report(
-                id,
-                finding,
-                &revision.try_into()?,
-                &policy,
-                &mut review.install(),
-                &cancel,
-            )?;
-            let mut summary = store.audit(id)?.report.unwrap_or_default();
-            summary["recheck"] = serde_json::json!({
-                "finding": finding, "fixed": fixed, "status": if fixed { "fixed" } else { "open" }
-            });
+            let summary = recheck(&store, config, id, finding, revision, &policy)?;
             return write_json(stdout, &summary);
         }
     };
     write_json(stdout, &store.audit(id)?.report)
+}
+
+fn create_issues(store: &Store, id: RunId, stdout: impl Write) -> Result<()> {
+    let task = store.run(id)?.task;
+    let target = approval_target(store, id)?;
+    let tracker = match &target {
+        Some(ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
+        Some(ApprovalTarget::Local(path)) => Tracker::Checkout(path),
+        None => Tracker::Registered(task.tracker()),
+    };
+    write_json(stdout, &store.create_report_issues(id, &tracker)?)
 }
 
 fn advance(store: &Store, id: RunId, path: &std::path::Path, config: &Config) -> Result<()> {
@@ -181,4 +217,87 @@ fn advance(store: &Store, id: RunId, path: &std::path::Path, config: &Config) ->
         (&mut author.install(), &mut critic.install()),
         &cancel,
     )
+}
+
+#[derive(clap::Args)]
+pub(crate) struct Comparison {
+    #[arg(long)]
+    old: String,
+    #[arg(long)]
+    new: String,
+    #[arg(long)]
+    fixture: PathBuf,
+    #[arg(long)]
+    sha256: String,
+}
+
+impl Comparison {
+    pub(crate) fn run(&self, mut stdout: impl Write) -> Result<()> {
+        metaphor_factory::workflow::compare_fixture(
+            &std::env::current_dir()?,
+            &self.old,
+            &self.new,
+            &self.fixture,
+            &self.sha256,
+        )?;
+        writeln!(stdout, "Exit code, stdout and stderr match")?;
+        Ok(())
+    }
+}
+
+fn progress(store: &Store, id: RunId, mut out: impl Write) -> Result<()> {
+    let table = store.rewrite_progress(id)?;
+    writeln!(out, "ID\tSTATUS\tRUN\tREVISION\tCRITERION")?;
+    for row in table["items"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}",
+            row["id"].as_str().unwrap_or_default(),
+            row["status"].as_str().unwrap_or_default(),
+            row["run"]
+                .as_i64()
+                .map_or_else(|| "-".into(), |n| n.to_string()),
+            row["revision"].as_str().unwrap_or("-"),
+            row["criterion"].as_str().unwrap_or_default()
+        )?;
+    }
+    writeln!(
+        out,
+        "{} proven, {} decided, {} open",
+        table["proven"], table["decided"], table["open"]
+    )?;
+    for receipt in table["removals"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "Removal run {} approved by {} at {} for {}",
+            receipt["run"], receipt["operator"], receipt["at"], receipt["base"]
+        )?;
+    }
+    Ok(())
+}
+
+fn recheck(
+    store: &Store,
+    config: &Config,
+    id: RunId,
+    finding: u32,
+    revision: String,
+    policy: &std::path::Path,
+) -> Result<serde_json::Value> {
+    let mut policy = Policy::decode_with_workflows(&read_input(policy)?, &config.workflows)?;
+    let [_, review] = policy.resolve_with_agents(&config.providers, &config.agents)?;
+    let cancel = execution::cancellation(true)?;
+    let fixed = store.recheck_report(
+        id,
+        finding,
+        &revision.try_into()?,
+        &policy,
+        &mut review.install(),
+        &cancel,
+    )?;
+    let mut summary = store.audit(id)?.report.unwrap_or_default();
+    summary["recheck"] = serde_json::json!({
+        "finding": finding, "fixed": fixed, "status": if fixed { "fixed" } else { "open" }
+    });
+    Ok(summary)
 }

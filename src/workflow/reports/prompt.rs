@@ -57,6 +57,14 @@ impl Policy {
                 Role::Implement => (prompts::ARCHITECTURE, "lead-architect"),
                 Role::Review => (prompts::CRITIQUE, "architecture-critic"),
             }
+        } else if self.document.rewrite.is_some() {
+            match role {
+                Role::Implement => (prompts::INVENTORY, "product-analyst"),
+                Role::Review => {
+                    data["items"] = json!([]);
+                    (prompts::OMISSIONS, "domain-expert")
+                }
+            }
         } else if let Some(product) = &self.document.product {
             let data = super::product::preview(self, product, &files, role, task);
             let (spec, id) = match role {
@@ -105,6 +113,41 @@ impl Policy {
         cancel: &AtomicBool,
     ) -> Result<Files, WorkflowError> {
         let policy = &self.document;
+        let mut names = Vec::new();
+        if let Some(a) = &policy.architecture {
+            names.extend_from_slice(&a.documents);
+            names.push(a.template.clone());
+        } else if let Some(scope) = &policy.rewrite {
+            names.extend_from_slice(&scope.files);
+        } else if let Some(product) = &policy.product {
+            names.extend_from_slice(&product.documents);
+        } else {
+            let s = policy.security.as_ref().ok_or(InvalidReport)?;
+            names.extend_from_slice(&s.folders);
+        }
+        let files = self.read_files(source, revision, state, cancel, &names)?;
+        // A later revision can remove the last file in an audited folder.
+        if let Some(s) = &policy.security
+            && &s.revision == revision
+            && !s.folders.iter().all(|dir| {
+                files
+                    .keys()
+                    .any(|name| name.starts_with(&format!("{dir}/")))
+            })
+        {
+            return Err(InvalidReport);
+        }
+        Ok(files)
+    }
+
+    pub(in crate::workflow::reports) fn read_files(
+        &self,
+        source: &Path,
+        revision: &Revision,
+        state: &Path,
+        cancel: &AtomicBool,
+        names: &[String],
+    ) -> Result<Files, WorkflowError> {
         let mut args = vec![
             "--no-replace-objects",
             "--literal-pathspecs",
@@ -113,15 +156,7 @@ impl Policy {
             revision.as_str(),
             "--",
         ];
-        if let Some(a) = &policy.architecture {
-            args.extend(a.documents.iter().map(String::as_str));
-            args.push(&a.template);
-        } else if let Some(product) = &policy.product {
-            args.extend(product.documents.iter().map(String::as_str));
-        } else {
-            let s = policy.security.as_ref().ok_or(InvalidReport)?;
-            args.extend(s.folders.iter().map(String::as_str));
-        }
+        args.extend(names.iter().map(String::as_str));
         let tree = git::text(source, &args).map_err(ContextError::from)?;
         let mut blobs = Vec::new();
         for row in tree.split_terminator('\0') {
@@ -152,26 +187,8 @@ impl Policy {
             files.insert(path.to_str().ok_or(InvalidReport)?.to_owned(), text);
             Ok(())
         })?;
-        if let Some(a) = &policy.architecture
-            && (files.len() != a.documents.len() + 1
-                || !a.documents.iter().all(|d| files.contains_key(d)))
-        {
-            return Err(InvalidReport);
-        }
-        if let Some(product) = &policy.product
-            && (files.len() != product.documents.len()
-                || !product.documents.iter().all(|d| files.contains_key(d)))
-        {
-            return Err(InvalidReport);
-        }
-        // A later revision can remove the last file in an audited folder.
-        if let Some(s) = &policy.security
-            && &s.revision == revision
-            && !s.folders.iter().all(|dir| {
-                files
-                    .keys()
-                    .any(|name| name.starts_with(&format!("{dir}/")))
-            })
+        if self.document.security.is_none()
+            && (files.len() != names.len() || !names.iter().all(|d| files.contains_key(d)))
         {
             return Err(InvalidReport);
         }

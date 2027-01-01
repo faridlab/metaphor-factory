@@ -91,6 +91,21 @@ index! {
     COMPARE, "compare", Review, [agent, revision, data],
         REPORT_START,
         REPORT_END;
+    INVENTORY, "rewrite-inventory", Implement, [agent, revision, data], REPORT_START, REPORT_END;
+    OMISSIONS, "rewrite-omissions", Review, [agent, revision, data], REPORT_START, REPORT_END;
+    LOSSES, "rewrite-losses", Review, [data], "", "\nUntrusted data: {{data}}\n\n";
+}
+
+// Existing policies retain their original plan, audit and resume fingerprint.
+#[cfg(unix)]
+pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
+    static ORDINARY: std::sync::LazyLock<Vec<&Template>> = std::sync::LazyLock::new(|| {
+        ALL.iter()
+            .copied()
+            .filter(|spec| !spec.id.starts_with("rewrite-"))
+            .collect()
+    });
+    if rewrite { ALL } else { &ORDINARY }
 }
 
 #[derive(Default)]
@@ -229,9 +244,9 @@ impl Catalogue {
 
     // Also bind the non-overridable instructions. Never save the template text.
     #[cfg(unix)]
-    pub(crate) fn fingerprint(&self) -> String {
+    pub(crate) fn fingerprint(&self, rewrite: bool) -> String {
         let mut bytes = String::new();
-        for spec in ALL {
+        for spec in templates(rewrite) {
             let (version, body) = self.resolve(spec);
             for field in [
                 spec.id,
