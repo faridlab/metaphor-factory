@@ -334,6 +334,7 @@ fn older_history_remains_readable_before_and_after_upgrade() -> Result<()> {
     fixture.approved()?;
     fixture.integrated()?;
     let db = fixture.db()?;
+    let current = db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
     // The retention migration adds only these objects to the previous schema.
     db.execute_batch(
         "DROP TRIGGER run_retention_status;
@@ -351,7 +352,7 @@ fn older_history_remains_readable_before_and_after_upgrade() -> Result<()> {
     Store::open_for_write(&fixture.state.join("factory.sqlite3"))?;
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-        11
+        current
     );
     assert_eq!(fixture.cli(&["run", "audit", "1"])?, before);
     assert_eq!(fixture.cli(&["clean"])?, preview);

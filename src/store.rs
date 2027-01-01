@@ -20,9 +20,10 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 11;
+const SCHEMA_VERSION: u32 = 12;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
+pub(crate) const CONTROL_VERSION: u32 = 12;
 const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
     attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
     provider TEXT NOT NULL,
@@ -105,13 +106,33 @@ END;
 INSERT OR IGNORE INTO run_retention (run_id)
     SELECT predecessor FROM run_coordination WHERE predecessor IS NOT NULL;";
 
-const ADDED_TABLES: [(u32, &str); 6] = [
+const CONTROL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_controls (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    workspace TEXT,
+    project TEXT,
+    waiting_since TEXT,
+    conflict_at TEXT,
+    override_operator TEXT,
+    override_at TEXT,
+    cancel_operator TEXT,
+    requested_at TEXT,
+    closed INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE IF NOT EXISTS queue_stop (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    operator TEXT NOT NULL,
+    requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    immediate INTEGER NOT NULL
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 7] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
     (9, FINDING_DECISIONS_SCHEMA),
     (CHECKS_VERSION, CHECKS_SCHEMA),
     (RETENTION_VERSION, RETENTION_SCHEMA),
+    (CONTROL_VERSION, CONTROL_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -157,6 +178,14 @@ pub enum StoreError {
     QueueManaged(i64),
     #[error("run {0} is not available for dispatch")]
     QueueUnavailable(i64),
+    #[error("run {0} is no longer cancellable")]
+    NotRunning(i64),
+    #[error(
+        "worker gone for run {0}. Check its processes before run recover {0} --confirmed-stopped"
+    )]
+    WorkerGone(i64),
+    #[error("queue stopped. Use queue start to allow new dispatches")]
+    QueueStopped,
     #[error("run {0} is paused by the operator")]
     QueuePaused(i64),
     #[error("run {0} is not an undispatched queue entry")]
@@ -169,7 +198,7 @@ pub enum StoreError {
 pub struct Store {
     pub(crate) connection: Connection,
     #[cfg(unix)]
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 #[cfg(unix)]
@@ -529,6 +558,7 @@ impl Store {
         cancel: &AtomicBool,
         selection: Option<&ModelSelection>,
     ) -> Result<RecordedAttempt, StoreError> {
+        let _watch = supervisor::watch_run(self, id, cancel)?;
         self.execute_round(
             id,
             adapter,
@@ -676,7 +706,7 @@ impl Store {
         )?;
         let phase = self.connection.execute(
             "UPDATE runs SET status = 'recovered' WHERE id = ?1
-             AND (status IN ('implementing', 'checking', 'reviewing') OR
+             AND (status IN ('implementing', 'checking', 'reviewing', 'interrupted') OR
                   (status = 'registered' AND EXISTS (
                      SELECT 1 FROM queue_entries WHERE run_id = ?1 AND dispatched = 1
                   )))",
@@ -731,7 +761,12 @@ impl Store {
     #[cfg(unix)]
     pub fn queue_worker_active(&self) -> Result<bool, StoreError> {
         let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
-        let lock = match File::open(db.with_extension("queue.lock")) {
+        Self::lease_active(&db.with_extension("queue.lock"))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn lease_active(path: &Path) -> Result<bool, StoreError> {
+        let lock = match File::open(path) {
             Ok(lock) => lock,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(StoreError::OpenLock(error)),

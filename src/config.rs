@@ -15,6 +15,9 @@ pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
     #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
+    #[cfg(unix)]
     pub(crate) retention_days: Option<u32>,
     #[cfg(unix)]
     pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,

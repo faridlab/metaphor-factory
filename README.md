@@ -153,7 +153,17 @@ A DIT blocker keeps its run queued until the issue is ready. If the policy, task
 
 Use `queue status` to see whether a worker is active for this local state directory and how many runs are running, pending, paused, held, or awaiting a decision.
 
-Use `queue pause "$RUN"` to hold a queued run before dispatch. Its pause persists across restarts and catalog imports. Use `queue resume "$RUN"` to make the same approved run eligible again. Use the running process's cancellation control once dispatch has started.
+Use `queue pause "$RUN"` to hold a queued run before dispatch. Its pause persists across restarts and catalog imports. Use `queue resume "$RUN"` to make the same approved run eligible again. Use `run cancel "$RUN"` from any terminal with the same state directory to stop one active run. Supply `--operator NAME` to identify the requester explicitly. Otherwise Factory records `USER`. The worker checks SQLite while supervising providers and gates. Follow `cancelling` with `console follow "$RUN"`. A confirmed stop returns the issue to `todo` and releases its claim. If the worker is gone or cleanup fails, check the process group and follow [restart recovery](docs/recovery.md).
+
+`queue stop` drains active jobs and prevents new dispatches across restarts, including scheduled passes. `queue stop --now` also requests cancellation of all active queued runs. Use `queue start` to clear the stop, then run a worker or wait for the next scheduled pass. Individual pauses stay in effect.
+
+### Waiting for owner decisions
+
+The worker checks the database before filling each slot. By default it stops starting new tasks at three decisions overall or three in the same workspace and project. To allow more, set positive limits in the top level of `factory.json`, for example `"decision_limits": {"total": 10, "per_project": 5}`. Existing runs finish. Repair runs registered with `--supersedes`, shared publication retries and manual integration can proceed at capacity.
+
+`queue status` lists the blocking run IDs under `decision_limit`. `queue decisions` counts each current run once, including reviews, requested changes, pending approval publication and integration conflicts. Use `queue wait "$RUN" question` or `queue wait "$RUN" exception` to hold an undispatched task for a decision, then `queue resume "$RUN"` after answering. A successful integration retry clears its conflict. The list puts major or critical findings, exceptions and conflicts first, followed by changes and questions, then routine approvals. Older decisions come first within each group. Estimates allow five minutes per run plus two per finding.
+
+For an urgent task use `queue work --allow-p0 "$RUN" --operator NAME`. This manual pass selects only that run and checks its DIT identity, priority and readiness. Factory saves the operator and time locally. The exception gives no permission to later passes.
 
 ## Intake from an approved catalog
 

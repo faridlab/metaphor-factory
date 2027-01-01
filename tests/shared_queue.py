@@ -489,6 +489,7 @@ parallel_path, _ = winner
 initialize(parallel_path / "alternate")
 parallel_config = parallel_path / "factory.json"
 settings = json.loads(parallel_config.read_text())
+settings["decision_limits"] = {"total": 30, "per_project": 30}
 settings["workspaces"]["alternate"] = {"root": "alternate", "source": "git", "environments": {"local": {}}}
 parallel_config.write_text(json.dumps(settings))
 (root / "measure").touch()
@@ -1124,13 +1125,164 @@ for issue, review, legacy in ((38, False, False), (39, True, False),
     assert status(recovery, later) == "awaiting_approval"
 print("Earlier failures and reviews left a newer run's claim intact even when the actor matched.")
 
-# Baseline gates and provider compatibility checks share the same dispatch boundary.
+# Cross-terminal control and decision limits.
 remote_issue(41)
+for number in range(42, 60):
+    run([real_dit, "issue", "new", "--priority", "p0" if number == 52 else "p2",
+         f"Queue control {number}"], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+mode.write_text("normal")
+
+def configure_queue(group, **changes):
+    path = group[0] / "factory.json"
+    config = json.loads(path.read_text())
+    config.update(changes)
+    path.write_text(json.dumps(config))
+
+def second_project(group):
+    initialize(group[0] / "second")
+    configure_queue(group, workspaces={
+        name: {"root": path, "source": "git", "environments": {"local": {}}}
+        for name, path in (("example", "source"), ("second", "second"))})
+
+control = member("control")
+second_project(control)
+target = enqueue(control, 42)
+peer = enqueue(control, 43, "second")
+with paused_queue(control, target, jobs=2, expect_success=False):
+    assert obj(control, "run", "cancel", target)["status"] == "cancelling"
+    wait_for(lambda: status(control, target) == "cancelled", "external cancellation failed")
+assert status(control, peer) == "awaiting_approval"
+released = remote_issue(42)
+assert released["status"] == "todo" and not (released.get("claim") or {}).get("by")
+
+draining = enqueue(control, 44)
+pending = enqueue(control, 45)
+with paused_queue(control, draining):
+    obj(control, "queue", "stop")
+assert status(control, draining) == "awaiting_approval"
+output(control, "queue", "work")
+assert status(control, pending) == "registered"
+obj(control, "queue", "start")
+with paused_queue(control, pending, expect_success=False):
+    obj(control, "queue", "stop", "--now")
+    wait_for(lambda: status(control, pending) == "cancelled", "immediate stop failed")
+assert remote_issue(45)["status"] == "todo"
+
+local = member("local-cancel")
+configure_queue(local, shared_dit=None)
+local_run = enqueue(local, 46)
+with paused_queue(local, local_run, expect_success=False):
+    obj(local, "run", "cancel", local_run)
+    wait_for(lambda: status(local, local_run) == "cancelled", "local cancellation failed")
+released = json.loads(run([real_dit, "ai", "page", "#46", "--format", "json", "--budget", "0"],
+                          cwd=local[0] / "dit-local-cancel").stdout)["issue"]
+assert released["status"] == "todo" and not (released.get("claim") or {}).get("by")
+
+limits = member("limits")
+second_project(limits)
+waiting = [enqueue(limits, issue) for issue in range(47, 51)]
+output(limits, "queue", "work")
+assert [status(limits, job) for job in waiting] == ["awaiting_approval"] * 3 + ["registered"]
+overview = obj(limits, "queue", "status")
+assert overview["decisions"] == 3
+assert overview["decision_limit"]["total"] == 3
+assert overview["decision_limit"]["blocking_runs"] == list(map(int, waiting[:3]))
+decisions = obj(limits, "queue", "decisions")
+assert all(entry["estimated_review_minutes"] > 0 and entry["risk"] for entry in decisions)
+assert [entry["run"]["id"] for entry in decisions] == list(map(int, waiting[:3]))
+other = enqueue(limits, 51, "second")
+output(limits, "queue", "work")
+assert status(limits, other) == status(limits, waiting[3]) == "registered"
+obj(limits, "run", "approve", waiting[0], "--revision", decisions[0]["tested_revision"],
+    "--operator", "owner", "--complete-issue")
+output(limits, "queue", "work")
+assert status(limits, waiting[3]) == "awaiting_approval" and status(limits, other) == "registered"
+urgent = enqueue(limits, 52)
+output(limits, "queue", "work")
+assert status(limits, urgent) == "registered"
+output(limits, "queue", "work", "--allow-p0", other, "--operator", "owner", expected=1)
+assert status(limits, other) == "registered"
+output(limits, "queue", "work", "--allow-p0", urgent, "--operator", "owner")
+assert status(limits, urgent) == "awaiting_approval" and status(limits, other) == "registered"
+with sqlite3.connect(limits[0] / "state" / "factory.sqlite3") as db:
+    assert db.execute("SELECT override_operator, override_at IS NOT NULL FROM run_controls "
+                      "WHERE run_id = ?", (urgent,)).fetchone() == ("owner", 1)
+configure_queue(limits, decision_limits={"total": 8, "per_project": 3})
+blocked = enqueue(limits, 53)
+output(limits, "queue", "work")
+assert status(limits, other) == "awaiting_approval" and status(limits, blocked) == "registered"
+assert int(other) not in obj(limits, "queue", "status")["decision_limit"]["blocking_runs"]
+
+# A held publication must finish even when further dispatch would be blocked.
+publish = member("publish")
+mode.write_text("review-outage")
+held_review = enqueue(publish, 54)
+try:
+    output(publish, "queue", "work", expected=1)
+    assert status(publish, held_review) == "tracker_held"
+finally:
+    disconnected.rename(remote)
+    mode.write_text("normal")
+question = enqueue(publish, 55)
+obj(publish, "queue", "wait", question, "question")
+configure_queue(publish, decision_limits={"total": 1})
+fresh = enqueue(publish, 56)
+before_retry = provider_calls.read_text()
+output(publish, "queue", "work")
+assert status(publish, held_review) == "awaiting_approval"
+assert provider_calls.read_text() == before_retry and status(publish, fresh) == "registered"
+assert obj(publish, "queue", "status")["decisions"] == 2
+obj(publish, "queue", "resume", question)
+assert obj(publish, "queue", "status")["decisions"] == 1
+isolate(publish)
+empty_catalog = catalog(root / "limited.json")
+output(publish, "queue", "work", "--scheduled", "--intake", str(empty_catalog))
+assert status(publish, fresh) == status(publish, question) == "registered"
+# Repairing a reviewed task is allowed even with another decision outstanding.
+repairs = member("repairs")
+(root / "findings").touch()
+previous = enqueue(repairs, 57)
+try:
+    output(repairs, "queue", "work")
+finally:
+    (root / "findings").unlink()
+assert status(repairs, previous) == "changes_required"
+unanswered = enqueue(repairs, 58)
+obj(repairs, "queue", "wait", unanswered, "exception")
+assert [item["reason"] for item in obj(repairs, "queue", "decisions")] == ["exception", "changes_required"]
+remote_issue(57)
+run([real_dit, "issue", "set", "#57", "status=todo"], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+replacement = str(obj(repairs, "run", "register", "--tracker", "dit-repairs", "--issue", "57",
+                      "--supersedes", previous)["id"])
+obj(repairs, "queue", "enqueue", replacement, "--workspace", "example", "--project", ".",
+    "--environment", "local", "--base", repairs[1], "--policy", str(policy), "--task", str(task))
+configure_queue(repairs, decision_limits={"total": 1})
+output(repairs, "queue", "work")
+assert status(repairs, replacement) == "awaiting_approval"
+
+# A completion gate runs after DIT has already released the claim for review.
+marker.unlink(missing_ok=True)
+completion = member("cancel-completion")
+checking = enqueue(completion, 59, execution_policy=done_policy)
+with subprocess.Popen(cli(completion, "queue", "work"), env=env,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+    wait_for(marker.exists, "completion gate never started")
+    obj(completion, "run", "cancel", checking)
+    worker.communicate(timeout=10)
+assert status(completion, checking) == "cancelled"
+assert remote_issue(59)["status"] == "todo"
+print("Cancellation, drain, restart, decision capacity, repair, publication and the explicit P0 override passed.")
+
+# Baseline gates and provider compatibility checks share the same dispatch boundary.
+remote_issue(59)
 for title in ("Broken build", "Fix the test", "Dirty check", "Reuse checks", "Changed effort",
               "New CLI", "Replaced executable", "Expired checks", "Retry failed check"):
     run([real_dit, "issue", "new", title], cwd=tracker)
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
 checks = member("checks")
+configure_queue(checks, decision_limits={"total": 20, "per_project": 20})
 mode.write_text("normal")
 profile = root / "checks.json"
 settings = json.loads(model_policy.read_text())
@@ -1139,7 +1291,7 @@ gate = settings["gates"][0]
 gate["baseline"] = "must_pass"
 profile.write_text(json.dumps(settings))
 before_calls = provider_calls.read_text()
-blocked = enqueue(checks, 42, execution_policy=profile)
+blocked = enqueue(checks, 60, execution_policy=profile)
 assert "baseline" in output(checks, "queue", "work", expected=1).stderr
 assert status(checks, blocked) == "gate_held"
 assert obj(checks, "run", "attempts", blocked) == []
@@ -1170,7 +1322,7 @@ case "$1" in
 esac
 exec {shlex.quote(str(bin_dir / tool))} "$@"
 ''')
-fixed = enqueue(checks, 43, execution_policy=profile)
+fixed = enqueue(checks, 61, execution_policy=profile)
 assert obj(checks, "queue", "work")["status"] == "awaiting_approval"
 assert paid.read_text().splitlines() == ["codex", "claude", "codex", "claude"]
 artifacts = checks[0] / "state" / "artifacts" / f"run-{fixed}"
@@ -1192,7 +1344,7 @@ gate["baseline"] = "must_pass"
 gate["operation"] = {"kind": "native", "program": "sh", "args": ["-c",
     "echo dirty > answer.txt; touch leftover; exit 1"]}
 profile.write_text(json.dumps(settings))
-dirty = enqueue(checks, 44, execution_policy=profile)
+dirty = enqueue(checks, 62, execution_policy=profile)
 before_calls = provider_calls.read_text()
 output(checks, "queue", "work", expected=1)
 assert status(checks, dirty) == "gate_held" and provider_calls.read_text() == before_calls
@@ -1214,39 +1366,39 @@ def check_calls(issue, extra):
 
 mode.write_text("signed-out")
 paid.write_text("")
-signed_out = enqueue(checks, 45, execution_policy=model_policy)
+signed_out = enqueue(checks, 63, execution_policy=model_policy)
 error = output(checks, "queue", "work", expected=1).stderr
 assert "sign-in" in error and paid.read_text() == ""
 assert obj(checks, "run", "attempts", signed_out) == []
 mode.write_text("normal")
-check_calls(45, [])
+check_calls(63, [])
 current["implement"]["effort"] = "low"
-check_calls(46, ["codex"])
+check_calls(64, ["codex"])
 mode.write_text("upgraded")
 current["implement"]["accepted_tool_version"] = "0.0.2"
-check_calls(47, ["codex"])
+check_calls(65, ["codex"])
 replacement = root / "replacement"
 replacement.mkdir()
 shutil.copy2(spies / "claude", replacement / "claude")
 env["PATH"] = f"{replacement}:{env['PATH']}"
-check_calls(48, ["claude"])
+check_calls(66, ["claude"])
 with sqlite3.connect(checks[0] / "state" / "factory.sqlite3") as db:
     db.execute("UPDATE provider_checks SET checked_at = 0")
-check_calls(49, ["codex", "claude"])
+check_calls(67, ["codex", "claude"])
 current["implement"]["accepted_tool_version"] = "0.0.1"
 current["implement"]["model"] = "new-model"
 current["review"]["model"] = "new-reviewer"
 profile.write_text(json.dumps(settings))
 mode.write_text("reject")
 paid.write_text("")
-enqueue(checks, 50, execution_policy=profile)
+enqueue(checks, 68, execution_policy=profile)
 error = output(checks, "queue", "work", expected=1).stderr
 assert "unknown model" in error and "private-detail" not in error
 assert paid.read_text().splitlines() == ["codex", "claude"]
 with sqlite3.connect(checks[0] / "state" / "factory.sqlite3") as db:
     assert db.execute("SELECT COUNT(*) FROM provider_checks").fetchone() == (2,)
 mode.write_text("normal")
-check_calls(50, ["codex", "claude"])
+check_calls(68, ["codex", "claude"])
 print("Compatibility checks expired, followed each executable and model profile, and skipped failed pairs.")
 
 env["PATH"] = clean_path

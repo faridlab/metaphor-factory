@@ -485,6 +485,9 @@ impl Gate {
             scanner.check("gate command", &argument.to_string_lossy())?;
         }
         let check = GateCheck::run(command, stdout, timeout, cancel, scanner);
+        if let Err(error @ ExecutionError::Cleanup { .. }) = check.status {
+            return Err(error.into());
+        }
         let (mut outcome, orcargo, mut failure) = match &check.status {
             Err(error) => (
                 GateOutcome::Unavailable,

@@ -1,5 +1,6 @@
 //! Supervise a provider process group and emit only normalized event names.
 
+use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, OwnedFd};
@@ -18,6 +19,8 @@ use thiserror::Error;
 
 use crate::gate_diagnostics::ReadState;
 use crate::provider::{Adapter, Completion, Event, Invocation, ProviderError, Stream};
+use crate::run::RunId;
+use crate::store::{Store, StoreError};
 
 const LINE_LIMIT: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -48,6 +51,69 @@ pub enum ExecutionError {
     },
     #[error("could not record the provider event: {0}")]
     Record(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+// Only the workflow thread reads this connection. Matching the signal flag
+// keeps tracker publication and worker cleanup independent of cancellation.
+struct RunPoll {
+    store: Store,
+    id: RunId,
+    signal: *const AtomicBool,
+    next: Instant,
+}
+
+thread_local! {
+    static RUN_POLL: RefCell<Option<RunPoll>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct Watch(Option<RunPoll>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        RUN_POLL.set(self.0.take());
+    }
+}
+
+pub(crate) fn watch_run(
+    store: &Store,
+    id: RunId,
+    signal: &AtomicBool,
+) -> Result<Watch, StoreError> {
+    let reader = Store::open_for_read(&store.path)?;
+    reader.connection.busy_timeout(Duration::from_millis(100))?;
+    let previous = RUN_POLL.replace(Some(RunPoll {
+        store: reader,
+        id,
+        signal: std::ptr::from_ref(signal),
+        next: Instant::now(),
+    }));
+    Ok(Watch(previous))
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), ExecutionError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ExecutionError::Cancelled);
+    }
+    RUN_POLL.with_borrow_mut(|slot| {
+        let Some(run) = slot else { return Ok(()) };
+        if !std::ptr::eq(run.signal, std::ptr::from_ref(cancel)) || Instant::now() < run.next {
+            return Ok(());
+        }
+        run.next = Instant::now() + Duration::from_millis(100);
+        match run.store.cancel_requested(run.id) {
+            Ok(true) => Err(ExecutionError::Cancelled),
+            Ok(false) => Ok(()),
+            Err(StoreError::Database(error))
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(ExecutionError::Record(Box::new(error))),
+        }
+    })
 }
 
 /// Deliver request input, stream sanitized event names, and await the process exit.
@@ -117,7 +183,7 @@ pub(crate) fn capture(
                 let mut buffer = [0; 8192];
                 match pipe.output.read(&mut buffer) {
                     Ok(0) => {
-                        if let Some(status) = child.try_wait()? {
+                        if let Some(status) = group_exit(child, cancel)? {
                             return Ok(Capture { status, stdout });
                         }
                     }
@@ -174,7 +240,7 @@ pub(crate) fn capture_gate(
                 stderr_closed |= matches!(stderr_state, ReadState::End);
                 if stdout_closed
                     && stderr_closed
-                    && let Some(status) = child.try_wait()?
+                    && let Some(status) = group_exit(child, cancel)?
                 {
                     return Ok(status);
                 }
@@ -216,9 +282,7 @@ fn manage<T>(
     capture_errors: bool,
     run: impl FnOnce(&mut Child, &mut Pipe, Option<&mut UnixStream>) -> Result<T, ExecutionError>,
 ) -> Result<T, ExecutionError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ExecutionError::Cancelled);
-    }
+    check_cancel(cancel)?;
     let (input, child_input) = UnixStream::pair()?;
     let (output, child_output) = UnixStream::pair()?;
     input.set_nonblocking(true)?;
@@ -255,6 +319,24 @@ fn manage<T>(
     result
 }
 
+// A provider can close its pipes and leave a child running. Keep polling
+// the run until that group exits, even after the leader has been reaped.
+fn group_exit(child: &mut Child, cancel: &AtomicBool) -> io::Result<Option<ExitStatus>> {
+    let status = child.try_wait()?;
+    if status.is_some()
+        && RUN_POLL.with_borrow(|slot| {
+            slot.as_ref()
+                .is_some_and(|run| std::ptr::eq(run.signal, std::ptr::from_ref(cancel)))
+        })
+    {
+        let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
+        if killpg(group, None) != Err(Errno::ESRCH) {
+            return Ok(None);
+        }
+    }
+    Ok(status)
+}
+
 fn stop_group(
     child: &mut Child,
     group: Pid,
@@ -275,7 +357,7 @@ fn stop_group(
         let exit = child
             .try_wait()
             .map_err(|error| Errno::try_from(error).unwrap_or(Errno::EIO))?;
-        if exit.is_some() && (sent || killpg(group, None) == Err(Errno::ESRCH)) {
+        if exit.is_some() && killpg(group, None) == Err(Errno::ESRCH) {
             return Ok(());
         }
         if !sent && started.elapsed() >= Duration::from_secs(1) {
@@ -422,7 +504,7 @@ fn supervise(
                 Err(error) => return Err(error.into()),
             }
         }
-        if received? && let Some(exit) = child.try_wait()? {
+        if received? && let Some(exit) = group_exit(child, cancel)? {
             if pipe.input.is_some() {
                 return Err(ExecutionError::IncompleteInput);
             }
@@ -437,9 +519,7 @@ fn check_limit(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<(), ExecutionError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ExecutionError::Cancelled);
-    }
+    check_cancel(cancel)?;
     if started.elapsed() >= timeout {
         return Err(ExecutionError::TimedOut);
     }
@@ -476,6 +556,26 @@ mod tests {
         let result = stop_group(&mut child, group, || Ok(()));
         child.kill()?;
         child.wait()?;
+        assert_eq!(result, Err(Errno::ETIMEDOUT));
+        Ok(())
+    }
+
+    #[test]
+    fn a_successful_signal_is_not_proof_that_the_group_stopped() -> anyhow::Result<()> {
+        let mut leader = Command::new("sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let group = Pid::from_raw(leader.id().try_into()?);
+        let mut member = Command::new("sleep")
+            .arg("10")
+            .process_group(group.as_raw())
+            .spawn()?;
+        leader.wait()?;
+        let result = stop_group(&mut leader, group, || Ok(()));
+        member.kill()?;
+        member.wait()?;
         assert_eq!(result, Err(Errno::ETIMEDOUT));
         Ok(())
     }

@@ -53,6 +53,9 @@ pub(crate) fn check(
         limits.1,
         limits.2,
     );
+    if let Err(error @ ExecutionError::Cleanup { .. }) = check.status {
+        return Err(crate::gates::GateError::Execution(error).into());
+    }
     if !matches!(check.status, Err(ExecutionError::Cancelled)) {
         verify_revision(checkout, tested)?;
     }

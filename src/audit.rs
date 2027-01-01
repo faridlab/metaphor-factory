@@ -10,6 +10,10 @@ use crate::store::{Store, StoreError, schema_version};
 pub struct RunAudit {
     pub version: u32,
     pub run: Run,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub p0_override_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_at: Option<String>,
     pub attempts: Vec<AttemptAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline: Vec<BaselineAudit>,
@@ -109,6 +113,37 @@ pub struct AuditEvent {
 }
 
 impl RunAudit {
+    fn read_controls(&mut self, store: &Store) -> Result<(), StoreError> {
+        if let Some((requested, priority)) = store
+            .connection
+            .query_row(
+                "SELECT requested_at, override_at FROM run_controls WHERE run_id = ?1",
+                [self.run.id.get()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+        {
+            self.cancel_requested_at = requested;
+            self.p0_override_at = priority;
+        }
+        if self.cancel_requested_at.is_some()
+            && matches!(
+                self.run.status,
+                RunStatus::Registered
+                    | RunStatus::Implementing
+                    | RunStatus::Checking
+                    | RunStatus::Reviewing
+            )
+        {
+            self.run.status = RunStatus::Cancelling;
+            #[cfg(unix)]
+            if !store.active_run(self.run.id)? {
+                self.run.status = RunStatus::Interrupted;
+            }
+        }
+        Ok(())
+    }
+
     fn status(&self) -> RunStatus {
         let Some(attempt) = self.attempts.last() else {
             return self.run.status;
@@ -188,6 +223,8 @@ impl Store {
         let mut report = RunAudit {
             version: 1,
             run: self.run(id)?,
+            p0_override_at: None,
+            cancel_requested_at: None,
             attempts: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
             review: None,
@@ -275,6 +312,9 @@ impl Store {
             report.finding_decisions = crate::finding_decisions::history(&db, id)?;
         }
         report.run.status = report.status();
+        if version >= crate::store::CONTROL_VERSION {
+            report.read_controls(self)?;
+        }
         db.commit()?;
         Ok(report)
     }
