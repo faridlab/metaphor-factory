@@ -162,3 +162,74 @@ fn a_possibly_discarded_error_is_reported_without_blocking_approval() -> Result<
     assert!(matches!(result.findings.as_slice(), [finding] if finding.severity == Severity::Nit));
     Ok(())
 }
+
+#[test]
+fn only_an_unchanged_rust_test_tail_allows_production_repairs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::create_dir(root.join("tests"))?;
+    let source = "fn value() -> i32 { 1 }\n\n// Attached\n#[allow(dead_code)]\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn check() { assert_eq!(super::value(), 3); }\n}\n";
+    let fixed = source.replace("{ 1 }", "{ 3 }");
+    let marker = "#[cfg(test)]";
+    let cases = [
+        ("lib.rs", fixed.clone()),
+        ("tests/lib.rs", fixed.clone()),
+        ("tests.rs", fixed.clone()),
+        ("changed.rs", fixed.replace("value(), 3", "value(), 4")),
+        ("removed.rs", fixed.replace(marker, "")),
+        ("indent.rs", fixed.replace(marker, "  #[cfg(test)]")),
+        (
+            "attribute.rs",
+            fixed.replace(marker, "#[cfg(any())]\n#[cfg(test)]"),
+        ),
+        ("comment.rs", fixed.replace("// Attached", "// Other")),
+        ("inner.rs", format!("#![cfg(any())]\n{fixed}")),
+        ("block.rs", format!("/*\n{fixed}")),
+        ("string.rs", format!("const S: &str = \"\n{fixed}")),
+        ("macro.rs", format!("macro_rules! hide {{\n{fixed}")),
+        (
+            "weak.rs",
+            format!("fn ignore() {{ let _ = value(); }}\n{fixed}"),
+        ),
+        ("ending.rs", fixed.trim_end().to_owned()),
+        ("mixed.rs", format!("#[test]\nfn other() {{}}\n{fixed}")),
+        ("several.rs", format!("{fixed}\n#[cfg(test)]\nmod more;\n")),
+    ];
+    for (path, _) in &cases {
+        fs::write(root.join(path), source)?;
+    }
+    let inline = "#[test]\nfn other() {}\n";
+    fs::write(root.join("external.rs"), "#[cfg(test)]\nmod tests;\n")?;
+    for (path, body) in [
+        ("inline.rs", inline.to_owned()),
+        ("prior.rs", format!("{inline}{source}")),
+    ] {
+        fs::write(root.join(path), body)?;
+    }
+    let base = commit(root)?;
+    fs::write(root.join("external.rs"), "mod tests;\n")?;
+    for (path, after) in &cases {
+        fs::write(root.join(path), after)?;
+    }
+    fs::write(root.join("inline.rs"), format!("fn value() {{}}\n{inline}"))?;
+    fs::write(root.join("prior.rs"), format!("{inline}{fixed}"))?;
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    let external = Path::new("external.rs");
+    assert!(!result.changed_existing_tests.contains(external));
+    assert!(result.protected_paths().any(|path| path == external));
+    for path in cases
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(["inline.rs", "prior.rs"])
+    {
+        assert!(result.changed_existing_tests.contains(Path::new(path)));
+        assert_eq!(
+            result.protected_paths().any(|item| item == Path::new(path)),
+            path != "lib.rs",
+            "{path}"
+        );
+    }
+    Ok(())
+}

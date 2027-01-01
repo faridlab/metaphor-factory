@@ -107,6 +107,8 @@ impl Signal {
     }
 }
 
+const RUST_TEST_MARKER: &str = "#[cfg(test)]";
+
 pub(crate) fn assess(
     root: &Path,
     base: &Revision,
@@ -168,7 +170,23 @@ pub(crate) fn assess(
         } else {
             git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?
         };
+        let findings = result.findings.len();
         result.compare(path, file_kind, &before, &after, status == "D");
+        // Review still reports every changed test file. Only the repair guard
+        // distinguishes edits confined to production code in a Rust source file.
+        if result.changed_existing_tests.contains(path)
+            || (kind(original) == Some(Kind::Rust)
+                && before.lines().any(|line| line.trim() == RUST_TEST_MARKER))
+        {
+            let production_only = file_kind == Kind::Rust
+                && status == "M"
+                && !test_path(path)
+                && result.findings.len() == findings
+                && unchanged_rust_tests(&before, &after);
+            if !production_only {
+                result.protected.insert(path.to_owned());
+            }
+        }
     }
     Ok(result)
 }
@@ -193,21 +211,69 @@ fn test_path(path: &Path) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| {
-                name.starts_with("test_") || name.contains("_test.") || name.contains("_tests.")
+                matches!(name, "test.rs" | "tests.rs")
+                    || name.starts_with("test_")
+                    || name.contains("_test.")
+                    || name.contains("_tests.")
             })
+}
+
+fn unchanged_rust_tests(before: &str, after: &str) -> bool {
+    let (Some((old, tests)), Some((new, updated))) =
+        (rust_test_split(before), rust_test_split(after))
+    else {
+        return false;
+    };
+    // Even with identical test bytes, a new comment, string, macro or
+    // conditional attribute could consume or disable the entire test module.
+    let sensitive = |line: &&str| has(line, &["/*", "*/", "\"", "macro_rules", "#"]);
+    tests == updated
+        && old
+            .lines()
+            .filter(sensitive)
+            .eq(new.lines().filter(sensitive))
+}
+
+fn rust_test_split(source: &str) -> Option<(&str, &str)> {
+    let offset = source.find(RUST_TEST_MARKER)?;
+    let (prefix, tail) = source.split_at(offset);
+    if (!prefix.is_empty() && !prefix.ends_with('\n'))
+        || tail.lines().next() != Some(RUST_TEST_MARKER)
+        || tail[RUST_TEST_MARKER.len()..].contains(RUST_TEST_MARKER)
+        || prefix
+            .lines()
+            .any(|line| line.contains('#') && line.contains("test"))
+    {
+        return None;
+    }
+
+    // Compare original bytes, including the line endings on attached guidance.
+    let mut start = offset;
+    for line in prefix.split_inclusive('\n').rev() {
+        let text = line.trim();
+        if text.starts_with("//")
+            || (text.starts_with("#[") && text.ends_with(']'))
+            || (text.starts_with("/*") && text.ends_with("*/"))
+        {
+            start -= line.len();
+        } else if text.ends_with(']') || text.ends_with("*/") {
+            // The beginning of a multiline attribute or comment is ambiguous.
+            return None;
+        } else {
+            break;
+        }
+    }
+    Some(source.split_at(start))
 }
 
 impl Assessment {
     pub(crate) fn protected_paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.changed_existing_tests
-            .iter()
-            .chain(&self.protected)
-            .chain(
-                self.findings
-                    .iter()
-                    .filter(|finding| finding.severity != Severity::Nit)
-                    .filter_map(|finding| finding.file.as_ref()),
-            )
+        self.protected.iter().chain(
+            self.findings
+                .iter()
+                .filter(|finding| finding.severity != Severity::Nit)
+                .filter_map(|finding| finding.file.as_ref()),
+        )
     }
 
     fn compare(&mut self, path: &Path, kind: Kind, before: &str, after: &str, deleted: bool) {

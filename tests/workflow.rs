@@ -554,7 +554,32 @@ ai)
         echo '{"schema":"dit.issue-context","version":1,"issue":{"id":"01234567890123456789012345","number":1,"status":"in_progress","claim":{"by":"peer","state":"live"}}}'
         exit 0
     fi
-    echo '{"schema":"dit.issue-context","version":1,"issue":{"id":"01234567890123456789012345","number":1,"status":"in_progress","claim":{"by":"fixture","state":"live"}}}' ;;
+    actor=fixture
+    state=live
+    if test -f ../artifacts/run-1/round-1/gate-1.json; then
+        case "$(cat scenario)" in
+        renew)
+            if test -f ../artifacts/run-1/review-details.json; then
+                test -f published-renewal || state=stale
+            else
+                test -f repair-renewal || state=stale
+            fi ;;
+        stale-peer) actor=peer; state=stale ;;
+        takeover) state=stale; if test -f replaced; then actor=peer; fi ;;
+        esac
+    fi
+    printf '{"schema":"dit.issue-context","version":1,"issue":{"id":"01234567890123456789012345","number":1,"status":"in_progress","claim":{"by":"%s","state":"%s"}}}\n' "$actor" "$state" ;;
+--me=fixture)
+    case "$2 $3 $4" in
+    "claim 01234567890123456789012345 --renew")
+        if test "$(cat scenario)" = takeover; then touch replaced; exit 1; fi
+        if test -f ../artifacts/run-1/review-details.json; then
+            touch published-renewal
+        else
+            touch repair-renewal
+        fi ;;
+    "claim 01234567890123456789012345 --release") touch released ;;
+    esac ;;
 esac
 "#,
     )?;
@@ -581,8 +606,13 @@ prompt=$(cat)
 if test ! -e src/main.c; then
     echo 'int main(void) { return broken; }' > src/main.c
     echo 'it("original", () => {});' > src/new.test.ts
+    if test "$(cat scenario)" = rust; then
+        sed 's/{ 1 }/{ 2 }/' src/value.rs > next && mv next src/value.rs
+    fi
 else
     case "$(cat scenario)" in
+    rust) sed 's/{ 2 }/{ 3 }/' src/value.rs > next && mv next src/value.rs ;;
+    renew) echo 'int main(void) { return 0; }' > src/main.c ;;
     fixed)
         for text in 'Return zero' 'untrusted' 'broken' '[redacted]' 'src/main.c' 'existing tests'; do
             printf '%s' "$prompt" | grep -Fq "$text"
@@ -629,6 +659,18 @@ fn repair_cases() -> Result<()> {
     exercise_repair("repeated", &fail, &[1, 2])?;
     exercise_repair("retry", &fail, &[1, 2, 2])?;
     exercise_repair("lost", &fail, &[1])?;
+    exercise_repair("stale-peer", &fail, &[1])?;
+    exercise_repair("takeover", &fail, &[1])?;
+    exercise_repair(
+        "renew",
+        &repair_policy(1, "grep", &["return 0", "src/main.c"])?,
+        &[1, 2, 2],
+    )?;
+    exercise_repair(
+        "rust",
+        &repair_policy(1, "grep", &["-F", "{ 3 }", "src/value.rs"])?,
+        &[1, 2, 2],
+    )?;
     exercise_repair("cancel", &fail, &[1, 2])?;
     exercise_repair("parent", &fail, &[1, 2])?;
     exercise_repair("late", &fail, &[1, 2, 3])?;
@@ -681,6 +723,12 @@ fn exercise_repair(case: &str, policy: &Policy, expected: &[u8]) -> Result<()> {
     fs::create_dir(source.join(".dit"))?;
     fs::write(source.join(".dit/config.yaml"), "")?;
     fs::write(source.join("scenario"), case)?;
+    if case == "rust" {
+        fs::write(
+            source.join("src/value.rs"),
+            "fn value() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn check() { assert_eq!(super::value(), 3); }\n}\n",
+        )?;
+    }
     fs::write(source.join("src/check.sh"), "exit 1\n")?;
     fs::write(source.join("src/rules.json"), "{}\n")?;
     fs::write(source.join("src/base.test.ts"), "it('base', () => {});\n")?;
@@ -765,24 +813,26 @@ fn check_repair_case(
     match case {
         "fixed" => {
             check_repaired_review(store, &artifacts, base, result?)?;
-            fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
-            let console = |view| {
-                command(
-                    root,
-                    env!("CARGO_BIN_EXE_metaphor-factory"),
-                    &["--config", "config.json", "console", view, "1"],
-                )
-            };
-            let show = console("show")?;
-            assert!(show.contains("Round 1") && show.contains("Round 2"));
-            assert!(show.contains("compile  failed") && show.contains("compile  passed"));
-            assert!(!show.contains("fixture-value"));
-            let patch = console("patch")?;
-            assert!(patch.contains("src/new.test.ts") && patch.contains("src/more.test.ts"));
+            check_repair_console(root)?;
         }
-        "lost" => {
+        "renew" => {
+            result?;
+            assert!(root.join("source/repair-renewal").is_file());
+            assert!(root.join("source/published-renewal").is_file());
+            assert!(root.join("source/released").is_file());
+        }
+        "rust" => {
+            result?;
+            let checks: serde_json::Value =
+                serde_json::from_slice(&fs::read(artifacts.join("check-assessment.json"))?)?;
+            assert_eq!(checks["changed_existing_tests"], json!(["src/value.rs"]));
+        }
+        "lost" | "stale-peer" | "takeover" => {
             assert!(matches!(result, Err(WorkflowError::TrackerUpdate { .. })));
             assert_eq!(audit["run"]["status"], "tracker_held");
+            assert!(!root.join("source/repair-renewal").exists());
+            assert!(!root.join("source/released").exists());
+            assert_eq!(root.join("source/replaced").exists(), case == "takeover");
         }
         "cancel" => assert!(matches!(result, Err(WorkflowError::Cancelled))),
         "parent" => assert!(matches!(
@@ -824,6 +874,24 @@ fn check_repair_case(
             }
         }
     }
+    Ok(())
+}
+
+fn check_repair_console(root: &Path) -> Result<()> {
+    fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
+    let console = |view| {
+        command(
+            root,
+            env!("CARGO_BIN_EXE_metaphor-factory"),
+            &["--config", "config.json", "console", view, "1"],
+        )
+    };
+    let show = console("show")?;
+    assert!(show.contains("Round 1") && show.contains("Round 2"));
+    assert!(show.contains("compile  failed") && show.contains("compile  passed"));
+    assert!(!show.contains("fixture-value"));
+    let patch = console("patch")?;
+    assert!(patch.contains("src/new.test.ts") && patch.contains("src/more.test.ts"));
     Ok(())
 }
 
