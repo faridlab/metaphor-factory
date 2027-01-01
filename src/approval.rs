@@ -182,6 +182,10 @@ impl Store {
             findings.push(Finding::Structured(finding));
         }
         let mut review = Findings {
+            same_adapter_review: crate::audit::same_adapter_review(
+                &self.connection,
+                input.result.id,
+            )?,
             criteria,
             summary: report.summary,
             findings,

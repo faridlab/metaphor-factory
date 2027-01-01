@@ -16,6 +16,9 @@ pub(crate) struct Config {
     state_dir: PathBuf,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) providers: metaphor_factory::registry::Registry,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) limits: metaphor_factory::limits::Limits,
     #[cfg(unix)]
     #[serde(default)]

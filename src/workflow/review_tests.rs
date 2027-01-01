@@ -217,6 +217,7 @@ impl Adapter for OfflineReviewer {
 
     fn probe(&self) -> Result<crate::provider::Capabilities, ProviderError> {
         Ok(crate::provider::Capabilities {
+            features: crate::provider::Features::default(),
             version: "fixture".into(),
             roles: vec![Role::Review],
             authentication: crate::provider::AuthStatus::Unknown,
@@ -405,7 +406,11 @@ fn existing_policies_keep_their_digest_and_single_patch_prompt() -> anyhow::Resu
         &mut crate::codex::Codex::default(),
         &AtomicBool::new(false),
     );
-    assert!(matches!(error, Err(WorkflowError::ReviewHeld(_))));
+    // Codex has no read-only review mode, so the role is refused before any probe.
+    assert!(matches!(
+        error,
+        Err(WorkflowError::ProviderRole(_, Role::Review))
+    ));
     Ok(())
 }
 
@@ -750,6 +755,7 @@ fn repeated_blocker_stops_even_as_other_criteria_are_proven() -> anyhow::Result<
     use crate::review::{Finding, Severity};
     let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"require_criteria":true,"blocking_severity":"critical"},"remediation":{"review_rounds":3}}"#)?;
     let review = |count| Findings {
+        same_adapter_review: None,
         summary: String::new(),
         findings: (0..count)
             .map(|n| {

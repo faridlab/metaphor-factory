@@ -39,6 +39,8 @@ pub mod plan;
 pub mod provider;
 #[cfg(unix)]
 pub mod queue;
+#[cfg(unix)]
+pub mod registry;
 pub mod review;
 pub mod run;
 #[cfg(unix)]

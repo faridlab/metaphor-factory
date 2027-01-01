@@ -19,7 +19,7 @@ use crate::{
     dit::{Disposition, DitError, Tracker},
     gate_environment::GateEnvironment,
     gates::{Gate, GateError, GateRecord, verify_revision},
-    handoff::{Draft, Evidence, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
+    handoff::{Draft, Evidence, GateOutcome, Handoff, HandoffError, Revision, builtin_pair},
     integration::Mode,
     isolation::{GateIsolation, IsolationError, Worker},
     model_policy::{ModelSelection, ProviderPolicy},
@@ -258,6 +258,64 @@ impl Policy {
         Ok(())
     }
 
+    /// Bind policy IDs and fill omitted models from the operator registry.
+    ///
+    /// # Errors
+    /// Rejects missing entries, unsupported roles and non-independent reviews.
+    pub fn resolve_providers<'a>(
+        &mut self,
+        registry: &'a crate::registry::Registry,
+    ) -> Result<[&'a crate::registry::Entry; 2], WorkflowError> {
+        registry.resolve(self.document.providers.as_mut())
+    }
+
+    fn provider_id(&self, role: Role) -> &str {
+        let default = match role {
+            Role::Implement => "codex",
+            Role::Review => "claude",
+        };
+        self.model(role)
+            .map_or(default, |selection| &selection.provider)
+    }
+
+    fn handoff_providers(&self) -> (u32, String, String) {
+        let source = self.provider_id(Role::Implement);
+        let reviewer = self.provider_id(Role::Review);
+        let version = if builtin_pair(source, reviewer) { 1 } else { 2 };
+        (version, source.to_owned(), reviewer.to_owned())
+    }
+
+    // This check cannot launch a CLI. Criteria runs must capture the claimed
+    // issue before any provider process, including installation probes.
+    fn check_assignment(
+        &self,
+        implementation: &dyn Adapter,
+        reviewer: &dyn Adapter,
+    ) -> Result<(), WorkflowError> {
+        if let (Some(policy), Some(writer), Some(reader)) = (
+            &self.document.providers,
+            implementation.provider(),
+            reviewer.provider(),
+        ) {
+            policy.check_independence(writer, reader)?;
+        }
+        for (role, adapter) in [(Role::Implement, implementation), (Role::Review, reviewer)] {
+            let id = self.provider_id(role);
+            if self
+                .model(role)
+                .is_some_and(|selection| selection.model.is_empty())
+            {
+                return Err(WorkflowError::ProviderPolicy);
+            }
+            if !adapter.supports_role(role)
+                || (adapter.provider().is_some() && adapter.provider_id() != id)
+            {
+                return Err(WorkflowError::ProviderRole(id.to_owned(), role));
+            }
+        }
+        Ok(())
+    }
+
     fn model(&self, role: Role) -> Option<&ModelSelection> {
         self.document
             .providers
@@ -290,6 +348,7 @@ impl Policy {
         worker: Option<&Worker>,
     ) -> Result<(), WorkflowError> {
         self.validate_worker(worker)?;
+        self.check_assignment(implementation, reviewer)?;
         self.check_providers_before_run(implementation, reviewer, cancel, &|| Ok(()), None)
     }
 
@@ -446,6 +505,14 @@ pub enum WorkflowError {
         "each model selection must use a valid identifier and the provider assigned to its role"
     )]
     ProviderPolicy,
+    #[error("unknown provider ID {0}")]
+    UnknownProvider(String),
+    #[error("provider {0} cannot perform role {1:?}")]
+    ProviderRole(String, Role),
+    #[error(
+        "review needs a different adapter unless allow_same_adapter is set and the models differ"
+    )]
+    ReviewIndependence,
     #[error("providers.compatibility_timeout_seconds must be between 1 and 3600")]
     CompatibilityTimeout,
     #[error("the integration policy cannot be used: {0}")]
@@ -580,6 +647,7 @@ fn execute_with_dispatch(
         return Err(WorkflowError::Cancelled);
     }
     input.policy.validate_worker(input.worker)?;
+    input.policy.check_assignment(implementation, reviewer)?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let item = store.run(input.run)?;
@@ -1484,11 +1552,12 @@ impl Round<'_> {
         } = *self;
         let artifacts = self.review_directory();
         let directory = input.state_dir.join(&artifacts);
+        let (version, source, reviewer_id) = input.policy.handoff_providers();
         let handoff = Handoff::try_from(Draft {
-            version: 1,
+            version,
             run_id: input.run.get(),
-            source: ProviderName::Codex,
-            reviewer: ProviderName::Claude,
+            source,
+            reviewer: reviewer_id,
             base: changes.base.clone(),
             tested: changes.tested.clone(),
             environment: input.environment.to_owned(),

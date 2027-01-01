@@ -71,7 +71,7 @@ fn history_counts_running_and_failed_calls_and_clips_time_at_local_midnight() ->
     let limits: Limits = serde_json::from_str(
         r#"{"run":{"tokens":10},"issue":{"cost_usd":0.375},"project":{"attempts":2},"day":{"wall_seconds":8}}"#,
     )?;
-    let usage = totals(&db.connection, id, "aa", now, &limits)?;
+    let usage = totals(&db.connection, id, "aa", now, &limits, None)?;
     for (scope, metric, used) in [
         (Scope::Run, "tokens", "10"),
         (Scope::Issue, "cost_usd", "0.375"),
@@ -121,7 +121,7 @@ fn recovery_and_missing_end_times_cannot_exceed_the_reserved_timeout() -> anyhow
             "UPDATE attempts SET status=?1, finished_at=datetime(?2,'unixepoch')",
             (status, end),
         )?;
-        let usage = totals(db, id, "aa", later, &limits)?;
+        let usage = totals(db, id, "aa", later, &limits, None)?;
         for (scope, total) in &usage {
             assert_eq!(total.wall_seconds(later), expected, "{status} in {scope}");
         }
@@ -134,7 +134,7 @@ fn recovery_and_missing_end_times_cannot_exceed_the_reserved_timeout() -> anyhow
             "UPDATE attempts SET status=?1, finished_at=datetime(?2,'unixepoch')",
             (status, end),
         )?;
-        let usage = totals(db, id, "aa", next_day, &limits)?;
+        let usage = totals(db, id, "aa", next_day, &limits, None)?;
         assert_eq!(usage[&Scope::Day].wall_seconds(next_day), 0);
     }
     Ok(())
@@ -171,7 +171,7 @@ fn local_days_follow_daylight_saving_and_split_midnight_calls() -> anyhow::Resul
              VALUES (1,'running',datetime(?1-5,'unixepoch'))",
             [start],
         )?;
-        let before = totals(db, id, "aa", start - 1, &limits)?;
+        let before = totals(db, id, "aa", start - 1, &limits, None)?;
         assert_eq!(before[&Scope::Day].attempts, 1);
         assert_eq!(before[&Scope::Day].wall_seconds(start - 1), 4);
         db.execute(
@@ -189,12 +189,12 @@ fn local_days_follow_daylight_saving_and_split_midnight_calls() -> anyhow::Resul
         )?;
         // At the end of the short or long day, only seven seconds of the
         // previous day's call count. Its attempt and report stay on its start day.
-        let usage = totals(db, id, "aa", tomorrow - 1, &limits)?;
+        let usage = totals(db, id, "aa", tomorrow - 1, &limits, None)?;
         let day = &usage[&Scope::Day];
         assert_eq!(day.wall_seconds(tomorrow - 1), 27);
         assert_eq!((day.attempts, day.tokens), (1, 3));
         assert_eq!(day.cost.to_string(), "0.125");
-        let next = totals(db, id, "aa", tomorrow, &limits)?;
+        let next = totals(db, id, "aa", tomorrow, &limits, None)?;
         assert_eq!(next[&Scope::Day].wall_seconds(tomorrow), 0);
         assert_eq!(next[&Scope::Day].attempts, 0);
     }
@@ -212,7 +212,7 @@ fn releasing_a_queue_hold_preserves_the_request_and_rechecks_the_budget() -> any
     store.enqueue_run(id, "fixture-issue", "{}")?;
     store.dispatch_queued(id)?;
     assert!(matches!(
-        store.admission(id, "aa", "codex"),
+        store.admission(id, "aa", &Codex::default()),
         Err(StoreError::Limit(_))
     ));
     assert!(store.queued_requests()?.is_empty());
@@ -222,9 +222,43 @@ fn releasing_a_queue_hold_preserves_the_request_and_rechecks_the_budget() -> any
     assert!(store.queue_decisions()?.is_empty());
     store.dispatch_queued(id)?;
     assert!(matches!(
-        store.admission(id, "aa", "codex"),
+        store.admission(id, "aa", &Codex::default()),
         Err(StoreError::Limit(_))
     ));
     assert!(store.attempts(id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn ids_have_separate_extra_budgets_but_share_account_pauses() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    let registry: crate::registry::Registry = serde_json::from_str(
+        r#"[
+        {"id":"east","adapter":"codex","roles":["implement"],"limits":{"run":{"attempts":1}}},
+        {"id":"west","adapter":"codex","roles":["implement"],"limits":{"run":{"attempts":1}}}
+    ]"#,
+    )?;
+    let east = registry.entries()[0].install();
+    let west = registry.entries()[1].install();
+    let db = &store.connection;
+    db.execute_batch("INSERT INTO attempts(run_id,status,role) VALUES(1,'completed','implement');
+        INSERT INTO attempt_models(attempt_id,provider,tool_version,requested_model,effort,prompt_version)
+        VALUES(1,'east','1','first','unknown','1');")?;
+    drop(store.admission(run, "project", &west)?);
+    assert!(matches!(
+        store.admission(run, "project", &east),
+        Err(StoreError::Limit(_))
+    ));
+    backoff(db, "codex", clock(db)? + 60)?;
+    for adapter in [&east, &west] {
+        assert!(matches!(
+            store.admission(run, "project", adapter),
+            Err(StoreError::Paused { .. })
+        ));
+    }
     Ok(())
 }

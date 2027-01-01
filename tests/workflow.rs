@@ -30,6 +30,7 @@ struct FixtureProvider<'a> {
 impl Adapter for FixtureProvider<'_> {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         Ok(Capabilities {
+            features: metaphor_factory::provider::Features::default(),
             version: "fixture".to_owned(),
             roles: vec![Role::Implement, Role::Review],
             authentication: AuthStatus::Unknown,
@@ -1442,12 +1443,44 @@ fn bounded_review_repairs() -> Result<()> {
             "cancel",
             "unchanged",
             "budget",
+            "entry-budget",
+            "same",
             "off",
         ] {
             exercise_review_rounds(case)?;
         }
         Ok(())
     })
+}
+
+fn limited_reviewer(
+    root: &Path,
+    report: &serde_json::Value,
+) -> Result<metaphor_factory::registry::Registry> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = root.join("reviewer");
+    let result =
+        json!({"type":"result","subtype":"success","is_error":false,"structured_output":report});
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+case "$1" in
+    --version) echo '1 (Claude Code)'; exit ;;
+    --help) echo '--restricted --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json'; exit ;;
+    auth) echo '{{"loggedIn":true}}'; exit ;;
+esac
+cat >/dev/null
+echo '{{"type":"system","subtype":"init","session_id":"reader"}}'
+echo '{result}'
+"#
+        ),
+    )?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    Ok(serde_json::from_value(json!([{
+        "id":"claude","adapter":"claude","roles":["review"],
+        "executable":executable,"limits":{"run":{"attempts":1}}
+    }]))?)
 }
 
 fn exercise_review_rounds(case: &str) -> Result<()> {
@@ -1483,33 +1516,57 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
         u8::from(matches!(case, "gate" | "spent")),
     )?;
     let cancel = AtomicBool::new(false);
-    let result = workflow::execute(
-        &store,
-        &Tracker::Checkout(&source),
-        &Inputs {
-            run,
-            source: &source,
-            workspace_root: root,
-            expected_base: &base,
-            scope: Path::new("."),
-            state_dir: root,
-            environment: "fixture",
-            task: "Update answer",
-            brief: None,
-            policy: &policy,
-            orcargo: None,
-            worker: None,
-        },
-        &mut FixtureProvider {
-            script: REVIEW_REPAIR,
-            cancel_on_start: (case == "cancel").then_some(&cancel),
-        },
-        &mut FixtureProvider {
-            script: FOLLOW_UP,
-            cancel_on_start: None,
-        },
-        &cancel,
-    );
+    if case == "same" {
+        // Simulate a dual-role adapter without granting either CLI another role.
+        rusqlite::Connection::open(root.join("factory.sqlite3"))?.execute_batch(
+            "CREATE TRIGGER dual_role AFTER INSERT ON attempt_profiles BEGIN
+                UPDATE attempt_profiles SET adapter='fixture' WHERE attempt_id=NEW.attempt_id;
+                UPDATE attempt_models SET requested_model='model-' || NEW.attempt_id WHERE attempt_id=NEW.attempt_id;
+            END;"
+        )?;
+    }
+    let input = Inputs {
+        run,
+        source: &source,
+        workspace_root: root,
+        expected_base: &base,
+        scope: Path::new("."),
+        state_dir: root,
+        environment: "fixture",
+        task: "Update answer",
+        brief: None,
+        policy: &policy,
+        orcargo: None,
+        worker: None,
+    };
+    let mut writer = FixtureProvider {
+        script: REVIEW_REPAIR,
+        cancel_on_start: (case == "cancel").then_some(&cancel),
+    };
+    let tracker = Tracker::Checkout(&source);
+    let result = if case == "entry-budget" {
+        let registry = limited_reviewer(root, &output)?;
+        workflow::execute(
+            &store,
+            &tracker,
+            &input,
+            &mut writer,
+            &mut registry.entries()[0].install(),
+            &cancel,
+        )
+    } else {
+        workflow::execute(
+            &store,
+            &tracker,
+            &input,
+            &mut writer,
+            &mut FixtureProvider {
+                script: FOLLOW_UP,
+                cancel_on_start: None,
+            },
+            &cancel,
+        )
+    };
     check_review_rounds(case, root, &store, run, result)
 }
 
@@ -1549,6 +1606,20 @@ fn check_review_rounds(
         .try_into()?;
     assert!(store.approve(run, revision, "owner").is_err());
     match case {
+        "entry-budget" => {
+            assert!(matches!(
+                result,
+                Err(WorkflowError::Store(
+                    metaphor_factory::store::StoreError::Limit(_)
+                ))
+            ));
+            assert_eq!(store.run(run)?.status.as_str(), "gate_held");
+            assert!(audit["limit_hold"].is_string());
+            assert!(audit["review"].is_null());
+            assert_eq!(rounds[1]["attempts"], json!([3]));
+            assert!(dir.join("round-2/gate-1.json").is_file());
+        }
+        "same" => check_round_disclosures(&dir, &audit, &result?.review)?,
         "fixed" | "gate" | "open" => {
             let ready = result?;
             let count = if case == "gate" { 3 } else { 2 };
@@ -1598,5 +1669,29 @@ fn check_review_rounds(
             );
         }
     }
+    Ok(())
+}
+
+fn check_round_disclosures(
+    dir: &Path,
+    audit: &serde_json::Value,
+    review: &metaphor_factory::review::Findings,
+) -> Result<()> {
+    let rounds = audit["rounds"].as_array().expect("round audit");
+    assert_eq!(rounds.len(), 2);
+    for (index, round) in rounds.iter().enumerate() {
+        let path = dir.join(format!("round-{}/review-details.json", index + 1));
+        let receipt: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        let notice = receipt["same_adapter_review"].as_str().expect("disclosure");
+        assert!(notice.contains(&format!("model-{}", 2 * index + 1)));
+        assert!(notice.contains(&format!("model-{}", 2 * index + 2)));
+        assert_eq!(round["same_adapter_review"], notice);
+    }
+    let last = &rounds[1]["same_adapter_review"];
+    assert_eq!(&audit["review"]["same_adapter_review"], last);
+    assert_eq!(review.same_adapter_review.as_deref(), last.as_str());
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("review-details.json"))?)?;
+    assert_eq!(&receipt["same_adapter_review"], last);
     Ok(())
 }
