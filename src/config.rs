@@ -15,11 +15,14 @@ pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
     #[cfg(unix)]
-    #[serde(default)]
-    pub(crate) limits: metaphor_factory::limits::Limits,
+    #[serde(default, alias = "limits")]
+    pub(crate) provider_limits: metaphor_factory::limits::Limits,
     #[cfg(unix)]
     #[serde(default)]
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
+    #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) resource_limits: metaphor_factory::workflow::ResourceLimits,
     #[cfg(unix)]
     pub(crate) retention_days: Option<u32>,
     #[cfg(unix)]

@@ -310,6 +310,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
             Ok(())
         };
         let round = Round {
+            slot: None,
             store: &store,
             input: &input,
             checkout: &checkout,
@@ -576,6 +577,7 @@ fn criteria_review_with_suffix(
     let artifacts = Path::new("artifacts/run-1");
     fs::create_dir_all(root.join(artifacts))?;
     let round = Round {
+        slot: None,
         store: &store,
         input: &input,
         checkout: &checkout,

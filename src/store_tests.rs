@@ -65,6 +65,83 @@ fn paths_are_relative_bounded_and_redacted() -> anyhow::Result<()> {
 }
 
 #[test]
+fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
+    for version in [14, 15] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let id = store
+            .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
+            .id;
+        let db = &store.connection;
+        db.execute_batch(
+            "DROP TABLE slot_store; DROP TABLE run_slots;
+             DROP TABLE gate_resources; DROP TABLE initial_waits;",
+        )?;
+        if version == 14 {
+            db.execute_batch(
+                "DROP TABLE limit_holds; DROP TABLE limit_notices; DROP TABLE limit_raises;
+                 DROP TABLE provider_pauses; DROP TABLE attempt_timeouts;",
+            )?;
+        } else {
+            store.record_limit_hold(id, "provider budget")?;
+        }
+        db.pragma_update(None, "user_version", version)?;
+        drop(store);
+        let before = Store::open_for_read(&path)?.audit(id)?;
+        let upgraded = Store::open_for_write(&path)?;
+        assert_eq!(schema_version(&upgraded.connection)?, 16);
+        let after = upgraded.audit(id)?;
+        assert_eq!(after.limit_hold, before.limit_hold);
+        assert!(after.slot.is_none() && after.held_resources.is_empty());
+        upgraded.check_providers_available()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn upgrading_an_early_slots_store_preserves_its_identity() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    store.connection.execute_batch(
+        "DROP TABLE limit_holds; DROP TABLE limit_notices; DROP TABLE limit_raises;
+         DROP TABLE provider_pauses; DROP TABLE attempt_timeouts;
+         UPDATE slot_store SET nonce='1234567890abcdef12345678';
+         PRAGMA user_version = 15;",
+    )?;
+    drop(store);
+    let upgraded = Store::open_for_write(&path)?;
+    upgraded.check_providers_available()?;
+    let nonce: String =
+        upgraded
+            .connection
+            .query_row("SELECT nonce FROM slot_store", [], |row| row.get(0))?;
+    assert_eq!(nonce, "1234567890abcdef12345678");
+    Ok(())
+}
+
+#[test]
+fn released_hold_stays_registered_while_cleanup_is_pending() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute(
+        "INSERT INTO run_slots VALUES (?1,32000,32000,'{}')",
+        [id.get()],
+    )?;
+    assert!(store.audit(id)?.run.status == RunStatus::Interrupted);
+    store.record_limit_hold(id, "provider budget")?;
+    store.release_limit(id)?;
+    let audit = store.audit(id)?;
+    assert!(audit.run.status == RunStatus::Registered);
+    assert!(audit.slot.is_some_and(|slot| slot.recovery_required));
+    Ok(())
+}
+
+#[test]
 fn version_nine_history_survives_upgrade() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.sqlite3");

@@ -21,11 +21,11 @@ Run `console usage` to total the fields providers reported across attempts, incl
 
 ## Provider limits
 
-Put optional resource limits in the operator's `factory.json`, alongside `state_dir`. For example, merge this object into that file.
+Set `provider_limits` in the operator's `factory.json`, alongside `state_dir`. Factory also accepts the original key `limits`. Use only one of these keys. [Shared gate resources](run-slots.md#operator-limits) use a separate `resource_limits` setting.
 
 ```json
 {
-  "limits": {
+  "provider_limits": {
     "run":     {"attempts": 6, "wall_seconds": 1800},
     "issue":   {"tokens": 500000, "attempts": 12},
     "project": {"cost_usd": 50, "wall_seconds": 14400},
@@ -43,7 +43,7 @@ The approved workflow policy still sets `timeout_seconds`, retries through `atte
 - A day spans local midnight to the next local midnight on the runner. Attempts, tokens and prices belong to the start day. Wall time sums provider elapsed seconds, including active attempts, with only the portion since midnight counted for the day. Parallel calls each contribute time.
 - Tokens are input plus output. Only reported USD prices count. An incomplete total is a lower bound. Factory reports missing data in `run audit` and `console show`. Set attempts and time as fallbacks for providers that omit usage.
 
-Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A process that could not start releases its slot. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. Token and price limits can only block the next call once usage is known.
+Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A provider process that could not start releases its attempt reservation. Waiting for a run slot or a shared gate resource uses no provider time. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. Token and price limits can only block the next call once usage is known.
 
 A refusal creates no attempt. Inspect `queue decisions` and `run audit <id>` for the scope, amount used and threshold. A held workflow returns the issue to `todo` and stays `gate_held` until an operator acts. To raise one configured threshold for a single run, use an interactive operator terminal and confirm the run ID.
 

@@ -187,7 +187,7 @@ enum RunCommand {
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
-    /// Increase a configured limit for one run and record the reason.
+    /// Increase a configured provider limit for one run and record the reason.
     #[cfg(unix)]
     RaiseLimit {
         id: RunId,
@@ -202,7 +202,7 @@ enum RunCommand {
         #[arg(long)]
         reason: String,
     },
-    /// Release a limit hold for a fresh dispatch under the current limits.
+    /// Release a provider hold for a fresh dispatch under the current provider limits.
     #[cfg(unix)]
     ReleaseLimit { id: RunId },
     /// Ask the active worker to stop this run.
@@ -310,16 +310,7 @@ fn main() -> anyhow::Result<()> {
         Command::Plan {
             policy,
             check_environment,
-        } => {
-            let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            let mut plan = policy.plan_with_environment(check_environment);
-            if cli.config.try_exists()?
-                && let Some(worker) = config()?.unattended_worker
-            {
-                plan = plan.with_worker_limits(worker.limits());
-            }
-            write_json(stdout, &plan)
-        }
+        } => preview(&policy, check_environment, &cli.config, stdout),
         #[cfg(unix)]
         Command::CheckProviders { policy } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
@@ -397,6 +388,26 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn preview(
+    policy: &std::path::Path,
+    check_environment: bool,
+    config: &std::path::Path,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let policy = metaphor_factory::workflow::Policy::decode(&read_input(policy)?)?;
+    let mut plan = policy.plan_with_environment(check_environment);
+    if config.try_exists()?
+        && let Some(worker) = Config::load(config)?.unattended_worker
+    {
+        if policy.uses_slot() {
+            policy.verify_worker()?;
+        }
+        plan = plan.with_worker_limits(worker.limits());
+    }
+    write_json(stdout, &plan)
 }
 
 fn describe_context(
@@ -519,7 +530,10 @@ fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
             .any(|key| std::env::var_os(key).is_some()),
         "an interactive operator terminal is required"
     );
-    anyhow::ensure!(!action.chars().any(char::is_control), "invalid limit");
+    anyhow::ensure!(
+        !action.chars().any(char::is_control),
+        "invalid provider limit"
+    );
     eprintln!(
         "{action} for run {}. Held work will restart from the base on the next dispatch. Type the run ID to confirm.",
         id.get()
@@ -528,7 +542,7 @@ fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
     io::BufReader::new(io::stdin().lock().take(64)).read_line(&mut answer)?;
     anyhow::ensure!(
         answer.trim_end() == id.get().to_string(),
-        "limit change was not confirmed"
+        "provider limit change was not confirmed"
     );
     Ok(())
 }
@@ -581,15 +595,18 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             operator,
             reason,
         } => {
-            confirm_limit(id, &format!("Raise {scope} {metric} to {value}"))?;
-            let store =
-                Store::open_for_write(&config.database_path())?.with_limits(config.limits.clone());
+            confirm_limit(
+                id,
+                &format!("Raise provider limit for {scope} {metric} to {value}"),
+            )?;
+            let store = Store::open_for_write(&config.database_path())?
+                .with_limits(config.provider_limits.clone());
             store.raise_limit(id, scope, &metric, &value, &operator, &reason)?;
             write_json(stdout, &store.audit(id)?.limit_raises)
         }
         #[cfg(unix)]
         RunCommand::ReleaseLimit { id } => {
-            confirm_limit(id, "Release limit hold")?;
+            confirm_limit(id, "Release provider limit hold")?;
             let store = Store::open_for_write(&config.database_path())?;
             store.release_limit(id)?;
             write_json(stdout, &store.run(id)?)
@@ -677,7 +694,8 @@ fn execute_workflow(
         "use queue enqueue and queue work with a shared DIT workspace"
     );
     let prepared = execution::Prepared::read(&args.spec, config)?;
-    let store = Store::open_for_write(&config.database_path())?.with_limits(config.limits.clone());
+    let store =
+        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
     let cancel = execution::cancellation(terminal)?;
     store.record_target(
         args.id,

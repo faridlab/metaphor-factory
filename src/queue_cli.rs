@@ -553,7 +553,8 @@ fn work_pass(
                 let path = &path;
                 scope.spawn(move || {
                     let result = catch_unwind(AssertUnwindSafe(|| {
-                        let store = Store::open_for_write(path)?.with_limits(config.limits.clone());
+                        let store = Store::open_for_write(path)?
+                            .with_limits(config.provider_limits.clone());
                         dispatch(
                             config,
                             &store,

@@ -35,6 +35,16 @@ access lists describe gates. Add `--tracker NAME` to run the Codex checks agains
 a registered DIT checkout once the state directory exists. Without a tracker,
 the report marks the sandbox check as pending. Neither form calls a model.
 
+Container gates have no network access and cannot see a run slot's cache or
+temporary directory. Factory rejects `slot` before claiming work whenever
+`"gate_isolation": "container"` or a configured `unattended_worker` selects
+container gates. This also applies to a worker running a `trusted_local` policy.
+
+To limit simultaneous builds, omit `slot` and add `"resources": ["rust-build"]`
+to the gate. Factory takes the [shared permits](run-slots.md#operator-limits)
+before checking the mount and starting the container. These counts apply
+across runs in the same store alongside the per-container limits below.
+
 ### Gate limits
 
 For projects with large link steps, set the limits inside `unattended_worker`
