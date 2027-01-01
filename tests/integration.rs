@@ -21,7 +21,6 @@ fn integration_command_is_available() -> anyhow::Result<()> {
     Ok(())
 }
 
-use metaphor_factory::store::Store;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, os::unix::fs::PermissionsExt, path::Path};
@@ -31,6 +30,7 @@ import json, os, pathlib, shutil, sys
 root = pathlib.Path(os.environ['FIXTURE'])
 args = sys.argv[1:]
 record = root / 'pr.json'
+(root / 'gh-called').touch()
 assert args[0] == 'pr' and args[args.index('--repo')+1] == 'example/fixture'
 if args[1] == 'list':
     if (root / 'disconnect').exists():
@@ -52,27 +52,70 @@ else:
     raise AssertionError(args)
 ";
 
+const CODEX: &str = r#"#!/bin/sh
+case "$1" in
+    --version) echo "codex-cli 0.0.1"; exit 0;;
+    login) exit 0;;
+esac
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"fixture"}'
+echo '// updated' >> tests/one.rs
+echo '// updated' >> tests/two.php
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"updated"}}'
+echo '{"type":"turn.completed"}'
+"#;
+
+const CLAUDE: &str = r#"#!/bin/sh
+case "$1" in
+    --version) echo "0.0.1 (Claude Code)"; exit 0;;
+    --help) echo "--restricted --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json"; exit 0;;
+    auth) echo '{"loggedIn":true}'; exit 0;;
+esac
+cat >/dev/null
+echo '{"type":"system","subtype":"init","session_id":"fixture"}'
+echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"checked","findings":[]}}'
+"#;
+
 const DIT: &str = r"#!/usr/bin/env python3
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys
 root = pathlib.Path(os.environ['FIXTURE'])
-action = sys.argv[3:]
-status = root / 'status'
-comments = root / 'comments'
-if action == ['workspace', 'current']:
+action = sys.argv[1:]
+if action == ['-W', 'fixture', 'workspace', 'current']:
     print('fixture ' + str(root / 'tracker'))
+    sys.exit()
+actor = action.pop(0)[5:] if action[0].startswith('--me=') else 'fixture'
+issue = 'A' * 26
+status = pathlib.Path('status')
+comments = pathlib.Path('comments')
+if action[0] == 'ready':
+    print(json.dumps({'schema':'dit.ready','version':1,'actor':actor,'index':{'state':'current'},
+        'ready':{'items':[{'number':1,'pickable':True,'status':status.read_text(),'locator':{'id':issue}}]}}))
+elif action[0] == 'claim':
+    if '--release' not in action:
+        pathlib.Path('owner').write_text(actor)
 elif action[:2] == ['ai', 'page']:
-    print(json.dumps({'schema': 'dit.issue-context', 'version': 1, 'issue': {
-        'id': 'fixture-issue', 'number': 1, 'status': status.read_text()
-    }}))
+    page = {'id':issue, 'number':1, 'status':status.read_text()}
+    if page['status'] == 'in_progress':
+        page['claim'] = {'state':'live','by':pathlib.Path('owner').read_text()}
+    print(json.dumps({'schema':'dit.issue-context','version':1,'issue':page}))
 elif action[:2] == ['issue', 'show']:
     print(comments.read_text() if comments.exists() else '')
-elif action[:2] == ['issue', 'comment']:
+elif action[:3] == ['issue', 'comment', issue]:
+    if (root / 'stop-before-comment').exists():
+        sys.exit(1)
     with comments.open('a') as output:
         print(action[-1], file=output)
-elif action == ['issue', 'set', 'fixture-issue', 'status=done']:
-    status.write_text('done')
+    if (root / 'takeover').exists():
+        (root / 'takeover').unlink()
+        subprocess.check_call(['git','-C',root / 'tracker','update-ref','refs/heads/shared','next'])
+elif action[:3] == ['issue', 'set', issue]:
+    status.write_text(action[3].split('=')[1])
 else:
     raise AssertionError(action)
+if action[:2] in (['issue','comment'], ['issue','set']):
+    subprocess.check_call(['git','add','--all'])
+    subprocess.check_call(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+                           'commit','-qm','Update issue'])
 ";
 
 fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
@@ -94,22 +137,36 @@ fn install(root: &Path, name: &str, contents: &str) -> anyhow::Result<()> {
 
 struct Fixture {
     root: tempfile::TempDir,
+    base: String,
     revision: String,
 }
 
 impl Fixture {
     fn setup() -> anyhow::Result<Self> {
+        let f = Self::prepare()?;
+        f.review(None)
+    }
+
+    fn prepare() -> anyhow::Result<Self> {
         let root = tempfile::tempdir()?;
         let path = root.path();
         let source = path.join("source");
         let remote = path.join("remote.git");
         let tracker = path.join("tracker");
-        let artifacts = path.join("state/artifacts/run-1");
-        for dir in [&source, &remote, &tracker.join(".dit"), &artifacts] {
-            fs::create_dir_all(dir)?;
+        fs::create_dir_all(source.join("tests"))?;
+        fs::create_dir_all(tracker.join(".dit"))?;
+        fs::create_dir(&remote)?;
+        fs::write(source.join("tests/one.rs"), "// first\n")?;
+        fs::write(source.join("tests/two.php"), "// second\n")?;
+        fs::write(tracker.join(".dit/config.yaml"), "fixture")?;
+        fs::write(tracker.join("status"), "todo")?;
+        for repo in [&source, &tracker] {
+            git(repo, &["init", "-q", "-b", "base"])?;
+            git(repo, &["config", "user.name", "Fixture"])?;
+            git(repo, &["config", "user.email", "fixture@example.invalid"])?;
+            git(repo, &["add", "."])?;
+            git(repo, &["commit", "-qm", "Fixture revision"])?;
         }
-        git(&source, &["init", "-q"])?;
-        git(&tracker, &["init", "-q"])?;
         git(&remote, &["init", "--bare", "-q"])?;
         git(
             &source,
@@ -122,66 +179,87 @@ impl Fixture {
                     .ok_or_else(|| anyhow::anyhow!("remote path"))?,
             ],
         )?;
-        git(
-            &source,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                "Fixture revision",
-            ],
-        )?;
         git(&source, &["push", "origin", "HEAD:refs/heads/main"])?;
-        let revision = git(&source, &["rev-parse", "HEAD"])?;
-        fs::write(path.join("revision"), &revision)?;
-        fs::write(path.join("status"), "review")?;
-        fs::write(tracker.join(".dit/config.yaml"), "fixture")?;
+        let base = git(&source, &["rev-parse", "HEAD"])?;
         install(path, "gh", GH)?;
         install(path, "dit", DIT)?;
-        fs::write(
-            path.join("factory.json"),
-            r#"{"version":1,"state_dir":"state"}"#,
-        )?;
+        install(path, "codex", CODEX)?;
+        install(path, "claude", CLAUDE)?;
+        fs::write(path.join("task.md"), "Update the two tests.")?;
         let policy = serde_json::to_vec(&json!({
-            "version":1,"write_paths":["src/"],"timeout_seconds":30,"attempts":1,
+            "version":1,"write_paths":["tests/"],"timeout_seconds":30,"attempts":1,
             "gates":[{"name":"Fixture gate","operation":{"kind":"native","program":"true","args":[]}}],
             "integration":{"mode":"pull_request","target":"main","branch_prefix":"factory/task-",
                 "remote":"origin","approved_push_url":remote,"repository":"example/fixture","complete_on_merge":true}
         }))?;
-        let mut digest = String::new();
-        for byte in Sha256::digest(&policy) {
-            write!(digest, "{byte:02x}")?;
-        }
         fs::write(path.join("policy.json"), policy)?;
-        fs::write(artifacts.join("integration-required.json"), &digest)?;
-        fs::write(
-            artifacts.join("handoff.json"),
-            serde_json::to_vec(&json!({
-                "version":1,"run_id":1,"source":"codex","reviewer":"claude","base":revision,
-                "tested":revision,"environment":"local","changed_files":[],"evidence":[],"remaining_work":[]
-            }))?,
+        Ok(Self {
+            root,
+            base,
+            revision: String::new(),
+        })
+    }
+
+    fn review(mut self, shared: Option<(&Path, &str)>) -> anyhow::Result<Self> {
+        let path = self.root.path();
+        let config = json!({
+            "version":1,"state_dir":"state",
+            "workspaces":{"sample":{"root":"source","source":"git","environments":{"local":{}}}},
+            "shared_dit":shared.map(|(remote, branch)| json!({"remote":remote, "branch":branch}))
+        });
+        fs::write(path.join("factory.json"), serde_json::to_vec(&config)?)?;
+        self.cli(
+            &["run", "register", "--tracker", "fixture", "--issue", "1"],
+            None,
         )?;
-        fs::write(
-            artifacts.join("check-assessment.json"),
-            r#"{"changed_existing_tests":["tests/one.rs","tests/two.php"]}"#,
+        self.cli(
+            &[
+                "queue",
+                "enqueue",
+                "1",
+                "--workspace",
+                "sample",
+                "--project",
+                ".",
+                "--environment",
+                "local",
+                "--base",
+                &self.base,
+                "--task",
+                "task.md",
+                "--policy",
+                "policy.json",
+            ],
+            None,
         )?;
-        let database = path.join("state/factory.sqlite3");
-        Store::open_for_write(&database)?;
-        let db = rusqlite::Connection::open(database)?;
-        db.execute_batch(
-            "INSERT INTO runs VALUES (1, 'fixture', 1, 'registered');
-            INSERT INTO attempts (id, run_id, status, role) VALUES (1, 1, 'completed', 'review');
-            INSERT INTO run_coordination (run_id, issue_id) VALUES (1, 'fixture-issue');",
-        )?;
-        db.execute(
-            "INSERT INTO reviews VALUES (1, 1, ?1, 'local', ?2, ?3, 0, 0)",
-            rusqlite::params![revision, digest, source.to_str()],
-        )?;
-        Ok(Self { root, revision })
+        let result = self.cli(&["queue", "work"], None)?;
+        assert_eq!(result["status"], "awaiting_approval");
+        self.revision = git(&path.join("state/worktrees/run-1"), &["rev-parse", "HEAD"])?;
+        assert_eq!(result["tested_revision"], self.revision);
+        fs::write(path.join("revision"), &self.revision)?;
+        Ok(self)
+    }
+
+    fn assert_pending(&self) -> anyhow::Result<()> {
+        assert_eq!(
+            self.cli(&["run", "audit", "1"], None)?["dit_publication"],
+            "pending"
+        );
+        self.integrate(Some("Repeat run approve"))?;
+        self.assert_no_delivery()
+    }
+
+    fn assert_no_delivery(&self) -> anyhow::Result<()> {
+        let root = self.root.path();
+        assert!(!root.join("gh-called").exists());
+        assert!(!root.join("state/artifacts/run-1/integration.json").exists());
+        for repo in ["source", "remote.git"] {
+            assert_eq!(
+                git(&root.join(repo), &["for-each-ref", "refs/heads/factory/"])?,
+                ""
+            );
+        }
+        Ok(())
     }
 
     fn cli(&self, args: &[&str], error: Option<&str>) -> anyhow::Result<Value> {
@@ -208,14 +286,223 @@ impl Fixture {
     fn integrate(&self, error: Option<&str>) -> anyhow::Result<Value> {
         self.cli(&["run", "integrate", "1", "--policy", "policy.json"], error)
     }
+
+    fn approve(&self, complete: bool, error: Option<&str>) -> anyhow::Result<Value> {
+        let mut args = vec![
+            "run",
+            "approve",
+            "1",
+            "--revision",
+            &self.revision,
+            "--operator",
+            "Fixture",
+        ];
+        if complete {
+            args.push("--complete-issue");
+        }
+        self.cli(&args, error)
+    }
 }
 
-/// The first two words of each DIT comment, in order.
-fn recorded(comments: &Path) -> anyhow::Result<Vec<String>> {
-    Ok(fs::read_to_string(comments)?
-        .lines()
-        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
-        .collect())
+#[test]
+fn unpublished_approval_blocks_delivery_until_approve_resumes() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let root = f.root.path();
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    let stop = root.join("stop-before-comment");
+    fs::write(&stop, "")?;
+    f.approve(false, Some("DIT issue failed"))?;
+    fs::remove_file(stop)?;
+    let key = db.query_row(
+        "SELECT publication_key FROM run_coordination WHERE run_id=1",
+        [],
+        |row| row.get::<_, String>(0),
+    )?;
+    f.assert_pending()?;
+    assert!(!fs::read_to_string(root.join("tracker/comments"))?.contains("Human approval"));
+
+    db.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE OF published_at ON run_coordination
+                      BEGIN SELECT RAISE(ABORT, 'interrupted before record_publication'); END;",
+    )?;
+    f.approve(false, Some("interrupted before record_publication"))?;
+    db.execute_batch("DROP TRIGGER interrupt;")?;
+    f.assert_pending()?;
+    let comments = fs::read_to_string(root.join("tracker/comments"))?;
+    assert!(comments.contains(&key));
+    check_comments(&f, &[])?;
+    f.approve(false, None)?;
+    assert_eq!(fs::read_to_string(root.join("tracker/comments"))?, comments);
+    assert_eq!(
+        f.cli(&["run", "audit", "1"], None)?["dit_publication"],
+        "published"
+    );
+    f.integrate(Some("GitHub CLI operation failed"))?;
+    f.integrate(None)?;
+    Ok(())
+}
+
+#[test]
+fn only_an_absent_marker_can_fall_back_to_sqlite() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let marker = f
+        .root
+        .path()
+        .join("state/artifacts/run-1/integration-required.json");
+    fs::write(&marker, serde_json::to_vec(&"0".repeat(64))?)?;
+    f.approve(false, Some("integration-required.json does not match"))?;
+    fs::write(&marker, b"invalid JSON")?;
+    f.approve(true, Some("integration-required.json does not match"))?;
+    fs::remove_file(&marker)?;
+    std::os::unix::fs::symlink("missing-target", &marker)?;
+    f.approve(false, Some("cannot read integration-required.json"))?;
+    fs::remove_file(&marker)?;
+    f.approve(true, Some("completes DIT through run integrate"))?;
+    assert_eq!(f.cli(&["run", "audit", "1"], None)?["approvals"], json!([]));
+    assert_eq!(
+        fs::read_to_string(f.root.path().join("tracker/status"))?,
+        "review"
+    );
+    f.approve(false, None)?;
+    check_comments(&f, &[])?;
+    assert_eq!(
+        fs::read_to_string(f.root.path().join("tracker/status"))?,
+        "review"
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_review_resumes_with_its_existing_marker_and_receipt() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let root = f.root.path();
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    // Leave the review and workflow artifacts exactly as an older runner recorded them.
+    assert_eq!(
+        db.execute(
+            "DELETE FROM attempt_events WHERE name='pull_request_required'",
+            []
+        )?,
+        1
+    );
+    f.approve(true, Some("completes DIT through run integrate"))?;
+    let approval = f.approve(false, None)?;
+    assert_eq!(f.approve(false, None)?, approval);
+    check_comments(&f, &[])?;
+    Ok(())
+}
+
+#[test]
+fn branch_and_push_delivery_still_allow_local_approval() -> anyhow::Result<()> {
+    for mode in ["local_branch", "push"] {
+        let f = Fixture::prepare()?;
+        let path = f.root.path().join("policy.json");
+        let mut policy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        policy["integration"]["mode"] = json!(mode);
+        policy["integration"]["branch_prefix"] = json!("factory/tasks/");
+        fs::write(&path, serde_json::to_vec(&policy)?)?;
+        let f = f.review(None)?;
+        f.approve(false, None)?;
+        assert_eq!(
+            f.cli(&["run", "audit", "1"], None)?["dit_publication"],
+            Value::Null
+        );
+        assert_eq!(f.integrate(None)?["revision"], f.revision);
+        assert!(!f.root.path().join("gh-called").exists());
+    }
+    Ok(())
+}
+
+fn shared_approval() -> anyhow::Result<Fixture> {
+    let first = Fixture::prepare()?;
+    let tracker = first.root.path().join("tracker");
+    git(&tracker, &["branch", "shared"])?;
+    let first = first.review(Some((&tracker, "shared")))?;
+    first.approve(false, None)?;
+    Ok(first)
+}
+
+fn prepare_takeover(first: &Fixture) -> anyhow::Result<String> {
+    let tracker = first.root.path().join("tracker");
+    // Prepare the other runner's commits on a separate ref so the takeover can
+    // land between the first runner's fetch and push.
+    git(&tracker, &["checkout", "--detach", "shared"])?;
+    fs::write(tracker.join("status"), "todo")?;
+    git(&tracker, &["commit", "-am", "Reopen for another review"])?;
+    git(&tracker, &["branch", "next"])?;
+    let mut second = Fixture::prepare()?;
+    let source = second.root.path().join("source");
+    git(
+        &source,
+        &["commit", "--allow-empty", "-qm", "Different base"],
+    )?;
+    second.base = git(&source, &["rev-parse", "HEAD"])?;
+    let second = second.review(Some((&tracker, "next")))?;
+    assert_ne!(first.revision, second.revision);
+    git(&tracker, &["rev-parse", "next"])
+}
+
+#[test]
+fn lost_shared_review_blocks_delivery_before_any_branch_or_github_call() -> anyhow::Result<()> {
+    let first = shared_approval()?;
+    let tracker = first.root.path().join("tracker");
+    let newer = prepare_takeover(&first)?;
+    git(&tracker, &["update-ref", "refs/heads/shared", &newer])?;
+    first.integrate(Some("claim or result is no longer current"))?;
+    first.assert_no_delivery()?;
+    assert_eq!(git(&tracker, &["rev-parse", "shared"])?, newer);
+    Ok(())
+}
+
+#[test]
+fn merged_pull_request_cannot_close_a_new_review_during_a_retry() -> anyhow::Result<()> {
+    let first = shared_approval()?;
+    let root = first.root.path();
+    let tracker = root.join("tracker");
+    first.integrate(Some("GitHub CLI operation failed"))?;
+    first.integrate(None)?;
+    let record = root.join("pr.json");
+    fs::write(
+        &record,
+        fs::read_to_string(&record)?.replace("OPEN", "MERGED"),
+    )?;
+    let newer = prepare_takeover(&first)?;
+    fs::write(root.join("takeover"), "")?;
+    for _ in 0..2 {
+        first.integrate(Some("claim or result is no longer current"))?;
+        assert_eq!(git(&tracker, &["rev-parse", "shared"])?, newer);
+        assert_eq!(git(&tracker, &["show", "shared:status"])?, "review");
+        assert!(!git(&tracker, &["show", "shared:comments"])?.contains("is merged."));
+    }
+    Ok(())
+}
+
+fn check_comments(f: &Fixture, states: &[&str]) -> anyhow::Result<()> {
+    let root = f.root.path();
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    let key: String = db.query_row(
+        "SELECT publication_key FROM run_coordination WHERE run_id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(key.len(), 32);
+    let mut digest = String::new();
+    for byte in Sha256::digest(fs::read(root.join("policy.json"))?) {
+        write!(digest, "{byte:02x}")?;
+    }
+    let revision = &f.revision;
+    let mut expected = format!(
+        "Factory run 1 is ready for review at tested revision {revision}. Inspect the local run history with `metaphor-factory run attempts 1`.\n\
+         Human approval by Fixture for Factory run 1 at {revision}. Policy digest: {digest}. Factory receipt: {key}.\n"
+    );
+    for state in states {
+        writeln!(
+            expected,
+            "Factory pull request https://github.com/example/fixture/pull/17 for revision {revision} is {state}."
+        )?;
+    }
+    assert_eq!(fs::read_to_string(root.join("tracker/comments"))?, expected);
+    Ok(())
 }
 
 #[test]
@@ -229,31 +516,8 @@ fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> any
         git(&remote, &["for-each-ref", "--format=%(refname)"])?,
         "refs/heads/main"
     );
-    f.cli(
-        &[
-            "run",
-            "approve",
-            "1",
-            "--revision",
-            &f.revision,
-            "--operator",
-            "Fixture",
-            "--complete-issue",
-        ],
-        Some("completes DIT through run integrate"),
-    )?;
-    f.cli(
-        &[
-            "run",
-            "approve",
-            "1",
-            "--revision",
-            &f.revision,
-            "--operator",
-            "Fixture",
-        ],
-        None,
-    )?;
+    f.approve(true, Some("completes DIT through run integrate"))?;
+    f.approve(false, None)?;
     git(
         &source,
         &["remote", "set-url", "--push", "origin", "/wrong/fixture"],
@@ -273,7 +537,7 @@ fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> any
     let receipt = f.integrate(None)?;
     assert_eq!(receipt, f.integrate(None)?);
     assert_eq!(receipt["revision"], f.revision);
-    assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"])?, f.revision);
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"])?, f.base);
     assert_eq!(
         git(
             &remote,
@@ -288,25 +552,25 @@ fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> any
     );
     let text = fs::read_to_string(root.join("body"))?;
     assert!(text.contains("tests/one.rs") && text.contains("tests/two.php"));
-    assert_eq!(fs::read_to_string(root.join("status"))?, "review");
-    let comments = root.join("comments");
-    assert_eq!(recorded(&comments)?, ["Human approval", "Factory pull"]);
+    assert_eq!(fs::read_to_string(root.join("tracker/status"))?, "review");
+    check_comments(&f, &["open"])?;
     let record = root.join("pr.json");
     fs::write(
         &record,
         fs::read_to_string(&record)?.replace("OPEN", "CLOSED"),
     )?;
     f.integrate(None)?;
-    assert_eq!(fs::read_to_string(root.join("status"))?, "review");
+    assert_eq!(fs::read_to_string(root.join("tracker/status"))?, "review");
     fs::write(
         &record,
         fs::read_to_string(&record)?.replace("CLOSED", "MERGED"),
     )?;
     f.integrate(None)?;
-    assert_eq!(fs::read_to_string(root.join("status"))?, "done");
-    assert_eq!(recorded(&comments)?.len(), 4);
+    assert_eq!(fs::read_to_string(root.join("tracker/status"))?, "done");
+    f.integrate(None)?;
+    check_comments(&f, &["open", "closed", "merged"])?;
     git(
-        &source,
+        &root.join("state/worktrees/run-1"),
         &[
             "-c",
             "user.name=Fixture",
@@ -324,12 +588,16 @@ fn approved_revision_is_pushed_once_and_completion_follows_remote_state() -> any
 
 #[test]
 fn an_unusable_integration_policy_is_refused_before_any_work() -> anyhow::Result<()> {
-    let f = Fixture::setup()?;
+    let f = Fixture::prepare()?;
     let path = f.root.path().join("policy.json");
     let valid: Value = serde_json::from_slice(&fs::read(&path)?)?;
     f.cli(&["plan", "--policy", "policy.json"], None)?;
     for (field, value) in [
         ("branch_prefix", json!("main")),
+        ("branch_prefix", json!("factory/bad prefix-")),
+        ("branch_prefix", json!("factory/bad.lock/task-")),
+        ("target", json!("main..next")),
+        ("target", json!("bad.lock")),
         ("target", json!("factory/other")),
         ("remote", Value::Null),
         (

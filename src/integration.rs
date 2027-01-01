@@ -16,6 +16,8 @@ use crate::{
     store::{Store, StoreError},
 };
 
+pub(crate) const PULL_REQUEST_REQUIRED: &str = "pull_request_required";
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -41,6 +43,16 @@ pub struct IntegrationPolicy {
 pub enum IntegrationError {
     #[error("run has no current approval for its integration policy")]
     Approval,
+    #[error(
+        "DIT approval publication is incomplete. Repeat run approve without --complete-issue, then retry run integrate"
+    )]
+    Unpublished,
+    #[error(
+        "integration-required.json does not match the reviewed policy. Restore the original marker before approving"
+    )]
+    InvalidMarker,
+    #[error("cannot read integration-required.json: {0}")]
+    ReadMarker(#[source] std::io::Error),
     #[error("run has no matching integration policy")]
     Policy,
     #[error("integration target or generated branch is invalid")]
@@ -59,6 +71,8 @@ pub enum IntegrationError {
     Evidence,
     #[error(transparent)]
     ApprovalState(#[from] ApprovalError),
+    #[error(transparent)]
+    SharedReview(#[from] crate::dit::DitError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -106,16 +120,56 @@ struct ApprovedRun {
 }
 
 impl Store {
+    /// Check the approval route against the review while holding the workflow lock.
+    ///
+    /// # Errors
+    /// Returns an error when the review is missing or its pull request marker cannot be verified.
+    pub fn integration_required(
+        &self,
+        run: RunId,
+        artifacts: &Path,
+    ) -> Result<bool, IntegrationError> {
+        let (digest, required): (String, bool) = self
+            .connection
+            .query_row(
+                "SELECT r.policy, EXISTS (
+                 SELECT 1 FROM attempt_events e WHERE e.attempt_id = r.attempt_id AND e.name = ?2
+             ) FROM reviews r WHERE r.run_id = ?1",
+                params![run.get(), PULL_REQUEST_REQUIRED],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(ApprovalError::MissingReview)?;
+        // Older pull request reviews have the marker but no corresponding attempt event.
+        let path = artifacts.join("integration-required.json");
+        // A dangling symlink is an unreadable marker, not an absent one.
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(required),
+            Err(error) => return Err(IntegrationError::ReadMarker(error)),
+        }
+        let bytes = fs::read(path).map_err(IntegrationError::ReadMarker)?;
+        let marker: String =
+            serde_json::from_slice(&bytes).map_err(|_| IntegrationError::InvalidMarker)?;
+        if marker != digest {
+            return Err(IntegrationError::InvalidMarker);
+        }
+        Ok(true)
+    }
+
     fn approved_integration(
         &self,
         run: RunId,
         policy_digest: &str,
+        mode: Mode,
     ) -> Result<ApprovedRun, IntegrationError> {
         self.ensure_current(run)?;
-        let (revision, worktree, issue): (String, PathBuf, String) = self
+        let (revision, worktree, issue, published): (String, PathBuf, String, bool) = self
             .connection
             .query_row(
-                "SELECT r.revision, r.worktree, c.issue_id FROM reviews r
+                "SELECT r.revision, r.worktree, c.issue_id,
+                    c.publication_key IS NOT NULL AND c.published_at IS NOT NULL
+             FROM reviews r
              JOIN approvals a ON a.run_id = r.run_id AND a.attempt_id = r.attempt_id
                 AND a.revision = r.revision AND a.policy = r.policy
              JOIN run_coordination c ON c.run_id = r.run_id
@@ -127,11 +181,15 @@ impl Store {
                         row.get(0)?,
                         PathBuf::from(row.get::<_, String>(1)?),
                         row.get(2)?,
+                        row.get(3)?,
                     ))
                 },
             )
             .optional()?
             .ok_or(IntegrationError::Approval)?;
+        if mode == Mode::PullRequest && !published {
+            return Err(IntegrationError::Unpublished);
+        }
         verify_checkout(&worktree, &revision)?;
         Ok(ApprovedRun {
             revision: revision
@@ -151,10 +209,28 @@ impl Store {
         execution_policy: &crate::workflow::Policy,
         artifacts: &Path,
     ) -> Result<IntegrationReceipt, IntegrationError> {
+        self.integrate_with_tracker(run, execution_policy, artifacts, None)
+    }
+
+    /// Verify shared review ownership against the exact approval used for delivery.
+    /// The caller holds the workflow lock until publication finishes.
+    ///
+    /// # Errors
+    /// Returns an error if the review is stale or delivery fails.
+    pub fn integrate_with_tracker(
+        &self,
+        run: RunId,
+        execution_policy: &crate::workflow::Policy,
+        artifacts: &Path,
+        shared: Option<&crate::shared_dit::SharedTracker>,
+    ) -> Result<IntegrationReceipt, IntegrationError> {
         let (policy, digest) = execution_policy
             .integration()
             .ok_or(IntegrationError::Policy)?;
-        let approved = self.approved_integration(run, digest)?;
+        let approved = self.approved_integration(run, digest, policy.mode)?;
+        if let Some(shared) = shared {
+            shared.verify_approval(self.run(run)?.task.issue(), &approved.revision)?;
+        }
         let branch = policy.branch(run, &approved)?;
         let body = if policy.mode == Mode::PullRequest {
             Some(pull_request_body(artifacts, run, &approved, digest)?)
@@ -206,6 +282,16 @@ impl IntegrationPolicy {
             || self.target.starts_with("factory/")
         {
             return Err(IntegrationError::Branch);
+        }
+        // A prefix may end in a slash. Check it with the same kind of suffix as a real branch.
+        let branch = format!("{}1-0", self.branch_prefix);
+        for name in [&self.target, &branch] {
+            let checked = git::output(Path::new("."), &["check-ref-format", "--branch", name])
+                .map_err(|_| IntegrationError::Branch)?;
+            // Git can expand a previous checkout shorthand. Only accept literal names.
+            if checked.strip_suffix(b"\n") != Some(name.as_bytes()) {
+                return Err(IntegrationError::Branch);
+            }
         }
         if self.mode != Mode::LocalBranch {
             self.approved_destination()?;
