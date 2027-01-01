@@ -497,8 +497,19 @@ impl File {
         registry: &crate::registry::Registry,
         agents: &[crate::agent::Import],
     ) -> Result<Policy, WorkflowError> {
+        self.with_scope(bytes, registry, agents, (Path::new("."), "HEAD"))
+    }
+
+    fn with_scope(
+        &self,
+        bytes: &[u8],
+        registry: &crate::registry::Registry,
+        agents: &[crate::agent::Import],
+        (root, base): (&Path, &str),
+    ) -> Result<Policy, WorkflowError> {
         let mut document = Policy::parse_policy(bytes)?;
         document.workflow = Some(self.value["id"].as_str().unwrap_or_default().to_owned());
+        document.select_route(root, base, registry, bytes, None)?;
         let flow = Program::compile(self, &mut document)?;
         let mut policy = Policy::bound(bytes, document, flow);
         policy.resolve_with_agents(registry, agents)?;
@@ -557,15 +568,42 @@ pub fn preview(
     worker: Option<crate::isolation::GateLimits>,
     check_environment: bool,
 ) -> Result<Value, WorkflowError> {
+    preview_at(
+        bytes,
+        candidate,
+        imports,
+        registry,
+        agents,
+        (worker, check_environment),
+        (Path::new("."), "HEAD"),
+    )
+}
+
+/// Preview a workflow against the same source and base as execution.
+///
+/// # Errors
+/// Returns an error for invalid policies, repositories or provider settings.
+pub fn preview_at(
+    bytes: &[u8],
+    candidate: Option<&File>,
+    imports: &[Import],
+    registry: &crate::registry::Registry,
+    agents: &[crate::agent::Import],
+    (worker, check_environment): (Option<crate::isolation::GateLimits>, bool),
+    (root, base): (&Path, &str),
+) -> Result<Value, WorkflowError> {
     let resolved = if let Some(file) = candidate {
-        file.with_policy(bytes, registry, agents)
+        file.with_scope(bytes, registry, agents, (root, base))
     } else {
-        Policy::decode_with_workflows(bytes, imports).and_then(|mut policy| {
+        Policy::decode_scoped(bytes, imports, registry, root, base, None).and_then(|mut policy| {
             policy.resolve_with_agents(registry, agents)?;
             Ok(policy)
         })
     };
     let policy = match resolved {
+        Err(WorkflowError::Routing(route)) => {
+            return Ok(json!({"route":route,"errors":["no eligible routing profile"]}));
+        }
         Err(WorkflowError::Definition(_, report)) => return Ok(*report),
         result => result?,
     };

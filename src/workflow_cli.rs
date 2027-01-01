@@ -51,6 +51,11 @@ pub(crate) fn run(action: Action, config: &Path, stdout: impl Write) -> anyhow::
 pub(crate) struct Preview {
     #[arg(long)]
     policy: PathBuf,
+    /// Repository used to count the routing scope.
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+    #[arg(long, default_value = "HEAD")]
+    base: String,
     /// Preview a catalogue ID or candidate file without running it.
     #[arg(long)]
     workflow: Option<String>,
@@ -93,14 +98,14 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         }
         None => None,
     };
-    let plan = definition::preview(
+    let plan = definition::preview_at(
         &read_input(&args.policy)?,
         candidate,
         imports,
         registry,
         agents,
-        worker,
-        args.check_environment,
+        (worker, args.check_environment),
+        (&args.root, &args.base),
     )?;
     write_json(stdout, &plan)
 }

@@ -43,23 +43,28 @@ impl Settings {
     }
 
     pub(super) fn configure(&self, gates: &mut [Gate]) -> Result<(), WorkflowError> {
-        let mut seen = BTreeSet::new();
-        if !(1..=4).contains(&self.max)
-            || self.reviewers.len() > usize::from(self.max)
-            || self.reviewers.len() == 1
-            || self
-                .reservation
-                .is_some_and(|r| self.reviewers.is_empty() || !r.valid())
-            || self.reviewers.iter().any(|name| {
-                name.len() > 32 || !crate::model_policy::valid_id(name) || !seen.insert(name)
-            })
-        {
-            return Err(WorkflowError::Resources("parallel.max must be 1 to 4. Supply either no reviewers or two to max distinct review focuses".into()));
-        }
+        self.check_reviewers(&self.reviewers)?;
         if self.enabled() {
             for gate in gates {
                 gate.reserve_build();
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_reviewers(&self, reviewers: &[String]) -> Result<(), WorkflowError> {
+        let mut seen = BTreeSet::new();
+        if !(1..=4).contains(&self.max)
+            || reviewers.len() > usize::from(self.max)
+            || reviewers.len() == 1
+            || self
+                .reservation
+                .is_some_and(|r| reviewers.is_empty() || !r.valid())
+            || reviewers.iter().any(|name| {
+                name.len() > 32 || !crate::model_policy::valid_id(name) || !seen.insert(name)
+            })
+        {
+            return Err(WorkflowError::Resources("parallel.max must be 1 to 4. Supply either no reviewers or two to max distinct review focuses".into()));
         }
         Ok(())
     }

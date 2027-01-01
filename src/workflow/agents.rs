@@ -11,7 +11,7 @@ use crate::context::{AgentIdentity, ContextError};
 use crate::provider::Role;
 use crate::registry::{Entry, Registry};
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Assignments {
     pub(super) implement: Option<String>,
@@ -43,6 +43,7 @@ impl Policy {
         registry: &'a Registry,
         imports: &[Import],
     ) -> Result<[&'a Entry; 2], WorkflowError> {
+        self.require_route()?;
         if !self.uses_agents() {
             return registry.resolve(self.document.providers.as_mut());
         }
@@ -55,6 +56,7 @@ impl Policy {
         registry: &'a Registry,
         catalogue: &Catalogue,
     ) -> Result<[&'a Entry; 2], WorkflowError> {
+        self.require_route()?;
         let entries = registry.resolve(self.document.providers.as_mut())?;
         let mut bound = BTreeMap::new();
         let mut errors = Vec::new();

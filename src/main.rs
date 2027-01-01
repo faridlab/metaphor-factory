@@ -751,9 +751,13 @@ fn access_check(
                 "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
             ))?;
     let (context, implementation) = if let Some(path) = policy {
-        let mut policy = metaphor_factory::workflow::Policy::decode_with_workflows(
+        let mut policy = metaphor_factory::workflow::Policy::decode_scoped(
             &read_input(path)?,
             &config.workflows,
+            &config.providers,
+            std::path::Path::new("."),
+            "HEAD",
+            None,
         )?;
         policy.verify_worker()?;
         let [entry, _] = policy.resolve_with_agents(&config.providers, &config.agents)?;

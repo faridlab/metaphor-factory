@@ -71,6 +71,9 @@ mod refactor;
 mod repair;
 mod reports;
 mod resume;
+mod routing;
+#[cfg(test)]
+mod routing_tests;
 pub use resume::resume;
 mod review_copy;
 mod review_passes;
@@ -168,6 +171,9 @@ struct PolicyDocument {
     #[serde(default)]
     prompts: crate::prompts::Catalogue,
     extensions: Option<crate::extensions::Allow>,
+    routing: Option<Box<routing::Settings>>,
+    #[serde(skip)]
+    route: Option<serde_json::Value>,
     providers: Option<ProviderPolicy>,
     integration: Option<crate::integration::IntegrationPolicy>,
     #[serde(default)]
@@ -369,6 +375,9 @@ impl Policy {
             }
             pool.validate()?;
         }
+        if let Some(settings) = &document.routing {
+            settings.validate(&document)?;
+        }
         document.validate_gates()?;
         document.validate_selection()?;
         Ok(document)
@@ -543,6 +552,7 @@ impl Policy {
         implementation: &dyn Adapter,
         reviewer: &dyn Adapter,
     ) -> Result<(), WorkflowError> {
+        self.require_route()?;
         if let (Some(policy), Some(writer), Some(reader)) = (
             &self.document.providers,
             implementation.provider(),
@@ -734,6 +744,7 @@ impl Policy {
             self.document.timeout_seconds,
             crate::plan::Implementation {
                 flow: &self.flow,
+                route: self.route(),
                 attempts: if self.document.is_report() {
                     0
                 } else {
@@ -820,6 +831,7 @@ impl Inputs<'_> {
         if cancel.load(Ordering::Relaxed) {
             return Err(WorkflowError::Cancelled);
         }
+        self.policy.check_route_base(self.expected_base)?;
         self.policy.flow.outside(self.source)?;
         self.policy.verify_extensions(self.source)?;
         self.policy.validate_worker(self.worker)?;
@@ -901,6 +913,8 @@ pub enum WorkflowError {
         "each model selection must use a valid identifier and the provider assigned to its role"
     )]
     ProviderPolicy,
+    #[error("no eligible routing profile: {0}")]
+    Routing(Box<serde_json::Value>),
     #[error("unknown provider ID {0}")]
     UnknownProvider(String),
     #[error("provider {0} cannot perform role {1:?}")]
@@ -2130,6 +2144,7 @@ impl Candidate {
             .as_ref()
             .ok_or(WorkflowError::ReviewMismatch)?;
         // Fresh and restored implementations both pass through this point.
+        input.policy.check_route_paths(&changes.files)?;
         round.store.record_size(input, checkout.path(), &changes)?;
         let health = crate::health::Job::start(checkout.path(), &changes);
         let migration = migrations::GateRun::new(round, &changes);
@@ -2549,8 +2564,15 @@ impl Round<'_> {
     ) -> Result<bool, WorkflowError> {
         let empty = match self.checkout.stage(paths, parent) {
             Err(WorktreeError::NoChanges) if allow_empty => true,
+            Err(WorktreeError::OutOfScope(path)) => {
+                self.input
+                    .policy
+                    .check_route_paths(std::slice::from_ref(&path))?;
+                return Err(WorktreeError::OutOfScope(path).into());
+            }
             result => result?,
         };
+        self.input.policy.check_staged_route(self.checkout.path())?;
         if let Some(settings) = &self.input.policy.document.bugfix {
             settings.check_staged(self.checkout.path(), parent == self.checkout.base())?;
         }

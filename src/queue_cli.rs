@@ -478,6 +478,7 @@ pub(crate) fn resume(
         Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
     store.check_schedule()?;
     let cancel = cancellation(false)?;
+    let saved = store.saved_route(id)?;
     let result = if let Some(request) = store.queue_request(id)? {
         let _queue = store.lock_queue()?;
         anyhow::ensure!(!store.queue_stopped()?, "queue is stopped");
@@ -501,7 +502,7 @@ pub(crate) fn resume(
         let tracker = shared
             .as_ref()
             .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
-        Prepared::read(&request.spec, config)?.execute(
+        Prepared::read_saved(&request.spec, config, saved.as_ref())?.execute(
             &store,
             id,
             &cancel,
@@ -514,7 +515,13 @@ pub(crate) fn resume(
             "shared DIT configuration changed"
         );
         let spec: ExecutionSpec = serde_json::from_str(&store.resume_request(id)?)?;
-        Prepared::read(&spec, config)?.execute(&store, id, &cancel, None, Some(confirmed))
+        Prepared::read_saved(&spec, config, saved.as_ref())?.execute(
+            &store,
+            id,
+            &cancel,
+            None,
+            Some(confirmed),
+        )
     };
     match result {
         Err(error)
