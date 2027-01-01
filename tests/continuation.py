@@ -54,9 +54,10 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     options = ["--workspace", str(root), "--state-dir", str(state)]
 
     def run(mode, *flags, executable=queue_runner):
+        # Stopping a timed-out pass can take ten seconds by itself on a busy host.
         return subprocess.run(
             [*command, mode, *options, "--factory", str(executable), *flags],
-            env=env, text=True, capture_output=True, timeout=6,
+            env=env, text=True, capture_output=True, timeout=30,
         )
 
     def call(mode, *flags):

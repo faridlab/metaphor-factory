@@ -4,7 +4,9 @@ DIT #29 · Recovery of the local runner and a disposable environment
 
 ## Preserve the existing run
 
-Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its provider or gate processes have stopped. `run recover` clears the history hold after that confirmation. It does not stop processes.
+Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its host provider and gate processes have stopped. Recovery cannot stop host processes.
+
+For isolated runs, keep `artifacts/run-<id>.worker.json` in the state directory. Before clearing the hold, `run recover` uses the configured engine on the original socket to remove only containers with the label in that file. Each cleanup command has a four-second timeout. If cleanup fails, restore engine access and retry recovery. Factory deletes the file after successful cleanup. For older runs without a recorded label, check for leftover containers manually before reusing the checkout.
 
 Recovery also accounts for an interrupted check or review phase. An active Factory workflow holds a local run lease. Recovery returns an error while the lease is held.
 

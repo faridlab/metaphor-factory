@@ -120,6 +120,8 @@ Use a preloaded `alpine:3.22` base. Write a temporary JSON file containing
 ```sh
 ~/.local/bin/cargo-gate factory-gate-containers test --locked --offline --lib \
     isolation::tests::isolated_provider_child_cannot_write_controller_or_tracker -- --ignored --exact
+~/.local/bin/cargo-gate factory-gate-containers test --locked --offline --lib \
+    isolation::tests::recovery_removes_only_the_recorded_worker -- --ignored --exact
 ```
 
 ### Owner checks with real sign-in
