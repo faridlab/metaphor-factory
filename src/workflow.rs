@@ -25,7 +25,7 @@ use crate::{
     model_policy::{ModelSelection, ProviderPolicy},
     plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
-    review::ReviewPolicy,
+    review::{ReviewMode, ReviewPolicy},
     run::{RunId, RunStatus},
     secret_scan::{Exception, ScanError, Scanner},
     store::{AttemptOptions, RecordedAttempt, Store, StoreError},
@@ -34,6 +34,10 @@ use crate::{
 };
 
 mod repair;
+mod review_copy;
+mod review_passes;
+#[cfg(test)]
+mod review_tests;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,6 +78,11 @@ pub struct Policy {
 }
 
 impl Policy {
+    #[must_use]
+    pub fn review_with_files(&self) -> bool {
+        self.document.review.mode == ReviewMode::Context
+    }
+
     /// Parse a versioned, operator-owned workflow policy.
     ///
     /// # Errors
@@ -224,6 +233,20 @@ impl Policy {
         verify_claim: &dyn Fn() -> Result<(), DitError>,
         store: Option<&Store>,
     ) -> Result<(), WorkflowError> {
+        if self.review_with_files() {
+            let context = reviewer
+                .context_reviewer()
+                .map_err(|error| WorkflowError::ReviewHeld(error.to_string()))?;
+            let timeout = Duration::from_secs(self.document.timeout_seconds);
+            crate::provider::probe_for_run(&context, timeout, cancel)
+                .and_then(|caps| caps.require(Role::Review).map_err(ExecutionError::from))
+                .map_err(|error| match error {
+                    ExecutionError::Cancelled | ExecutionError::Cleanup { .. } => {
+                        WorkflowError::ProviderCompatibility(error)
+                    }
+                    _ => WorkflowError::ReviewHeld(error.to_string()),
+                })?;
+        }
         if let Some(policy) = &self.document.providers {
             policy.validate_models(
                 implementation,
@@ -348,6 +371,8 @@ pub enum WorkflowError {
     Input,
     #[error("execution cancelled")]
     Cancelled,
+    #[error("review held: {0}")]
+    ReviewHeld(String),
     #[error("the stored review does not match the current workflow inputs")]
     ReviewMismatch,
     #[error("the run already started; register a new run to retry")]
@@ -645,6 +670,7 @@ fn final_status(
         (
             Err(
                 WorkflowError::GateHeld(_)
+                | WorkflowError::ReviewHeld(_)
                 | WorkflowError::Secret(_)
                 | WorkflowError::Gate(GateError::Secret(_))
                 | WorkflowError::Approval(ApprovalError::Secret(_)),
@@ -1061,6 +1087,7 @@ impl Round<'_> {
             project: self.input.source,
             selection: self.input.policy.model(role),
             round: self.number,
+            review_pass: None,
             verify_claim: self.verify_claim,
         }
     }
@@ -1225,10 +1252,8 @@ impl Round<'_> {
             input,
             checkout,
             artifacts,
-            cancel,
             ..
         } = *self;
-        let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
         let handoff = Handoff::try_from(Draft {
             version: 1,
             run_id: input.run.get(),
@@ -1243,36 +1268,35 @@ impl Round<'_> {
         })?;
         let handoff_path = input.state_dir.join(artifacts).join("handoff.json");
         write_record(&handoff_path, &handoff)?;
-        let checks = assess_checks(input, checkout, changes, artifacts)?;
+        let mut checks = assess_checks(input, checkout, changes, artifacts)?;
         let body = format!(
-            "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n{patch}",
+            "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n",
             input.task,
             serde_json::to_string(&handoff)?,
             serde_json::to_string(&checks)?,
         );
-        if body.len() > MAX_INPUT_BYTES {
-            return Err(WorkflowError::Input);
+        let (mut review, offset) = context::review_prompt(
+            checkout.path(),
+            input.scope,
+            &body,
+            input.policy.review_with_files(),
+        )
+        .map_err(|error| match error {
+            ContextError::ContextLimit => WorkflowError::ReviewHeld(
+                "review instructions and handoff exceed the 256 KiB prompt limit".into(),
+            ),
+            other => other.into(),
+        })?;
+        if review.snapshot.revision != changes.tested.as_str() {
+            return Err(WorkflowError::ReviewMismatch);
         }
-        let review = context::assemble(checkout.path(), input.scope, Role::Review, &body, None)?;
-        input.scanner().check("review prompt", &review.prompt)?;
         write_record(
             &input.state_dir.join(artifacts).join("review-context.json"),
             &review.snapshot,
         )?;
         store.ensure_current(input.run)?;
         store.set_status(input.run, RunStatus::Reviewing)?;
-        let result = store.execute_round(
-            input.run,
-            reviewer,
-            &Request {
-                role: Role::Review,
-                checkout: checkout.path(),
-                prompt: &review.prompt,
-            },
-            timeout,
-            cancel,
-            self.attempt_options(Role::Review),
-        )?;
+        let result = self.review_passes(reviewer, &mut review, offset, patch, &mut checks)?;
         self.check_owner()?;
         // Once review evidence is durable, the next step is publication.
         if !input.policy.document.metaphor_done && store.close_cancellation(input.run)? {

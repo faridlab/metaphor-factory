@@ -30,9 +30,19 @@ impl Severity {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReviewMode {
+    #[default]
+    PatchOnly,
+    Context,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReviewPolicy {
+    #[serde(default)]
+    pub(crate) mode: ReviewMode,
     #[serde(default)]
     pub(crate) blocking_severity: Severity,
 }

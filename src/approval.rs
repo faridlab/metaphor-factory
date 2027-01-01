@@ -323,7 +323,10 @@ impl Store {
     }
 }
 
-fn checked_review(scanner: Scanner<'_>, text: &str) -> Result<ReviewOutput, ApprovalError> {
+pub(crate) fn checked_review(
+    scanner: Scanner<'_>,
+    text: &str,
+) -> Result<ReviewOutput, ApprovalError> {
     // Check decoded strings too. JSON escapes can split a credential in the wire format.
     scanner.check("review-details.json", text)?;
     let report: ReviewOutput = serde_json::from_str(text)?;

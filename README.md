@@ -110,6 +110,8 @@ Approval requires clean, current review evidence and an explicit operator action
 
 Set `retention_days` in `factory.json` to enable cleanup. `metaphor-factory clean` reports the recorded paths it can remove and estimates the bytes they occupy. Use `clean --apply` to remove them. Cleanup considers cancelled runs, runs explicitly superseded by a replacement, and approved runs with completed integration. A worktree must be detached, clean including ignored files, and have its revision reachable from a local branch. Audit history, handoff, reviews and receipts are retained. Gate and completion logs named by their receipts can expire with the run.
 
+Review defaults to `"mode": "patch_only"` in the `review` section. To let Claude inspect callers, helpers and tests, set `"review": {"mode": "context"}` in the operator policy. Context review requires a Claude Code installation that documents file confinement. Read the [review permissions and evidence](docs/local-audit.md#review-permissions-and-evidence) before enabling it. Both modes split large patches by file and record each pass.
+
 Set `review.blocking_severity` to `critical`, `major`, `minor`, or `nit` to choose the lowest blocking severity. The default is `minor`. The console shows all findings grouped by severity and marks locations outside the reviewed patch or supplied context as unanchored.
 
 If a review leaves blocking findings, return the DIT issue to the ready queue and register the new run with `--supersedes "$PREVIOUS_RUN"` against the same tracker and issue. Factory links the runs and includes the recorded findings with the new task. Execute the replacement with its own reviewed task, policy and base.

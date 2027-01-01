@@ -22,9 +22,27 @@ Run `console usage` to total the fields providers reported across attempts, incl
 ## Execution boundaries
 
 - Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and a single provider execution lock per state database.
-- Claude review uses its restricted mode with tools disabled. Its input is the scoped guidance, patch and validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
+- Claude review defaults to restricted mode with tools disabled. The default input includes scoped guidance, the patch and the validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
 - The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Native, Orcargo, and Metaphor completion checks inherit a basic host environment. Additional names are declared separately for each check. Names resembling credentials are withheld even when requested.
 - Factory consumes native checks and read-only Orcargo health or readiness checks. A project release or production operation follows its existing owner-controlled procedure.
+
+## Review permissions and evidence
+
+Keep `review.mode` unset or use `patch_only` for sensitive projects. Set it to `context` to let the reviewer inspect a temporary copy in the run’s artifact directory. Factory reads regular UTF-8 text blobs up to 8 MiB from the tested commit. It skips symlinks, Git links, ignored files, Git metadata, agent instructions, sensitive filenames and files flagged by the secret scanner. For recognized source extensions, words such as `token` or `password` in a path are allowed. The content scan and explicit exclusions such as `.env` and `.ssh` still apply. The copy uses no secret exceptions. These filters cannot recognize every credential. The separately scanned patch still includes all changes.
+
+In context mode Factory starts Claude Code in that directory with no additional working directories. It checks the CLI help before implementation and before each review call. Missing options or missing documentation of file confinement hold the run.
+
+- `--restricted` confines file tools to the working directories and ignores user, project and local settings. `--tools Read,Grep,Glob` omits shell, write and web tools. `--permission-mode dontAsk` denies operations that would prompt.
+- `--safe-mode` disables customizations including automatic instructions, installed plugins and user and project hooks. `--disable-slash-commands` disables skills and commands. Factory omits repository guidance from the context prompt and treats repository content as untrusted.
+- `--strict-mcp-config` excludes configured MCP servers. Factory supplies no MCP configuration, uses `--no-chrome` and `--no-session-persistence`, and rejects unexpected tools or MCP servers reported at startup.
+
+The trusted CLI runs on the host with provider authentication and network access. Admin-managed settings and managed plugin hooks can still apply. File confinement depends on the CLI. Read-only file and directory permissions add write protection. They do not sandbox the host process or stop its owner from changing permissions. Factory removes the copy after success, failure or cancellation.
+
+Each context prompt and the `omitted` field in `review-files.json` give the total number of withheld tracked paths and list up to 64 paths with reasons, capped at 8 KiB of compact JSON. Factory redacts paths that trigger the secret scanner or contain control characters. An omitted file exists in the tested revision even though the reviewer cannot open it in the copy.
+
+The `attempts` field in `review-files.json` lists paths relative to the copy for successful `Read` calls by attempt. Factory matches tool calls to results. Search matches alone do not count as opened files. A reported edit or command attempt is recorded and fails the review.
+
+Both modes budget 256 KiB for the complete prompt. If the patch needs multiple calls, `review_pass` events identify each file group and the final synthesis. All group findings count toward approval. The final pass combines the summaries and can add cross-file findings. An oversized file or synthesis holds the run. A failed call stops review without an approval receipt.
 
 ## Verification
 

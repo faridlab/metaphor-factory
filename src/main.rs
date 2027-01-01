@@ -364,9 +364,13 @@ fn access_check(
     let worker = config.unattended_worker.as_ref().ok_or_else(|| anyhow::anyhow!(
                 "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
             ))?;
-    if let Some(path) = policy {
-        metaphor_factory::workflow::Policy::decode(&read_input(path)?)?.verify_worker()?;
-    }
+    let context = if let Some(path) = policy {
+        let policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+        policy.verify_worker()?;
+        policy.review_with_files()
+    } else {
+        false
+    };
     worker.open()?;
     if let Some(name) = tracker {
         metaphor_factory::codex::Codex::verified_host(
@@ -409,8 +413,8 @@ fn access_check(
                 "location": "host",
                 "cli": ["Claude sign-in", "provider network"],
                 "reviewer": ["supplied review context"],
-                "tools": [],
-                "blocked": ["file tools", "shell", "MCP", "browser"],
+                "tools": if context { vec!["Read","Grep","Glob"] } else { vec![] },
+                "blocked": [if context { "writes" } else { "file tools" }, "shell", "MCP", "browser"],
             },
         }),
     )
