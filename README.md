@@ -198,6 +198,93 @@ metaphor-factory queue decisions
 
 One local worker processes a pass in registration order by default. Set `queue work --jobs 2` to allow two independent runs to overlap. The worker fills each slot as it becomes available. Runs that share a Git repository are scheduled separately, including linked worktrees. The worker keeps one slot for runs with an Orcargo environment, and each run keeps implementation, gates, and review in order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Run `queue work --watch` to pick up new entries automatically and retry holds when conditions change. Watch mode polls every 15 seconds by default. Use `--every` to set the interval and Ctrl-C to stop. A single pass remains the default. Use `run approve` or `console approve` with the exact revision reported by the decision view.
 
+### Estimate overlap before dispatch
+
+The optional `overlap` section in `factory.json` defaults to `off`. Start with
+`warn` to see the estimates before each dispatch. Choose `hold` to defer
+a new run on a matching area or contract. The following example also names
+the two files that represent a contract across repositories.
+
+```json
+{
+  "overlap": {
+    "mode": "hold",
+    "contracts": [
+      {
+        "name": "inventory",
+        "files": [
+          {"workspace": "sample", "project": "service", "file": "schema/api.json"},
+          {"workspace": "sample", "project": "client", "file": "bindings/api.ts"}
+        ]
+      }
+    ]
+  }
+}
+```
+
+The worker estimates `independent`, `same_area` or `same_contract`. It uses
+the policy's write scope plus files and symbols named in the task, such as
+`client/main.rs` and `reserve()`. A directory covers its descendants.
+A broad write scope can produce extra warnings. For a reviewed run the
+actual changed files and patch replace the plan. Changes to public declarations
+and new calls in another patch can match even across folders. The worker
+also compares two open reviews after implementation to catch calls missing
+from the task description. This later estimate is advisory. Name matching
+can miss aliases, generated callers and multiline declarations.
+
+Linked worktrees share one repository. Across repositories only a configured
+pair of files can match. Agree on a compatible contract first, integrate the
+definition, then run its consumers. **One active writer per repository still
+applies**, even for independent estimates or an override. Multiple active runs
+in one repository are outside this version. Estimates use no models and all
+review, approval and integration checks remain mandatory.
+
+`queue work` prints the estimate before dispatch. `queue status`, `queue decisions`,
+`console` and `console show <run>` read the last worker estimates locally.
+Evidence includes the other run, paths, matching symbol or contract when
+available, and proposed order. Informational estimates do not use up the
+owner decision limit. A held entry stays undispatched with reason `overlap`.
+The next pass checks again automatically, including under `--watch`. A
+cancelled, failed or superseded run drops out. A request for changes remains
+open until resolved or superseded. Approval alone keeps the estimate active
+until a matching integration receipt exists or the approved commit is already
+in the queued base. For pull requests, refresh the receipt with `run integrate`
+after merge. The worker never changes an approved base or rebases queued
+work.
+
+To accept an estimate for one queued run and one reviewed run, supply the
+other run's full revision from the estimate and explain the decision.
+
+```sh
+metaphor-factory queue override-overlap 12 9 --revision "$TESTED_COMMIT" \
+  --operator "$OPERATOR" --reason "Both versions accept the old argument"
+```
+
+The worker records the operator, reason and time against the ordered run
+pair and the reviewed base and tested Git object IDs. A different diff
+needs a new decision. Other matching runs still hold the task.
+
+Open GitHub pull requests, including people's work, are checked only for
+targets explicitly listed in `overlap.pull_requests`. For example, add
+`"pull_requests": [{"workspace":"sample","project":"service","repository":"example/service"}]`
+inside `overlap`. This allows the worker to use the local GitHub CLI and the
+network once per listed repository per pass. It compares file paths for up
+to 20 open PRs. An unavailable command, timeout (four seconds) or failed
+request reports `not checked`. Only an observed match can cause a hold.
+
+The worker considers up to 32 active or reviewed records, prioritizing
+unapproved work and newer IDs. While a repository is busy, the worker
+previews the first 32 pending entries and checks each eligible run again
+before dispatch. It uses at most 256 paths of up to 512 bytes each and
+512 symbol signals per area. It reads recorded repair patches or compares the two
+commits with a two-second timeout. Patch and network output are limited
+to 1 MiB each. The worker caches up to 64 parsed diffs by Git object IDs
+and reads at most eight uncached patches per pass. It checks up to 16 pairs
+for Git ancestry per pass (250 ms each). Without proof of integration the
+review stays open. When a limit cuts short the comparison or evidence is
+missing, the worker marks the estimate `partial` and uses the available
+paths and symbols. An independent estimate can miss an overlap.
+
 ### Publish an approved revision
 
 For delivery, add an `integration` section to the execution policy before review.

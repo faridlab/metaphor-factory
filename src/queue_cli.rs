@@ -17,6 +17,7 @@ use metaphor_factory::{
     gates::GateError,
     handoff::Revision,
     isolation::IsolationError,
+    overlap::{Inspector, Mode, Work},
     queue::{Decision, QueueHold, QueueRequest},
     run::{RunId, RunStatus},
     safety,
@@ -135,6 +136,17 @@ pub(crate) enum View {
     Pause { id: RunId },
     /// Resume a paused queued run.
     Resume { id: RunId },
+    /// Allow one queued run to overlap a specific reviewed revision.
+    OverrideOverlap {
+        id: RunId,
+        other: RunId,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        operator: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// Show local worker activity and queue counts.
     Status,
     /// Display queue entries and their current state.
@@ -273,19 +285,58 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
             store.set_queue_paused(id, paused)?;
             write_json(stdout, &json!({ "run_id": id, "paused": paused }))
         }
+        View::OverrideOverlap {
+            id,
+            other,
+            revision,
+            operator,
+            reason,
+        } => {
+            let store = Store::open_for_write(&config.database_path())?;
+            store.override_overlap(id, other, &revision, &operator, &reason)?;
+            write_json(
+                stdout,
+                &json!({"run_id":id, "other_run":other,"revision":revision,
+                "operator":operator,"reason":reason}),
+            )
+        }
         View::Status => status(config, stdout),
-        View::List | View::Decisions => {
-            let path = config.database_path();
-            if !path.try_exists()? {
-                return write_json(stdout, &json!([]));
-            }
-            let store = Store::open_for_read(&path)?;
-            if matches!(view, View::Decisions) {
-                write_json(stdout, &store.queue_decisions()?)
+        View::List | View::Decisions => list(config, matches!(view, View::Decisions), stdout),
+    }
+}
+
+fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<()> {
+    let path = config.database_path();
+    if !path.try_exists()? {
+        return write_json(stdout, &json!([]));
+    }
+    let store = Store::open_for_read(&path)?;
+    if decisions {
+        let decisions = store.queue_decisions()?;
+        if config.overlap.mode == Mode::Off {
+            return write_json(stdout, &decisions);
+        }
+        let mut rows: Vec<_> = decisions
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        for report in store.overlap_estimates(None)? {
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|row| row["run"]["id"] == report["run_id"])
+            {
+                row["overlap_estimate"] = report;
             } else {
-                write_json(stdout, &store.queue_items()?)
+                rows.push(json!({
+                    "reason":"overlap_estimate",
+                    "run_id":report["run_id"],
+                    "overlap_estimate":report
+                }));
             }
         }
+        write_json(stdout, &rows)
+    } else {
+        write_json(stdout, &store.queue_items()?)
     }
 }
 
@@ -303,6 +354,8 @@ struct Status {
     decisions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     decision_limit: Option<Blockers>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    overlap_estimates: Vec<serde_json::Value>,
 }
 
 fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -331,6 +384,9 @@ fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
     if path.try_exists()? {
         let store = Store::open_for_read(&path)?;
         let decisions = store.queue_decisions()?;
+        if config.overlap.mode != Mode::Off {
+            summary.overlap_estimates = store.overlap_estimates(None)?;
+        }
         summary.decisions = decisions.len();
         summary.decision_limit = config.decision_limits.blockers(&decisions);
         summary.stopped |= store.queue_stopped()?;
@@ -429,10 +485,12 @@ struct Resources {
     repository: Option<PathBuf>,
     project: Option<Project>,
     orcargo: bool,
+    work: Option<Work>,
 }
 
 impl Resources {
     fn for_request(config: &Config, request: &QueueRequest) -> Self {
+        let id = request.run;
         let selected = serde_json::from_str::<Request>(&request.request)
             .ok()
             .and_then(|request| {
@@ -441,10 +499,22 @@ impl Resources {
                     metaphor_factory::worktree::common_directory(&selected.project_root).ok();
                 let orcargo = selected.orcargo_target().is_some();
                 let target = request.spec.target;
+                let project = (target.workspace, target.project);
+                let work = (config.overlap.mode != Mode::Off).then(|| {
+                    Work::planned(
+                        id,
+                        project.clone(),
+                        repository.clone(),
+                        &request.spec.policy,
+                        &request.spec.task,
+                        &request.spec.base,
+                    )
+                });
                 Some(Self {
                     repository,
                     orcargo,
-                    project: Some((target.workspace, target.project)),
+                    work,
+                    project: Some(project),
                 })
             });
         selected.unwrap_or_default()
@@ -470,6 +540,7 @@ fn work(
     let store = Store::open_for_write(&config.database_path())?;
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
+    let mut inspector = Inspector::new(&config.overlap, &cancel);
     loop {
         if store.queue_stopped()? {
             return Ok(());
@@ -495,7 +566,15 @@ fn work(
             }
             None => 0,
         };
-        let failures = work_pass(config, &store, jobs, &cancel, priority, &mut stdout)?;
+        let failures = work_pass(
+            config,
+            &store,
+            jobs,
+            &cancel,
+            priority,
+            &mut inspector,
+            &mut stdout,
+        )?;
         if let Some(reason) = safety::reason(config.state_dir()) {
             return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
         }
@@ -533,15 +612,11 @@ fn work(
     }
 }
 
-fn work_pass(
+fn pending_requests(
     config: &Config,
     store: &Store,
-    jobs: usize,
-    cancel: &AtomicBool,
     priority: Option<(RunId, &str)>,
-    mut stdout: impl Write,
-) -> anyhow::Result<usize> {
-    let path = config.database_path();
+) -> anyhow::Result<VecDeque<(QueueRequest, Resources)>> {
     let mut pending = store
         .queued_requests()?
         .into_iter()
@@ -563,6 +638,22 @@ fn work_pass(
         );
     }
 
+    Ok(pending)
+}
+
+fn work_pass(
+    config: &Config,
+    store: &Store,
+    jobs: usize,
+    cancel: &AtomicBool,
+    priority: Option<(RunId, &str)>,
+    inspector: &mut Inspector<'_>,
+    mut stdout: impl Write,
+) -> anyhow::Result<usize> {
+    let path = config.database_path();
+    let mut pending = pending_requests(config, store, priority)?;
+    inspector.begin();
+    inspector.refresh(store)?;
     thread::scope(|scope| -> anyhow::Result<usize> {
         let mut active: Vec<(RunId, Resources)> = Vec::new();
         let mut failures = 0;
@@ -590,6 +681,19 @@ fn work_pass(
                     break;
                 };
                 let id = entry.run;
+                if !entry.resume_publication
+                    && let Some(work) = &resources.work
+                {
+                    let (held, estimate) = inspector.check(
+                        store,
+                        work,
+                        active.iter().filter_map(|(_, r)| r.work.as_ref()),
+                    )?;
+                    write_json(&mut stdout, &estimate)?;
+                    if held {
+                        continue;
+                    }
+                }
                 active.push((id, resources));
                 let sender = sender.clone();
                 let path = &path;
@@ -614,13 +718,40 @@ fn work_pass(
             if active.is_empty() {
                 return Ok(failures);
             }
+            preview_busy(&pending, &active, inspector, store)?;
             let (id, result) = receiver.recv()?;
             active.retain(|(running, _)| running.get() != id.get());
             if !report_result(store, &mut stdout, id, result)? {
                 failures += 1;
             }
+            inspector.refresh(store)?;
         }
     })
+}
+
+// A repository lease always wins. Show the estimate while the first run is
+// active and reassess its real patch before dispatch.
+fn preview_busy(
+    pending: &VecDeque<(QueueRequest, Resources)>,
+    active: &[(RunId, Resources)],
+    inspector: &mut Inspector<'_>,
+    store: &Store,
+) -> anyhow::Result<()> {
+    for (entry, resource) in pending.iter().take(32) {
+        if !entry.resume_publication
+            && let Some(work) = &resource.work
+            && active.iter().any(|(_, busy)| {
+                resource.repository.is_some() && resource.repository == busy.repository
+            })
+        {
+            inspector.check(
+                store,
+                work,
+                active.iter().filter_map(|(_, r)| r.work.as_ref()),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn report_result(

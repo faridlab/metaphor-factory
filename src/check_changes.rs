@@ -526,6 +526,10 @@ fn test(kind: Kind, line: &str) -> bool {
     }
 }
 
+pub(crate) fn declaration_name<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    words.next()?.split('(').next()
+}
+
 fn test_name<'a>(
     kind: Kind,
     index: usize,
@@ -571,7 +575,7 @@ fn test_name<'a>(
         }
         let mut words = declaration.split_whitespace();
         if words.any(|word| word == keyword) {
-            let name = words.next()?.split('(').next()?;
+            let name = declaration_name(words)?;
             return Some((u32::try_from(index + 1).ok()?, name));
         }
         if !text.starts_with("#[") {

@@ -28,6 +28,9 @@ pub(crate) struct Config {
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) overlap: metaphor_factory::overlap::Settings,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) decision_sources: BTreeMap<String, metaphor_factory::workflow::DecisionSource>,
     #[cfg(unix)]
     #[serde(default)]

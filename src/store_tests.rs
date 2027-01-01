@@ -83,13 +83,19 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
         let prefix = nonce(&store)?;
         store
             .connection
-            .execute_batch("DROP TABLE migration_databases;")?;
+            .execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE migration_databases;")?;
         store
             .connection
             .pragma_update(None, "user_version", version)?;
         drop(store);
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 21);
+        assert_eq!(schema_version(&upgraded.connection)?, 23);
+        upgraded
+            .connection
+            .prepare("SELECT report FROM overlap_estimates")?;
+        upgraded
+            .connection
+            .prepare("SELECT base,revision,reason FROM overlap_overrides")?;
         assert_eq!(nonce(&upgraded)?, prefix);
         upgraded.ensure_resources_released(run)?;
         upgraded.connection.execute(
@@ -111,8 +117,8 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 21);
-        db.execute_batch("DROP TABLE migration_databases;")?;
+        assert_eq!(schema_version(db)?, 23);
+        db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE migration_databases;")?;
         if version < 20 {
             db.execute_batch(
                 "DROP TABLE watchdog_runs; DROP TABLE factory_creations; DROP TABLE held_results;",
