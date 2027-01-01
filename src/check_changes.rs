@@ -15,6 +15,11 @@ use crate::{
 #[derive(Default, Serialize)]
 pub(crate) struct Assessment {
     changed_existing_tests: BTreeSet<PathBuf>,
+    // Keep both sides of renames for the repair guard without changing review receipts.
+    #[serde(skip)]
+    pub(crate) touched: BTreeSet<PathBuf>,
+    #[serde(skip)]
+    protected: BTreeSet<PathBuf>,
     not_checked: BTreeSet<PathBuf>,
     pub(crate) findings: Vec<ReportedFinding>,
 }
@@ -102,6 +107,8 @@ impl Signal {
     }
 }
 
+const RUST_TEST_MARKER: &str = "#[cfg(test)]";
+
 pub(crate) fn assess(
     root: &Path,
     base: &Revision,
@@ -129,42 +136,182 @@ pub(crate) fn assess(
             old
         };
         let path = Path::new(new);
-        let Some(kind) = kind(path).or_else(|| kind(Path::new(old))) else {
+        let original = Path::new(old);
+        result.touched.insert(original.to_owned());
+        result.touched.insert(path.to_owned());
+        if status != "A"
+            && (test_path(original)
+                || matches!(kind(original), Some(Kind::Configuration | Kind::Snapshot))
+                || matches!(
+                    original.file_name().and_then(|name| name.to_str()),
+                    Some("Makefile" | "metaphor.done.json" | "phpcs.xml" | "tsconfig.json")
+                ))
+        {
+            result.protected.insert(original.to_owned());
+        }
+        let Some(file_kind) = kind(path).or_else(|| kind(original)) else {
             result.not_checked.insert(path.to_owned());
             continue;
         };
         if status == "A" {
             let after = git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?;
-            result.compare_signals(path, false, &Signals::new(), &signals(kind, &after));
+            result.compare_signals(path, false, &Signals::new(), &signals(file_kind, &after));
             continue;
         }
         let before = git::text(root, &["show", &format!("{}:{old}", base.as_str())])?;
+        if old != new
+            && let Some(previous) = kind(original)
+            && before.lines().any(|line| test(previous, line.trim()))
+        {
+            result.protected.insert(original.to_owned());
+        }
         let after = if status == "D" {
             String::new()
         } else {
             git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?
         };
-        result.compare(path, kind, &before, &after, status == "D");
+        let findings = result.findings.len();
+        result.compare(path, file_kind, &before, &after, status == "D");
+        // Review still reports every changed test file. Only the repair guard
+        // distinguishes edits confined to production code in a Rust source file.
+        if result.changed_existing_tests.contains(path)
+            || (kind(original) == Some(Kind::Rust)
+                && before.lines().any(|line| line.trim() == RUST_TEST_MARKER))
+        {
+            let production_only = file_kind == Kind::Rust
+                && status == "M"
+                && !test_path(path)
+                && result.findings.len() == findings
+                && unchanged_rust_tests(&before, &after);
+            if !production_only {
+                result.protected.insert(path.to_owned());
+            }
+        }
     }
     Ok(result)
 }
 
+fn known_test_path(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part.as_os_str().to_str(), Some("tests" | "__tests__")))
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                [".test.", ".spec.", "Test.php"]
+                    .iter()
+                    .any(|pattern| name.contains(pattern))
+            })
+}
+
+fn test_path(path: &Path) -> bool {
+    known_test_path(path)
+        || path.components().any(|part| part.as_os_str() == "test")
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                matches!(name, "test.rs" | "tests.rs")
+                    || name.starts_with("test_")
+                    || name.contains("_test.")
+                    || name.contains("_tests.")
+            })
+}
+
+fn unchanged_rust_tests(before: &str, after: &str) -> bool {
+    let (Some((old, tests)), Some((new, updated))) =
+        (rust_test_split(before), rust_test_split(after))
+    else {
+        return false;
+    };
+    // A blank line does not detach an attribute from the following module.
+    let previous = old.trim_end().lines().next_back();
+    let current = new.trim_end().lines().next_back();
+    if previous != current
+        && [previous, current]
+            .into_iter()
+            .flatten()
+            .any(|line| !line.ends_with(['}', ';']))
+    {
+        return false;
+    }
+
+    tests == updated
+        && old
+            .lines()
+            .filter(|line| sensitive_rust_line(line))
+            .eq(new.lines().filter(|line| sensitive_rust_line(line)))
+}
+
+fn sensitive_rust_line(line: &str) -> bool {
+    if has(line, &["/*", "*/", "macro_rules", "#![", "cfg"]) {
+        return true;
+    }
+
+    // Track quote parity on this line only. Skipping escape pairs handles
+    // both escaped quotes and even runs of backslashes before a closing quote.
+    let mut quoted = false;
+    let mut bytes = line.as_bytes();
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        match byte {
+            b'r' if !quoted && matches!(rest.first(), Some(b'"' | b'#')) => return true,
+            b'\'' if !quoted && rest.starts_with(b"\"'") => bytes = &rest[2..],
+            b'\\' if !rest.is_empty() => bytes = &rest[1..],
+            b'"' => quoted = !quoted,
+            _ => {}
+        }
+    }
+    quoted
+}
+
+fn rust_test_split(source: &str) -> Option<(&str, &str)> {
+    let offset = source.find(RUST_TEST_MARKER)?;
+    let (prefix, tail) = source.split_at(offset);
+    if (!prefix.is_empty() && !prefix.ends_with('\n'))
+        || tail.lines().next() != Some(RUST_TEST_MARKER)
+        || tail[RUST_TEST_MARKER.len()..].contains(RUST_TEST_MARKER)
+        || prefix
+            .lines()
+            .any(|line| line.contains('#') && line.contains("test"))
+    {
+        return None;
+    }
+
+    // Compare original bytes, including the line endings on attached guidance.
+    let mut start = offset;
+    for line in prefix.split_inclusive('\n').rev() {
+        let text = line.trim();
+        if text.starts_with("//")
+            || (text.starts_with("#[") && text.ends_with(']'))
+            || (text.starts_with("/*") && text.ends_with("*/"))
+        {
+            start -= line.len();
+        } else if text.ends_with(']') || text.ends_with("*/") {
+            // The beginning of a multiline attribute or comment is ambiguous.
+            return None;
+        } else {
+            break;
+        }
+    }
+    Some(source.split_at(start))
+}
+
 impl Assessment {
+    pub(crate) fn protected_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.protected.iter().chain(
+            self.findings
+                .iter()
+                .filter(|finding| finding.severity != Severity::Nit)
+                .filter_map(|finding| finding.file.as_ref()),
+        )
+    }
+
     fn compare(&mut self, path: &Path, kind: Kind, before: &str, after: &str, deleted: bool) {
         let old = signals(kind, before);
         let new = signals(kind, after);
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        let test_file = old.contains_key(&Signal::Test)
-            || path
-                .components()
-                .any(|part| matches!(part.as_os_str().to_str(), Some("tests" | "__tests__")))
-            || [".test.", ".spec.", "Test.php"]
-                .iter()
-                .any(|name| file_name.contains(name))
-            || kind == Kind::Snapshot;
+        let test_file =
+            old.contains_key(&Signal::Test) || known_test_path(path) || kind == Kind::Snapshot;
         if test_file {
             self.changed_existing_tests.insert(path.to_owned());
         }

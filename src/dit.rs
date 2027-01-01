@@ -229,7 +229,14 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
     ) -> Result<(), DitError> {
-        self.record_with_revision(claim, id, disposition, None)
+        self.record_with_revision(
+            claim,
+            id,
+            disposition,
+            None,
+            #[cfg(unix)]
+            false,
+        )
     }
 
     pub(crate) fn record_with_revision(
@@ -238,9 +245,14 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
         tested: Option<&crate::handoff::Revision>,
+        #[cfg(unix)] verify: bool,
     ) -> Result<(), DitError> {
         #[cfg(unix)]
         let _mutation = self.lock_mutation()?;
+        #[cfg(unix)]
+        if verify {
+            self.verify_local_claim_locked(claim)?;
+        }
         let (message, status) = match disposition {
             Disposition::ReadyForReview => ("is ready for review", "review"),
             Disposition::Failed => ("did not pass its required steps", "todo"),
@@ -263,16 +275,54 @@ impl Tracker<'_> {
     }
 
     #[cfg(unix)]
+    pub(crate) fn verify_claim(&self, claim: &Claim) -> Result<(), DitError> {
+        if let Self::Shared(shared) = self {
+            return shared.verify_claim(claim);
+        }
+        let _mutation = self.lock_mutation()?;
+        self.verify_local_claim_locked(claim)
+    }
+
+    #[cfg(unix)]
+    fn verify_local_claim_locked(&self, claim: &Claim) -> Result<(), DitError> {
+        let state = || {
+            let current = self.issue_context(&claim.issue_id)?;
+            if current.id != claim.issue_id || current.status != "in_progress" {
+                return Err(DitError::StaleClaim);
+            }
+            current
+                .claim
+                .filter(|lease| lease.by.as_deref() == Some(claim.actor.as_str()))
+                .map(|lease| lease.state)
+                .ok_or(DitError::StaleClaim)
+        };
+        match state()?.as_str() {
+            "live" => Ok(()),
+            "stale" => {
+                // DIT also checks the actor on renewal. A takeover outside the
+                // Factory lock must never fall back to acquiring a new claim.
+                self.invoke(Some(&claim.actor), "claim", &[&claim.issue_id, "--renew"])?;
+                if state()? != "live" {
+                    return Err(DitError::StaleClaim);
+                }
+                Ok(())
+            }
+            _ => Err(DitError::StaleClaim),
+        }
+    }
+
+    #[cfg(unix)]
     pub(crate) fn record_result(
         &self,
         claim: &Claim,
         id: RunId,
         disposition: Disposition,
         tested: Option<&crate::handoff::Revision>,
+        verify: bool,
     ) -> Result<(), DitError> {
         match self {
             Self::Shared(shared) => shared.record(claim, id, disposition, tested),
-            _ => self.record_with_revision(claim, id, disposition, tested),
+            _ => self.record_with_revision(claim, id, disposition, tested, verify),
         }
     }
 

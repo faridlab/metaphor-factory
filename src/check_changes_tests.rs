@@ -162,3 +162,115 @@ fn a_possibly_discarded_error_is_reported_without_blocking_approval() -> Result<
     assert!(matches!(result.findings.as_slice(), [finding] if finding.severity == Severity::Nit));
     Ok(())
 }
+
+#[test]
+fn only_an_unchanged_rust_test_tail_allows_production_repairs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::create_dir(root.join("tests"))?;
+    let source = "fn value() -> i32 { 1 }\n\n// Attached\n#[allow(dead_code)]\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn check() { assert_eq!(super::value(), 3); }\n}\n";
+    let fixed = source.replace("{ 1 }", "{ 3 }");
+    let cases = rust_repair_cases(&fixed);
+    for (path, _) in &cases {
+        fs::write(root.join(path), source)?;
+    }
+    let inline = "#[test]\nfn other() {}\n";
+    fs::write(root.join("external.rs"), "#[cfg(test)]\nmod tests;\n")?;
+    for (path, body) in [
+        ("inline.rs", inline.to_owned()),
+        ("prior.rs", format!("{inline}{source}")),
+    ] {
+        fs::write(root.join(path), body)?;
+    }
+    let base = commit(root)?;
+    fs::write(root.join("external.rs"), "mod tests;\n")?;
+    for (path, after) in &cases {
+        fs::write(root.join(path), after)?;
+    }
+    fs::write(root.join("inline.rs"), format!("fn value() {{}}\n{inline}"))?;
+    fs::write(root.join("prior.rs"), format!("{inline}{fixed}"))?;
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    let external = Path::new("external.rs");
+    assert!(!result.changed_existing_tests.contains(external));
+    assert!(result.protected_paths().any(|path| path == external));
+    for path in cases
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(["inline.rs", "prior.rs"])
+    {
+        assert!(result.changed_existing_tests.contains(Path::new(path)));
+        assert_eq!(
+            result.protected_paths().any(|item| item == Path::new(path)),
+            !matches!(
+                path,
+                "lib.rs" | "format.rs" | "derive.rs" | "error.rs" | "char.rs" | "escaped.rs"
+            ),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+fn rust_repair_cases(fixed: &str) -> Vec<(&'static str, String)> {
+    let marker = "#[cfg(test)]";
+    vec![
+        ("lib.rs", fixed.to_owned()),
+        (
+            "format.rs",
+            format!("fn label() {{ format!(\"x\"); }}\n{fixed}"),
+        ),
+        (
+            "derive.rs",
+            format!("#[derive(Debug)]\nstruct Value;\n{fixed}"),
+        ),
+        (
+            "error.rs",
+            format!("#[error(\"error\")]\nstruct Failure;\n{fixed}"),
+        ),
+        ("char.rs", format!("const QUOTE: char = '\"';\n{fixed}")),
+        (
+            "escaped.rs",
+            format!("const S: &str = \"a\\\"b\";\n{fixed}"),
+        ),
+        ("raw.rs", format!("const S: &str = r#\"open\";\n{fixed}")),
+        ("byte_raw.rs", format!("const S: &[u8] = br\"x\";\n{fixed}")),
+        ("c_raw.rs", format!("const S: &CStr = cr#\"x\"#;\n{fixed}")),
+        ("odd.rs", format!("const S: &str = \"a\\\";\n{fixed}")),
+        (
+            "blank_cfg.rs",
+            fixed.replace("// Attached", "#[cfg(any())]\n\n// Attached"),
+        ),
+        (
+            "blank_allow.rs",
+            fixed.replace("// Attached", "#[allow(dead_code)]\n\n// Attached"),
+        ),
+        (
+            "blank_attr.rs",
+            fixed.replace("// Attached", "#[other]\n\n// Attached"),
+        ),
+        ("production_cfg.rs", format!("#[cfg(any())]\n{fixed}")),
+        ("tests/lib.rs", fixed.to_owned()),
+        ("tests.rs", fixed.to_owned()),
+        ("changed.rs", fixed.replace("value(), 3", "value(), 4")),
+        ("removed.rs", fixed.replace(marker, "")),
+        ("indent.rs", fixed.replace(marker, "  #[cfg(test)]")),
+        (
+            "attribute.rs",
+            fixed.replace(marker, "#[cfg(any())]\n#[cfg(test)]"),
+        ),
+        ("comment.rs", fixed.replace("// Attached", "// Other")),
+        ("inner.rs", format!("#![cfg(any())]\n{fixed}")),
+        ("block.rs", format!("/*\n{fixed}")),
+        ("string.rs", format!("const S: &str = \"\n{fixed}")),
+        ("macro.rs", format!("macro_rules! hide {{\n{fixed}")),
+        (
+            "weak.rs",
+            format!("fn ignore() {{ let _ = value(); }}\n{fixed}"),
+        ),
+        ("ending.rs", fixed.trim_end().to_owned()),
+        ("mixed.rs", format!("#[test]\nfn other() {{}}\n{fixed}")),
+        ("several.rs", format!("{fixed}\n#[cfg(test)]\nmod more;\n")),
+    ]
+}

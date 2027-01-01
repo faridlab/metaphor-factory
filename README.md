@@ -86,6 +86,12 @@ metaphor-factory plan --policy policy.json
 
 The versioned JSON plan shows the write scope, timeout, implementation attempt limit and ordered dependencies from implementation through human approval. Gate steps show names and kinds. Run the preview before selecting a target or registering a DIT issue.
 
+To allow up to two repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 keeps the original single round. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
+
+Only a mandatory native check that ran and exited unsuccessfully can trigger a repair. Host-dependent checks, unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
+
+Use `run audit` for attempt numbers and rounds, and `console show` for the revisions and gate receipts. See [repair evidence and stopping rules](docs/local-audit.md#gate-repairs).
+
 For a Metaphor workspace with a configured `metaphor.done.json`, set `"metaphor_done": true` in the policy. Factory runs `metaphor done` from the workspace after independent review and the DIT transition to `review`. The check uses the detached checkout and approved base. Factory records the result in `completion.json` and requires a pass for the tested revision before approval.
 
 After registering the task, use the returned run ID and approved base commit. The workflow claims the DIT issue, creates a detached worktree, runs implementation and gates, and sends the tested patch and handoff to the independent reviewer. Use Ctrl-C to cancel an active run.

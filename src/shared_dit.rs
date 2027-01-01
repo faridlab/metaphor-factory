@@ -114,7 +114,8 @@ impl SharedTracker {
         &self,
         claim: &Claim,
         cancel: &AtomicBool,
-        run: impl FnOnce() -> T,
+        stop_on_loss: bool,
+        run: impl FnOnce(&AtomicBool) -> T,
     ) -> T {
         let seconds = self
             .config
@@ -123,7 +124,23 @@ impl SharedTracker {
         let interval = Duration::from_secs(u64::from(seconds));
         let (finish, stop) = mpsc::channel::<()>();
         let interrupt = Arc::new(AtomicBool::new(false));
+        // A queue pass may share its cancellation flag across several runs.
+        let local = AtomicBool::new(cancel.load(Ordering::Relaxed));
+        let active = if stop_on_loss { &local } else { cancel };
         thread::scope(|scope| {
+            let (done, wait) = mpsc::channel::<()>();
+            if stop_on_loss {
+                scope.spawn(move || {
+                    while let Err(mpsc::RecvTimeoutError::Timeout) =
+                        wait.recv_timeout(Duration::from_millis(25))
+                    {
+                        if cancel.load(Ordering::Relaxed) {
+                            active.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                });
+            }
             let renewal_interrupt = Arc::clone(&interrupt);
             scope.spawn(move || {
                 let mut renewal = None;
@@ -146,15 +163,25 @@ impl SharedTracker {
                     if let Some(tracker) = &renewal
                         && matches!(tracker.renew(claim), Err(DitError::StaleClaim))
                     {
+                        if stop_on_loss {
+                            active.store(true, Ordering::Relaxed);
+                        }
                         break;
                     }
                 }
             });
-            let result = run();
+            let result = run(active);
+            drop(done);
             interrupt.store(true, Ordering::Relaxed);
             drop(finish);
             result
         })
+    }
+
+    pub(crate) fn verify_claim(&self, claim: &Claim) -> Result<(), DitError> {
+        self.refresh()?;
+        self.require_receipt(&claim.issue_id)?;
+        self.check_live_claim(&Tracker::Checkout(self.path()).issue_context(&claim.issue_id)?)
     }
 
     fn renew(&self, claim: &Claim) -> Result<(), DitError> {
@@ -191,7 +218,7 @@ impl SharedTracker {
                 return Ok(());
             }
             self.check_live_claim(&current)?;
-            snapshot.record_with_revision(claim, run, disposition, tested)?;
+            snapshot.record_with_revision(claim, run, disposition, tested, false)?;
             self.save_receipt(&claim.issue_id, tested)
         })
     }

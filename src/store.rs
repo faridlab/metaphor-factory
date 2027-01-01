@@ -170,6 +170,8 @@ pub struct Attempt {
     pub status: String,
     pub started_at: String,
     pub finished_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<u8>,
     pub events: Vec<String>,
     pub provider: String,
     pub tool_version: String,
@@ -390,7 +392,7 @@ impl Store {
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
             let attempt_id: i64 = row.get(0)?;
-            let names = events
+            let names: Vec<String> = events
                 .query_map([attempt_id], |event| event.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let text = |index| {
@@ -407,6 +409,9 @@ impl Store {
                 status: row.get(1)?,
                 started_at: row.get(2)?,
                 finished_at: row.get(3)?,
+                round: names
+                    .iter()
+                    .find_map(|name| name.strip_prefix("round_")?.parse().ok()),
                 events: names,
                 provider: text(4)?,
                 tool_version: text(5)?,
@@ -458,6 +463,19 @@ impl Store {
         cancel: &AtomicBool,
         selection: Option<&ModelSelection>,
     ) -> Result<RecordedAttempt, StoreError> {
+        self.execute_round(id, adapter, request, timeout, cancel, (selection, None))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn execute_round(
+        &self,
+        id: RunId,
+        adapter: &mut impl Adapter,
+        request: &Request<'_>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        (selection, round): (Option<&ModelSelection>, Option<u8>),
+    ) -> Result<RecordedAttempt, StoreError> {
         self.run(id)?;
         let _lock = self.lock_and_reconcile(id)?;
         let interrupted: bool = self.connection.query_row(
@@ -480,6 +498,13 @@ impl Store {
             params![id.get(), request.role.as_str()],
             |row| row.get(0),
         )?;
+        // Commit the round with the running attempt, before the provider can start.
+        if let Some(round) = round {
+            tx.execute(
+                "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
+                params![attempt, format!("round_{round}")],
+            )?;
+        }
         tx.execute(
             "INSERT INTO attempt_models (attempt_id, provider, tool_version, requested_model, effort, prompt_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

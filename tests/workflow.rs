@@ -507,3 +507,525 @@ fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
     assert!(!evidence.contains("Intentional synthetic change"));
     Ok(())
 }
+
+fn repair_policy(limit: u8, program: &str, args: &[&str]) -> Result<Policy> {
+    Ok(Policy::decode(&serde_json::to_vec(&json!({
+        "version":1, "write_paths":["src"], "timeout_seconds":5, "attempts":2,
+        "remediation":{"gate_attempts":limit},
+        "gates":[
+            {"name":"source exists","operation":{"kind":"native","program":"test","args":["-s","src/main.c"]}},
+            {"name":"compile","operation":{"kind":"native","program":program,"args":args}}
+        ]
+    }))?)?)
+}
+
+#[test]
+fn repair_limit_is_optional_bounded_and_visible_in_the_plan() -> Result<()> {
+    let plan = serde_json::to_value(repair_policy(5, "false", &[])?.plan())?;
+    assert_eq!(plan["remediation"]["gate_attempts"], 5);
+    assert_eq!(plan["remediation"]["rounds"], json!([1, 2, 3, 4, 5, 6]));
+    assert!(repair_policy(6, "false", &[]).is_err());
+    for policy in [policy("false")?, repair_policy(0, "false", &[])?] {
+        assert!(
+            serde_json::to_value(policy.plan())?
+                .get("remediation")
+                .is_none()
+        );
+    }
+    Ok(())
+}
+
+// Run the fixture in a child so the scripted tracker is visible only to this test.
+#[test]
+fn mandatory_gate_repairs() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("FACTORY_REPAIR_CHILD").is_some() {
+        return repair_cases();
+    }
+    let bin = tempfile::tempdir()?;
+    let dit = bin.path().join("dit");
+    fs::write(
+        &dit,
+        r#"#!/bin/sh
+case "$1" in
+ready) echo '{"schema":"dit.ready","version":1,"actor":"fixture","index":{"state":"current"},"ready":{"items":[{"number":1,"pickable":true,"status":"todo","locator":{"id":"01234567890123456789012345"}}]}}' ;;
+ai)
+    if test "$(cat scenario)" = lost && test -f ../artifacts/run-1/round-1/gate-1.json; then
+        echo '{"schema":"dit.issue-context","version":1,"issue":{"id":"01234567890123456789012345","number":1,"status":"in_progress","claim":{"by":"peer","state":"live"}}}'
+        exit 0
+    fi
+    actor=fixture
+    state=live
+    if test -f ../artifacts/run-1/round-1/gate-1.json; then
+        case "$(cat scenario)" in
+        renew)
+            if test -f ../artifacts/run-1/review-details.json; then
+                test -f published-renewal || state=stale
+            else
+                test -f repair-renewal || state=stale
+            fi ;;
+        stale-peer) actor=peer; state=stale ;;
+        takeover) state=stale; if test -f replaced; then actor=peer; fi ;;
+        esac
+    fi
+    printf '{"schema":"dit.issue-context","version":1,"issue":{"id":"01234567890123456789012345","number":1,"status":"in_progress","claim":{"by":"%s","state":"%s"}}}\n' "$actor" "$state" ;;
+--me=fixture)
+    case "$2 $3 $4" in
+    "claim 01234567890123456789012345 --renew")
+        if test "$(cat scenario)" = takeover; then touch replaced; exit 1; fi
+        if test -f ../artifacts/run-1/review-details.json; then
+            touch published-renewal
+        else
+            touch repair-renewal
+        fi ;;
+    "claim 01234567890123456789012345 --release") touch released ;;
+    esac ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&dit, fs::Permissions::from_mode(0o700))?;
+    let output = Command::new(std::env::current_exe()?)
+        .args(["--exact", "mandatory_gate_repairs", "--nocapture"])
+        .env("FACTORY_REPAIR_CHILD", "1")
+        .env(
+            "PATH",
+            format!("{}:{}", bin.path().display(), std::env::var("PATH")?),
+        )
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+const REPAIR: &str = r#"set -e
+prompt=$(cat)
+if test ! -e src/main.c; then
+    echo 'int main(void) { return broken; }' > src/main.c
+    echo 'it("original", () => {});' > src/new.test.ts
+    if test "$(cat scenario)" = rust; then
+        sed 's/{ 1 }/{ 2 }/' src/value.rs > next && mv next src/value.rs
+    fi
+else
+    case "$(cat scenario)" in
+    rust) sed 's/{ 2 }/{ 3 }/' src/value.rs > next && mv next src/value.rs ;;
+    renew) echo 'int main(void) { return 0; }' > src/main.c ;;
+    fixed)
+        for text in 'Return zero' 'untrusted' 'broken' '[redacted]' 'src/main.c' 'existing tests'; do
+            printf '%s' "$prompt" | grep -Fq "$text"
+        done
+        if printf '%s' "$prompt" | grep -q 'fixture-value'; then exit 1; fi
+        echo 'int main(void) { return 0; }' > src/main.c
+        echo 'it("more", () => {});' > src/more.test.ts ;;
+    repeated|different) : ;;
+    cancel) printf '%s\n' '{"event":"started","session":"stop-now"}'; sleep 10 ;;
+    script) echo 'exit 0' > src/check.sh ;;
+    policy) echo '{"version":2}' > src/rules.json ;;
+    parent) git commit --allow-empty -qm unexpected; echo bad > src/main.c ;;
+    late)
+        if test -e src/late.test.ts; then
+            echo '// edit' >> src/late.test.ts
+        else
+            echo 'it("new", () => {});' > src/late.test.ts
+        fi ;;
+    scope) echo no > forbidden ;;
+    rename) mv src/base.test.ts src/moved.ts ;;
+    delete) rm src/new.test.ts ;;
+    weaken) echo 'it.skip("original", () => {});' > src/new.test.ts ;;
+    edit) echo '// edit' >> src/base.test.ts ;;
+    config) echo '# changed' >> src/Cargo.toml ;;
+    retry) printf '%s\n' '{"event":"started","session":"retry"}' '{"event":"failed"}'; exit 1 ;;
+    *) echo '/* trying */' >> src/main.c ;;
+    esac
+fi
+printf '%s\n' '{"event":"started_with_model","session":"implementation","model":"fixture"}' '{"event":"completed","output":"updated"}'
+"#;
+
+fn repair_cases() -> Result<()> {
+    let compile = repair_policy(
+        2,
+        "sh",
+        &[
+            "-c",
+            "echo 'password=fixture-value' >&2; cc -fsyntax-only src/main.c",
+        ],
+    )?;
+    exercise_repair("fixed", &compile, &[1, 2, 2])?;
+    let fail = repair_policy(2, "false", &[])?;
+    exercise_repair("limit", &fail, &[1, 2, 3])?;
+    exercise_repair("repeated", &fail, &[1, 2])?;
+    exercise_repair("retry", &fail, &[1, 2, 2])?;
+    exercise_repair("lost", &fail, &[1])?;
+    exercise_repair("stale-peer", &fail, &[1])?;
+    exercise_repair("takeover", &fail, &[1])?;
+    exercise_repair(
+        "renew",
+        &repair_policy(1, "grep", &["return 0", "src/main.c"])?,
+        &[1, 2, 2],
+    )?;
+    exercise_repair(
+        "rust",
+        &repair_policy(1, "grep", &["-F", "{ 3 }", "src/value.rs"])?,
+        &[1, 2, 2],
+    )?;
+    exercise_repair("cancel", &fail, &[1, 2])?;
+    exercise_repair("parent", &fail, &[1, 2])?;
+    exercise_repair("late", &fail, &[1, 2, 3])?;
+    exercise_repair(
+        "script",
+        &repair_policy(2, "sh", &["src/check.sh"])?,
+        &[1, 2],
+    )?;
+    exercise_repair("policy", &fail, &[1, 2])?;
+    exercise_repair(
+        "different",
+        &repair_policy(2, "sh", &["-c", "git rev-parse HEAD; exit 1"])?,
+        &[1, 2, 3],
+    )?;
+    let host = Policy::decode(&serde_json::to_vec(&json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
+        "remediation":{"gate_attempts":1},
+        "gates":[{"name":"host","environment_variables":["CUSTOM_ENV"],"operation":{"kind":"native","program":"false","args":[]}}]
+    }))?)?;
+    exercise_repair("host", &host, &[1])?;
+    let timeout = Policy::decode(&serde_json::to_vec(&json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":1,"attempts":1,
+        "remediation":{"gate_attempts":2},
+        "gates":[{"name":"slow","operation":{"kind":"native","program":"sleep","args":["10"]}}]
+    }))?)?;
+    exercise_repair("timeout", &timeout, &[1])?;
+    for case in ["scope", "rename", "delete", "weaken", "edit", "config"] {
+        exercise_repair(case, &fail, &[1, 2])?;
+    }
+    exercise_repair(
+        "missing",
+        &repair_policy(1, "missing-fixture-tool", &[])?,
+        &[1],
+    )?;
+    exercise_repair(
+        "stale",
+        &repair_policy(1, "sh", &["-c", "echo stale > dirty; exit 1"])?,
+        &[1],
+    )?;
+    exercise_repair("disabled", &repair_policy(0, "false", &[])?, &[])?;
+    Ok(())
+}
+
+fn exercise_repair(case: &str, policy: &Policy, expected: &[u8]) -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let source = root.join("source");
+    initialize_source(&source)?;
+    fs::create_dir(source.join("src"))?;
+    fs::create_dir(source.join(".dit"))?;
+    fs::write(source.join(".dit/config.yaml"), "")?;
+    fs::write(source.join("scenario"), case)?;
+    if case == "rust" {
+        fs::write(
+            source.join("src/value.rs"),
+            "fn value() -> i32 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn check() { assert_eq!(super::value(), 3); }\n}\n",
+        )?;
+    }
+    fs::write(source.join("src/check.sh"), "exit 1\n")?;
+    fs::write(source.join("src/rules.json"), "{}\n")?;
+    fs::write(source.join("src/base.test.ts"), "it('base', () => {});\n")?;
+    fs::write(source.join("src/Cargo.toml"), "[package]\n")?;
+    command(&source, "git", &["add", "src", "scenario"])?;
+    command(&source, "git", &["commit", "-qm", "Add original checks"])?;
+    let base = command(&source, "git", &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?;
+    let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+    let run = store
+        .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+        .id;
+    let mut bound;
+    let policy = if case == "policy" {
+        bound = repair_policy(2, "false", &[])?;
+        bound.bind_path(&source, &source.join("src/rules.json"))?;
+        &bound
+    } else {
+        policy
+    };
+    let cancel = AtomicBool::new(false);
+    let result = workflow::execute(
+        &store,
+        &Tracker::Checkout(&source),
+        &Inputs {
+            run,
+            source: &source,
+            workspace_root: root,
+            expected_base: &base,
+            scope: Path::new("."),
+            state_dir: root,
+            environment: "fixture",
+            task: "Return zero",
+            brief: None,
+            policy,
+            orcargo: None,
+            worker: None,
+        },
+        &mut FixtureProvider {
+            script: REPAIR,
+            cancel_on_start: (case == "cancel").then_some(&cancel),
+        },
+        &mut FixtureProvider {
+            script: REVIEW,
+            cancel_on_start: None,
+        },
+        &cancel,
+    );
+    check_repair_case(case, expected, &store, root, &base, result)
+}
+
+fn check_repair_case(
+    case: &str,
+    expected: &[u8],
+    store: &Store,
+    root: &Path,
+    base: &Revision,
+    result: Result<workflow::ReviewReady, WorkflowError>,
+) -> Result<()> {
+    let audit = serde_json::to_value(store.audit("1".parse()?)?)?;
+    let attempts = audit["attempts"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing attempts"))?;
+    let artifacts = root.join("artifacts/run-1");
+    if case == "disabled" {
+        assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+        assert_eq!(attempts.len(), 1);
+        assert!(attempts[0].get("round").is_none());
+        assert!(artifacts.join("gate-1.json").is_file());
+        assert!(!artifacts.join("round-1").exists());
+        return Ok(());
+    }
+    let rounds: Vec<_> = attempts.iter().map(|a| &a["round"]).collect();
+    assert_eq!(
+        json!(rounds),
+        json!(expected),
+        "{case}: {:?}",
+        result.as_ref().err()
+    );
+    match case {
+        "fixed" => {
+            check_repaired_review(store, &artifacts, base, result?)?;
+            check_repair_console(root)?;
+        }
+        "renew" => {
+            result?;
+            assert!(root.join("source/repair-renewal").is_file());
+            assert!(root.join("source/published-renewal").is_file());
+            assert!(root.join("source/released").is_file());
+        }
+        "rust" => {
+            result?;
+            let checks: serde_json::Value =
+                serde_json::from_slice(&fs::read(artifacts.join("check-assessment.json"))?)?;
+            assert_eq!(checks["changed_existing_tests"], json!(["src/value.rs"]));
+        }
+        "lost" | "stale-peer" | "takeover" => {
+            assert!(matches!(result, Err(WorkflowError::TrackerUpdate { .. })));
+            assert_eq!(audit["run"]["status"], "tracker_held");
+            assert!(!root.join("source/repair-renewal").exists());
+            assert!(!root.join("source/released").exists());
+            assert_eq!(root.join("source/replaced").exists(), case == "takeover");
+        }
+        "cancel" => assert!(matches!(result, Err(WorkflowError::Cancelled))),
+        "parent" => assert!(matches!(
+            result,
+            Err(WorkflowError::Worktree(
+                metaphor_factory::worktree::WorktreeError::UnexpectedHead
+            ))
+        )),
+        "late" => {
+            assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+            assert!(artifacts.join("round-2/gate-1.json").is_file());
+            assert!(artifacts.join("round-3/protected-path.json").is_file());
+            assert!(!artifacts.join("round-3/gate-0.json").exists());
+        }
+        "retry" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
+        "scope" => assert!(matches!(
+            result,
+            Err(WorkflowError::Worktree(
+                metaphor_factory::worktree::WorktreeError::OutOfScope(_)
+            ))
+        )),
+        _ => {
+            assert!(matches!(result, Err(WorkflowError::GateHeld(_))), "{case}");
+            assert!(audit["review"].is_null());
+            if case == "timeout" {
+                assert!(
+                    fs::read_to_string(artifacts.join("round-1/gate-0.json"))?
+                        .contains("timed_out")
+                );
+            }
+            if matches!(case, "limit" | "repeated" | "different") {
+                for round in 1..=expected.len() {
+                    let dir = artifacts.join(format!("round-{round}"));
+                    assert!(dir.join("changes.patch").is_file());
+                    assert!(dir.join("gate-1.json").is_file());
+                }
+            } else {
+                assert!(!artifacts.join("round-2/gate-0.json").exists());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_repair_console(root: &Path) -> Result<()> {
+    fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
+    let console = |view| {
+        command(
+            root,
+            env!("CARGO_BIN_EXE_metaphor-factory"),
+            &["--config", "config.json", "console", view, "1"],
+        )
+    };
+    let show = console("show")?;
+    assert!(show.contains("Round 1") && show.contains("Round 2"));
+    assert!(show.contains("compile  failed") && show.contains("compile  passed"));
+    assert!(!show.contains("fixture-value"));
+    let patch = console("patch")?;
+    assert!(patch.contains("src/new.test.ts") && patch.contains("src/more.test.ts"));
+    Ok(())
+}
+
+fn check_repaired_review(
+    store: &Store,
+    artifacts: &Path,
+    base: &Revision,
+    ready: workflow::ReviewReady,
+) -> Result<()> {
+    let read =
+        |file| -> Result<serde_json::Value> { Ok(serde_json::from_slice(&fs::read(file)?)?) };
+    let handoff = read(ready.handoff)?;
+    assert_eq!(handoff["base"], base.as_str());
+    assert_eq!(handoff["tested"], ready.tested.as_str());
+    assert!(
+        handoff["changed_files"]
+            .as_array()
+            .is_some_and(|paths| paths.contains(&json!("src/new.test.ts")))
+    );
+    assert_eq!(
+        command(&ready.worktree, "git", &["rev-parse", "HEAD^^"])?.trim(),
+        base.as_str()
+    );
+    let first = command(&ready.worktree, "git", &["rev-parse", "HEAD^"])?;
+    for (round, revision) in [(1, first.trim()), (2, ready.tested.as_str())] {
+        let dir = artifacts.join(format!("round-{round}"));
+        assert!(fs::read_to_string(dir.join("changes.patch"))?.contains("new.test.ts"));
+        for index in 0..2 {
+            let receipt = read(dir.join(format!("gate-{index}.json")))?;
+            assert_eq!(receipt["revision"], revision);
+            assert!(
+                dir.join(receipt["output_artifact"].as_str().unwrap_or_default())
+                    .is_file()
+            );
+            assert_eq!(
+                receipt["outcome"],
+                if round == 1 && index == 1 {
+                    "failed"
+                } else {
+                    "passed"
+                }
+            );
+            if round == 2 {
+                assert_eq!(handoff["evidence"][index]["revision"], revision);
+                assert_eq!(
+                    handoff["evidence"][index]["artifact"],
+                    format!("artifacts/run-1/round-2/gate-{index}.json")
+                );
+            }
+        }
+    }
+    assert!(
+        store
+            .approve(ready.run, first.trim().to_owned().try_into()?, "fixture")
+            .is_err()
+    );
+    store.approve(ready.run, ready.tested, "fixture")?;
+    Ok(())
+}
+
+#[test]
+fn repair_rejects_unknown_or_invalid_limits() -> Result<()> {
+    for invalid in [
+        json!({"gate_attempts":-1}),
+        json!({"gate_attempts":1.1}),
+        json!({"attempts":1}),
+        json!(null),
+    ] {
+        let bytes = serde_json::to_vec(&json!({
+            "version":1,"write_paths":["src"],"timeout_seconds":3,"attempts":1,
+            "remediation":invalid,
+            "gates":[{"name":"compile","operation":{"kind":"native","program":"true","args":[]}}]
+        }))?;
+        assert!(Policy::decode(&bytes).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn reopening_between_rounds_requires_recovery_and_never_replays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let database = root.join("factory.sqlite3");
+    let store = Store::open_for_write(&database)?;
+    let run = store
+        .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+        .id;
+    drop(store);
+    rusqlite::Connection::open(&database)?.execute_batch(
+        "UPDATE runs SET status = 'checking' WHERE id = 1;
+         INSERT INTO attempts (run_id, status, role) VALUES (1, 'completed', 'implement');
+         INSERT INTO attempt_events (attempt_id, name) VALUES (1, 'round_1');",
+    )?;
+    let store = Store::open_for_write(&database)?;
+    let policy = repair_policy(1, "false", &[])?;
+    let base = "a".repeat(40).try_into()?;
+    let input = Inputs {
+        run,
+        source: root,
+        workspace_root: root,
+        expected_base: &base,
+        scope: Path::new("."),
+        state_dir: root,
+        environment: "fixture",
+        task: "Return zero",
+        brief: None,
+        policy: &policy,
+        orcargo: None,
+        worker: None,
+    };
+    for status in ["checking", "recovered"] {
+        assert_eq!(store.run(run)?.status.as_str(), status);
+        assert!(matches!(
+            workflow::execute(
+                &store,
+                &Tracker::Checkout(root),
+                &input,
+                &mut FixtureProvider {
+                    script: CHANGE,
+                    cancel_on_start: None
+                },
+                &mut FixtureProvider {
+                    script: REVIEW,
+                    cancel_on_start: None
+                },
+                &AtomicBool::new(false),
+            ),
+            Err(WorkflowError::AlreadyStarted)
+        ));
+        assert_eq!(store.attempts(run)?.len(), 1);
+        assert_eq!(store.attempts(run)?[0].round, Some(1));
+        if status == "checking" {
+            assert_eq!(store.confirm_stopped(run)?, 1);
+        }
+    }
+    Ok(())
+}
