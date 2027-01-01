@@ -13,8 +13,8 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 const APP: &str = r"
-import os, sqlite3, sys
-from http.server import SimpleHTTPRequestHandler, HTTPServer
+import os, socketserver, sqlite3, sys
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 mode, folder, name, port = sys.argv[1:]
 assert 'DATABASE_URL' not in os.environ
@@ -35,7 +35,8 @@ if mode == 'seed':
 elif mode == 'stop':
     (Path(folder) / 'status').write_text(name)
 else:
-    HTTPServer((mode, int(port)), SimpleHTTPRequestHandler).serve_forever()
+    # HTTPServer looks up the host name on start, which can exceed the health limit.
+    socketserver.TCPServer((mode, int(port)), SimpleHTTPRequestHandler).serve_forever()
 ";
 
 struct Fixture {
