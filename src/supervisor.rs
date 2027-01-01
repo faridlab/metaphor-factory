@@ -268,7 +268,7 @@ pub(crate) fn stream(
                 pipe.send()?;
                 match pipe.output.read(&mut buffer) {
                     Ok(0) => {
-                        if let Some(status) = group_exit(child, cancel)? {
+                        if let Some(status) = group_exit(child, cancel, false)? {
                             return Ok(status);
                         }
                         thread::sleep(Duration::from_millis(1));
@@ -293,6 +293,52 @@ pub(crate) fn capture_gate(
     stdout: &mut crate::gate_diagnostics::Output,
     stderr: &mut crate::gate_diagnostics::Output,
 ) -> Result<ExitStatus, ExecutionError> {
+    capture_pair(
+        invocation,
+        timeout,
+        cancel,
+        redactor,
+        (stdout, stderr),
+        None,
+    )
+}
+
+// Protocol exchanges must also wait for descendants outside an active run
+// (notably during installation checks and notification delivery).
+pub(crate) fn exchange(
+    invocation: Invocation,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    limit: usize,
+) -> Result<Capture, ExecutionError> {
+    use crate::gate_diagnostics::{Output, Redactor};
+    let mut stdout = Output::private();
+    let mut stderr = Output::private();
+    let status = capture_pair(
+        invocation,
+        timeout,
+        cancel,
+        &Redactor::for_process(),
+        (&mut stdout, &mut stderr),
+        Some(limit),
+    )?;
+    Ok(Capture {
+        status,
+        stdout: stdout.complete().to_vec(),
+    })
+}
+
+fn capture_pair(
+    invocation: Invocation,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    redactor: &crate::gate_diagnostics::Redactor,
+    (stdout, stderr): (
+        &mut crate::gate_diagnostics::Output<'_>,
+        &mut crate::gate_diagnostics::Output<'_>,
+    ),
+    limit: Option<usize>,
+) -> Result<ExitStatus, ExecutionError> {
     manage(invocation, cancel, true, |child, pipe, errors| {
         let errors = errors.ok_or_else(|| io::Error::other("missing gate stderr pipe"))?;
         let started = Instant::now();
@@ -306,15 +352,20 @@ pub(crate) fn capture_gate(
                 return Err(ExecutionError::OutputLimit);
             }
             let stderr_state = stderr.read(errors, redactor)?;
-            if stderr.exceeds_limit() {
+            if stderr.exceeds_limit()
+                || limit.is_some_and(|max| stdout.complete().len() + stderr.complete().len() > max)
+            {
                 return Err(ExecutionError::OutputLimit);
             }
             stdout_closed |= matches!(stdout_state, ReadState::End);
             stderr_closed |= matches!(stderr_state, ReadState::End);
             if stdout_closed
                 && stderr_closed
-                && let Some(status) = group_exit(child, cancel)?
+                && let Some(status) = group_exit(child, cancel, limit.is_some())?
             {
+                if limit.is_some() && pipe.input.is_some() {
+                    return Err(ExecutionError::IncompleteInput);
+                }
                 return Ok(status);
             }
             if !matches!(stdout_state, ReadState::Progress)
@@ -409,10 +460,15 @@ fn manage<T>(
 
 // A provider can close its pipes and leave a child running. Keep polling
 // the run until that group exits, even after the leader has been reaped.
-fn group_exit(child: &mut Child, cancel: &AtomicBool) -> io::Result<Option<ExitStatus>> {
+fn group_exit(
+    child: &mut Child,
+    cancel: &AtomicBool,
+    wait: bool,
+) -> io::Result<Option<ExitStatus>> {
     let status = child.try_wait()?;
     if status.is_some()
-        && (BATCH_CHILD.get()
+        && (wait
+            || BATCH_CHILD.get()
             || RUN_POLL.with_borrow(|slot| {
                 slot.as_ref()
                     .is_some_and(|run| std::ptr::eq(run.signal, std::ptr::from_ref(cancel)))
@@ -600,7 +656,7 @@ fn supervise(
                 Err(error) => return Err(error.into()),
             }
         }
-        if received? && let Some(exit) = group_exit(child, cancel)? {
+        if received? && let Some(exit) = group_exit(child, cancel, false)? {
             if pipe.input.is_some() {
                 return Err(ExecutionError::IncompleteInput);
             }

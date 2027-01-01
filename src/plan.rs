@@ -14,6 +14,8 @@ use crate::workflow::slots::{Pool, SlotPlan};
 #[derive(Serialize)]
 pub struct Plan<'a> {
     version: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) solutions: Vec<crate::solutions::Suggestion>,
     gate_isolation: GateIsolation,
     gate_guarantee: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,6 +89,7 @@ pub(crate) enum StepKind {
     NativeGate,
     OrcargoGate,
     CiGate,
+    ExtensionGate,
     MorseGate,
     Review,
     CompletionCheck,
@@ -316,6 +319,7 @@ impl<'a> Plan<'a> {
         }
         Self {
             version: 1,
+            solutions: Vec::new(),
             route: implementation.route,
             gate_isolation: GateIsolation::TrustedLocal,
             gate_guarantee: GateIsolation::TrustedLocal.guarantee(None),

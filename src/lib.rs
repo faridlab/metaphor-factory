@@ -26,6 +26,8 @@ pub mod explanation;
 #[cfg(unix)]
 pub mod extensions;
 #[cfg(unix)]
+pub mod faults;
+#[cfg(unix)]
 pub mod finding_decisions;
 #[cfg(unix)]
 pub mod findings;
@@ -66,6 +68,8 @@ pub mod run;
 pub mod safety;
 #[cfg(unix)]
 mod secret_scan;
+#[cfg(unix)]
+pub mod solutions;
 pub mod store;
 #[cfg(unix)]
 pub mod supervisor;

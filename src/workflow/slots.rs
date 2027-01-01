@@ -31,7 +31,7 @@ use crate::{
 pub struct ResourceLimits {
     counts: BTreeMap<String, u32>,
     min_free_disk_bytes: u64,
-    min_free_memory_bytes: u64,
+    pub(super) min_free_memory_bytes: u64,
 }
 
 impl Policy {
@@ -278,7 +278,7 @@ pub(crate) struct SlotPlan<'a> {
     remove: Option<&'a [String]>,
 }
 
-fn port_free(port: u16) -> bool {
+pub(super) fn port_free(port: u16) -> bool {
     // A wildcard listener can coexist with a loopback bind on macOS.
     // Drop each probe before testing the next address on the same port.
     [
