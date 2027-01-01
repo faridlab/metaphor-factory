@@ -427,7 +427,7 @@ fn launched_service_returns_the_changed_response() -> Result<()> {
         &launcher,
         r#"#!/bin/sh
 exec /usr/bin/python3 -I - "$1" "$(git rev-parse HEAD)" <<'PY'
-import http.server, json, sys
+import http.server, json, socketserver, sys
 with open('api.json') as f:
     response = json.load(f)['paths']['/items']['get']['responses']['200']
 fields = response['content']['application/json']['schema']['properties']
@@ -437,7 +437,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         body = sys.argv[2] if self.path == '/version' else json.dumps(dict.fromkeys(fields, 'example'))
         self.wfile.write(body.encode())
-http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),Handler).serve_forever()
+# HTTPServer looks up the host name on start, which can take longer than the test.
+socketserver.TCPServer(('127.0.0.1',int(sys.argv[1])),Handler).serve_forever()
 PY
 "#,
     )?;
@@ -456,7 +457,7 @@ PY
 then green; else failed; fi
 "#,
     )?;
-    let record = fixture.check(&gate, Some(port), Duration::from_secs(10))?;
+    let record = fixture.check(&gate, Some(port), Duration::from_secs(60))?;
     assert!(record.outcome == GateOutcome::Failed);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     Ok(())
