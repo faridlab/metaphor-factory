@@ -2,6 +2,7 @@ use super::*;
 use crate::workflow::Policy;
 use anyhow::Result;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::{fs, net::TcpListener};
 
 fn config(exe: &Path, page: &str) -> Value {
@@ -68,8 +69,21 @@ fn fake(dir: &Path, path: &str) -> Result<Settings> {
     Ok(serde_json::from_value(config(&exe, path))?)
 }
 
+// The system hands out ports above this range to any program, so a port that was
+// free a moment ago can be taken before the app starts.
+fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = u16::try_from(std::process::id() % 8000).unwrap_or_default();
+    loop {
+        let port = 20000 + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % 8000;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 fn exercise(settings: &Settings, dir: &Path, cancel: &AtomicBool) -> Result<Report> {
-    let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+    let port = free_port();
     let mut report = Report::default();
     settings.walk(dir, dir, port, cancel, Duration::from_secs(30), &mut report)?;
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
@@ -159,7 +173,7 @@ fn stop_removes_private_profile() -> Result<()> {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            cancel.store(true, Ordering::Relaxed);
         });
         assert!(exercise(&settings, dir, &cancel).is_err());
     });
@@ -238,7 +252,7 @@ fn comparison_uses_a_separate_base_copy_and_paired_images() -> Result<()> {
         base: true,
         ..Report::default()
     };
-    let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+    let port = free_port();
     settings.walk(base.path(), dir, port, &cancel, timeout, &mut report)?;
     report.base = false;
     settings.walk(dir, dir, port, &cancel, timeout, &mut report)?;
