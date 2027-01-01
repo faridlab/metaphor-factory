@@ -6,6 +6,8 @@ mod console;
 #[cfg(unix)]
 mod execution;
 #[cfg(unix)]
+mod findings_cli;
+#[cfg(unix)]
 mod intake;
 #[cfg(unix)]
 mod queue_cli;
@@ -94,6 +96,12 @@ enum Command {
     Console {
         #[command(subcommand)]
         view: Option<console::View>,
+    },
+    /// Inspect repeated review findings and propose prevention.
+    #[cfg(unix)]
+    Findings {
+        #[command(subcommand)]
+        view: findings_cli::View,
     },
     /// Dispatch scoped runs and inspect pending decisions.
     #[cfg(unix)]
@@ -307,6 +315,8 @@ fn main() -> anyhow::Result<()> {
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
         Command::Console { view } => console::run(view, &config()?, stdout),
+        #[cfg(unix)]
+        Command::Findings { view } => findings_cli::run(view, &config()?, stdout),
         Command::Context {
             target,
             run,
