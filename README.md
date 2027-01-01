@@ -438,6 +438,15 @@ For a Codex successor that checks DIT between interactive sessions, see the [loc
 
 ## Local operator console
 
+Run `metaphor-factory console serve` and open the printed URL on the same machine. Keep that one-use URL private.
+The browser receives a session cookie and redirects to the dashboard. Use Refresh to read new evidence. The
+[web console](docs/decisions/0004-local-console.md) shows owner decisions first, then running, blocked and recent
+work. Run details show recorded events, gate baselines, review findings and reported usage. Copy the displayed
+commands into a terminal in the original working directory to inspect local evidence or open other tools.
+
+The server binds to `127.0.0.1` on a system-selected port. Use `console serve --port 8080` to select a port.
+Ctrl-C or a Factory safety stop ends the session. Restart the command for a fresh URL.
+
 ```sh
 metaphor-factory console
 metaphor-factory console show "$RUN"
