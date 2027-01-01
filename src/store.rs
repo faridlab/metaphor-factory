@@ -871,7 +871,7 @@ impl Store {
     /// Returns an error if the run or its attempt history cannot be read.
     pub fn attempts(&self, id: RunId) -> Result<Vec<Attempt>, StoreError> {
         self.run(id)?;
-        let (_, version) = schema_versions(&self.connection)?;
+        let version = schema_version(&self.connection)?;
         if version == 1 {
             return Ok(Vec::new());
         }
@@ -1338,25 +1338,7 @@ impl Store {
 }
 
 pub(crate) fn schema_version(connection: &Connection) -> rusqlite::Result<u32> {
-    Ok(schema_versions(connection)?.0)
-}
-
-// Return the common schema version and the version for reading attempt metadata.
-// Early registry databases used 18 for profiles on top of schema 15. Their
-// profiles are readable even before the first write installs the missing tables.
-pub(crate) fn schema_versions(connection: &Connection) -> rusqlite::Result<(u32, u32)> {
-    let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version == DEPENDENCY_VERSION
-        && connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='attempt_profiles')
-                AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='dependency_holds')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?
-    {
-        return Ok((LIMITS_VERSION, PROFILES_VERSION));
-    }
-    Ok((version, version))
+    connection.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
 #[cfg(all(test, unix))]

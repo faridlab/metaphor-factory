@@ -581,44 +581,6 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
 }
 
 #[test]
-fn early_profile_store_keeps_profiles_and_installs_missing_tables() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("state.sqlite3");
-    let store = Store::open_for_write(&path)?;
-    let run = store.register(TaskRef::new("fixture".into(), 1.try_into()?)?)?;
-    store.connection.execute_batch(
-        "DROP TABLE slot_store; DROP TABLE run_slots;
-         DROP TABLE gate_resources; DROP TABLE initial_waits;
-         DROP TABLE finding_rules; DROP TABLE finding_proposals;
-         DROP TABLE dependency_holds;
-         INSERT INTO attempts(run_id,status,role) VALUES(1,'completed','implement');
-         INSERT INTO attempt_profiles VALUES(1,'codex','scoped');
-         PRAGMA user_version=18;",
-    )?;
-    drop(store);
-    let reader = Store::open_for_read(&path)?;
-    assert_eq!(reader.attempts(run.id)?[0].permission_profile, "scoped");
-    assert_eq!(
-        reader.audit(run.id)?.attempts[0]
-            .permission_profile
-            .as_deref(),
-        Some("scoped")
-    );
-    drop(reader);
-    let upgraded = Store::open_for_write(&path)?;
-    assert_eq!(schema_version(&upgraded.connection)?, 19);
-    assert!(!upgraded.has_dependency_hold(run.id)?);
-    upgraded.connection.prepare("SELECT * FROM finding_rules")?;
-    let audit = upgraded.audit(run.id)?;
-    assert!(audit.slot.is_none());
-    assert_eq!(
-        audit.attempts[0].permission_profile.as_deref(),
-        Some("scoped")
-    );
-    Ok(())
-}
-
-#[test]
 fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.sqlite3");

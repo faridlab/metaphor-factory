@@ -639,7 +639,7 @@ impl Store {
     /// Returns an error if the run or its audit metadata cannot be read.
     pub fn audit(&self, id: RunId) -> Result<RunAudit, StoreError> {
         let db = self.connection.unchecked_transaction()?;
-        let (version, attempt_version) = crate::store::schema_versions(&db)?;
+        let version = schema_version(&db)?;
         let mut report = RunAudit {
             version: 1,
             run: self.run(id)?,
@@ -666,11 +666,11 @@ impl Store {
             remaining_quota: None,
         };
         if version >= 2 {
-            report.read_usage(&db, attempt_version)?;
+            report.read_usage(&db, version)?;
         }
-        report.rounds = read_rounds(&db, id, attempt_version, &report.attempts)?;
+        report.rounds = read_rounds(&db, id, version, &report.attempts)?;
         if version >= 3 {
-            report.review = read_review(&db, id, attempt_version)?;
+            report.review = read_review(&db, id, version)?;
             if version >= crate::store::ACCEPTANCE_VERSION
                 && let Some(review) = &mut report.review
             {
