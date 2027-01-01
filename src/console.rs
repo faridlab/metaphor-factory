@@ -245,6 +245,15 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
     }
     let artifacts = directory(config, id);
     if artifacts.try_exists()? {
+        for gate in &audit.baseline {
+            let fixed = if gate.fixed { " (fixed)" } else { "" };
+            writeln!(
+                out,
+                "Baseline  {}  {}{fixed}",
+                printable(&gate.name),
+                printable(&gate.outcome)
+            )?;
+        }
         if let Some(last) = audit
             .attempts
             .iter()

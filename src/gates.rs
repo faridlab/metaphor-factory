@@ -55,8 +55,16 @@ pub enum Operation {
 pub struct Gate {
     name: String,
     operation: Operation,
+    pub(crate) baseline: Option<Baseline>,
     #[serde(default)]
     environment_variables: GateEnvironment,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Baseline {
+    Observe,
+    MustPass,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
