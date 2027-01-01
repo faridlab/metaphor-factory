@@ -20,6 +20,8 @@ use crate::{context::ContextError, git, secret_scan::sensitive_path};
 
 mod architecture;
 mod owner;
+mod product;
+pub(super) use product::Product;
 mod security;
 #[cfg(test)]
 use owner::follow;
@@ -58,7 +60,7 @@ fn paths(names: &[String]) -> bool {
 
 impl PolicyDocument {
     pub(super) fn is_report(&self) -> bool {
-        self.architecture.is_some() || self.security.is_some()
+        self.architecture.is_some() || self.security.is_some() || self.product.is_some()
     }
 
     pub(super) fn valid_report(&self, id: &str) -> bool {
@@ -88,6 +90,13 @@ impl PolicyDocument {
             || self.attempts != 1
         {
             return false;
+        }
+        if let Some(product) = &self.product {
+            return id == "product.v1"
+                && self.architecture.is_none()
+                && self.security.is_none()
+                && !self.gates.is_empty()
+                && product.valid();
         }
         match (id, &self.architecture, &self.security) {
             ("architecture.v1", Some(a), None) => {
@@ -182,6 +191,8 @@ impl Session<'_> {
         if let Some(a) = &policy.architecture {
             args.extend(a.documents.iter().map(String::as_str));
             args.push(&a.template);
+        } else if let Some(product) = &policy.product {
+            args.extend(product.documents.iter().map(String::as_str));
         } else {
             let s = policy.security.as_ref().ok_or(InvalidReport)?;
             args.extend(s.folders.iter().map(String::as_str));
@@ -225,6 +236,12 @@ impl Session<'_> {
         if let Some(a) = &policy.architecture
             && (files.len() != a.documents.len() + 1
                 || !a.documents.iter().all(|d| files.contains_key(d)))
+        {
+            return Err(InvalidReport);
+        }
+        if let Some(product) = &policy.product
+            && (files.len() != product.documents.len()
+                || !product.documents.iter().all(|d| files.contains_key(d)))
         {
             return Err(InvalidReport);
         }
@@ -387,7 +404,7 @@ pub(super) fn dispatch(
     store.bind_issue(run, ready.issue_id())?;
     store.ensure_current(run)?;
     let _watch = crate::supervisor::watch_run(store, run, cancel)?;
-    let result = generate(store, input, author, critic, cancel);
+    let result = generate(store, input, author, critic, cancel, tracker);
     if let Err(error) = &result {
         store.set_status(
             run,
@@ -409,6 +426,7 @@ fn generate(
     author: &mut impl Adapter,
     critic: &mut impl Adapter,
     cancel: &AtomicBool,
+    search: &dyn crate::dit::Search,
 ) -> Result<ReviewReady, WorkflowError> {
     let run = input.run;
     let policy = input.policy;
@@ -439,6 +457,9 @@ fn generate(
     let result = if let Some(settings) = &policy.document.architecture {
         let template = files.remove(&settings.template).ok_or(InvalidReport)?;
         architecture::review(&session, &files, input.task, &template, author, critic)
+    } else if policy.document.product.is_some() {
+        store.set_status(run, RunStatus::Reviewing)?;
+        product::start(&session, &files, input.task, author, critic, search)
     } else {
         security::audit(&session, &files, input, author, critic)
     };
@@ -453,6 +474,9 @@ fn generate(
         let name = format!("report-{}.md", run.get());
         write_private(&state.join(&name), draft.as_bytes())?;
         report["draft"] = json!(name);
+    }
+    if policy.document.product.is_some() {
+        product::seal(&mut report)?;
     }
     let handoff = state.join(format!("report-{}.json", run.get()));
     super::write_record(&handoff, &report)?;

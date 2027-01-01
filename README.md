@@ -468,7 +468,7 @@ Use `console execute` with the same arguments as `run execute` to display redact
 
 ### Choose a workflow
 
-For a read-only architecture decision or a scoped security audit, use the [local report workflows](docs/local-reports.md). They finish at `report_ready`. The owner can inspect the evidence and explicitly create backlog tasks.
+To turn a requirement into a product plan, review an architecture decision or audit scoped code, use the [local report workflows](docs/local-reports.md). They finish at `report_ready`. The owner can inspect the evidence and explicitly create backlog tasks.
 
 Factory orders the steps of a software change. It provides no workflow library for applications. Policies default to [`feature.v1`](workflows/feature.v1.json). To select another workflow, set its ID in the policy’s `workflow` field. Pin imports outside Git checkouts by `path`, `version` and `sha256` in the operator configuration’s `workflows` array. Use `workflow list`, `workflow show feature.v1` and `workflow check` to inspect them. Preview a candidate with `plan --policy policy.json --workflow candidate.json`. Resuming requires the exact original bytes.
 

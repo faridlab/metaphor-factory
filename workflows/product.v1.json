@@ -1,0 +1,13 @@
+{
+  "id": "product.v1",
+  "version": "1",
+  "inputs": {"task": "text", "base": "revision"},
+  "steps": [
+    {"id": "collect", "kind": "collect", "after": []},
+    {"id": "proposal", "kind": "proposal", "after": ["collect"]},
+    {"id": "critique", "kind": "critique", "after": ["proposal"]},
+    {"id": "report", "kind": "report", "after": ["critique"]}
+  ],
+  "limits": {"attempts": 1},
+  "outputs": ["report"]
+}

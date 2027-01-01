@@ -11,7 +11,7 @@ use crate::{git, integration::valid_repository, workflow::digest};
 mod client;
 mod github;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     provider: String,

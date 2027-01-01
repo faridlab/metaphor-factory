@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::provider::host_environment_key;
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(transparent)]
 pub(crate) struct GateEnvironment(Vec<String>);
 

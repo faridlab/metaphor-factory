@@ -81,13 +81,15 @@ impl Store {
         let _scope = crate::safety::for_store(self)?;
         let task = self.run(run)?.task;
         let identity = self.issue_binding(run)?.ok_or(DitError::IssueIdentity)?;
-        follow(self, run, |marker, title, body| {
+        let report = self.local_report(run)?;
+        follow(self, run, |marker, title, body, blocked_by| {
             self.check_schedule()?;
             let create = |snapshot: &Tracker<'_>| {
                 if snapshot.issue_id(task.issue())? != identity {
                     return Err(DitError::IssueIdentity);
                 }
-                snapshot.propose(self, marker, title, body)
+                super::product::verify_links(&report, snapshot)?;
+                snapshot.propose_task(self, marker, title, body, blocked_by)
             };
             Ok(match tracker {
                 Tracker::Shared(shared) => shared.update(create)?,
@@ -146,33 +148,75 @@ fn tasks(report: &Value) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
+pub(super) struct Issue {
+    pub key: String,
+    pub title: String,
+    pub reference: String,
+    pub dependencies: Vec<String>,
+    pub link: Option<String>,
+}
+
+fn proposals(report: &Value, number: i64) -> Result<Vec<Issue>> {
+    if report["kind"] == "product" {
+        return super::product::tasks(report, number);
+    }
+    tasks(report)?
+        .into_iter()
+        .map(|(key, title)| {
+            let reference = if report["kind"] == "security" {
+                format!("Local finding {key}")
+            } else {
+                format!(
+                    "Accepted decision {}",
+                    report["decision"]["option"].as_str().ok_or(InvalidReport)?
+                )
+            };
+            Ok(Issue {
+                key,
+                title,
+                reference: format!("{reference} · metaphor-factory run report show {number}"),
+                dependencies: Vec::new(),
+                link: None,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn follow(
     store: &Store,
     run: RunId,
-    mut create: impl FnMut(&str, &str, &str) -> Result<String>,
+    mut create: impl FnMut(&str, &str, &str, &[String]) -> Result<String>,
 ) -> Result<Value> {
     let _lease = store.lock_workflow(run)?;
     store.ensure_current(run)?;
     let mut report = store.local_report(run)?;
     let number = run.get();
-    for (key, title) in tasks(&report)? {
+    for issue in proposals(&report, number)? {
+        let key = issue.key;
         if report["issues"].get(&key).is_some() {
             continue;
         }
-        let marker = format!(
-            "factoryreport{}",
-            digest(format!("{number}:{}:{key}", report["policy"]).as_bytes())
-        );
-        let reference = if report["kind"] == "security" {
-            format!("Local finding {key}")
+        let handle = if let Some(handle) = issue.link {
+            handle
         } else {
-            format!(
-                "Accepted decision {}",
-                report["decision"]["option"].as_str().ok_or(InvalidReport)?
-            )
+            let binding = report.get("hash").unwrap_or(&report["policy"]);
+            let marker = format!(
+                "factoryreport{}",
+                digest(format!("{number}:{binding}:{key}").as_bytes())
+            );
+            let body = format!("{marker}\n\n{}", issue.reference);
+            let blocked_by = issue
+                .dependencies
+                .iter()
+                .map(|id| {
+                    report["issues"][id]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or(InvalidReport)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            create(&marker, &issue.title, &body, &blocked_by)?
         };
-        let body = format!("{marker}\n\n{reference} · metaphor-factory run report show {number}");
-        let handle = create(&marker, &title, &body)?;
         report["issues"][key] = json!(handle);
         store.update_report(run, &report)?;
     }

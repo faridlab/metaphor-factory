@@ -1,6 +1,6 @@
 # Local reports
 
-Use `architecture.v1` for a decision or `security.v1` for a defensive code audit. Both end at `report_ready`. Factory checks DIT readiness without claiming or moving the issue. It reads regular text files from the clean base commit, checks the checkout again at the end and saves evidence outside the repository. These workflows do not produce commits, request implementation approval, publish comments or open pull requests.
+Use `product.v1` for a requirement, `architecture.v1` for a decision or `security.v1` for a defensive code audit. All three end at `report_ready`. Factory checks DIT readiness without claiming or moving the issue. It reads regular text files from the clean base commit, checks the checkout again at the end and saves evidence outside the repository. These workflows do not produce commits, request implementation approval, publish comments or open pull requests.
 
 Review only code you have permission to examine. **Never run attacks against a running system.** Choose offline checks that read the supplied files. Factory sends the task, scoped text and check results to the selected providers. Only use providers authorized for this material. The two provider positions in the existing policy select the first reader and the independent critic. Both receive a report prompt with tools disabled. The embedded agents come from this CLI.
 
@@ -14,6 +14,64 @@ metaphor-factory run report show "$RUN"
 ```
 
 Use `show` only in a private terminal. It reads the current report, decisions, receipts and issue references from the state database. The private `report-<run>.json` file is the initial snapshot. Use a fresh run for a new scope or an interrupted report. Each prompt must fit in 256 KiB. Narrow the inputs if needed. The initial scope must contain regular text files. Factory refuses missing inputs, symbolic links and sensitive names. Each provider reply must be one compact JSON object up to 32 KiB. Malformed JSON, oversized replies, secrets and control characters stop the run, even in an item that would otherwise be refused. The local summary shows a `refused` count. Use `show` to read the items and reasons.
+
+## Product plans
+
+Pass a short UTF-8 requirement file or the Markdown path of a DIT document, such as `docs/business/status.md` in the tracker checkout, to `--task`. The source issue must be ready in `todo`. The requirement can describe the need in one paragraph. Include its source, such as a user report, an error group or an owner decision. Name the committed files the analyst may read in `product.documents`.
+
+```json
+{
+  "version": 1,
+  "workflow": "product.v1",
+  "attempts": 1,
+  "timeout_seconds": 180,
+  "write_paths": [],
+  "product": {
+    "documents": ["README.md", "src/pages.rs"],
+    "allowed_paths": ["src", "tests"],
+    "max_question_rounds": 2
+  },
+  "gates": [
+    {"name": "test", "operation": {"kind": "native", "program": "cargo", "args": ["test", "--offline"]}}
+  ]
+}
+```
+
+The report has no write access. The gates are choices for future tasks and do not run during planning. Factory gives the analyst their names and copies selected definitions from the operator policy. Choose trusted commands and the appropriate gate isolation for the eventual implementation.
+
+```sh
+metaphor-factory run execute "$RUN" --workspace sample --project app \
+  --environment local --base "$BASE" --policy product.json --task "$REQUIREMENT"
+metaphor-factory run report show "$RUN"
+```
+
+The report contains either a plan or one to five scope questions. For questions, read the reasons, options and one-based recommendations. In an interactive terminal, copy the current `hash` and supply one text answer per question in order. Repeat `--answer` for additional answers.
+
+```sh
+metaphor-factory run report answer "$RUN" --policy product.json --hash "$QUESTION_HASH" \
+  --operator "$OPERATOR" --answer "Only local readers need access"
+metaphor-factory run report show "$RUN"
+```
+
+Factory saves the answers with the operator and time before asking the analyst again. The new call uses the original requirement, the same clean revision and the recorded owner decisions. If the call fails after saving, use `run report continue "$RUN" --policy product.json`. The default limit is two question rounds. Set it to zero to request a plan immediately.
+
+Inspect the requirement document, rules, exclusions, assumptions, need and evidence. Check each task's description, acceptance criteria, paths, gates, dependencies and estimated lines. Factory checks that the three to ten tasks form an acyclic plan and orders them by prerequisites. It searches DIT for each title and keyword.
+
+Factory selects **up to eight distinct issues per task**. Issues matching the rarest search term come first. Ties favor more matching terms, then sort by issue handle. Factory fetches each selected issue once across the plan. The independent reader receives a summary of up to 1,024 bytes per candidate, including a body excerpt when available. Only use a provider authorized to read that tracker.
+
+The reader and the local report both receive `omitted_matches`, the count of distinct matches left out for each task. The plan hash covers these counts. Where the count is positive, a `new` verdict is provisional. Check the remaining DIT matches before approving because an existing issue may already cover the work.
+
+Review the candidates and reasons in `verdicts`. A `same` verdict links an existing issue. A `related` or `new` task can be created if it has evidence. Tasks without evidence and tasks waiting on drafts stay in `drafts`. Start a new run to revise a proposal. Approval authorizes the displayed task content for publication, including the evidence and write paths. Use the final plan's `hash` in a local operator terminal.
+
+```sh
+metaphor-factory run report approve "$RUN" --hash "$PLAN_HASH" --operator "$OPERATOR"
+metaphor-factory run report create-issues "$RUN"
+metaphor-factory run report export "$RUN" --output "$OUTPUT_DIRECTORY"
+```
+
+Approval only records the decision. Creation writes backlog issues with checkbox criteria, a local plan reference and DIT `blocked_by` relations. Rerun the same command after an interruption. Existing issues keep their status. The owner moves a backlog issue to `todo` when ready.
+
+Export writes `requirement.md`, plus `<id>.md` and `<id>.policy.json` for each approved new task. Each policy requires review against the DIT criteria. Choose a fresh directory outside repositories. Use `--allow-repository` to explicitly permit a repository destination. Existing files are never replaced. Review the generated files before using them with `queue draft`.
 
 ## Architecture
 
@@ -89,4 +147,4 @@ A valid negative review returns `"fixed": false` and `"status": "open"` under `r
 metaphor-factory run report create-issues "$RUN"
 ```
 
-Only this command creates DIT issues. It creates backlog tasks for the accepted architecture option or neutral backlog references for open security findings. It refuses rejected proposals and skips closed findings. Each issue links to the local report. Repeating the command uses saved issue handles and searches DIT for a stable marker if a receipt was lost. Keep security titles, locations and attack paths out of tracker discussions, notifications and pull requests.
+Only this command creates DIT issues. It creates backlog tasks for an approved product plan or accepted architecture option, or neutral backlog references for open security findings. It refuses rejected proposals and skips closed findings. Each issue links to the local report. Repeating the command uses saved issue handles and searches DIT for a stable marker if a receipt was lost. Keep security titles, locations and attack paths out of tracker discussions, notifications and pull requests.

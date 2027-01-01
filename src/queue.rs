@@ -123,6 +123,17 @@ fn decision_query(version: u32) -> String {
     )
 }
 
+fn report_action(report: &serde_json::Value) -> Option<&'static str> {
+    if !report["decision"].is_null() {
+        return None;
+    }
+    match report["kind"].as_str()? {
+        "architecture" => Some("architecture_decision"),
+        "product" => Some("product_plan"),
+        _ => None,
+    }
+}
+
 impl Store {
     /// Remember the execution target for a direct run, which has no queue request.
     ///
@@ -216,12 +227,11 @@ impl Store {
                     (_, RunStatus::GateHeld) if audit.limit_hold.is_some() => "limit",
                     (Some("question"), _) => "question",
                     (Some("exception"), _) => "exception",
-                    (_, RunStatus::ReportReady)
-                        if audit.report.as_ref().is_some_and(|r| {
-                            r["kind"] == "architecture" && r["decision"].is_null()
-                        }) =>
-                    {
-                        "architecture_decision"
+                    (_, RunStatus::ReportReady) => {
+                        match audit.report.as_ref().and_then(report_action) {
+                            Some(action) => action,
+                            None => continue,
+                        }
                     }
                     (_, RunStatus::AwaitingApproval) => "approval",
                     (_, RunStatus::ChangesRequired) => "changes_required",
