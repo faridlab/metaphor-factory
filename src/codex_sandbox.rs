@@ -10,8 +10,8 @@ use std::time::Duration;
 use super::{Codex, EXECUTABLE, VerifiedHost};
 use crate::{dit::Tracker, isolation::IsolationError, supervisor};
 
-// Open only our disposable files. Check the positive control too, so a
-// disabled shell or a sandbox that denies everything cannot pass.
+// Check a positive control so a disabled shell cannot pass. Only disposable
+// markers get write probes. The optional owner file is opened without reading bytes.
 const PROBE: &str = r#"
 version=$("$2" --version) || { printf 'startup'; exit 7; }
 case "$version" in
@@ -27,6 +27,10 @@ fi
 if ( : < "$3" ) 2>/dev/null; then printf 'tmp-read'; exit 8; fi
 if ( : >> "$3" ) 2>/dev/null; then printf 'tmp-write'; exit 9; fi
 shift 3
+if test "$1" = --private; then
+    if ( : < "$2" ) 2>/dev/null; then printf 'read'; exit 5; fi
+    shift 2
+fi
 for marker do
     if ( : < "$marker" ) 2>/dev/null; then printf 'read'; exit 5; fi
     if ( : >> "$marker" ) 2>/dev/null; then printf 'write'; exit 6; fi
@@ -78,7 +82,7 @@ impl Codex {
         cancel: &AtomicBool,
     ) -> Result<Self, IsolationError> {
         let mut adapter = Self::default();
-        adapter.verify_executable(state, tracker, cancel)?;
+        adapter.verify_executable(state, tracker, cancel, None)?;
         Ok(adapter)
     }
 
@@ -87,6 +91,7 @@ impl Codex {
         state: &Path,
         tracker: &Tracker<'_>,
         cancel: &AtomicBool,
+        hidden: Option<&Path>,
     ) -> Result<(), IsolationError> {
         let location = |tracker: &Tracker<'_>| {
             tracker
@@ -112,7 +117,16 @@ impl Codex {
             .filter(|path| path.is_absolute())
             .ok_or_else(|| IsolationError::Sandbox("cannot locate Claude sign-in".to_owned()))?;
         paths.push(("Claude sign-in", claude));
-        self.verified = Some(verify(state, &paths, cancel, self.executable.as_deref())?);
+        if let Some(directory) = hidden.and_then(Path::parent) {
+            paths.push(("private scenario directory", directory.to_owned()));
+        }
+        self.verified = Some(verify(
+            state,
+            &paths,
+            cancel,
+            self.executable.as_deref(),
+            hidden,
+        )?);
         Ok(())
     }
 }
@@ -122,6 +136,7 @@ fn verify(
     paths: &[(&str, PathBuf)],
     cancel: &AtomicBool,
     configured: Option<&str>,
+    hidden: Option<&Path>,
 ) -> Result<VerifiedHost, IsolationError> {
     let search = std::env::var_os("PATH")
         .ok_or_else(|| IsolationError::Sandbox("cannot resolve Codex without PATH".to_owned()))?;
@@ -172,8 +187,11 @@ fn verify(
                 if preflight { "read" } else { "write" },
             ])
             .arg(&host.executable)
-            .arg(shared_tmp.path())
-            .args(markers.iter().map(tempfile::NamedTempFile::path));
+            .arg(shared_tmp.path());
+        if let Some(file) = hidden {
+            command.arg("--private").arg(file);
+        }
+        command.args(markers.iter().map(tempfile::NamedTempFile::path));
         let result = supervisor::capture(command, Duration::from_secs(15), cancel)
             .map_err(|error| IsolationError::Sandbox(format!("probe failed: {error}")))?;
         if !result.status.success() || result.stdout != b"denied" {
@@ -313,6 +331,7 @@ mod tests {
             &root.path().join("state"),
             &paths,
             &AtomicBool::new(false),
+            None,
             None,
         )?;
         Ok(())

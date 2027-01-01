@@ -262,6 +262,17 @@ impl Adapter for Registered<'_> {
             .verify_worker_host(state, tracker, cancel)
     }
 
+    fn verify_hidden(
+        &mut self,
+        state: &Path,
+        tracker: &crate::dit::Tracker<'_>,
+        cancel: &AtomicBool,
+        file: &Path,
+    ) -> Result<(), crate::isolation::IsolationError> {
+        self.adapter_mut()
+            .verify_hidden(state, tracker, cancel, file)
+    }
+
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         self.probe_with_limits(Duration::from_secs(30), &AtomicBool::new(false))
     }

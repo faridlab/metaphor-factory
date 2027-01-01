@@ -118,7 +118,7 @@ Add `"baseline": "observe"` to a gate to run it once on the approved base before
 
 To allow up to two gate repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 disables gate repairs. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
 
-A failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
+A hidden scenario mismatch, a failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. For hidden scenarios the only failure detail is the criterion ID. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
 
 To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
 
@@ -171,6 +171,8 @@ metaphor-factory findings stale-rules --days 90
 The start date belongs to the after period. Each period shows first matches on distinct issues and the number of reviewed runs in that tracker, including clean reviews. Fewer than three reviewed runs on either side produces a warning. The inactivity report also accepts `--json`. It suggests reviewing a rule for removal only if the rule was in place for the entire window and no finding matched, including repeats on earlier issues. A quiet period alone cannot tell you whether a rule helped. None of these commands edits rule files.
 
 ### Acceptance criteria
+
+Owners can add [hidden acceptance scenarios](docs/hidden-scenarios.md) before implementation. The reviewer sees whether scenarios were present and checks whether the solution generalizes beyond known examples.
 
 Set `review.require_criteria` to `true` to require independent evidence for every DIT requirement. Omit the setting to keep the original review schema and policy digest. The task file still describes the work. Factory reads checkbox items under an **Acceptance criteria** heading in the issue body and the strings in its AI context's `acceptance` list. It refuses empty or incomplete input before starting either provider.
 

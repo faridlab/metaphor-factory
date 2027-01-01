@@ -403,6 +403,23 @@ pub trait Adapter {
         Ok(())
     }
 
+    /// Verify both host profiles deny access to the owner's scenarios.
+    ///
+    /// # Errors
+    /// Refuse providers without a verified boundary.
+    #[cfg(unix)]
+    fn verify_hidden(
+        &mut self,
+        _state: &Path,
+        _tracker: &crate::dit::Tracker<'_>,
+        _cancel: &AtomicBool,
+        _file: &Path,
+    ) -> Result<(), crate::isolation::IsolationError> {
+        Err(crate::isolation::IsolationError::Sandbox(
+            "cannot protect hidden scenarios".into(),
+        ))
+    }
+
     /// Select technical plan output on the tools-disabled review profile.
     fn require_plan(&mut self, _enabled: bool) {}
 

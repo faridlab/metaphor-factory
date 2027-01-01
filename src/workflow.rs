@@ -37,7 +37,9 @@ use crate::{
 
 mod browser;
 mod decisions;
+mod hidden;
 pub use decisions::DecisionSource;
+pub use hidden::mark_visible;
 mod migrations;
 pub(crate) mod planning;
 mod repair;
@@ -101,6 +103,7 @@ struct PolicyDocument {
     migrations: Option<migrations::Settings>,
     planning: Option<planning::Settings>,
     browser: Option<browser::Settings>,
+    hidden_scenarios: Option<PathBuf>,
     slot: Option<slots::Pool>,
     #[serde(default)]
     secret_exceptions: Vec<Exception>,
@@ -133,9 +136,23 @@ impl PolicyDocument {
         {
             return Err(WorkflowError::BrowserPolicy);
         }
+        if let Some(file) = &self.hidden_scenarios
+            && (!file.is_absolute()
+                || gate_names.contains(hidden::NAME)
+                || !self.review.require_criteria
+                || !self
+                    .review
+                    .criterion_gates
+                    .values()
+                    .flatten()
+                    .any(|name| name == hidden::NAME))
+        {
+            return Err(WorkflowError::HiddenPolicy);
+        }
         let known_gate = |name: &String| {
             self.gates.iter().any(|gate| gate.name() == name)
                 || (self.browser.is_some() && name == browser::NAME)
+                || (self.hidden_scenarios.is_some() && name == hidden::NAME)
                 || (self.migrations.is_some() && name == migrations::NAME)
         };
         let review = &self.review;
@@ -165,6 +182,7 @@ pub struct Policy {
     digest: String,
     project_path: Option<PathBuf>,
     origin: Option<PathBuf>,
+    hidden: Option<hidden::Suite>,
     resource_limits: ResourceLimits,
 }
 
@@ -269,6 +287,7 @@ impl Policy {
             digest: digest(bytes),
             project_path: None,
             origin: None,
+            hidden: None,
             resource_limits: ResourceLimits::default(),
         })
     }
@@ -302,12 +321,28 @@ impl Policy {
             }
             self.origin = Some(path);
         }
+        if let Some(file) = &self.document.hidden_scenarios {
+            let path = policy.canonicalize()?;
+            self.hidden = Some(hidden::Suite::bind(
+                file,
+                source,
+                &path,
+                &self.document.review,
+            )?);
+            self.origin = Some(path);
+        }
         self.project_path = policy
             .canonicalize()?
             .strip_prefix(source.canonicalize()?)
             .ok()
             .map(Path::to_owned);
         Ok(())
+    }
+
+    /// Bind queued work to the same owner file that will supply the gate.
+    #[must_use]
+    pub fn scenario_digest(&self) -> Option<&str> {
+        self.hidden.as_ref().map(|suite| suite.digest.as_str())
     }
 
     /// Return the integration policy and digest of the tested execution policy.
@@ -407,6 +442,13 @@ impl Policy {
         ) {
             policy.check_independence(writer, reader)?;
         }
+        if self.document.hidden_scenarios.is_some()
+            && reviewer.permission_profile(false) != "tools-disabled"
+        {
+            return Err(WorkflowError::ReviewHeld(
+                "hidden scenarios require a tools-disabled review adapter".into(),
+            ));
+        }
         if self.document.planning.is_some()
             && reviewer.permission_profile(false) != "tools-disabled"
         {
@@ -464,6 +506,13 @@ impl Policy {
     ) -> Result<(), WorkflowError> {
         self.validate_worker(worker)?;
         self.check_assignment(implementation, reviewer)?;
+        if self.document.hidden_scenarios.is_some() && self.document.providers.is_some() {
+            return Err(IsolationError::Sandbox(
+                "hidden scenarios require the run's host probe before a model compatibility call"
+                    .into(),
+            )
+            .into());
+        }
         self.check_providers_before_run(implementation, reviewer, cancel, &|| Ok(()), None)
     }
 
@@ -488,6 +537,13 @@ impl Policy {
             let context = reviewer
                 .context_reviewer()
                 .map_err(|error| WorkflowError::ReviewHeld(error.to_string()))?;
+            if self.document.hidden_scenarios.is_some()
+                && context.permission_profile(false) != "filtered-read-only"
+            {
+                return Err(WorkflowError::ReviewHeld(
+                    "hidden scenarios require a confined review copy".into(),
+                ));
+            }
             let timeout = Duration::from_secs(self.document.timeout_seconds);
             crate::provider::probe_for_run(&context, timeout, cancel)
                 .and_then(|caps| caps.require(Role::Review).map_err(ExecutionError::from))
@@ -560,6 +616,11 @@ impl Policy {
                 dependency_review: self.document.dependency_review.is_some(),
                 migrations: self.document.migrations.is_some(),
                 browser: self.document.browser.is_some(),
+                hidden: self
+                    .document
+                    .hidden_scenarios
+                    .as_ref()
+                    .map(|_| hidden::PLAN),
             },
             &self.document.gates,
             self.document
@@ -601,6 +662,13 @@ impl Inputs<'_> {
             return Err(WorkflowError::Cancelled);
         }
         self.policy.validate_worker(self.worker)?;
+        if self.policy.document.hidden_scenarios.is_some() {
+            self.policy
+                .hidden
+                .as_ref()
+                .ok_or(WorkflowError::HiddenPolicy)?
+                .validate(self)?;
+        }
         self.policy.validate_resources()
     }
 
@@ -642,6 +710,12 @@ pub enum WorkflowError {
         "browser requires an external operator policy, installed executables, a local slot, a test address and short walks. The gate name browser is reserved"
     )]
     BrowserPolicy,
+    #[error(
+        "hidden_scenarios requires a valid external owner file and policy, linked DIT criteria, regular Git files and the reserved gate name hidden"
+    )]
+    HiddenPolicy,
+    #[error("a scenario was marked visible. Remove it or supply a new version before running")]
+    VisibleScenario,
     #[error("cannot remove slot folder {}: {}", .0.display(), .1)]
     SlotFolder(PathBuf, #[source] std::io::Error),
     #[error("invalid resource policy: {0}")]
@@ -958,7 +1032,9 @@ fn prepare_criteria(
         return Ok(None);
     }
     let task = store.snapshot_criteria(tracker, reference, input, review)?;
-    if input.worker.is_some() {
+    if let Some(suite) = &input.policy.hidden {
+        implementation.verify_hidden(input.state_dir, tracker, cancel, &suite.file)?;
+    } else if input.worker.is_some() {
         implementation.verify_worker_host(input.state_dir, tracker, cancel)?;
     }
     Ok(Some(task))
@@ -1538,6 +1614,11 @@ fn implementation_task(store: &Store, input: &Inputs<'_>) -> Result<Option<Strin
             input.task
         ));
     }
+    if input.policy.hidden.is_some() {
+        task.get_or_insert_with(|| input.task.to_owned()).push_str(
+            "\n\nHidden scenarios will check the acceptance criteria after the visible gates.",
+        );
+    }
     if input.policy.requires_criteria() {
         task.get_or_insert_with(|| input.task.to_owned())
             .push_str(context::REPORT_REQUEST);
@@ -2066,6 +2147,19 @@ impl Round<'_> {
                 records.push(record);
             }
         }
+        if let Some(suite) = &input.policy.hidden {
+            self.check_owner()?;
+            let artifact = artifacts.join(format!("gate-{}.json", records.len()));
+            let record = suite.verify(self, tested, &input.state_dir.join(&artifact))?;
+            if record.outcome == GateOutcome::Failed && self.number.is_some() {
+                return Ok(Verification::Failed(Box::new(record)));
+            }
+            if record.outcome != GateOutcome::Passed {
+                return Err(WorkflowError::GateHeld(record.name));
+            }
+            evidence.push(record.evidence(artifact));
+            records.push(record);
+        }
         Ok(Verification::Passed(records, evidence))
     }
 
@@ -2242,6 +2336,12 @@ fn review_body(
             serde_json::to_string(&policy.criterion_gates)?
         );
     }
+    instructions.push_str(if input.policy.hidden.is_some() {
+        "Hidden scenarios: yes. Cite hidden only for its listed criteria. "
+    } else {
+        "Hidden scenarios: no. "
+    });
+    instructions.push_str("Does the code solve the general case or only the known examples?\n\n");
     instructions.push_str(&history.instructions()?);
     if let Some(plan) = proposal {
         plan.review(&mut instructions, &handoff.details().changed_files)?;

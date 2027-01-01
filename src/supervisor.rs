@@ -271,52 +271,47 @@ pub(crate) fn capture(
 }
 
 pub(crate) fn capture_gate(
-    command: Command,
+    invocation: Invocation,
     timeout: Duration,
     cancel: &AtomicBool,
     redactor: &crate::gate_diagnostics::Redactor,
     stdout: &mut crate::gate_diagnostics::Output,
     stderr: &mut crate::gate_diagnostics::Output,
 ) -> Result<ExitStatus, ExecutionError> {
-    manage(
-        Invocation {
-            command,
-            stdin: Vec::new(),
-        },
-        cancel,
-        true,
-        |child, pipe, errors| {
-            let errors = errors.ok_or_else(|| io::Error::other("missing gate stderr pipe"))?;
-            let started = Instant::now();
-            let mut stdout_closed = false;
-            let mut stderr_closed = false;
-            loop {
-                check_limit(started, timeout, cancel)?;
-                pipe.send()?;
-                let stdout_state = stdout.read(&mut pipe.output, redactor)?;
-                if stdout.exceeds_limit() {
-                    return Err(ExecutionError::OutputLimit);
-                }
-                let stderr_state = stderr.read(errors, redactor)?;
-                stdout_closed |= matches!(stdout_state, ReadState::End);
-                stderr_closed |= matches!(stderr_state, ReadState::End);
-                if stdout_closed
-                    && stderr_closed
-                    && let Some(status) = group_exit(child, cancel)?
-                {
-                    return Ok(status);
-                }
-                if !matches!(stdout_state, ReadState::Progress)
-                    && !matches!(stderr_state, ReadState::Progress)
-                {
-                    wait_for_gate_output(
-                        (!stdout_closed).then_some(&pipe.output),
-                        (!stderr_closed).then_some(errors),
-                    )?;
-                }
+    manage(invocation, cancel, true, |child, pipe, errors| {
+        let errors = errors.ok_or_else(|| io::Error::other("missing gate stderr pipe"))?;
+        let started = Instant::now();
+        let mut stdout_closed = false;
+        let mut stderr_closed = false;
+        loop {
+            check_limit(started, timeout, cancel)?;
+            pipe.send()?;
+            let stdout_state = stdout.read(&mut pipe.output, redactor)?;
+            if stdout.exceeds_limit() {
+                return Err(ExecutionError::OutputLimit);
             }
-        },
-    )
+            let stderr_state = stderr.read(errors, redactor)?;
+            if stderr.exceeds_limit() {
+                return Err(ExecutionError::OutputLimit);
+            }
+            stdout_closed |= matches!(stdout_state, ReadState::End);
+            stderr_closed |= matches!(stderr_state, ReadState::End);
+            if stdout_closed
+                && stderr_closed
+                && let Some(status) = group_exit(child, cancel)?
+            {
+                return Ok(status);
+            }
+            if !matches!(stdout_state, ReadState::Progress)
+                && !matches!(stderr_state, ReadState::Progress)
+            {
+                wait_for_gate_output(
+                    (!stdout_closed).then_some(&pipe.output),
+                    (!stderr_closed).then_some(errors),
+                )?;
+            }
+        }
+    })
 }
 
 fn wait_for_gate_output(
