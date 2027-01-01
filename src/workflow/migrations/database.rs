@@ -107,7 +107,7 @@ impl Reservation {
                 let policy = if let Some(policy) = policy {
                     policy
                 } else {
-                    restored = slots::recovery_policy(path)?;
+                    restored = slots::recovery_policy(path, store, run)?;
                     &restored
                 };
                 if policy.digest != *digest || !valid_token(marker) {

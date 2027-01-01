@@ -235,6 +235,8 @@ impl Store {
         let (policy, digest) = execution_policy
             .integration()
             .ok_or(IntegrationError::Policy)?;
+        self.check_workflow(run, execution_policy)
+            .map_err(|_| IntegrationError::Evidence)?;
         let approved = self.approved_integration(run, digest, policy.mode)?;
         if let Some(shared) = shared {
             shared.verify_approval(self.run(run)?.task.issue(), &approved.revision)?;
