@@ -63,6 +63,54 @@ pub struct Decision {
     pub estimated_review_minutes: u32,
 }
 
+// Dependency holds are decisions on an implementation, never review receipts.
+fn decision_attempts(version: u32) -> &'static str {
+    if version < crate::store::DEPENDENCY_VERSION {
+        return "(SELECT run_id, attempt_id, NULL AS held_revision FROM reviews)";
+    }
+    "(SELECT run_id, attempt_id, NULL AS held_revision FROM reviews
+      UNION ALL
+      SELECT a.run_id, h.attempt_id, h.revision FROM dependency_holds h
+      JOIN attempts a ON a.id = h.attempt_id
+      JOIN runs r ON r.id = a.run_id AND r.status = 'gate_held'
+      WHERE NOT EXISTS (SELECT 1 FROM finding_decisions d WHERE d.attempt_id = a.id)
+        AND a.id = (SELECT MAX(id) FROM attempts WHERE run_id = a.run_id))"
+}
+
+fn decision_query(version: u32) -> String {
+    let controls = if version >= crate::store::CONTROL_VERSION {
+        "run_controls"
+    } else {
+        "(SELECT NULL run_id, NULL workspace, NULL project, NULL conflict_at, NULL waiting_since)"
+    };
+    let severity = if version >= 7 {
+        "EXISTS (SELECT 1 FROM review_findings f WHERE f.attempt_id = v.attempt_id
+                AND f.severity IN ('critical','major'))"
+    } else {
+        "0"
+    };
+    let attempts = decision_attempts(version);
+    format!(
+        "SELECT r.id, COALESCE(q.dispatched, 1), q.hold_reason, x.conflict_at IS NOT NULL,
+            CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.workspace') ELSE x.workspace END,
+            CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.project') ELSE x.project END,
+            COALESCE(x.conflict_at, x.waiting_since, a.finished_at, a.started_at),
+            {severity}, v.held_revision
+         FROM runs r LEFT JOIN queue_entries q ON q.run_id = r.id
+         LEFT JOIN run_coordination c ON c.run_id = r.id
+         LEFT JOIN {attempts} v ON v.run_id = r.id
+         LEFT JOIN attempts a ON a.id = v.attempt_id
+         LEFT JOIN {controls} x ON x.run_id = r.id
+         LEFT JOIN approvals approved ON approved.run_id = r.id AND approved.attempt_id = v.attempt_id
+         WHERE (approved.attempt_id IS NULL AND
+            (r.status IN ('awaiting_approval', 'changes_required')
+              OR v.held_revision IS NOT NULL
+              OR (r.status = 'registered' AND v.attempt_id IS NOT NULL)))
+            OR (c.publication_key IS NOT NULL AND c.published_at IS NULL)
+            OR q.hold_reason IN ('question','exception') OR x.conflict_at IS NOT NULL"
+    )
+}
+
 impl Store {
     /// Remember the execution target for a direct run, which has no queue request.
     ///
@@ -121,35 +169,7 @@ impl Store {
         if version < 6 {
             return Ok(Vec::new());
         }
-        let controls = if version >= crate::store::CONTROL_VERSION {
-            "run_controls"
-        } else {
-            "(SELECT NULL run_id, NULL workspace, NULL project, NULL conflict_at, NULL waiting_since)"
-        };
-        let severity = if version >= 7 {
-            "EXISTS (SELECT 1 FROM review_findings f WHERE f.attempt_id = v.attempt_id
-                AND f.severity IN ('critical','major'))"
-        } else {
-            "0"
-        };
-        let mut query = self.connection.prepare(&format!(
-            "SELECT r.id, COALESCE(q.dispatched, 1), q.hold_reason, x.conflict_at IS NOT NULL,
-                CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.workspace') ELSE x.workspace END,
-                CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.project') ELSE x.project END,
-                COALESCE(x.conflict_at, x.waiting_since, a.finished_at, a.started_at),
-                {severity}
-             FROM runs r LEFT JOIN queue_entries q ON q.run_id = r.id
-             LEFT JOIN run_coordination c ON c.run_id = r.id
-             LEFT JOIN reviews v ON v.run_id = r.id
-             LEFT JOIN attempts a ON a.id = v.attempt_id
-             LEFT JOIN {controls} x ON x.run_id = r.id
-             LEFT JOIN approvals approved ON approved.run_id = r.id AND approved.attempt_id = v.attempt_id
-             WHERE (approved.attempt_id IS NULL AND
-                (r.status IN ('awaiting_approval', 'changes_required')
-                  OR (r.status = 'registered' AND v.attempt_id IS NOT NULL)))
-                OR (c.publication_key IS NOT NULL AND c.published_at IS NULL)
-                OR q.hold_reason IN ('question','exception') OR x.conflict_at IS NOT NULL"
-        ))?;
+        let mut query = self.connection.prepare(&decision_query(version))?;
         let mut rows = query.query([])?;
         let mut decisions = Vec::new();
         while let Some(row) = rows.next()? {
@@ -160,7 +180,10 @@ impl Store {
             }
             let audit = self.audit(id)?;
             let hold_reason: Option<String> = row.get(2)?;
-            let reason = if row.get::<_, bool>(3)? {
+            let held_revision: Option<String> = row.get(8)?;
+            let reason = if held_revision.is_some() {
+                "dependency_review"
+            } else if row.get::<_, bool>(3)? {
                 "integration_conflict"
             } else if matches!(audit.dit_publication, Some(PublicationStatus::Pending)) {
                 "publication"
@@ -182,7 +205,10 @@ impl Store {
             } else {
                 "low"
             };
-            let findings = audit.review.as_ref().map_or(0, |review| review.findings);
+            let findings = audit
+                .review
+                .as_ref()
+                .map_or(u32::from(held_revision.is_some()), |review| review.findings);
             decisions.push(Decision {
                 item: QueueItem {
                     run: audit.run,
@@ -190,7 +216,8 @@ impl Store {
                     current: true,
                     pending_failure: false,
                     hold_reason,
-                    tested_revision: audit.review.map(|review| review.revision),
+                    tested_revision: held_revision
+                        .or_else(|| audit.review.map(|review| review.revision)),
                     dit_publication: audit.dit_publication,
                 },
                 project: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),

@@ -33,6 +33,7 @@ struct RepairPlan {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StepKind {
     Implement,
+    DependencyReview,
     NativeGate,
     OrcargoGate,
     Review,
@@ -73,12 +74,18 @@ impl GateIsolation {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Implementation {
+    pub attempts: u8,
+    pub dependency_review: bool,
+}
+
 impl<'a> Plan<'a> {
     pub(crate) fn sequential(
         policy: &'a str,
         write_paths: &'a [PathBuf],
         timeout_seconds: u64,
-        implementation_attempts: u8,
+        implementation: Implementation,
         gates: &'a [Gate],
         completion: Option<&'a GateEnvironment>,
         check_shell: bool,
@@ -104,6 +111,16 @@ impl<'a> Plan<'a> {
             None,
             None,
         );
+        if implementation.dependency_review {
+            append(
+                &mut steps,
+                "dependency-review".to_owned(),
+                StepKind::DependencyReview,
+                "Check dependency changes before gates",
+                None,
+                None,
+            );
+        }
         for (index, gate) in gates.iter().enumerate() {
             append(
                 &mut steps,
@@ -147,7 +164,7 @@ impl<'a> Plan<'a> {
             policy,
             write_paths,
             timeout_seconds,
-            implementation_attempts,
+            implementation_attempts: implementation.attempts,
             remediation: None,
             steps,
         }

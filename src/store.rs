@@ -24,7 +24,8 @@ use crate::{
 };
 
 pub(crate) const ACCEPTANCE_VERSION: u32 = 14;
-const SCHEMA_VERSION: u32 = ACCEPTANCE_VERSION;
+pub(crate) const DEPENDENCY_VERSION: u32 = 15;
+const SCHEMA_VERSION: u32 = DEPENDENCY_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -165,7 +166,17 @@ const ACCEPTANCE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_acceptance (
     evidence TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 9] = [
+// A pre-gate finding has no passing review or approval receipt. Store only its
+// binding here. The decision itself lives in finding_decisions as usual.
+const DEPENDENCY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS dependency_holds (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    revision TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    worktree TEXT NOT NULL,
+    proposal BLOB CHECK(length(proposal) = 32)
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 10] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -175,6 +186,7 @@ const ADDED_TABLES: [(u32, &str); 9] = [
     (CONTROL_VERSION, CONTROL_SCHEMA),
     (TELEMETRY_VERSION, TELEMETRY_SCHEMA),
     (ACCEPTANCE_VERSION, ACCEPTANCE_SCHEMA),
+    (DEPENDENCY_VERSION, DEPENDENCY_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
