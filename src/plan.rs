@@ -54,6 +54,7 @@ pub(crate) enum StepKind {
     MigrationCheck,
     MigrationGate,
     BrowserGate,
+    HiddenGate,
     NativeGate,
     OrcargoGate,
     Review,
@@ -101,6 +102,7 @@ pub(crate) struct Implementation<'a> {
     pub dependency_review: bool,
     pub migrations: bool,
     pub browser: bool,
+    pub hidden: Option<&'static str>,
 }
 
 impl Implementation<'_> {
@@ -196,6 +198,16 @@ impl<'a> Plan<'a> {
                 "browser".into(),
                 StepKind::BrowserGate,
                 "Walk changed interface paths in a private browser",
+                None,
+                None,
+            );
+        }
+        if let Some(description) = implementation.hidden {
+            append(
+                &mut steps,
+                "hidden".into(),
+                StepKind::HiddenGate,
+                description,
                 None,
                 None,
             );
