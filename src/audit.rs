@@ -16,6 +16,13 @@ pub struct RunAudit {
     pub p0_override_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancel_requested_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_hold: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_warning: Option<String>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limit_raises: Vec<crate::limits::Raise>,
     pub attempts: Vec<AttemptAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline: Vec<BaselineAudit>,
@@ -241,6 +248,45 @@ pub(crate) fn attempt_usage(
 }
 
 impl RunAudit {
+    fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
+        if version >= crate::store::LIMITS_VERSION {
+            self.read_limits(store)?;
+        }
+        let released = version >= crate::store::LIMITS_VERSION
+            && self.run.status == RunStatus::Registered
+            && store.restarting(self.run.id)?;
+        if !released {
+            self.run.status = self.status();
+        }
+        if version >= crate::store::CONTROL_VERSION {
+            self.read_controls(store)?;
+        }
+        Ok(())
+    }
+
+    fn read_limits(&mut self, store: &Store) -> rusqlite::Result<()> {
+        let db = &store.connection;
+        self.limit_hold = db
+            .query_row(
+                "SELECT reason FROM limit_holds WHERE run_id=?1 AND released=0",
+                [self.run.id.get()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        self.limit_warning = db
+            .query_row(
+                "SELECT warning FROM limit_notices WHERE run_id=?1",
+                [self.run.id.get()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        #[cfg(unix)]
+        {
+            self.limit_raises = store.raises(self.run.id)?;
+        }
+        Ok(())
+    }
+
     fn read_controls(&mut self, store: &Store) -> Result<(), StoreError> {
         if let Some((requested, priority)) = store
             .connection
@@ -389,6 +435,14 @@ fn read_review(
 }
 
 impl Store {
+    pub(crate) fn restarting(&self, id: RunId) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM limit_holds WHERE run_id=?1 AND released=1)",
+            [id.get()],
+            |row| row.get(0),
+        )
+    }
+
     /// Export a consistent snapshot of structured audit data for a run.
     ///
     /// # Errors
@@ -401,6 +455,10 @@ impl Store {
             run: self.run(id)?,
             p0_override_at: None,
             cancel_requested_at: None,
+            limit_hold: None,
+            limit_warning: None,
+            #[cfg(unix)]
+            limit_raises: Vec::new(),
             attempts: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
             review: None,
@@ -485,10 +543,7 @@ impl Store {
             }
             report.finding_decisions = crate::finding_decisions::history(&db, id)?;
         }
-        report.run.status = report.status();
-        if version >= crate::store::CONTROL_VERSION {
-            report.read_controls(self)?;
-        }
+        report.read_status(self, version)?;
         db.commit()?;
         Ok(report)
     }
@@ -507,7 +562,7 @@ impl Store {
                         date(a.started_at, '-6 days', 'weekday 1'), {USAGE_COLUMNS}
                  FROM attempts a JOIN runs r ON a.run_id = r.id
                  LEFT JOIN attempt_models m ON m.attempt_id = a.id
-                 LEFT JOIN attempt_usage u ON u.attempt_id = a.id ORDER BY a.id"
+                 LEFT JOIN attempt_usage u ON u.attempt_id = a.id WHERE a.status != 'not_started' ORDER BY a.id"
             ))?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
@@ -580,7 +635,8 @@ impl Store {
                     .unwrap_or_else(|| "unknown".into()),
             };
             let source = match name.as_str() {
-                "reading" | "editing" | "running_command" | "thinking" | "waiting" => true,
+                "reading" | "editing" | "running_command" | "thinking" | "waiting"
+                | "rate_limited" => true,
                 _ => name.starts_with("provider_"),
             };
             Ok(AuditEvent {

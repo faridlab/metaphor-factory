@@ -127,9 +127,15 @@ pub fn execute(
     cancel: &AtomicBool,
     mut observe: impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
-    execute_observed(adapter, invocation, timeout, cancel, |event| {
-        observe(event.name, event.model)
-    })
+    execute_observed(
+        adapter,
+        invocation,
+        timeout,
+        cancel,
+        None,
+        &mut false,
+        |event| observe(event.name, event.model),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -160,6 +166,10 @@ impl<'a> Observation<'a> {
                 usage = report.as_ref();
                 "provider_completed"
             }
+            Event::RateLimited { usage: report, .. } => {
+                usage = report.as_ref();
+                "rate_limited"
+            }
             Event::Failed { usage: report } => {
                 usage = report.as_ref();
                 "provider_failed"
@@ -179,36 +189,34 @@ pub(crate) fn execute_observed(
     invocation: Invocation,
     timeout: Duration,
     cancel: &AtomicBool,
+    compatibility: Option<&crate::model_policy::ModelSelection>,
+    started: &mut bool,
     mut observe: impl FnMut(Observation<'_>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
-    manage(invocation, cancel, false, |child, pipe, _| {
-        supervise(child, pipe, adapter, None, timeout, cancel, &mut observe)
-    })
-}
-
-// Only synthetic checks inspect stderr. Keep a bounded prefix in memory and
-// pass the failing event to the classifier before discarding both streams.
-pub(crate) fn check_model(
-    adapter: &mut dyn Adapter,
-    invocation: Invocation,
-    timeout: Duration,
-    cancel: &AtomicBool,
-    selection: &crate::model_policy::ModelSelection,
-) -> Result<(), ExecutionError> {
-    manage(invocation, cancel, true, |child, pipe, errors| {
-        let mut diagnostic = Vec::new();
-        supervise(
-            child,
-            pipe,
-            adapter,
-            errors.map(|source| (source, &mut diagnostic)),
-            timeout,
-            cancel,
-            &mut |_| Ok(()),
-        )
-        .map(|_| ())
-        .map_err(|error| selection.compatibility_error(error, &pipe.line, &diagnostic))
-    })
+    // Only synthetic checks capture stderr for compatibility diagnostics.
+    manage(
+        invocation,
+        cancel,
+        compatibility.is_some(),
+        |child, pipe, errors| {
+            *started = true;
+            let mut diagnostic = Vec::new();
+            let result = supervise(
+                child,
+                pipe,
+                adapter,
+                errors.map(|source| (source, &mut diagnostic)),
+                timeout,
+                cancel,
+                &mut observe,
+            );
+            match compatibility {
+                Some(selection) => result
+                    .map_err(|error| selection.compatibility_error(error, &pipe.line, &diagnostic)),
+                None => result,
+            }
+        },
+    )
 }
 
 pub(crate) struct Capture {

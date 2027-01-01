@@ -438,3 +438,36 @@ fn unattended_work_requires_an_isolated_worker() -> Result<()> {
     assert!(!fixture.path().join("state").exists());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_cannot_raise_a_run_limit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    fs::write(
+        &config,
+        r#"{"version":1,"state_dir":"state","limits":{"day":{"attempts":1}}}"#,
+    )?;
+    let result = factory(
+        &config,
+        &[
+            "run",
+            "raise-limit",
+            "1",
+            "--scope",
+            "day",
+            "--metric",
+            "attempts",
+            "--value",
+            "2",
+            "--reason",
+            "one review",
+            "--operator",
+            "owner",
+        ],
+    )?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("interactive operator"));
+    assert!(!dir.path().join("state").exists());
+    Ok(())
+}

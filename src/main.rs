@@ -187,6 +187,24 @@ enum RunCommand {
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
+    /// Increase a configured limit for one run and record the reason.
+    #[cfg(unix)]
+    RaiseLimit {
+        id: RunId,
+        #[arg(long, value_enum)]
+        scope: metaphor_factory::limits::Scope,
+        #[arg(long,value_parser=["attempts","wall_seconds","tokens","cost_usd"])]
+        metric: String,
+        #[arg(long)]
+        value: String,
+        #[arg(long)]
+        operator: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Release a limit hold for a fresh dispatch under the current limits.
+    #[cfg(unix)]
+    ReleaseLimit { id: RunId },
     /// Ask the active worker to stop this run.
     #[cfg(unix)]
     Cancel {
@@ -484,6 +502,37 @@ fn access_check(
     )
 }
 
+#[cfg(unix)]
+fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
+    use std::io::{BufRead, IsTerminal};
+    anyhow::ensure!(
+        io::stdin().is_terminal()
+            && io::stderr().is_terminal()
+            && ![
+                "CODEX_THREAD_ID",
+                "CODEX_SANDBOX",
+                "CLAUDECODE",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "CI"
+            ]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some()),
+        "an interactive operator terminal is required"
+    );
+    anyhow::ensure!(!action.chars().any(char::is_control), "invalid limit");
+    eprintln!(
+        "{action} for run {}. Held work will restart from the base on the next dispatch. Type the run ID to confirm.",
+        id.get()
+    );
+    let mut answer = String::new();
+    io::BufReader::new(io::stdin().lock().take(64)).read_line(&mut answer)?;
+    anyhow::ensure!(
+        answer.trim_end() == id.get().to_string(),
+        "limit change was not confirmed"
+    );
+    Ok(())
+}
+
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match command {
         #[cfg(unix)]
@@ -523,6 +572,28 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         }
         #[cfg(unix)]
         RunCommand::Finding { decision } => decide_finding(decision, config, stdout),
+        #[cfg(unix)]
+        RunCommand::RaiseLimit {
+            id,
+            scope,
+            metric,
+            value,
+            operator,
+            reason,
+        } => {
+            confirm_limit(id, &format!("Raise {scope} {metric} to {value}"))?;
+            let store =
+                Store::open_for_write(&config.database_path())?.with_limits(config.limits.clone());
+            store.raise_limit(id, scope, &metric, &value, &operator, &reason)?;
+            write_json(stdout, &store.audit(id)?.limit_raises)
+        }
+        #[cfg(unix)]
+        RunCommand::ReleaseLimit { id } => {
+            confirm_limit(id, "Release limit hold")?;
+            let store = Store::open_for_write(&config.database_path())?;
+            store.release_limit(id)?;
+            write_json(stdout, &store.run(id)?)
+        }
         #[cfg(unix)]
         RunCommand::Cancel { id, operator } => {
             let operator = queue_cli::operator_name(operator)?;
@@ -606,7 +677,7 @@ fn execute_workflow(
         "use queue enqueue and queue work with a shared DIT workspace"
     );
     let prepared = execution::Prepared::read(&args.spec, config)?;
-    let store = Store::open_for_write(&config.database_path())?;
+    let store = Store::open_for_write(&config.database_path())?.with_limits(config.limits.clone());
     let cancel = execution::cancellation(terminal)?;
     store.record_target(
         args.id,

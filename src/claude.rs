@@ -294,6 +294,10 @@ impl Adapter for Claude {
                 }
             }
             "system" if subtype == Some("thinking_tokens") => Activity::Thinking.event(None),
+            "assistant" if event["error"] == "rate_limit" => Event::RateLimited {
+                usage: None,
+                terminal: false,
+            },
             "assistant" => event["message"]["content"]
                 .as_array()
                 .and_then(|blocks| {
@@ -314,6 +318,18 @@ impl Adapter for Claude {
                 })
                 .unwrap_or(Event::Progress),
             "stream_event" => activity(&event["event"]["content_block"]).unwrap_or(Event::Progress),
+            "rate_limit_event" if event["rate_limit_info"]["status"] == "rejected" => {
+                Event::RateLimited {
+                    usage: None,
+                    terminal: false,
+                }
+            }
+            "result" if event["is_error"] == true && event["api_error_status"] == 429 => {
+                Event::RateLimited {
+                    usage: usage(&event).reported(),
+                    terminal: true,
+                }
+            }
             "result"
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>

@@ -1294,6 +1294,16 @@ isolate(publish)
 empty_catalog = catalog(root / "limited.json")
 output(publish, "queue", "work", "--scheduled", "--intake", str(empty_catalog))
 assert status(publish, fresh) == status(publish, question) == "registered"
+# The scheduled pass sees both provider calls from the earlier manual pass.
+obj(publish, "queue", "pause", question)
+configure_queue(publish, decision_limits={"total": 8}, limits={"day": {"attempts": 2}})
+spied_path, env["PATH"] = env["PATH"], clean_path
+output(publish, "queue", "work", "--scheduled", "--intake", str(empty_catalog))
+env["PATH"] = spied_path
+assert status(publish, fresh) == "gate_held"
+assert obj(publish, "run", "attempts", fresh) == []
+assert "day" in obj(publish, "run", "audit", fresh)["limit_hold"]
+assert any(item["reason"] == "limit" for item in obj(publish, "queue", "decisions"))
 # Repairing a reviewed task is allowed even with another decision outstanding.
 repairs = member("repairs")
 (root / "findings").touch()

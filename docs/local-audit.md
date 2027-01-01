@@ -17,7 +17,47 @@ Run `console follow <run> --after <id>` with the last displayed event ID to resu
 
 Run `console usage` to total the fields providers reported across attempts, including failures and cancellations. The groups cover runs, tracker and issue numbers, projects, providers and UTC weeks starting on Monday. Match the project ID to the one in `run audit`. It hashes the source root, so moving the repository changes the ID. A total can be partial when providers omit fields. Each field stays null until a provider supplies it. Claude Code’s USD cost is an estimate. Factory does not infer quota.
 
-`input_tokens` counts all input, including cache reads and writes once. Factory uses the Codex input total directly. For Claude Code it adds the final result’s input, cache read and cache creation counts. If any of those three counts is missing, the attempt’s input total is null. `cached_input_tokens` shows the cache reads separately. Reasoning tokens are part of output. Factory ignores interim thinking estimates, per-model breakdowns and rate-limit events.
+`input_tokens` counts all input, including cache reads and writes once. Factory uses the Codex input total directly. For Claude Code it adds the final result’s input, cache read and cache creation counts. If any of those three counts is missing, the attempt’s input total is null. `cached_input_tokens` shows the cache reads separately. Reasoning tokens are part of output. Factory ignores interim thinking estimates and per-model breakdowns. Rate-limit events carry no token or price information.
+
+## Provider limits
+
+Put optional resource limits in the operator's `factory.json`, alongside `state_dir`. For example, merge this object into that file.
+
+```json
+{
+  "limits": {
+    "run":     {"attempts": 6, "wall_seconds": 1800},
+    "issue":   {"tokens": 500000, "attempts": 12},
+    "project": {"cost_usd": 50, "wall_seconds": 14400},
+    "day":     {"attempts": 40, "tokens": 2000000, "cost_usd": 25}
+  }
+}
+```
+
+Each scope accepts any combination of the four fields. Omit a field to leave it unrestricted. Zero blocks new calls. Use nonnegative integers except for `cost_usd`, which accepts fractional dollars. The operator controls the configuration and SQLite state. Keep both outside agent-writable directories. Use the same configuration and state for direct runs, queue workers and scheduled passes. Restart watching workers after a configuration change. A worker loads its limits once and never consults the agent's checkout for them.
+
+The approved workflow policy still sets `timeout_seconds`, retries through `attempts`, and gate repairs through `remediation.gate_attempts`. Those settings depend on the task. A shared allowance must cover different policies, including successive runs on the same issue. Changing an operator limit leaves the policy digest intact. The worker's `--jobs` and repository writer lease still bound simultaneous work.
+
+- A run covers all its provider attempts, including retries, repairs and independent review. With limits enabled, uncached synthetic model calls made by the workflow count too. Local installation and sign-in probes consume no attempt. Standalone `check-providers` runs outside a workflow and has no run or state database.
+- An issue combines the tracker name and issue number across runs. A project uses the same hashed source root as `console usage`. These scopes cover retained local history. Attempts from before project telemetry have no project key.
+- A day spans local midnight to the next local midnight on the runner. Attempts, tokens and prices belong to the start day. Wall time sums provider elapsed seconds, including active attempts, with only the portion since midnight counted for the day. Parallel calls each contribute time.
+- Tokens are input plus output. Only reported USD prices count. An incomplete total is a lower bound. Factory reports missing data in `run audit` and `console show`. Set attempts and time as fallbacks for providers that omit usage.
+
+Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A process that could not start releases its slot. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. Token and price limits can only block the next call once usage is known.
+
+A refusal creates no attempt. Inspect `queue decisions` and `run audit <id>` for the scope, amount used and threshold. A held workflow returns the issue to `todo` and stays `gate_held` until an operator acts. To raise one configured threshold for a single run, use an interactive operator terminal and confirm the run ID.
+
+```sh
+metaphor-factory --config "$CONFIG" run raise-limit "$RUN" \
+  --scope day --metric attempts --value 44 \
+  --operator "$USER" --reason "Allow a fresh implementation and review"
+```
+
+The value is an absolute ceiling. Usage still counts toward everyone else's totals. The local record includes the operator, timestamp, old and new values and reason. The audit export omits the operator alias. Keep sensitive data out of reasons. To retry without a raise, for example after midnight, use `run release-limit <id>`. These commands refuse piped input and known agent or CI environments.
+
+Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
+
+Structured provider rejections start a shared pause of 5 seconds. Repeated rejections double the pause up to 300 seconds. A successful call after expiry resets it. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
 
 ## Execution boundaries
 
