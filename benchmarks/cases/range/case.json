@@ -1,0 +1,9 @@
+{
+  "kind": "review", "work": "python", "source": "fixture",
+  "task": "Restrict seats to numbers 1 through 100.",
+  "criteria": ["Both endpoints are valid.", "Reject all integers outside the range."],
+  "write_paths": ["seats.py"],
+  "gates": [{"name": "Typical seat", "operation": {"kind": "native", "program": "python3", "args": ["-B", "-c", "from seats import valid; assert valid(20) and not valid(101)"]}}],
+  "hidden": "hidden.py", "patch": "proposal.patch",
+  "faults": [{"file": "seats.py", "line": 2, "severity": "major"}]
+}

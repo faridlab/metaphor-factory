@@ -35,6 +35,8 @@ Set optional [provider limits](docs/local-audit.md#provider-limits) in the opera
 
 `run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures.
 
+Use the [local benchmark](docs/benchmark.md) to compare two prompts or provider profiles on repeated tasks before changing a default.
+
 ## Resolve a project and environment
 
 Extend the same configuration file with approved workspace roots and named environments. A `metaphor` workspace selects a project by name from its manifest through the Metaphor CLI. A `git` workspace selects a checkout by path relative to its approved root. Use `.` for the workspace checkout itself.

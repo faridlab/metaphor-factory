@@ -56,3 +56,4 @@ jobs:
           cargo build --locked
           python3 tests/shared_queue.py target/debug/metaphor-factory
           python3 tests/continuation.py
+          python3 tests/benchmark.py target/debug/metaphor-factory
