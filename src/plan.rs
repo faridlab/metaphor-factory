@@ -27,6 +27,8 @@ pub struct Plan<'a> {
     gate_resources: BTreeMap<&'a str, &'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<&'a crate::workflow::ContextPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planning: Option<&'a crate::workflow::planning::Settings>,
     steps: Vec<Step<'a>>,
 }
 
@@ -44,6 +46,7 @@ struct RepairPlan {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StepKind {
+    Plan,
     Implement,
     DependencyReview,
     MigrationCheck,
@@ -90,15 +93,26 @@ impl GateIsolation {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Implementation {
+pub(crate) struct Implementation<'a> {
+    pub planning: Option<&'a crate::workflow::planning::Settings>,
     pub attempts: u8,
     pub dependency_review: bool,
     pub migrations: bool,
     pub browser: bool,
 }
 
-impl Implementation {
+impl Implementation<'_> {
     fn append_steps(self, steps: &mut Vec<Step<'_>>) {
+        if self.planning.is_some() {
+            append(
+                steps,
+                "plan".into(),
+                StepKind::Plan,
+                "Plan with Claude and apply owner approval rules",
+                None,
+                None,
+            );
+        }
         append(
             steps,
             "implement".to_owned(),
@@ -135,7 +149,7 @@ impl<'a> Plan<'a> {
         policy: &'a str,
         write_paths: &'a [PathBuf],
         timeout_seconds: u64,
-        implementation: Implementation,
+        implementation: Implementation<'a>,
         gates: &'a [Gate],
         completion: Option<&'a GateEnvironment>,
         check_shell: bool,
@@ -222,6 +236,7 @@ impl<'a> Plan<'a> {
             slot: None,
             gate_resources: BTreeMap::new(),
             context: None,
+            planning: implementation.planning,
             steps,
         }
     }

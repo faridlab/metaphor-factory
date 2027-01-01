@@ -85,6 +85,8 @@ Keep the task brief and policy under operator control. The policy names the path
 
 Set the optional `commit_subject` when the project requires a descriptive subject.
 
+For work that needs an approach agreed before implementation, enable [technical planning](docs/planning.md). See the [example policy](docs/planning-policy.json).
+
 ```sh
 metaphor-factory plan --policy policy.json
 ```

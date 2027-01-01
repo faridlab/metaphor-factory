@@ -418,7 +418,7 @@ pub fn show_patch(
     Ok(git::output(root, &args)?)
 }
 
-fn approve_path(path: &Path, allowed: &[PathBuf]) -> Result<(), WorktreeError> {
+pub(crate) fn approve_path(path: &Path, allowed: &[PathBuf]) -> Result<(), WorktreeError> {
     let safe = path.components().all(|part| match part {
         Component::Normal(name) => {
             let name = name.to_string_lossy();

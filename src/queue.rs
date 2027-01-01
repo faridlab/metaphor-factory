@@ -61,6 +61,8 @@ pub struct Decision {
     #[serde(flatten)]
     pub item: QueueItem,
     pub project: Option<(String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub technical_plan: Option<crate::audit::PlanAudit>,
     pub reason: &'static str,
     pub risk: &'static str,
     pub waiting_since: Option<String>,
@@ -184,7 +186,14 @@ impl Store {
                 result => result?,
             }
             let audit = self.audit(id)?;
-            let hold_reason: Option<String> = audit.limit_hold.clone().or(row.get(2)?);
+            let pending_plan = audit.technical_plan.filter(|plan| {
+                plan.decision == "pending" && audit.run.status == RunStatus::GateHeld
+            });
+            let hold_reason: Option<String> = if pending_plan.is_some() {
+                Some("question".into())
+            } else {
+                audit.limit_hold.clone().or(row.get(2)?)
+            };
             let held_revision: Option<String> = row.get(8)?;
             let reason = if held_revision.is_some() {
                 "dependency_review"
@@ -227,6 +236,7 @@ impl Store {
                     dit_publication: audit.dit_publication,
                 },
                 project: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),
+                technical_plan: pending_plan,
                 waiting_since: row.get(6)?,
                 reason,
                 risk,
@@ -699,13 +709,18 @@ impl Store {
         if updated == 0 {
             return Err(StoreError::QueuePauseUnavailable(run.get()));
         }
-        tx.execute(
+        self.record_wait(run, reason)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn record_wait(&self, run: RunId, reason: Option<&str>) -> Result<(), StoreError> {
+        self.connection.execute(
             "INSERT INTO run_controls(run_id, waiting_since)
              VALUES (?1, CASE WHEN ?2 IN ('question','exception') THEN CURRENT_TIMESTAMP END)
              ON CONFLICT(run_id) DO UPDATE SET waiting_since = excluded.waiting_since",
             params![run.get(), reason],
         )?;
-        tx.commit()?;
         Ok(())
     }
 

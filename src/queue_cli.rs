@@ -850,6 +850,12 @@ fn dispatch(
     }
     let result = prepared.execute(store, id, cancel, Some(&tracker));
     if let Err(error) = &result {
+        if matches!(
+            error.downcast_ref::<WorkflowError>(),
+            Some(WorkflowError::PlanPending)
+        ) {
+            return crate::plan_hold(store, id);
+        }
         if let Some(StoreError::Paused { until, provider }) = error.downcast_ref::<StoreError>() {
             store.hold_queued(id, QueueHold::RateLimited)?;
             return Ok(
@@ -946,8 +952,16 @@ fn publication_result(
     let id = entry.run;
     match result {
         Ok(tested) => {
-            store.record_review_hold(id, None)?;
             let status = store.run(id)?.status;
+            if status == RunStatus::GateHeld
+                && store
+                    .audit(id)?
+                    .technical_plan
+                    .is_some_and(|plan| plan.decision == "pending")
+            {
+                return crate::plan_hold(store, id);
+            }
+            store.record_review_hold(id, None)?;
             Ok(match tested {
                 Some(revision) => json!({
                     "run_id": id,

@@ -312,6 +312,7 @@ fn workflow_skips_or_repairs_from_text_receipts() -> Result<()> {
     fs::create_dir_all(&dir)?;
     slots::with_slot(&store, &input, &cancel, |slot| {
         let round = Round {
+            proposal: None,
             slot,
             store: &store,
             input: &input,

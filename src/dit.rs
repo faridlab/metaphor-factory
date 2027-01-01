@@ -28,6 +28,7 @@ pub struct Claim {
 #[derive(Clone, Copy)]
 pub enum Disposition {
     ReadyForReview,
+    PlanPending,
     Failed,
     OwnerStopped,
 }
@@ -40,6 +41,7 @@ impl Disposition {
     ) -> (String, &'static str) {
         let (message, status) = match self {
             Self::ReadyForReview => ("is ready for review", "review"),
+            Self::PlanPending => ("needs owner approval of the technical plan", "todo"),
             Self::OwnerStopped => ("was stopped by the owner", "todo"),
             Self::Failed => ("did not pass its required steps", "todo"),
         };

@@ -239,8 +239,8 @@ impl SharedTracker {
                 matches!(disposition, Disposition::ReadyForReview),
             )?;
             let current = snapshot.issue_context(&claim.issue_id)?;
-            let failed_run = matches!(disposition, Disposition::Failed | Disposition::OwnerStopped)
-                .then_some(run.get());
+            let failed_run =
+                (!matches!(disposition, Disposition::ReadyForReview)).then_some(run.get());
             if failed_run.is_some() && receipt.failed_run == failed_run && current.status == "todo"
             {
                 return Ok(());
@@ -275,18 +275,11 @@ impl SharedTracker {
         issue: String,
         run: RunId,
         tested: Option<&Revision>,
-        stopped: bool,
+        disposition: Disposition,
     ) -> Result<(), DitError> {
         let claim = Claim {
             issue_id: issue,
             actor: self.actor.clone(),
-        };
-        let disposition = if stopped {
-            Disposition::OwnerStopped
-        } else if tested.is_some() {
-            Disposition::ReadyForReview
-        } else {
-            Disposition::Failed
         };
         self.record(&claim, run, disposition, tested)
     }
