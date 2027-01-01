@@ -65,6 +65,8 @@ pub enum ApprovalError {
     CriteriaOutput,
     #[error("an unproven criterion requires explicit acceptance with a reason")]
     CriterionDecision,
+    #[error("a change above the size limit requires explicit acceptance with a reason")]
+    SizeDecision,
     #[error(transparent)]
     Tracker(#[from] crate::dit::DitError),
     #[error("the latest attempt is not a successful review")]

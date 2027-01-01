@@ -424,6 +424,11 @@ fn quick(stop: &str, replace: bool) -> Result<Fixture> {
         policy["gates"][1]["operation"]["args"][1] = json!(changed);
     }
     fs::write(path, serde_json::to_vec(&policy)?)?;
+    enqueue_quick(&f)?;
+    Ok(f)
+}
+
+fn enqueue_quick(f: &Fixture) -> Result<()> {
     f.cli(
         &["run", "register", "--tracker", "fixture", "--issue", "1"],
         None,
@@ -448,7 +453,7 @@ fn quick(stop: &str, replace: bool) -> Result<Fixture> {
         ],
         None,
     )?;
-    Ok(f)
+    Ok(())
 }
 
 #[test]
@@ -490,5 +495,173 @@ fn resume_refuses_a_repinned_workflow_even_if_only_whitespace_changed() -> Resul
         fs::read_to_string(f.root.path().join("calls"))?,
         "two\none\nthree\ndone\n"
     );
+    Ok(())
+}
+
+fn sliced(stop: &str) -> Result<Fixture> {
+    let f = fixture(stop, true)?;
+    let root = f.root.path();
+    let mut flow: Value = serde_json::from_str(QUICK)?;
+    flow["steps"][0]["after"] = json!(["design"]);
+    flow["steps"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"id":"design","kind":"plan","after":[]}));
+    pin(&f, &flow.to_string())?;
+    let path = root.join("policy.json");
+    let mut policy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    policy["workflow"] = json!("quick.v1");
+    policy["change_size"] = json!({"target":{"lines":1},"limit":{"lines":1}});
+    fs::write(path, serde_json::to_vec(&policy)?)?;
+    let reply = json!({"type":"result","subtype":"success","is_error":false,
+    "structured_output":{
+        "approach":"Update the examples","files":["tests/one.rs","tests/two.php"],
+        "estimated_lines":10,"reused_code":[],"test_plan":["check"],"risks":[],"open_questions":[],
+        "slices":[
+            {"title":"Display result","criteria":["task"],"files":["tests/one.rs","tests/two.php"],
+             "estimated_lines":5,"behaviour":"Reader sees the answer","test_plan":["display check"],"after":null},
+            {"title":"Save result","criteria":["task"],"files":["tests/two.php"],
+             "estimated_lines":5,"behaviour":"Reader saves the answer","test_plan":["save check"],"after":1}
+        ]
+    }});
+    let focus = r#"case "$prompt" in
+    *"Save result"*) exit 1 ;;
+    *"Display result"*) ;;
+    *) exit 1 ;;
+esac
+case "$prompt" in
+    *"Work only on slice 1 of 2"*) ;;
+    *) exit 1 ;;
+esac"#;
+    let codex = fs::read_to_string(root.join("codex"))?;
+    install(
+        root,
+        "codex",
+        &codex.replace("cat >/dev/null", &format!("prompt=$(cat)\n{focus}")),
+    )?;
+    let claude = fs::read_to_string(root.join("claude"))?;
+    install(
+        root,
+        "claude",
+        &claude.replace(
+            "cat >/dev/null",
+            &format!(
+                r#"prompt=$(cat)
+case "$prompt" in
+    *"Propose a technical plan only"*)
+        echo '{{"type":"system","subtype":"init","session_id":"fixture"}}'
+        echo '{reply}'
+        exit 0 ;;
+esac
+{focus}"#
+            ),
+        ),
+    )?;
+    enqueue_quick(&f)?;
+    let held = f.cli(&["queue", "work"], None)?;
+    assert_eq!(held["status"], "gate_held");
+    f.cli(
+        &[
+            "run",
+            "approve",
+            "1",
+            "--revision",
+            &f.base,
+            "--operator",
+            "owner",
+            "--plan",
+            held["technical_plan"]["digest"].as_str().unwrap(),
+        ],
+        None,
+    )?;
+    Ok(f)
+}
+
+fn slice_result(f: &Fixture) -> Result<Value> {
+    let root = f.root.path();
+    let audit = f.cli(&["run", "audit", "1"], None)?;
+    assert_eq!(audit["run"]["status"], "changes_required");
+    assert_eq!(audit["slice"]["position"], 1);
+    let mut size = audit["change_size"].clone();
+    assert_eq!(size["lines"], 2);
+    assert_eq!(size["revision"], audit["review"]["revision"]);
+    size.as_object_mut().unwrap().remove("revision");
+    let details: Value = serde_json::from_slice(&fs::read(
+        root.join("state/artifacts/run-1/review-details.json"),
+    )?)?;
+    assert!(
+        details["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "change-size")
+    );
+    let calls = fs::read_to_string(root.join("calls"))?;
+    assert_eq!(calls, "two\none\nthree\ndone\n");
+    let completed: Vec<_> = audit["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["status"] == "completed")
+        .map(|a| a["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(completed, ["plan", "implement", "review"]);
+    Ok(json!([
+        size,
+        audit["slice"],
+        details,
+        git(
+            &root.join("state/worktrees/run-1"),
+            &["diff", &f.base, "HEAD"]
+        )?
+    ]))
+}
+
+#[test]
+fn interrupted_slice_gates_and_review_match_uninterrupted_run() -> Result<()> {
+    let normal = sliced("")?;
+    normal.cli(&["queue", "work"], None)?;
+    let expected = slice_result(&normal)?;
+    for stage in ["one", "review", "completion"] {
+        let f = sliced(stage)?;
+        interrupt(&f, stage)?;
+        let db = rusqlite::Connection::open(f.root.path().join("state/factory.sqlite3"))?;
+        let args = ["run", "resume", "1", "--confirmed-stopped"];
+        db.execute_batch("UPDATE slice_runs SET position=2")?;
+        f.cli(&args, Some("slice position changed"))?;
+        db.execute_batch(
+            "UPDATE slice_runs SET position=1;
+            UPDATE technical_plans SET document=replace(document,'Display result','Other result')",
+        )?;
+        f.cli(&args, Some("technical plan changed"))?;
+        db.execute_batch(
+            "UPDATE technical_plans SET document=replace(document,'Other result','Display result');
+            DELETE FROM change_sizes",
+        )?;
+        f.cli(&args, None)?;
+        assert_eq!(slice_result(&f)?, expected, "{stage}");
+    }
+    Ok(())
+}
+
+#[test]
+fn target_without_planning_only_records_size() -> Result<()> {
+    for custom in [false, true] {
+        let f = fixture("", true)?;
+        let path = f.root.path().join("policy.json");
+        let mut policy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        policy["change_size"] = json!({"target":{"lines":1}});
+        if custom {
+            policy["workflow"] = json!("quick.v1");
+        }
+        fs::write(path, serde_json::to_vec(&policy)?)?;
+        pin(&f, QUICK)?;
+        enqueue_quick(&f)?;
+        f.cli(&["queue", "work"], None)?;
+        let audit = f.cli(&["run", "audit", "1"], None)?;
+        assert_eq!(audit["change_size"]["lines"], 2);
+        assert_eq!(audit["run"]["status"], "awaiting_approval");
+        assert!(audit["technical_plan"].is_null() && audit["slice"].is_null());
+    }
     Ok(())
 }

@@ -161,6 +161,10 @@ If a review leaves blocking findings, return the DIT issue to the ready queue an
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
 
+### Code health
+
+Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. The [health guide](docs/health.md) covers versioned measurements, weekly trends, repair proposals and optional per-project queue limits.
+
 ### Repeated review findings
 
 ```sh
@@ -218,6 +222,8 @@ metaphor-factory queue decisions
 ```
 
 One local worker processes a pass in registration order by default. Set `queue work --jobs 2` to allow two independent runs to overlap. The worker fills each slot as it becomes available. Runs that share a Git repository are scheduled separately, including linked worktrees. The worker keeps one slot for runs with an Orcargo environment, and each run keeps implementation, gates, and review in order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Run `queue work --watch` to pick up new entries automatically and retry holds when conditions change. Watch mode polls every 15 seconds by default. Use `--every` to set the interval and Ctrl-C to stop. A single pass remains the default. Use `run approve` or `console approve` with the exact revision reported by the decision view.
+
+Enable [owner notifications](docs/notifications.md) in the operator configuration to hear about pending approvals, holds and failures. Delivery is off by default. Use `notify list` to inspect the outbox. Approvals still require the local CLI.
 
 ### Estimate overlap before dispatch
 

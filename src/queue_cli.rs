@@ -27,6 +27,8 @@ use metaphor_factory::{
     worktree::WorktreeError,
 };
 
+mod health;
+
 use crate::execution::{Prepared, cancellation};
 use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
 
@@ -311,16 +313,22 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
         return write_json(stdout, &json!([]));
     }
     let store = Store::open_for_read(&path)?;
+    let health = health::preview(config, &store)?;
     if decisions {
         let decisions = store.queue_decisions()?;
-        if config.overlap.mode == Mode::Off {
+        if config.overlap.mode == Mode::Off && health.is_empty() {
             return write_json(stdout, &decisions);
         }
         let mut rows: Vec<_> = decisions
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()?;
-        for report in store.overlap_estimates(None)? {
+        let estimates = if config.overlap.mode == Mode::Off {
+            Vec::new()
+        } else {
+            store.overlap_estimates(None)?
+        };
+        for report in estimates {
             if let Some(row) = rows
                 .iter_mut()
                 .find(|row| row["run"]["id"] == report["run_id"])
@@ -334,9 +342,21 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
                 }));
             }
         }
+        rows.extend(health);
         write_json(stdout, &rows)
     } else {
-        write_json(stdout, &store.queue_items()?)
+        let mut items = store.queue_items()?;
+        for report in health {
+            if report["held"] == true
+                && let Some(item) = items
+                    .iter_mut()
+                    .find(|item| report["run_id"] == item.run.id.get())
+            {
+                item.hold_reason
+                    .get_or_insert_with(|| "health_limit".into());
+            }
+        }
+        write_json(stdout, &items)
     }
 }
 
@@ -356,6 +376,8 @@ pub(crate) struct Status {
     decision_limit: Option<Blockers>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     overlap_estimates: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    health: Vec<serde_json::Value>,
 }
 
 fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -390,6 +412,7 @@ pub(crate) fn queue_counts(
         if config.overlap.mode != Mode::Off {
             summary.overlap_estimates = store.overlap_estimates(None)?;
         }
+        summary.health = health::preview(config, &store)?;
         summary.decisions = decisions.len();
         summary.decision_limit = config.decision_limits.blockers(&decisions);
         summary.stopped |= store.queue_stopped()?;
@@ -401,6 +424,13 @@ pub(crate) fn queue_counts(
                 item.hold_reason.as_deref(),
                 item.run.status,
             ) {
+                (false, None, _)
+                    if summary.health.iter().any(|report| {
+                        report["run_id"] == item.run.id.get() && report["held"] == true
+                    }) =>
+                {
+                    summary.held += 1;
+                }
                 (false, None, _) => summary.pending += 1,
                 (false, Some("operator_paused"), _) => summary.paused += 1,
                 (
@@ -622,7 +652,7 @@ fn work(
             }
             None => 0,
         };
-        let failures = work_pass(
+        let results = work_pass(
             config,
             &store,
             jobs,
@@ -631,6 +661,8 @@ fn work(
             &mut inspector,
             &mut stdout,
         )?;
+        let _ = store.record_queue_result(&results, intake.map(|_| intake_failures == 0));
+        let failures = results.iter().filter(|(_, success)| !success).count();
         if let Some(reason) = safety::reason(config.state_dir()) {
             return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
         }
@@ -705,14 +737,14 @@ fn work_pass(
     priority: Option<(RunId, &str)>,
     inspector: &mut Inspector<'_>,
     mut stdout: impl Write,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<Vec<(RunId, bool)>> {
     let path = config.database_path();
     let mut pending = pending_requests(config, store, priority)?;
     inspector.begin();
     inspector.refresh(store)?;
-    thread::scope(|scope| -> anyhow::Result<usize> {
+    thread::scope(|scope| -> anyhow::Result<Vec<(RunId, bool)>> {
         let mut active: Vec<(RunId, Resources)> = Vec::new();
-        let mut failures = 0;
+        let mut results = Vec::new();
         let (sender, receiver) = mpsc::channel();
         loop {
             while active.len() < jobs
@@ -737,6 +769,12 @@ fn work_pass(
                     break;
                 };
                 let id = entry.run;
+                if let Some(report) = health::choice(config, store, &entry, true)? {
+                    write_json(&mut stdout, &report)?;
+                    if report["held"] == true {
+                        continue;
+                    }
+                }
                 if !entry.resume_publication
                     && let Some(work) = &resources.work
                 {
@@ -772,14 +810,12 @@ fn work_pass(
                 });
             }
             if active.is_empty() {
-                return Ok(failures);
+                return Ok(results);
             }
             preview_busy(&pending, &active, inspector, store)?;
             let (id, result) = receiver.recv()?;
             active.retain(|(running, _)| running.get() != id.get());
-            if !report_result(store, &mut stdout, id, result)? {
-                failures += 1;
-            }
+            results.push((id, report_result(store, &mut stdout, id, result)?));
             inspector.refresh(store)?;
         }
     })
@@ -951,6 +987,9 @@ fn execution_result(
                 "status": store.run(id)?.status,
                 "tested_revision": ready.tested,
             });
+            if let Some(health) = ready.health {
+                output["health"] = health;
+            }
             if let Some(note) = ready.draft_decision_for_owner {
                 output["draft_decision_for_owner"] = json!(note);
             }

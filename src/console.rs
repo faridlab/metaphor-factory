@@ -275,6 +275,9 @@ fn show_plan(
     writeln!(out, "Base  {}", printable(&plan.base))?;
     writeln!(out, "Policy  {}", printable(&plan.policy))?;
     writeln!(out, "Plan digest  {}", printable(&plan.digest))?;
+    if let Some(finding) = &plan.finding {
+        writeln!(out, "Plan finding  {}", printable(finding))?;
+    }
     if let (Some(name), Some(at)) = (&plan.operator, &plan.decided_at) {
         writeln!(
             out,
@@ -310,6 +313,46 @@ fn show_limits(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) 
     Ok(())
 }
 
+fn show_health(health: &serde_json::Value, out: &mut impl Write) -> io::Result<()> {
+    if let Some(reason) = health["reason"].as_str() {
+        writeln!(out, "Health comparison skipped  {}", printable(reason))
+    } else {
+        writeln!(
+            out,
+            "Advisory health additions  {}",
+            printable(&health["added"].to_string())
+        )
+    }
+}
+
+fn show_planning(
+    audit: &metaphor_factory::audit::RunAudit,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    if let Some(size) = &audit.change_size {
+        writeln!(
+            out,
+            "Change size  {}",
+            printable(&serde_json::to_string(size)?)
+        )?;
+    }
+    if let Some(slice) = &audit.slice {
+        writeln!(
+            out,
+            "Slice {} of {}  plan run {}  {} later slice(s){}",
+            slice.position,
+            slice.total,
+            slice.root,
+            slice.total.saturating_sub(slice.position),
+            if slice.stopped { " (stopped)" } else { "" }
+        )?;
+    }
+    if let Some(plan) = &audit.technical_plan {
+        show_plan(plan, out)?;
+    }
+    Ok(())
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
@@ -326,9 +369,10 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_slot(slot, out)?;
     }
     show_limits(&audit, out)?;
-    if let Some(plan) = &audit.technical_plan {
-        show_plan(plan, out)?;
+    if let Some(health) = &audit.health {
+        show_health(health, out)?;
     }
+    show_planning(&audit, out)?;
     for attempt in &audit.attempts {
         show_attempt(out, attempt)?;
         show_usage(out, attempt)?;

@@ -43,6 +43,14 @@ pub struct RunAudit {
     pub baseline: Vec<BaselineAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub technical_plan: Option<PlanAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<serde_json::Value>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_size: Option<crate::workflow::change_size::Report>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<crate::workflow::slices::Slice>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -70,6 +78,8 @@ pub struct PlanAudit {
     pub policy: String,
     pub digest: String,
     pub decision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
     #[serde(skip)]
     pub operator: Option<String>,
     pub decided_at: Option<String>,
@@ -84,9 +94,22 @@ pub struct PlanAudit {
 
 impl Store {
     pub(crate) fn technical_plan(&self, id: RunId) -> rusqlite::Result<Option<PlanAudit>> {
-        if schema_version(&self.connection)? < crate::store::PLANNING_VERSION {
+        let version = schema_version(&self.connection)?;
+        if version < crate::store::PLANNING_VERSION {
             return Ok(None);
         }
+        let finding = if version >= crate::store::SIZE_VERSION {
+            self.connection
+                .query_row(
+                    "SELECT finding FROM plan_targets WHERE run_id=?1",
+                    [id.get()],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten()
+        } else {
+            None
+        };
         self.connection
             .query_row(
                 "SELECT attempt_id, base, policy, digest, decision, operator, decided_at,
@@ -94,6 +117,7 @@ impl Store {
                 [id.get()],
                 |row| {
                     Ok(PlanAudit {
+                        finding,
                         attempt: row.get(0)?,
                         base: row.get(1)?,
                         policy: row.get(2)?,
@@ -469,6 +493,19 @@ impl RunAudit {
     }
 
     fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
+        if version >= crate::store::HEALTH_VERSION
+            && let Some(review) = &self.review
+        {
+            self.health = store
+                .connection
+                .query_row(
+                    "SELECT note FROM health_runs WHERE run_id=?1 AND revision=?2 AND note IS NOT NULL",
+                    (self.run.id.get(), &review.revision),
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str(&raw).ok());
+        }
         if version >= crate::store::LIMITS_VERSION {
             self.read_limits(store)?;
         }
@@ -669,6 +706,23 @@ pub(crate) fn same_adapter_review(
     ).optional()
 }
 
+fn read_approvals(db: &Connection, id: RunId) -> rusqlite::Result<Vec<ApprovalAudit>> {
+    let mut query = db.prepare(
+        "SELECT attempt_id, revision, policy, recorded_at
+         FROM approvals WHERE run_id = ?1 ORDER BY attempt_id",
+    )?;
+    query
+        .query_map([id.get()], |row| {
+            Ok(ApprovalAudit {
+                attempt: row.get(0)?,
+                revision: row.get(1)?,
+                policy: row.get(2)?,
+                recorded_at: row.get(3)?,
+            })
+        })?
+        .collect()
+}
+
 fn read_review(
     db: &rusqlite::Connection,
     id: RunId,
@@ -744,6 +798,11 @@ impl Store {
             rounds: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
             technical_plan: self.technical_plan(id)?,
+            health: None,
+            #[cfg(unix)]
+            change_size: self.change_size(id)?,
+            #[cfg(unix)]
+            slice: self.slice(id)?,
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]
@@ -774,20 +833,7 @@ impl Store {
                     })?
                     .collect::<rusqlite::Result<_>>()?;
             }
-            let mut query = db.prepare(
-                "SELECT attempt_id, revision, policy, recorded_at
-                 FROM approvals WHERE run_id = ?1 ORDER BY attempt_id",
-            )?;
-            report.approvals = query
-                .query_map([id.get()], |row| {
-                    Ok(ApprovalAudit {
-                        attempt: row.get(0)?,
-                        revision: row.get(1)?,
-                        policy: row.get(2)?,
-                        recorded_at: row.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
+            report.approvals = read_approvals(&db, id)?;
         }
         if version >= 4
             && let Some((predecessor, has_key, published)) = db

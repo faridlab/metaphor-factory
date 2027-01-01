@@ -42,10 +42,10 @@ impl Layer {
 }
 
 #[derive(Clone)]
-struct Blob {
-    path: String,
-    oid: String,
-    size: usize,
+pub(crate) struct Blob {
+    pub(crate) path: String,
+    pub(crate) oid: String,
+    pub(crate) size: usize,
 }
 
 fn extension(path: &str) -> &str {
@@ -91,6 +91,13 @@ fn tree(
         args.push(path.to_str().ok_or(ContextError::Scope)?);
     }
     let entries = git::output(root, &args)?;
+    parse_tree(&entries, excluded)
+}
+
+pub(crate) fn parse_tree(
+    entries: &[u8],
+    excluded: &mut Vec<Excluded>,
+) -> Result<Vec<Blob>, ContextError> {
     let mut blobs = Vec::new();
     for entry in entries
         .split(|byte| *byte == 0)
@@ -141,6 +148,25 @@ fn tree(
         }
     }
     Ok(blobs)
+}
+
+/// Only headers already present in the approved tree may exempt a change.
+pub(crate) fn generated_at_base(
+    root: &Path,
+    base: &str,
+    paths: &[PathBuf],
+) -> Result<BTreeSet<String>, ContextError> {
+    let mut generated = BTreeSet::new();
+    for batch in paths.chunks(64) {
+        let blobs = tree(root, base, &mut Vec::new(), batch)?;
+        read_blobs(root, &blobs, |blob, text| {
+            if text == Err("generated") {
+                generated.insert(blob.path.clone());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(generated)
 }
 
 // Score a prefix of oversized files, but only list them after checking the
@@ -222,30 +248,38 @@ fn read_blobs<'a>(
 
 // One bit per first-parent change, starting at the approved revision.
 // Ignore mass changes when inferring pairs. They still count for recency.
-struct History {
+pub(crate) struct History {
     changes: BTreeMap<String, u32>,
     focused: u32,
 }
 
 impl History {
+    pub(crate) fn arguments(base: &str) -> [&str; 12] {
+        [
+            "--no-replace-objects",
+            "log",
+            "-32",
+            "--first-parent",
+            "--min-parents=1",
+            "--diff-merges=first-parent",
+            "--no-renames",
+            "--format=%x00",
+            "--name-only",
+            "-z",
+            base,
+            "--",
+        ]
+    }
+
     fn read(root: &Path, base: &str) -> Result<Self, ContextError> {
-        let log = git::output(
-            root,
-            &[
-                "--no-replace-objects",
-                "log",
-                "-32",
-                "--first-parent",
-                "--min-parents=1",
-                "--diff-merges=first-parent",
-                "--no-renames",
-                "--format=%x00",
-                "--name-only",
-                "-z",
-                base,
-                "--",
-            ],
-        )?;
+        Ok(Self::parse(&git::output(root, &Self::arguments(base))?))
+    }
+
+    fn parse(log: &[u8]) -> Self {
+        Self::parse_matching(log, |_| true)
+    }
+
+    pub(crate) fn parse_matching(log: &[u8], include: impl Fn(&str) -> bool) -> Self {
         let mut changes = BTreeMap::new();
         let mut focused = u32::MAX;
         let mut bit = 1_u32;
@@ -267,14 +301,16 @@ impl History {
             if count > 100 {
                 focused &= !bit;
             }
-            if let Ok(path) = std::str::from_utf8(raw) {
+            if let Ok(path) = std::str::from_utf8(raw)
+                && include(path)
+            {
                 *changes.entry(path.to_owned()).or_default() |= bit;
             }
         }
-        Ok(Self { changes, focused })
+        Self { changes, focused }
     }
 
-    fn mask(&self, path: &str) -> u32 {
+    pub(crate) fn mask(&self, path: &str) -> u32 {
         self.changes.get(path).copied().unwrap_or_default()
     }
 }

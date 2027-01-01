@@ -35,7 +35,10 @@ pub(crate) const RECEIPTS_VERSION: u32 = 22;
 pub(crate) const OVERLAP_VERSION: u32 = 23;
 pub(crate) const PLANNING_VERSION: u32 = 25;
 const CHECKPOINT_VERSION: u32 = 28;
-const SCHEMA_VERSION: u32 = CHECKPOINT_VERSION;
+pub(crate) const SIZE_VERSION: u32 = 29;
+pub(crate) const HEALTH_VERSION: u32 = 30;
+pub(crate) const NOTICE_VERSION: u32 = 32;
+const SCHEMA_VERSION: u32 = NOTICE_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -317,6 +320,33 @@ const PLANNING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS technical_plans (
     approved_binding TEXT
 ) STRICT;";
 
+const HEALTH_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS health_samples (
+    id INTEGER PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    project TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    revision TEXT NOT NULL,
+    measured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    report TEXT NOT NULL CHECK(json_valid(report)),
+    UNIQUE(workspace,project,version,revision)
+) STRICT;
+CREATE TABLE IF NOT EXISTS health_weeks (
+    workspace TEXT NOT NULL,
+    project TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    week TEXT NOT NULL,
+    sample_id INTEGER NOT NULL REFERENCES health_samples(id),
+    PRIMARY KEY(workspace,project,version,week)
+) STRICT;
+CREATE TABLE IF NOT EXISTS health_runs (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    sample_id INTEGER REFERENCES health_samples(id),
+    revision TEXT NOT NULL,
+    touched TEXT NOT NULL CHECK(json_valid(touched)),
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    note TEXT CHECK(note IS NULL OR json_valid(note))
+) STRICT;";
+
 const CHECKPOINT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_checkpoints (
     run_id INTEGER PRIMARY KEY REFERENCES runs(id),
     actor TEXT NOT NULL,
@@ -328,7 +358,51 @@ const CHECKPOINT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_checkpoints (
     receipts TEXT NOT NULL DEFAULT '{}'
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 20] = [
+// A zero run ID denotes the whole queue or Factory state directory.
+const NOTICE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS operation_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    operation TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    UNIQUE(operation, run_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY,
+    fact TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'waiting',
+    created_at INTEGER NOT NULL,
+    sent_at INTEGER,
+    reminded_at INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER,
+    closed_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS open_notice ON notices(fact) WHERE closed_at IS NULL;";
+
+const SIZE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS change_sizes (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    report TEXT NOT NULL CHECK(json_valid(report))
+) STRICT;
+CREATE TABLE IF NOT EXISTS plan_targets (
+    run_id INTEGER PRIMARY KEY REFERENCES technical_plans(run_id),
+    finding TEXT,
+    source TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    task_hash TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS slice_runs (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    root INTEGER NOT NULL REFERENCES plan_targets(run_id),
+    position INTEGER NOT NULL CHECK(position > 0),
+    previous INTEGER UNIQUE REFERENCES runs(id),
+    base TEXT NOT NULL,
+    stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
+    UNIQUE(root,position)
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 23] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -349,6 +423,9 @@ const ADDED_TABLES: [(u32, &str); 20] = [
     (OVERLAP_VERSION, OVERLAP_SCHEMA),
     (PLANNING_VERSION, PLANNING_SCHEMA),
     (CHECKPOINT_VERSION, CHECKPOINT_SCHEMA),
+    (SIZE_VERSION, SIZE_SCHEMA),
+    (HEALTH_VERSION, HEALTH_SCHEMA),
+    (NOTICE_VERSION, NOTICE_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

@@ -63,6 +63,8 @@ pub struct Decision {
     pub project: Option<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub technical_plan: Option<crate::audit::PlanAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_size: Option<crate::workflow::change_size::Report>,
     pub reason: &'static str,
     pub risk: &'static str,
     pub waiting_since: Option<String>,
@@ -239,6 +241,7 @@ impl Store {
                 },
                 project: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),
                 technical_plan: pending_plan,
+                change_size: audit.change_size,
                 waiting_since: row.get(6)?,
                 reason,
                 risk,
@@ -506,7 +509,11 @@ impl Store {
     /// # Errors
     /// Returns an error if the queue cannot be read.
     pub fn queued_requests(&self) -> Result<Vec<QueueRequest>, StoreError> {
-        let held = if schema_version(&self.connection)? >= crate::store::SAFETY_VERSION {
+        let version = schema_version(&self.connection)?;
+        if version < 6 {
+            return Ok(Vec::new());
+        }
+        let held = if version >= crate::store::SAFETY_VERSION {
             "EXISTS (SELECT 1 FROM held_results h WHERE h.run_id=q.run_id)"
         } else {
             "0"

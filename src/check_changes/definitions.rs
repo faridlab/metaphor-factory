@@ -6,6 +6,7 @@ use super::Kind;
 pub(super) struct Definition<'a> {
     pub name: &'a str,
     pub line: u32,
+    pub end: u32,
     pub body: Option<Vec<u8>>,
 }
 
@@ -262,8 +263,63 @@ pub(super) fn definitions(kind: Kind, text: &str, bodies: bool) -> Vec<Definitio
         if let Some((name, line, _)) = definition
             && (!function || (block && !skip))
         {
-            result.push(Definition { name, line, body });
+            result.push(Definition {
+                name,
+                line,
+                end: tokens[start - 1].line,
+                body,
+            });
         }
     }
     result
+}
+
+// Only leading static imports. Stop before arbitrary expressions, where a
+// regular expression or template can make lexical matches ambiguous.
+pub(crate) fn imports(text: &str) -> Vec<&str> {
+    let tokens = lex(Kind::TypeScript, text);
+    let mut rest = tokens.as_slice();
+    let mut paths = Vec::new();
+    while let Some((keyword, tail)) = rest.split_first() {
+        if keyword.text != "import" {
+            break;
+        }
+        let Some(first) = tail.first() else { break };
+        let literal = if first.text.starts_with(['\'', '"']) {
+            0
+        } else {
+            let Some(index) = tail
+                .iter()
+                .position(|t| matches!(t.text, "from" | ";" | "(" | "=" | "import"))
+            else {
+                break;
+            };
+            if tail[index].text != "from" {
+                break;
+            }
+            index + 1
+        };
+        let Some(token) = tail.get(literal) else {
+            break;
+        };
+        let raw = token.text;
+        if raw.len() < 2
+            || !raw.starts_with(['\'', '"'])
+            || raw.as_bytes().first() != raw.as_bytes().last()
+        {
+            break;
+        }
+        let path = &raw[1..raw.len() - 1];
+        if !tail[..literal].iter().any(|token| token.text == "type")
+            && !path.contains(['\\', '\n', '\r'])
+            && (path.starts_with("./") || path.starts_with("../"))
+        {
+            paths.push(path);
+        }
+        rest = &tail[literal + 1..];
+        if rest.first().is_some_and(|t| t.text == ";") {
+            rest = &rest[1..];
+        }
+    }
+    paths
 }
