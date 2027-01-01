@@ -461,6 +461,9 @@ impl Gate {
             Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
         };
         let check = GateCheck::run(command, stdout, timeout, cancel);
+        if let Err(error @ ExecutionError::Cleanup { .. }) = check.status {
+            return Err(error.into());
+        }
         let (mut outcome, orcargo, mut failure) = match &check.status {
             Err(error) => (
                 GateOutcome::Unavailable,

@@ -585,6 +585,7 @@ fn watch(
             RunStatus::Registered
                 | RunStatus::Implementing
                 | RunStatus::Checking
+                | RunStatus::Cancelling
                 | RunStatus::Reviewing
         );
         if done.load(Ordering::Relaxed) || !active {

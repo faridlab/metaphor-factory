@@ -453,6 +453,7 @@ fn execute_with_dispatch(
                 pending = Some((worker, worker.record(input.state_dir, input.run)?));
             }
             let run = |cancel: &AtomicBool| {
+                let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
                 let verify_claim = || match tracker.verify_claim(&claim) {
                     // A temporary outage can delay publication without revoking a live claim.
                     Err(DitError::SharedGit("fetch")) if !repairs => Ok(()),
@@ -479,20 +480,68 @@ fn execute_with_dispatch(
                 _ => run(cancel),
             }
         });
+    // A cancelled gate can outlive its container client. Keep the claim
+    // until the worker confirms removal, even if the process group is gone.
+    if run.as_ref().is_err_and(WorkflowError::cancelled)
+        && let Some((worker, path)) = pending.take()
+        && let Err(cleanup) = worker.finish_recorded(&path)
+    {
+        store.set_status(input.run, RunStatus::Interrupted)?;
+        return Err(WorkflowError::WorkerCleanup {
+            outcome: "cancellation requested".into(),
+            cleanup,
+        });
+    }
+    let (status, result) = publish_result(
+        store,
+        tracker,
+        input,
+        &claim,
+        item.task.issue(),
+        cancel,
+        run,
+    );
+    let result = match pending {
+        Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
+        None => result,
+    };
+    store.set_status(input.run, status)?;
+    result
+}
+
+fn publish_result(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    claim: &crate::dit::Claim,
+    issue: std::num::NonZeroU32,
+    cancel: &AtomicBool,
+    run: Result<ReviewReady, WorkflowError>,
+) -> (RunStatus, Result<ReviewReady, WorkflowError>) {
+    if matches!(
+        run,
+        Err(
+            WorkflowError::ProviderCompatibility(ExecutionError::Cleanup { .. })
+                | WorkflowError::Store(StoreError::Execution(ExecutionError::Cleanup { .. }))
+                | WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. }))
+        )
+    ) {
+        return (RunStatus::Interrupted, run);
+    }
     let disposition = if run.is_ok() {
         Disposition::ReadyForReview
     } else {
         Disposition::Failed
     };
     let tested = run.as_ref().ok().map(|ready| &ready.tested);
-    let recorded = tracker.record_result(&claim, input.run, disposition, tested);
+    let recorded = tracker.record_result(claim, input.run, disposition, tested);
     let run = run.and_then(|ready| {
         if recorded.is_ok() && input.policy.document.metaphor_done {
             store.set_status(input.run, RunStatus::Checking)?;
             check_completion(
                 store,
                 tracker,
-                item.task.issue(),
+                issue,
                 input,
                 (&ready.worktree, &ready.tested),
                 cancel,
@@ -500,16 +549,10 @@ fn execute_with_dispatch(
         }
         Ok(ready)
     });
-    let status = final_status(&run, &recorded);
-    let result = store
-        .set_status(input.run, status)
-        .map_err(WorkflowError::from)
-        .and(workflow_result(run, recorded));
-    // Keep the workflow lease until cleanup finishes, including on a failed status write.
-    match pending {
-        Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
-        None => result,
-    }
+    (
+        final_status(&run, &recorded),
+        workflow_result(run, recorded),
+    )
 }
 
 fn finish_worker(
@@ -548,6 +591,18 @@ fn workflow_result(
     }
 }
 
+impl WorkflowError {
+    fn cancelled(&self) -> bool {
+        matches!(
+            self,
+            Self::Cancelled
+                | Self::ProviderCompatibility(ExecutionError::Cancelled)
+                | Self::Store(StoreError::Execution(ExecutionError::Cancelled))
+                | Self::Gate(GateError::Execution(ExecutionError::Cancelled))
+        )
+    }
+}
+
 fn final_status(
     run: &Result<ReviewReady, WorkflowError>,
     recorded: &Result<(), DitError>,
@@ -556,15 +611,11 @@ fn final_status(
         (_, Err(_)) => RunStatus::TrackerHeld,
         (Ok(ready), Ok(())) if !ready.review.blocks_approval() => RunStatus::AwaitingApproval,
         (Ok(_), Ok(())) => RunStatus::ChangesRequired,
+        (Err(error), Ok(())) if error.cancelled() => RunStatus::Cancelled,
         (
-            Err(
-                WorkflowError::Cancelled
-                | WorkflowError::ProviderCompatibility(ExecutionError::Cancelled)
-                | WorkflowError::Store(StoreError::Execution(ExecutionError::Cancelled))
-                | WorkflowError::Gate(GateError::Execution(ExecutionError::Cancelled)),
-            ),
+            Err(WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. }))),
             Ok(()),
-        ) => RunStatus::Cancelled,
+        ) => RunStatus::Interrupted,
         (Err(WorkflowError::GateHeld(_)), Ok(())) => RunStatus::GateHeld,
         (Err(_), Ok(())) => RunStatus::Failed,
     }
@@ -618,7 +669,12 @@ pub fn resume_shared_failure(
         return Err(WorkflowError::Cancelled);
     }
     shared.resume_result(identity, run, None)?;
-    store.set_status(run, RunStatus::Failed)?;
+    let status = if store.cancel_requested(run)? {
+        RunStatus::Cancelled
+    } else {
+        RunStatus::Failed
+    };
+    store.set_status(run, status)?;
     Ok(())
 }
 
@@ -686,6 +742,9 @@ pub fn resume_shared_review(
         ) {
             match error {
                 WorkflowError::Cancelled => store.set_status(input.run, RunStatus::Cancelled)?,
+                WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. })) => {
+                    store.set_status(input.run, RunStatus::Interrupted)?;
+                }
                 WorkflowError::GateHeld(_) => store.set_status(input.run, RunStatus::GateHeld)?,
                 _ => {}
             }
@@ -709,6 +768,7 @@ fn check_completion(
     tested: (&Path, &Revision),
     cancel: &AtomicBool,
 ) -> Result<(), WorkflowError> {
+    let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
     let mut record = completion::check(
         tracker,
         issue,
@@ -729,7 +789,11 @@ fn check_completion(
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
     record.bind_policy(&input.policy.digest);
     record.persist(&artifact)?;
-    if record.cancelled() {
+    if store.close_cancellation(input.run)? || record.cancelled() {
+        let reference = store
+            .issue_binding(input.run)?
+            .ok_or(StoreError::IssueBinding)?;
+        tracker.cancel_review(&reference, input.run, tested.1)?;
         return Err(WorkflowError::Cancelled);
     }
     if record.outcome != GateOutcome::Passed {
@@ -904,7 +968,7 @@ impl Round<'_> {
     }
 
     fn check_owner(&self) -> Result<(), WorkflowError> {
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.cancel.load(Ordering::Relaxed) || self.store.cancel_requested(self.input.run)? {
             return Err(WorkflowError::Cancelled);
         }
         self.store.ensure_current(self.input.run)?;
@@ -1092,6 +1156,10 @@ impl Round<'_> {
             self.attempt_options(Role::Review),
         )?;
         self.check_owner()?;
+        // Once review evidence is durable, the next step is publication.
+        if !input.policy.document.metaphor_done && store.close_cancellation(input.run)? {
+            return Err(WorkflowError::Cancelled);
+        }
         let (review, details) = store.record_review_with_checks(
             input.run,
             &ReviewInput {

@@ -252,6 +252,22 @@ impl SharedTracker {
         })
     }
 
+    pub(crate) fn cancel_review(
+        &self,
+        issue: &str,
+        run: RunId,
+        tested: &Revision,
+    ) -> Result<(), DitError> {
+        self.update(|snapshot| {
+            let receipt = self.require_receipt(issue, false)?;
+            if receipt.tested.as_ref() != Some(tested) || self.run_id.get() != run.get() {
+                return Err(DitError::StaleClaim);
+            }
+            snapshot.cancel_review(issue, run, tested)?;
+            self.save_receipt(issue, None, Some(run.get()))
+        })
+    }
+
     pub(crate) fn resume_result(
         &self,
         issue: String,
@@ -403,7 +419,7 @@ impl SharedTracker {
         format!("refs/heads/{}", self.config.branch)
     }
 
-    fn refresh(&self) -> Result<Vec<u8>, DitError> {
+    pub(crate) fn refresh(&self) -> Result<Vec<u8>, DitError> {
         let reference = self.branch_ref();
         self.git(
             "fetch",

@@ -47,6 +47,9 @@ pub(crate) fn check(
         .env_remove("GIT_COMMON_DIR");
     let environment_variables = environment.1.apply(&mut command);
     let check = GateCheck::run(command, StdoutKind::Diagnostic, limits.0, limits.1);
+    if let Err(error @ ExecutionError::Cleanup { .. }) = check.status {
+        return Err(crate::gates::GateError::Execution(error).into());
+    }
     if !matches!(check.status, Err(ExecutionError::Cancelled)) {
         verify_revision(checkout, tested)?;
     }

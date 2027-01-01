@@ -121,6 +121,8 @@ pub(crate) struct IssueIdentity {
     pub(crate) id: String,
     pub(crate) number: Option<NonZeroU32>,
     pub(crate) status: String,
+    #[serde(default)]
+    priority: serde_json::Value,
     pub(crate) claim: Option<ClaimMetadata>,
 }
 
@@ -325,6 +327,39 @@ impl Tracker<'_> {
         }
     }
 
+    // Completion runs after the claim was released. Only undo our own review.
+    #[cfg(unix)]
+    pub(crate) fn cancel_review(
+        &self,
+        issue: &str,
+        run: RunId,
+        tested: &crate::handoff::Revision,
+    ) -> Result<(), DitError> {
+        if let Self::Shared(shared) = self {
+            return shared.cancel_review(issue, run, tested);
+        }
+        let _mutation = self.lock_mutation()?;
+        let current = self.issue_context(issue)?;
+        let evidence = format!(
+            "Factory run {} is ready for review at tested revision {}.",
+            run.get(),
+            tested.as_str()
+        );
+        let history = self.invoke(None, "issue", &["show", issue])?;
+        if current.id != issue
+            || current.status != "review"
+            || current.claim.is_some_and(|lease| lease.state == "live")
+            || String::from_utf8_lossy(&history)
+                .lines()
+                .rfind(|line| line.trim().starts_with("Factory run "))
+                .is_none_or(|line| !line.trim().starts_with(&evidence))
+        {
+            return Err(DitError::StaleClaim);
+        }
+        self.invoke(None, "issue", &["set", issue, "status=todo"])?;
+        Ok(())
+    }
+
     /// Attach a verified human approval and complete a DIT issue in review.
     ///
     /// # Errors
@@ -459,6 +494,22 @@ impl Tracker<'_> {
             return Err(DitError::IssueIdentity);
         }
         Ok(context.issue)
+    }
+
+    /// Verify a priority exception against the current tracker snapshot.
+    ///
+    /// # Errors
+    /// Returns an error for a missing or mismatched issue.
+    #[cfg(unix)]
+    pub fn is_p0(&self, number: NonZeroU32, reference: &str) -> Result<bool, DitError> {
+        if let Self::Shared(shared) = self {
+            shared.refresh()?;
+        }
+        let current = self.issue_context(reference)?;
+        if current.id != reference || current.number != Some(number) {
+            return Err(DitError::IssueIdentity);
+        }
+        Ok(current.priority == "p0" && current.status == "todo")
     }
 
     /// Resolve the stable issue identity without changing its status or claim.
