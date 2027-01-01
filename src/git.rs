@@ -17,9 +17,9 @@ pub enum GitError {
     InvalidLink,
 }
 
-pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
-    let output = Command::new("git")
-        .current_dir(root)
+pub(crate) fn command(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(root)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
@@ -31,9 +31,12 @@ pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
             "-c",
             "submodule.recurse=false",
         ])
-        .arg("--literal-pathspecs")
-        .args(args)
-        .output()?;
+        .arg("--literal-pathspecs");
+    git
+}
+
+pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let output = command(root).args(args).output()?;
     if !output.status.success() {
         return Err(GitError::Failed {
             command: args.first().copied().unwrap_or_default().to_owned(),

@@ -87,6 +87,16 @@ metaphor-factory plan --policy policy.json
 
 The versioned JSON plan shows the write scope, timeout, implementation attempt limit and ordered dependencies from implementation through human approval. Gate steps show names and kinds. Run the preview before selecting a target or registering a DIT issue.
 
+Add `"context": {}` to the policy for up to 64 KiB of implementation context. This includes whole committed files and a short ranked list of additional paths with reasons. The implementer can open those files in the checkout. The selection can miss relevant files. Set `"context": {"budget_bytes": 32768}` for a smaller allowance. Omitting `context` or setting the budget to zero keeps the original prompt. The reviewer still receives the tested patch, handoff and scoped guidance.
+
+Preview the selection from a project checkout without starting a run or printing file contents.
+
+```sh
+metaphor-factory context explain --task task.md --base "$BASE_COMMIT" --policy policy.json
+```
+
+The defaults are the current directory for `--root`, `HEAD` for `--base` and `.` for `--scope`. Without `--policy`, this preview uses the 64 KiB allowance. See [context snapshots](docs/local-audit.md#context-snapshots) for ranking, exclusions and limits.
+
 Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
 Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
 

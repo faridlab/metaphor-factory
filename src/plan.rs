@@ -16,6 +16,8 @@ pub struct Plan<'a> {
     implementation_attempts: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     remediation: Option<RepairPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<&'a crate::workflow::ContextPolicy>,
     steps: Vec<Step<'a>>,
 }
 
@@ -123,8 +125,17 @@ impl<'a> Plan<'a> {
             timeout_seconds,
             implementation_attempts,
             remediation: None,
+            context: None,
             steps,
         }
+    }
+
+    pub(crate) fn with_context(
+        mut self,
+        context: Option<&'a crate::workflow::ContextPolicy>,
+    ) -> Self {
+        self.context = context;
+        self
     }
 
     pub(crate) fn with_remediation(mut self, gate_attempts: u8) -> Self {

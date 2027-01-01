@@ -1190,3 +1190,37 @@ fn reopening_between_rounds_requires_recovery_and_never_replays() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn context_budget_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut document = json!({
+        "version":1, "write_paths":["src"], "timeout_seconds":5, "attempts":1,
+        "gates":[{"name":"compile","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let bytes = serde_json::to_vec(&document)?;
+    let legacy = Policy::decode(&bytes)?;
+    assert_eq!(legacy.context_budget(), 0);
+    let plan = serde_json::to_value(legacy.plan())?;
+    let digest = Sha256::digest(&bytes);
+    let hex = std::fmt::from_fn(|out| {
+        for byte in &digest {
+            write!(out, "{byte:02x}")?;
+        }
+        Ok(())
+    });
+    assert_eq!(plan["policy"], hex.to_string());
+    assert!(plan.get("context").is_none());
+    document["context"] = json!({});
+    let enabled = Policy::decode(&serde_json::to_vec(&document)?)?;
+    assert_eq!(enabled.context_budget(), 64 * 1024);
+    document["context"]["budget_bytes"] = json!(2048);
+    let custom = Policy::decode(&serde_json::to_vec(&document)?)?;
+    assert_eq!(
+        serde_json::to_value(custom.plan())?["context"]["budget_bytes"],
+        2048
+    );
+    document["context"]["budget_bytes"] = json!(262_145);
+    assert!(Policy::decode(&serde_json::to_vec(&document)?).is_err());
+    Ok(())
+}
