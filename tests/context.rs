@@ -87,13 +87,19 @@ fn context_uses_scoped_committed_instructions_in_role_order() -> Result<()> {
 mod selection {
     use super::{Command, Path, Result, context, ensure, fs};
     use serde_json::Value;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
 
     fn git(root: &Path, args: &[&str]) -> Result<String> {
         let result = Command::new("git")
             .current_dir(root)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
             .args([
+                "--no-replace-objects",
                 "-c",
                 "user.name=Fixture",
                 "-c",
@@ -581,6 +587,34 @@ mod selection {
     }
 
     #[test]
+    fn explain_warns_on_few_matches_before_history_or_packing() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        for (task, count) in [
+            ("unmatched", Some(0)),
+            ("round round", Some(1)),
+            ("round unused", Some(2)),
+            ("parser", None),
+        ] {
+            fs::write(root.join("task"), task)?;
+            let output = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+                .current_dir(root)
+                .args(["context", "explain", "--task", "task"])
+                .output()?;
+            ensure!(output.status.success());
+            let report: Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(report["dit_code"]["status"], "no_named_file");
+            let warnings = String::from_utf8(output.stderr)?;
+            if let Some(n) = count {
+                assert!(warnings.contains(&format!("warning: task words matched {n} ")));
+            } else {
+                assert!(!warnings.contains("task words matched"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn explain_bounds_dit_and_verifies_its_hints_without_changing_the_hash() -> Result<()> {
         let dir = fixture()?;
         let root = dir.path();
@@ -781,6 +815,80 @@ mod selection {
     }
 
     #[test]
+    fn rare_words_and_separate_name_and_body_matches_rank_deterministically() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q"])?;
+        for i in 0..125 {
+            fs::write(root.join(format!("request_{i:03}.rs")), "// request")?;
+        }
+        fs::write(root.join("worker.rs"), "// chargeback")?;
+        fs::write(root.join("a_ledger.rs"), "// unrelated")?;
+        fs::write(root.join("z_ledger.rs"), "// ledger")?;
+        commit_all(root)?;
+        let task = "Handle chargeback ledger request";
+        let result = select(root, "HEAD", task, 4096)?;
+        let files = ranked(&result.snapshot)?;
+        assert_eq!(
+            &files[..5],
+            &[
+                "z_ledger.rs",
+                "a_ledger.rs",
+                "worker.rs",
+                "request_000.rs",
+                "request_001.rs"
+            ]
+        );
+        let again = select(root, "HEAD", task, 4096)?;
+        assert_eq!(files, ranked(&again.snapshot)?);
+        assert_eq!(result.prompt, again.prompt);
+        Ok(())
+    }
+
+    #[test]
+    fn single_body_word_qualifies_at_one_eighth_of_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q"])?;
+        for i in 0..8 {
+            let body = match i {
+                0 => "// quartz quartz",
+                1 | 2 => "// copper",
+                _ => "// unrelated",
+            };
+            fs::write(root.join(format!("unit_{i}.rs")), body)?;
+        }
+        commit_all(root)?;
+        let result = select(root, "HEAD", "quartz copper", 4096)?;
+        assert_eq!(ranked(&result.snapshot)?, ["unit_0.rs"]);
+        Ok(())
+    }
+
+    #[test]
+    fn definitions_outrank_callers_without_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q"])?;
+        fs::write(root.join("zones.rs"), "pub fn resolve_offset() {}")?;
+        fs::write(root.join("clock.ts"), "export function adjustTime() {}")?;
+        for i in 0..45 {
+            fs::write(root.join(format!("caller_{i}.rs")), "resolve_offset();")?;
+        }
+        commit_all(root)?;
+        let result = select(
+            root,
+            "HEAD",
+            "Fix resolve_offset()",
+            context::DEFAULT_BUDGET,
+        )?;
+        assert_eq!(result.snapshot.selected[0].path, "zones.rs");
+        let result = select(root, "HEAD", "Adjust time", 4096)?;
+        assert_eq!(result.snapshot.selected[0].path, "clock.ts");
+        assert_eq!(result.snapshot.selected[0].reason, "definition");
+        Ok(())
+    }
+
+    #[test]
     fn repeated_changes_with_named_or_identifier_matches_recover_older_files() -> Result<()> {
         let dir = fixture()?;
         let root = dir.path();
@@ -816,15 +924,136 @@ mod selection {
     }
 
     #[test]
-    #[ignore = "requires FACTORY_CONTEXT_REPLAY pointing to a JSON array of commit and task pairs"]
-    fn replay_context_from_parents() -> Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let cases: Vec<Case> =
-            serde_json::from_slice(&fs::read(std::env::var("FACTORY_CONTEXT_REPLAY")?)?)?;
+    fn replay_splits_by_commit_and_preserves_the_order_of_full_and_listed_files() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let mut cases = ["HEAD", "HEAD^"].map(|commit| Case {
+            commit: commit.to_owned(),
+            task: String::new(),
+        });
+        let split = split_cases(root, &mut cases)?;
+        assert_eq!(split, 1);
+        let first = cases[0].commit.clone();
+        cases.reverse();
+        assert_eq!(split_cases(root, &mut cases)?, split);
+        assert_eq!(cases[0].commit, first);
+        cases[1].commit.clone_from(&first);
+        assert!(split_cases(root, &mut cases).is_err());
+
+        fs::write(root.join("src/large.rs"), "x".repeat(5000))?;
+        commit_all(root)?;
+        let result = select(root, "HEAD", "src/large.rs src/parser.rs", 4096)?;
+        let shown = ranked(&result.snapshot)?;
+        assert_eq!(&shown[..2], &["src/large.rs", "src/parser.rs"]);
+        Ok(())
+    }
+
+    #[test]
+    fn replay_counts_hits_at_both_cutoffs_and_uses_one_denominator() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "-q"])?;
+        let widget = |i| root.join(format!("widget_{i:02}.rs"));
+        for i in 1..=41 {
+            fs::write(widget(i), "// before")?;
+        }
+        commit_all(root)?;
+        for i in [1, 20, 21, 40, 42] {
+            fs::write(widget(i), "// after")?;
+        }
+        fs::remove_file(widget(41))?;
+        commit_all(root)?;
+        let case = Case {
+            commit: git(root, &["rev-parse", "HEAD"])?.trim().to_owned(),
+            task: "widget".into(),
+        };
+        let mut report = Totals::default();
+        report.measure(root, &case, false)?;
+        assert_eq!(report.existing, 5);
+        assert_eq!(report.full, 5);
+        assert_eq!(report.first20, 2);
+        assert_eq!(report.first40, 4);
+        assert_eq!(report.misses["other"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn replay_means_weight_cases_equally_and_skip_empty_diffs() -> Result<()> {
+        let mut report = Totals::default();
+        report.record(4, [1, 2])?;
+        report.record(1, [1, 1])?;
+        report.record(0, [0, 0])?;
+        let summary = report.summary();
+        for expected in [
+            "recall@20 2/5",
+            "recall@40 3/5",
+            "mean@20 62.50%",
+            "mean@40 75.00%",
+            "scored 2",
+        ] {
+            assert!(summary.contains(expected), "{summary}");
+        }
+        assert!(Totals::default().summary().contains("mean@20 n/a"));
+        Ok(())
+    }
+
+    #[test]
+    fn replay_misses_use_only_parent_history_and_keep_paths_opt_in() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        for path in ["migrations/change.sql", "locales/en.json", "worker.rs"] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, "// old")?;
+        }
+        commit_all(root)?;
+        fs::write(root.join("src/parser.rs"), "fn parse() {}")?;
+        fs::write(root.join("src/client.rs"), "// consumer")?;
+        commit_all(root)?;
+        for i in 0..6 {
+            fs::write(root.join("unrelated"), i.to_string())?;
+            commit_all(root)?;
+        }
+        let parent = git(root, &["rev-parse", "HEAD"])?;
+        for path in [
+            "src/parser.rs",
+            "src/unused.rs",
+            "src/generated/types.rs",
+            "tests/parser_test.rs",
+            "migrations/change.sql",
+            "locales/en.json",
+            "worker.rs",
+            "added.rs",
+        ] {
+            fs::write(root.join(path), "// new")?;
+        }
+        commit_all(root)?;
+        let peers = changed_together(root, parent.trim(), &BTreeSet::from(["src/parser.rs"]))?;
+        assert!(peers.contains("src/client.rs"));
+        assert!(!peers.contains("src/unused.rs"));
+        let case = Case {
+            commit: git(root, &["rev-parse", "HEAD"])?.trim().to_owned(),
+            task: "synthetic_request".into(),
+        };
+        let mut report = Totals::default();
+        report.measure(root, &case, false)?;
+        assert_eq!(report.existing, 7);
+        assert_eq!(report.first40, 0);
+        assert_eq!(report.misses["no_shared_word"], 3);
+        for kind in ["test", "translation", "migration", "generated"] {
+            assert_eq!(report.misses[kind], 1);
+        }
+        let summary = report.summary();
+        for private in ["parser", "synthetic", &case.commit, ".rs", ".sql", ".json"] {
+            assert!(!summary.contains(private));
+        }
+        Ok(())
+    }
+
+    fn split_cases(root: &Path, cases: &mut [Case]) -> Result<usize> {
         ensure!(!cases.is_empty(), "no replay cases");
-        let mut totals = [0_usize; 4];
-        for case in cases {
-            let commit = git(
+        for case in &mut *cases {
+            git(
                 root,
                 &[
                     "rev-parse",
@@ -832,65 +1061,307 @@ mod selection {
                     "--end-of-options",
                     &format!("{}^{{commit}}", case.commit),
                 ],
+            )
+            .map_err(|_| anyhow::anyhow!("invalid replay revision"))?
+            .trim()
+            .clone_into(&mut case.commit);
+        }
+        cases.sort_by(|a, b| a.commit.cmp(&b.commit));
+        ensure!(
+            cases
+                .windows(2)
+                .all(|pair| pair[0].commit != pair[1].commit),
+            "duplicate replay commit"
+        );
+        Ok(cases.len().div_ceil(2))
+    }
+
+    // The snapshot stores full files and further paths in separate lists.
+    fn ranked(snapshot: &context::Snapshot) -> Result<Vec<&str>> {
+        let mut shown: Vec<_> = snapshot
+            .listed
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        let mut bytes = 0;
+        for file in &snapshot.selected {
+            shown.insert((file.rank - 1).min(shown.len()), &file.path);
+            bytes += file.bytes;
+        }
+        ensure!(
+            shown.iter().collect::<BTreeSet<_>>().len() == shown.len(),
+            "duplicate shown path"
+        );
+        for layer in ["paths", "reuse"] {
+            bytes += snapshot.layer_bytes.get(layer).copied().unwrap_or_default();
+        }
+        ensure!(bytes <= context::DEFAULT_BUDGET, "replay budget exceeded");
+        Ok(shown)
+    }
+
+    fn changed_together(
+        root: &Path,
+        parent: &str,
+        hits: &BTreeSet<&str>,
+    ) -> Result<BTreeSet<String>> {
+        if hits.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let log = git(
+            root,
+            &[
+                "log",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-32",
+                "--first-parent",
+                "--min-parents=1",
+                "--diff-merges=first-parent",
+                "--no-renames",
+                "--format=%x00",
+                "--name-only",
+                "-z",
+                parent,
+                "--",
+            ],
+        )?;
+        let mut peers = BTreeSet::new();
+        for change in log.split("\0\0") {
+            let Some(paths) = change.trim_start_matches('\0').strip_prefix('\n') else {
+                continue;
+            };
+            let paths = paths.split_terminator('\0');
+            if paths.clone().take(101).count() <= 100
+                && paths.clone().any(|path| hits.contains(path))
+            {
+                peers.extend(paths.map(str::to_owned));
+            }
+        }
+        Ok(peers)
+    }
+
+    fn miss_kind(
+        root: &Path,
+        snapshot: &context::Snapshot,
+        task: &str,
+        path: &str,
+        peers: &BTreeSet<String>,
+    ) -> Result<&'static str> {
+        let exclusion = snapshot
+            .excluded
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.reason);
+        let lower = path.to_ascii_lowercase();
+        let mut parts = lower.split(|c: char| !c.is_alphanumeric());
+        if exclusion == Some("generated") {
+            return Ok("generated");
+        }
+        if parts
+            .clone()
+            .any(|word| matches!(word, "test" | "tests" | "spec" | "specs"))
+            || lower.ends_with("test.php")
+        {
+            return Ok("test");
+        }
+        if parts
+            .clone()
+            .any(|word| matches!(word, "migration" | "migrations" | "migrate"))
+        {
+            return Ok("migration");
+        }
+        if parts.any(|word| {
+            matches!(
+                word,
+                "translations"
+                    | "translation"
+                    | "i18n"
+                    | "l10n"
+                    | "locales"
+                    | "locale"
+                    | "lang"
+                    | "messages"
+                    | "po"
+                    | "pot"
+            )
+        }) {
+            return Ok("translation");
+        }
+        if peers.contains(path) {
+            return Ok("changed_together");
+        }
+        if !matches!(exclusion, None | Some("budget" | "oversize")) {
+            return Ok("excluded");
+        }
+        let task = task.to_ascii_lowercase();
+        let words: BTreeSet<_> = task
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| word.len() >= 3)
+            .collect();
+        let overlaps = |text: &str| {
+            text.split(|c: char| !c.is_alphanumeric())
+                .any(|word| words.contains(word))
+        };
+        if !overlaps(&lower) {
+            let body = git(
+                root,
+                &["cat-file", "blob", &format!("{}:{path}", snapshot.revision)],
             )?;
-            let commit = commit.trim();
+            if !overlaps(&body.to_ascii_lowercase()) {
+                return Ok("no_shared_word");
+            }
+        }
+        Ok("other")
+    }
+
+    #[derive(Default)]
+    struct Totals {
+        existing: usize,
+        full: usize,
+        listed: usize,
+        first20: usize,
+        first40: usize,
+        scored: u32,
+        sum20: f64,
+        sum40: f64,
+        misses: BTreeMap<&'static str, usize>,
+        elapsed: Duration,
+        slowest: Duration,
+    }
+
+    impl Totals {
+        fn record(&mut self, existing: usize, hits: [usize; 2]) -> Result<()> {
+            if existing > 0 {
+                let denominator = f64::from(u32::try_from(existing)?);
+                self.sum20 += f64::from(u32::try_from(hits[0])?) / denominator;
+                self.sum40 += f64::from(u32::try_from(hits[1])?) / denominator;
+                self.existing += existing;
+                self.first20 += hits[0];
+                self.first40 += hits[1];
+                self.scored += 1;
+            }
+            Ok(())
+        }
+
+        fn summary(&self) -> String {
+            let mean = |sum: f64| {
+                if self.scored == 0 {
+                    "n/a".to_owned()
+                } else {
+                    format!("{:.2}%", sum * 100.0 / f64::from(self.scored))
+                }
+            };
+            format!(
+                "existing {} full {} listed {} missed {} recall@20 {}/{} recall@40 {}/{} mean@20 {} mean@40 {} scored {} misses@40 {:?} total_ms {} max_ms {}",
+                self.existing,
+                self.full,
+                self.listed,
+                self.existing - self.full - self.listed,
+                self.first20,
+                self.existing,
+                self.first40,
+                self.existing,
+                mean(self.sum20),
+                mean(self.sum40),
+                self.scored,
+                self.misses,
+                self.elapsed.as_millis(),
+                self.slowest.as_millis()
+            )
+        }
+
+        fn measure(&mut self, root: &Path, case: &Case, paths: bool) -> Result<()> {
+            let commit = case.commit.as_str();
             let parent = git(root, &["rev-parse", "--verify", &format!("{commit}^1")])?;
             let parent = parent.trim();
+            let start = Instant::now();
             let result = select(root, parent, &case.task, context::DEFAULT_BUDGET)?;
-            assert_eq!(result.snapshot.revision, parent);
-            let full: BTreeSet<_> = result
-                .snapshot
-                .selected
-                .iter()
-                .map(|item| item.path.as_str())
-                .collect();
-            let listed: BTreeSet<_> = result
-                .snapshot
-                .listed
-                .iter()
-                .map(|item| item.path.as_str())
-                .collect();
-            assert!(full.is_disjoint(&listed));
-            let file_bytes: usize = result.snapshot.selected.iter().map(|file| file.bytes).sum();
-            let path_bytes = result
-                .snapshot
-                .layer_bytes
-                .get("paths")
-                .copied()
-                .unwrap_or_default();
-            assert!(file_bytes + path_bytes <= context::DEFAULT_BUDGET);
+            let elapsed = start.elapsed();
+            self.elapsed += elapsed;
+            self.slowest = self.slowest.max(elapsed);
+            let snapshot = &result.snapshot;
+            ensure!(snapshot.revision == parent, "wrong replay revision");
+            let shown = ranked(snapshot)?;
             let diff = git(
                 root,
                 &[
                     "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
                     "--no-renames",
                     "--diff-filter=a",
                     "--name-only",
                     "-z",
                     parent,
                     commit,
+                    "--",
                 ],
             )?;
             let changed: BTreeSet<_> = diff.split_terminator('\0').collect();
-            let included: Vec<_> = changed.intersection(&full).collect();
-            let paths: Vec<_> = changed.intersection(&listed).collect();
-            let missed: Vec<_> = changed
-                .difference(&full)
-                .filter(|path| !listed.contains(**path))
+            let hits: BTreeSet<_> = shown
+                .iter()
+                .take(40)
+                .copied()
+                .filter(|path| changed.contains(path))
                 .collect();
-            let counts = [changed.len(), included.len(), paths.len(), missed.len()];
-            eprintln!(
-                "{commit}\nexisting {} {changed:?}\nfull {} {included:?}\nlisted {} {paths:?}\nmissed {} {missed:?}",
-                counts[0], counts[1], counts[2], counts[3]
-            );
-            for (total, count) in totals.iter_mut().zip(counts) {
-                *total += count;
+            let first20 = shown
+                .iter()
+                .take(20)
+                .filter(|path| changed.contains(**path))
+                .count();
+            self.record(changed.len(), [first20, hits.len()])?;
+            self.full += snapshot
+                .selected
+                .iter()
+                .filter(|item| changed.contains(item.path.as_str()))
+                .count();
+            self.listed += snapshot
+                .listed
+                .iter()
+                .filter(|item| changed.contains(item.path.as_str()))
+                .count();
+            let peers = changed_together(root, parent, &hits)?;
+            for path in changed.difference(&hits) {
+                let kind = miss_kind(root, snapshot, &case.task, path, &peers)?;
+                *self.misses.entry(kind).or_default() += 1;
+                if paths {
+                    eprintln!("miss@40 {kind} {path:?}");
+                }
             }
+            if paths {
+                eprintln!("changed {changed:?} shown {shown:?}");
+            }
+            Ok(())
         }
-        let [existing, full, listed, missed] = totals;
-        eprintln!(
-            "Replay totals: existing {existing}, full {full}, listed {listed}, missed {missed}"
+    }
+
+    #[test]
+    #[ignore = "requires FACTORY_CONTEXT_REPLAY pointing to a JSON array of commit and task pairs"]
+    fn replay_context_from_parents() -> Result<()> {
+        let root = std::env::var_os("FACTORY_CONTEXT_ROOT").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).to_owned(),
+            Into::into,
         );
+        let mut cases: Vec<Case> =
+            serde_json::from_slice(&fs::read(std::env::var("FACTORY_CONTEXT_REPLAY")?)?)
+                .map_err(|_| anyhow::anyhow!("invalid replay JSON"))?;
+        let split = split_cases(&root, &mut cases)?;
+        let (tuning, held_out) = cases.split_at(split);
+        let paths = std::env::var("FACTORY_CONTEXT_PATHS").as_deref() == Ok("1");
+        let half = std::env::var("FACTORY_CONTEXT_HALF").unwrap_or_else(|_| "tuning".into());
+        let selected = match half.as_str() {
+            "tuning" => tuning,
+            "held-out" => held_out,
+            _ => anyhow::bail!("choose tuning or held-out"),
+        };
+        ensure!(!selected.is_empty(), "empty replay half");
+        let mut totals = Totals::default();
+        for (index, case) in selected.iter().enumerate() {
+            totals
+                .measure(&root, case, paths)
+                .map_err(|_| anyhow::anyhow!("replay failed at case {}", index + 1))?;
+        }
+        eprintln!("{half} cases {} {}", selected.len(), totals.summary());
         Ok(())
     }
 }

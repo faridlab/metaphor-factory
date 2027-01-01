@@ -346,16 +346,31 @@ impl<'a> Query<'a> {
                 .contains(path.rsplit('/').next().unwrap_or_default())
     }
 
-    fn overlap(&self, text: &str) -> usize {
-        let lower = text.to_ascii_lowercase();
-        words(&lower)
-            .filter(|word| word.len() >= 4 && self.terms.contains(*word))
+    fn hits(&self, text: &str) -> usize {
+        if self.symbols.is_empty() {
+            return 0;
+        }
+        identifiers(text)
+            .filter(|word| self.symbols.contains(word))
+            .collect::<BTreeSet<_>>()
+            .len()
+            .min(5)
+    }
+
+    fn shared(&self, lower: &str) -> impl Iterator<Item = &str> {
+        words(lower)
+            .filter(|word| word.len() >= 4)
             .filter(|word| {
                 !matches!(
                     *word,
                     "this" | "that" | "with" | "from" | "when" | "then" | "have" | "into" | "only"
                 )
             })
+            .filter_map(move |word| self.terms.get(word).map(String::as_str))
+    }
+
+    fn overlap(&self, text: &str) -> usize {
+        self.shared(&text.to_ascii_lowercase())
             .collect::<BTreeSet<_>>()
             .len()
             .min(4)
@@ -369,12 +384,34 @@ fn stem(path: &str) -> &str {
         .unwrap_or_default()
 }
 
-pub(super) fn hint(root: &Path, diagnostics: Option<(String, BTreeSet<String>)>) -> CodeMap {
+/// What `context explain` reports about a selection, outside the context itself.
+#[derive(Clone)]
+pub(super) struct Diagnostics {
+    matched: usize,
+    file: Option<String>,
+    confirmed: BTreeSet<String>,
+}
+
+pub(super) fn hint(root: &Path, diagnostics: Option<Diagnostics>) -> CodeMap {
     let empty = |status| CodeMap {
         status,
         confirmed: Vec::new(),
     };
-    let Some((file, confirmed)) = diagnostics else {
+    let Some(Diagnostics {
+        matched,
+        file,
+        confirmed,
+    }) = diagnostics
+    else {
+        return empty("no_named_file");
+    };
+    if matched < 3 {
+        let noun = if matched == 1 { "file" } else { "files" };
+        eprintln!(
+            "warning: task words matched {matched} {noun}. Add a file name or an identifier."
+        );
+    }
+    let Some(file) = file else {
         return empty("no_named_file");
     };
     let mut command = Command::new("dit");
@@ -444,6 +481,25 @@ struct Candidate<'a> {
 }
 
 impl<'a> Candidate<'a> {
+    fn new(
+        blob: &'a Blob,
+        (layer, reason, score): (Layer, &'static str, usize),
+        changes: u32,
+    ) -> Self {
+        Self {
+            blob,
+            layer,
+            reason,
+            score,
+            changes,
+            together: 0,
+            document: matches!(
+                extension(&blob.path).to_ascii_lowercase().as_str(),
+                "md" | "mdx" | "rst" | "txt" | "adoc" | "asciidoc"
+            ) || layer == Layer::Handoff,
+        }
+    }
+
     fn rank(&self, scope: &Path) -> impl Ord + use<'a> {
         (
             self.group(),
@@ -487,6 +543,12 @@ fn linked(path: &str, links: &BTreeSet<String>) -> bool {
         && (links.contains(path) || links.contains(name) || links.contains(&format!("ADR-{id}")))
 }
 
+fn decision_links(text: &str) -> impl Iterator<Item = String> {
+    tokens(text)
+        .filter(|word| extension(word).eq_ignore_ascii_case("md") || word.starts_with("ADR-"))
+        .map(|word| word.rsplit('/').next().unwrap_or(word).to_owned())
+}
+
 fn correlated(files: &mut Vec<Candidate<'_>>, history: &History, scope: &Path) {
     files.sort_by_key(|file| file.rank(scope));
     let named = files
@@ -528,6 +590,28 @@ fn correlated(files: &mut Vec<Candidate<'_>>, history: &History, scope: &Path) {
     files.sort_by_key(|file| file.rank(scope));
 }
 
+fn direct(
+    hits: usize,
+    definition: usize,
+    refers: bool,
+    covers: bool,
+) -> (Layer, &'static str, usize) {
+    let score = hits * 8 + definition + usize::from(refers || covers) * 4;
+    let reason = if hits > 0 {
+        "identifier"
+    } else if definition > 0 {
+        "definition"
+    } else if covers {
+        "matching module"
+    } else if refers {
+        "module reference"
+    } else {
+        return (Layer::Recent, "recent change", 0);
+    };
+    (Layer::Related, reason, score)
+}
+
+// Decision records have titles and extracts instead of file frequencies.
 fn signals(
     query: &Query<'_>,
     name: &str,
@@ -535,29 +619,21 @@ fn signals(
     refers: bool,
     covers: bool,
 ) -> (Layer, &'static str, usize) {
-    let hits = identifiers(text)
-        .filter(|word| query.symbols.contains(word))
-        .collect::<BTreeSet<_>>()
-        .len();
+    let (layer, reason, score) = direct(query.hits(text), 0, refers, covers);
     let names = words(&name.to_ascii_lowercase())
         .filter(|word| query.terms.contains(*word))
         .count();
     let overlap = query.overlap(text);
-    let score = hits.min(5) * 8 + names * 4 + overlap + usize::from(refers || covers) * 4;
-    let reason = if hits > 0 {
-        "identifier"
-    } else if covers {
-        "matching module"
-    } else if refers {
-        "module reference"
+    let reason = if layer == Layer::Related {
+        reason
     } else if names > 0 {
         "file name"
     } else if overlap >= 2 {
         "task terms"
     } else {
-        return (Layer::Recent, "recent change", 0);
+        return (layer, reason, score);
     };
-    (Layer::Related, reason, score)
+    (Layer::Related, reason, score + names * 4 + overlap)
 }
 
 // Review uses the same Git stream, exclusions and checked prefixes as selection.
@@ -584,7 +660,8 @@ pub(crate) fn visit_sources(
 struct Hints(BTreeSet<(Reverse<usize>, String)>);
 
 impl Hints {
-    fn consider(&mut self, query: &Query<'_>, path: &str, text: &str) {
+    fn consider(&mut self, query: &Query<'_>, path: &str, text: &str) -> usize {
+        let mut best = 0;
         crate::check_changes::names(path, text, |name, line| {
             let exact =
                 query.symbols.contains(name) || query.terms.contains(&name.to_ascii_lowercase());
@@ -596,6 +673,7 @@ impl Hints {
                 parts.push(ch.to_ascii_lowercase());
             }
             let score = usize::from(exact) * 8 + query.overlap(&parts);
+            best = best.max(score);
             if score > 0 {
                 self.0
                     .insert((Reverse(score), format!("{path}:{line} {name}")));
@@ -604,6 +682,7 @@ impl Hints {
                 }
             }
         });
+        best
     }
 
     fn append(self, context: &mut Context, budget: usize) -> usize {
@@ -624,6 +703,70 @@ impl Hints {
             context.snapshot.layer_bytes.insert("reuse", used);
         }
         used
+    }
+}
+
+// Count each task word once per checked file. Keep only matches, never bodies,
+// until the last file has contributed to the frequencies.
+#[derive(Default)]
+struct Frequencies<'a> {
+    files: usize,
+    counts: BTreeMap<&'a str, usize>,
+}
+
+struct Matches<'a> {
+    words: BTreeSet<&'a str>,
+    names: usize,
+    overlap: usize,
+}
+
+impl<'a> Frequencies<'a> {
+    fn observe(&mut self, query: &'a Query<'_>, path: &str, text: &str) -> Matches<'a> {
+        let mut found: BTreeSet<_> = query.shared(&text.to_ascii_lowercase()).collect();
+        // Name and body matches score independently. Only frequency uses their union.
+        let overlap = found.len().min(4);
+        let mut names = 0;
+        for word in words(&stem(path).to_ascii_lowercase()) {
+            if let Some(term) = query.terms.get(word) {
+                found.insert(term.as_str());
+                names += 1;
+            }
+        }
+        self.files += 1;
+        for &word in &found {
+            *self.counts.entry(word).or_default() += 1;
+        }
+        Matches {
+            words: found,
+            names,
+            overlap,
+        }
+    }
+
+    fn score(&self, file: &mut Candidate<'_>, found: &Matches<'_>) {
+        if found.words.is_empty() || !matches!(file.layer, Layer::Recent | Layer::Related) {
+            return;
+        }
+        let mut best = [0; 4];
+        for &word in &found.words {
+            let rarity = (self.files / self.counts[word]).ilog2().min(6) as usize;
+            if rarity > best[0] {
+                best[0] = rarity;
+                best.sort_unstable();
+            }
+        }
+        if file.layer == Layer::Recent {
+            file.reason = if found.names > 0 {
+                "file name"
+            } else if found.overlap >= 2 || best[3] >= 3 {
+                // A lone body word must occur in at most one eighth of files.
+                "task terms"
+            } else {
+                return;
+            };
+            file.layer = Layer::Related;
+        }
+        file.score += found.names * 4 + found.overlap + best.iter().sum::<usize>();
     }
 }
 
@@ -660,6 +803,8 @@ pub(super) fn fill(
     let mut users = BTreeSet::new();
     let mut first: Option<&Blob> = None;
     let mut candidates = Vec::new();
+    let mut frequencies = Frequencies::default();
+    let mut matched = 0_usize;
     read_blobs(root, &files, |blob, checked| {
         let path = blob.path.as_str();
         let text = match checked {
@@ -672,17 +817,17 @@ pub(super) fn fill(
                 return Ok(());
             }
         };
-        hints.consider(&query, path, text);
-        let (layer, reason, score) = if query.named(path) {
+        let definition = hints.consider(&query, path, text);
+        let found = frequencies.observe(&query, path, text);
+        let named = query.named(path);
+        let symbols = query.hits(text);
+        if named || !found.words.is_empty() || definition > 0 || symbols > 0 {
+            matched += 1;
+        }
+        let priority = if named {
             first.get_or_insert(blob);
             modules.insert(stem(path));
-            links.extend(
-                tokens(text)
-                    .filter(|word| {
-                        extension(word).eq_ignore_ascii_case("md") || word.starts_with("ADR-")
-                    })
-                    .map(|word| word.rsplit('/').next().unwrap_or(word).to_owned()),
-            );
+            links.extend(decision_links(text));
             (Layer::Named, "named in task", 0)
         } else if linked(path, &links) {
             (Layer::Decision, "linked decision", 0)
@@ -702,26 +847,23 @@ pub(super) fn fill(
             let covers = stem(path)
                 .split(['_', '-', '.'])
                 .any(|word| modules.contains(word));
-            signals(&query, stem(path), text, refers, covers)
+            direct(symbols, definition, refers, covers)
         };
-        let changes = history.mask(path);
-        if layer != Layer::Recent || changes != 0 {
-            candidates.push(Candidate {
-                blob,
-                layer,
-                reason,
-                score,
-                changes,
-                together: 0,
-                document: matches!(
-                    extension(path).to_ascii_lowercase().as_str(),
-                    "md" | "mdx" | "rst" | "txt" | "adoc" | "asciidoc"
-                ) || layer == Layer::Handoff,
-            });
+        let file = Candidate::new(blob, priority, history.mask(path));
+        if file.layer != Layer::Recent || file.changes != 0 || !found.words.is_empty() {
+            candidates.push((file, found));
         }
         Ok(())
     })?;
-    context.diagnostics = first.map(|file| (file.path.clone(), users));
+    context.diagnostics = Some(Diagnostics {
+        matched,
+        file: first.map(|file| file.path.clone()),
+        confirmed: users,
+    });
+    for (file, found) in &mut candidates {
+        frequencies.score(file, found);
+    }
+    let mut candidates: Vec<_> = candidates.into_iter().map(|(file, _)| file).collect();
     correlated(&mut candidates, &history, &snapshot.scope);
     pack(root, context, &candidates, hints)
 }
