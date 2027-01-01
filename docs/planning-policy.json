@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "write_paths": ["src", "tests", "migrations"],
+  "planning": {
+    "above_lines": 150,
+    "paths": ["migrations", "src/auth"]
+  },
+  "context": { "budget_bytes": 32768 },
+  "timeout_seconds": 180,
+  "attempts": 2,
+  "gates": [
+    {
+      "name": "tests",
+      "operation": {
+        "kind": "native",
+        "program": "cargo",
+        "args": ["test", "--locked"]
+      }
+    }
+  ]
+}

@@ -83,13 +83,19 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
         let prefix = nonce(&store)?;
         store
             .connection
-            .execute_batch("DROP TABLE migration_databases;")?;
+            .execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE migration_databases;")?;
         store
             .connection
             .pragma_update(None, "user_version", version)?;
         drop(store);
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 21);
+        assert_eq!(schema_version(&upgraded.connection)?, 25);
+        upgraded
+            .connection
+            .prepare("SELECT report FROM overlap_estimates")?;
+        upgraded
+            .connection
+            .prepare("SELECT base,revision,reason FROM overlap_overrides")?;
         assert_eq!(nonce(&upgraded)?, prefix);
         upgraded.ensure_resources_released(run)?;
         upgraded.connection.execute(
@@ -103,7 +109,7 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
 
 #[test]
 fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> anyhow::Result<()> {
-    for version in 14..=20 {
+    for version in 14..=21 {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("state.sqlite3");
         let store = Store::open_for_write(&path)?;
@@ -111,8 +117,12 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 21);
-        db.execute_batch("DROP TABLE migration_databases;")?;
+        assert_eq!(schema_version(db)?, 25);
+        db.execute_batch("DROP TABLE technical_plans;")?;
+        db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE criterion_gates; DROP TABLE local_reviews;")?;
+        if version < 21 {
+            db.execute_batch("DROP TABLE migration_databases;")?;
+        }
         if version < 20 {
             db.execute_batch(
                 "DROP TABLE watchdog_runs; DROP TABLE factory_creations; DROP TABLE held_results;",
@@ -151,11 +161,18 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
         upgraded.created_issue(1)?;
         upgraded
             .connection
+            .prepare("SELECT gates FROM criterion_gates")?;
+        upgraded
+            .connection
+            .prepare("SELECT digest FROM local_reviews")?;
+        upgraded
+            .connection
             .prepare("SELECT signature FROM watchdog_runs")?;
         upgraded
             .connection
             .prepare("SELECT adapter FROM attempt_profiles")?;
         let after = upgraded.audit(id)?;
+        assert!(after.technical_plan.is_none());
         assert_eq!(after.limit_hold, before.limit_hold);
         assert!(after.slot.is_none() && after.held_resources.is_empty());
         upgraded.check_providers_available([Some(Provider::Codex), Some(Provider::Claude)])?;
@@ -589,6 +606,7 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
                 project: dir.path(),
                 selection: None,
                 round: None,
+                planning: false,
                 review_pass: None,
                 version: "fixture",
                 compatibility: false,

@@ -88,7 +88,8 @@ impl GateRun<'_> {
         let scanner = self.policy.scanner(self.store.state_dir()?);
         scanner.check("migration log", &log)?;
         scanner.check("gate environment", self.environment)?;
-        let mut record = GateRecord::migration(
+        let mut record = GateRecord::built_in(
+            NAME,
             &self.changes.tested,
             self.environment,
             started_at,

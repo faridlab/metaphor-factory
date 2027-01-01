@@ -31,7 +31,10 @@ pub(crate) const DEPENDENCY_VERSION: u32 = 18;
 pub(crate) const PROFILES_VERSION: u32 = 19;
 pub(crate) const SAFETY_VERSION: u32 = 20;
 pub(crate) const MIGRATIONS_VERSION: u32 = 21;
-const SCHEMA_VERSION: u32 = MIGRATIONS_VERSION;
+pub(crate) const RECEIPTS_VERSION: u32 = 22;
+pub(crate) const OVERLAP_VERSION: u32 = 23;
+pub(crate) const PLANNING_VERSION: u32 = 25;
+const SCHEMA_VERSION: u32 = PLANNING_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -273,7 +276,47 @@ const MIGRATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS migration_databases 
     record TEXT NOT NULL
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 16] = [
+const RECEIPTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS criterion_gates (
+    run_id INTEGER PRIMARY KEY REFERENCES run_acceptance(run_id),
+    gates TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS local_reviews (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    issue TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    digest BLOB NOT NULL
+) STRICT;";
+
+const OVERLAP_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS overlap_estimates (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    report TEXT NOT NULL CHECK(json_valid(report))
+) STRICT;
+CREATE TABLE IF NOT EXISTS overlap_overrides (
+    run_id INTEGER NOT NULL REFERENCES queue_entries(run_id),
+    other_run INTEGER NOT NULL REFERENCES runs(id) CHECK(other_run != run_id),
+    base TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    operator TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(run_id, other_run, base, revision)
+) STRICT;";
+
+const PLANNING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS technical_plans (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    attempt_id INTEGER NOT NULL UNIQUE REFERENCES attempts(id),
+    base TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    context_hash TEXT NOT NULL,
+    document TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK(decision IN ('automatic','pending','approved','rejected')),
+    operator TEXT,
+    decided_at TEXT,
+    approved_binding TEXT
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 19] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -290,6 +333,9 @@ const ADDED_TABLES: [(u32, &str); 16] = [
     (PROFILES_VERSION, PROFILES_SCHEMA),
     (SAFETY_VERSION, SAFETY_SCHEMA),
     (MIGRATIONS_VERSION, MIGRATIONS_SCHEMA),
+    (RECEIPTS_VERSION, RECEIPTS_SCHEMA),
+    (OVERLAP_VERSION, OVERLAP_SCHEMA),
+    (PLANNING_VERSION, PLANNING_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -471,6 +517,7 @@ pub(crate) struct PreparedCall<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
     pub round: Option<RoundMarker>,
+    pub planning: bool,
     pub review_pass: Option<String>,
     pub version: &'a str,
     pub compatibility: bool,
@@ -482,6 +529,7 @@ pub(crate) struct AttemptOptions<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
     pub round: Option<RoundMarker>,
+    pub planning: bool,
     pub review_pass: Option<String>,
     pub verify_claim: &'a dyn Fn() -> Result<(), crate::dit::DitError>,
 }
@@ -997,6 +1045,7 @@ impl Store {
                 project: request.checkout,
                 selection,
                 round: None,
+                planning: false,
                 review_pass: None,
                 verify_claim: &|| Ok(()),
             },
@@ -1015,6 +1064,7 @@ impl Store {
             project,
             selection,
             round,
+            planning,
             review_pass,
             verify_claim,
         }: AttemptOptions<'_>,
@@ -1049,6 +1099,7 @@ impl Store {
                 project,
                 selection,
                 round,
+                planning,
                 review_pass,
                 version: &version,
                 compatibility: false,
@@ -1069,6 +1120,7 @@ impl Store {
             project,
             selection,
             round,
+            planning,
             review_pass,
             version,
             compatibility,
@@ -1092,6 +1144,8 @@ impl Store {
                 id.get(),
                 if compatibility {
                     "compatibility"
+                } else if planning {
+                    "plan"
                 } else {
                     request.role.as_str()
                 }

@@ -16,6 +16,9 @@ pub(crate) struct Config {
     state_dir: PathBuf,
     #[cfg(unix)]
     #[serde(default)]
+    allowed_git_filters: std::collections::BTreeSet<String>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) watchdog: metaphor_factory::safety::Watchdog,
     #[cfg(unix)]
     #[serde(default)]
@@ -26,6 +29,9 @@ pub(crate) struct Config {
     #[cfg(unix)]
     #[serde(default)]
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
+    #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) overlap: metaphor_factory::overlap::Settings,
     #[cfg(unix)]
     #[serde(default)]
     pub(crate) decision_sources: BTreeMap<String, metaphor_factory::workflow::DecisionSource>,
@@ -107,6 +113,7 @@ impl Config {
             &self.watchdog,
             self.unattended_worker.as_ref(),
         )
+        .with_git_filters(&self.allowed_git_filters)
     }
 
     #[cfg(unix)]

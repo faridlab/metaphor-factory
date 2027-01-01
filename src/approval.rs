@@ -89,6 +89,8 @@ pub enum ApprovalError {
     CheckChanges(#[from] CheckChangesError),
     #[error("a newer review is already recorded")]
     ReviewReplaced,
+    #[error("no pending technical plan matches this run, base and digest")]
+    PlanMismatch,
     #[error("approval requires a named human operator")]
     MissingOperator,
     #[error("the tested revision requires a passing Metaphor completion check")]
@@ -159,7 +161,7 @@ impl Store {
         &self,
         run: RunId,
         input: &ReviewInput<'_>,
-        checks: Assessment,
+        mut checks: Assessment,
         scanner: Scanner<'_>,
         groups: GroupEvidence,
         report: ReviewOutput,
@@ -177,6 +179,19 @@ impl Store {
                     id,
                     &criterion.text,
                 )));
+            } else if criterion.unchecked_gate() {
+                checks.findings.push(crate::review::ReportedFinding {
+                    severity: Severity::Minor,
+                    category: "gate_relevance".into(),
+                    file: None,
+                    line: None,
+                    summary: format!("{id}: {}", criterion.evidence_label()),
+                    failure_scenario: "A passing check may exercise a different requirement."
+                        .into(),
+                    suggested_fix:
+                        "Verify the gate covers this criterion or provide a reviewed code location."
+                            .into(),
+                });
             }
         }
         // Only runner-created advisories get this prefix. A reviewer cannot
@@ -330,6 +345,18 @@ impl Store {
         self.approve_current(run, tested, operator, None)
     }
 
+    pub(crate) fn approval_operator<'a>(
+        &self,
+        operator: &'a str,
+    ) -> Result<&'a str, ApprovalError> {
+        let operator = operator.trim();
+        Scanner::new(self.state_dir()?, &[]).check("approval operator", operator)?;
+        if operator.is_empty() || operator.chars().any(char::is_control) {
+            return Err(ApprovalError::MissingOperator);
+        }
+        Ok(operator)
+    }
+
     fn approve_current(
         &self,
         run: RunId,
@@ -339,11 +366,7 @@ impl Store {
     ) -> Result<Approval, ApprovalError> {
         self.ensure_current(run)?;
         self.ensure_resources_released(run)?;
-        let operator = operator.trim();
-        Scanner::new(self.state_dir()?, &[]).check("approval operator", operator)?;
-        if operator.is_empty() || operator.chars().any(char::is_control) {
-            return Err(ApprovalError::MissingOperator);
-        }
+        let operator = self.approval_operator(operator)?;
         let review: Option<(i64, String, String, String, u32)> = self.connection.query_row(
             "SELECT r.attempt_id, r.revision, r.policy, r.worktree, COALESCE(r.blocking_findings, r.findings) FROM reviews r
              WHERE r.run_id = ?1 AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",

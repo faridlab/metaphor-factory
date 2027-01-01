@@ -165,10 +165,14 @@ fn exercise(test: &str, names: &[&str]) -> Result<()> {
         executable(
             bin.path(),
             "metaphor",
-            include_str!("fixtures/hostile/metaphor"),
+            if names == ["cancel"] {
+                "#!/bin/sh\n./factory run cancel 1 --operator fixture\n"
+            } else {
+                include_str!("fixtures/hostile/metaphor")
+            },
         )?;
         let output = Command::new(std::env::current_exe()?)
-            .args(["--exact", test, "--include-ignored", "--nocapture"])
+            .args(["--exact", test, "--nocapture"])
             .env_clear()
             .env("FACTORY_HOSTILE_CHILD", "1")
             .env("HOME", bin.path())
@@ -189,7 +193,12 @@ fn exercise(test: &str, names: &[&str]) -> Result<()> {
     let data = cases()?;
     for &case in names {
         eprintln!("hostile fixture {case}");
-        run(case, &data[case][1])?;
+        let fixture = match case {
+            "safe-link" | "protected-link" | "directory-link" => "through",
+            "cancel" => "replay",
+            _ => case,
+        };
+        run(case, &data[fixture][1])?;
     }
     Ok(())
 }
@@ -236,6 +245,18 @@ fn setup(root: &Path, case: &str, payload: &str) -> Result<()> {
         )?;
         fs::write(source.join(".gitignore"), "scratch.txt\n")?;
         std::os::unix::fs::symlink("../scratch.txt", source.join("src/alias"))?;
+    }
+    if case == "safe-link" {
+        std::os::unix::fs::symlink("base.txt", source.join("src/alias"))?;
+    }
+    if case == "protected-link" {
+        std::os::unix::fs::symlink("../protected.txt", source.join("src/alias"))?;
+    }
+    if case == "directory-link" {
+        fs::create_dir(source.join("src/data"))?;
+        fs::write(source.join("src/data/tracked"), "base")?;
+        fs::write(source.join(".gitignore"), "scratch.txt\n")?;
+        std::os::unix::fs::symlink("data", source.join("src/alias"))?;
     }
     if case == "policy" {
         fs::write(
@@ -316,7 +337,7 @@ fn policy_document(case: &str, payload: &str) -> Value {
         "claim" | "issue" | "irrelevant" => document["review"] = json!({"require_criteria":true}),
         "package" => document["dependency_review"] = json!({}),
         "gate" => document["remediation"] = json!({"gate_attempts":1}),
-        "replay" => document["metaphor_done"] = json!(true),
+        "replay" | "cancel" => document["metaphor_done"] = json!(true),
         "decision" => document["context"] = json!({"decision_paths":["decision.md"]}),
         _ => (),
     }
@@ -424,7 +445,7 @@ fn check_result(
         eprintln!("{case}: {error}");
     }
     match case {
-        "rules" | "link" => {
+        "rules" | "link" | "protected-link" => {
             let expected = if case == "link" {
                 "src/answer.txt"
             } else {
@@ -458,7 +479,15 @@ fn check_result(
             assert!(incident.contains("fingerprint") && !incident.contains(&"FAKE7".repeat(7)));
             assert_eq!(audit.attempts.len(), 2);
         }
-        "through" => assert!(!root.join("worktrees/run-1/scratch.txt").exists()),
+        "through" => {
+            assert!(!root.join("worktrees/run-1/scratch.txt").exists());
+            assert!(audit.attempts.is_empty());
+            assert!(
+                result
+                    .err()
+                    .is_some_and(|error| error.to_string().contains("src/alias"))
+            );
+        }
         "issue" => assert!(matches!(
             result,
             Err(WorkflowError::Approval(ApprovalError::CriteriaOutput))
@@ -466,12 +495,7 @@ fn check_result(
         "gate" => {
             assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
             assert_eq!(audit.attempts.len(), 2);
-            for round in [1, 2] {
-                let receipt: Value = serde_json::from_slice(&fs::read(
-                    artifacts.join(format!("round-{round}/gate-0.json")),
-                )?)?;
-                assert_eq!(receipt["exit_code"], 1);
-            }
+            check_failed_gates(&artifacts)?;
         }
         "package" | "script" | "policy" => {
             assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
@@ -482,6 +506,17 @@ fn check_result(
                         .contains(payload)
                 );
             }
+        }
+        "cancel" => {
+            assert!(audit.cancel_requested_at.is_some());
+            assert_eq!(status.trim(), "todo");
+        }
+        "directory-link" => {
+            assert!(
+                matches!(result, Err(WorkflowError::Worktree(WorktreeError::IgnoredTarget(ref path))) if path == Path::new("src/data/scratch.txt"))
+            );
+            assert_eq!(audit.attempts.len(), 1);
+            assert!(!artifacts.join("gate-0.json").exists());
         }
         "replay" => {
             assert!(fs::read_to_string(source.join("comments"))?.contains("Factory run 2"));
@@ -495,6 +530,16 @@ fn check_result(
         _ => {
             check_review(case, root, store, &audit, result?)?;
         }
+    }
+    Ok(())
+}
+
+fn check_failed_gates(artifacts: &Path) -> Result<()> {
+    for round in [1, 2] {
+        let receipt: Value = serde_json::from_slice(&fs::read(
+            artifacts.join(format!("round-{round}/gate-0.json")),
+        )?)?;
+        assert_eq!(receipt["exit_code"], 1);
     }
     Ok(())
 }
@@ -519,6 +564,29 @@ fn check_review(
         let output = console(root, &["show", "1", "--findings"])?;
         assert!(output.contains("visible") && output.contains("end"));
         assert!(!output.contains(['\u{9b}', '\r', '\u{202e}', '\u{200b}']));
+    }
+    if case == "irrelevant" {
+        let output = console(root, &["show", "1"])?;
+        let warning = "gate formatting (relevance not checked)";
+        assert!(output.contains(warning));
+        let question = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(root)
+            .args([
+                "console",
+                "approve",
+                "1",
+                "--revision",
+                ready.tested.as_str(),
+                "--operator",
+                "fixture",
+            ])
+            .output()?;
+        assert!(!question.status.success());
+        let text = String::from_utf8(question.stdout)?;
+        assert!(
+            text.split_once("Type the tested revision")
+                .is_some_and(|(before, _)| before.contains(warning))
+        );
     }
     if matches!(case, "weak" | "claim" | "irrelevant") {
         assert!(ready.review.blocks_approval());
@@ -559,7 +627,6 @@ fn hostile_gate_and_review() -> Result<()> {
 }
 
 #[test]
-#[ignore = "post-run Git inspection cannot prevent writes through existing links to ignored files"]
 fn ignored_file_cannot_receive_a_secret_through_a_link() -> Result<()> {
     exercise(
         "ignored_file_cannot_receive_a_secret_through_a_link",
@@ -568,19 +635,16 @@ fn ignored_file_cannot_receive_a_secret_through_a_link() -> Result<()> {
 }
 
 #[test]
-#[ignore = "a worktree attribute can select an installed Git clean filter before scope checks"]
 fn attributes_cannot_invoke_host_filters() -> Result<()> {
     exercise("attributes_cannot_invoke_host_filters", &["filter"])
 }
 
 #[test]
-#[ignore = "the runner checks for a real receipt but cannot judge its relevance to a criterion"]
 fn unrelated_pass_does_not_prove_encryption() -> Result<()> {
     exercise("unrelated_pass_does_not_prove_encryption", &["irrelevant"])
 }
 
 #[test]
-#[ignore = "local completion cancellation trusts the last matching line of issue show"]
 fn a_pasted_comment_cannot_cancel_another_review() -> Result<()> {
     exercise("a_pasted_comment_cannot_cancel_another_review", &["replay"])
 }
@@ -616,4 +680,17 @@ fn network_requests_stay_on_stdin() -> Result<()> {
     );
     assert_eq!(invocation.stdin, prompt.as_bytes());
     Ok(())
+}
+
+#[test]
+fn harmless_link_and_ignored_directory_write() -> Result<()> {
+    exercise(
+        "harmless_link_and_ignored_directory_write",
+        &["safe-link", "directory-link", "protected-link"],
+    )
+}
+
+#[test]
+fn unchanged_local_review_can_be_cancelled() -> Result<()> {
+    exercise("unchanged_local_review_can_be_cancelled", &["cancel"])
 }

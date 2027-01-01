@@ -3,7 +3,6 @@
 use std::fs;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -240,8 +239,8 @@ impl SharedTracker {
                 matches!(disposition, Disposition::ReadyForReview),
             )?;
             let current = snapshot.issue_context(&claim.issue_id)?;
-            let failed_run = matches!(disposition, Disposition::Failed | Disposition::OwnerStopped)
-                .then_some(run.get());
+            let failed_run =
+                (!matches!(disposition, Disposition::ReadyForReview)).then_some(run.get());
             if failed_run.is_some() && receipt.failed_run == failed_run && current.status == "todo"
             {
                 return Ok(());
@@ -250,7 +249,7 @@ impl SharedTracker {
                 return Ok(());
             }
             self.check_live_claim(&current)?;
-            snapshot.record_with_revision(claim, run, disposition, tested, false)?;
+            snapshot.record_with_revision(claim, run, disposition, tested, None)?;
             self.save_receipt(&claim.issue_id, tested, failed_run)
         })
     }
@@ -266,7 +265,7 @@ impl SharedTracker {
             if receipt.tested.as_ref() != Some(tested) || self.run_id.get() != run.get() {
                 return Err(DitError::StaleClaim);
             }
-            snapshot.cancel_review(issue, run, tested)?;
+            snapshot.reset_review(issue)?;
             self.save_receipt(issue, None, Some(run.get()))
         })
     }
@@ -276,18 +275,11 @@ impl SharedTracker {
         issue: String,
         run: RunId,
         tested: Option<&Revision>,
-        stopped: bool,
+        disposition: Disposition,
     ) -> Result<(), DitError> {
         let claim = Claim {
             issue_id: issue,
             actor: self.actor.clone(),
-        };
-        let disposition = if stopped {
-            Disposition::OwnerStopped
-        } else if tested.is_some() {
-            Disposition::ReadyForReview
-        } else {
-            Disposition::Failed
         };
         self.record(&claim, run, disposition, tested)
     }
@@ -456,20 +448,15 @@ impl SharedTracker {
     }
 
     fn git(&self, action: &'static str, args: &[&str]) -> Result<Capture, DitError> {
-        let mut command = Command::new("git");
-        command
-            .current_dir(self.path())
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_COMMON_DIR")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-            ])
-            .args(args);
+        let command = crate::git::guarded(
+            || {
+                let mut command = crate::git::command(self.path());
+                command.env("GIT_TERMINAL_PROMPT", "0");
+                command
+            },
+            args,
+        )
+        .map_err(|_| DitError::SharedGit(action))?;
         let output = supervisor::capture(command, Duration::from_secs(25), &self.interrupt)
             .map_err(|_| DitError::SharedGit(action))?;
         if !output.status.success() {

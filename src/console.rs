@@ -47,16 +47,8 @@ pub(super) enum View {
     },
     /// Execute a task while following its local events. Ctrl-C requests cancellation.
     Execute(ExecuteArgs),
-    /// Confirm and approve the exact reviewed revision.
-    Approve {
-        id: RunId,
-        #[arg(long)]
-        revision: String,
-        #[arg(long)]
-        operator: String,
-        #[arg(long)]
-        complete_issue: bool,
-    },
+    /// Confirm a tested revision or a decision on a technical plan.
+    Approve(super::ApproveArgs),
 }
 
 pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> anyhow::Result<()> {
@@ -83,23 +75,9 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
             watch(config, id, after, &AtomicBool::new(false), &mut out)
         }
         Some(View::Execute(args)) => execute(&args, config, out),
-        Some(View::Approve {
-            id,
-            revision,
-            operator,
-            complete_issue,
-        }) => {
-            confirm(config, id, &revision, &operator, &mut out)?;
-            run_command(
-                RunCommand::Approve {
-                    id,
-                    revision,
-                    operator,
-                    complete_issue,
-                },
-                config,
-                out,
-            )
+        Some(View::Approve(args)) => {
+            confirm(config, &args, &mut out)?;
+            run_command(RunCommand::Approve(args), config, out)
         }
     }
 }
@@ -112,13 +90,24 @@ fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
     let database = config.database_path();
     if database.try_exists()? {
         let store = Store::open_for_read(&database)?;
+        show_overlap(config, &store, None, out)?;
         for id in store.recent_runs(12)? {
-            let run = store.audit(id)?.run;
+            let audit = store.audit(id)?;
+            let run = audit.run;
+            let status = if run.status == RunStatus::GateHeld
+                && audit
+                    .technical_plan
+                    .is_some_and(|plan| plan.decision == "pending")
+            {
+                "technical plan pending"
+            } else {
+                run.status.as_str()
+            };
             writeln!(
                 out,
                 "{}  {}  {} #{}",
                 run.id.get(),
-                run.status.as_str(),
+                status,
                 run.task.tracker(),
                 run.task.issue()
             )?;
@@ -133,6 +122,71 @@ fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
         out,
         "Use console show <run> for evidence or console --help for all views."
     )?;
+    Ok(())
+}
+
+fn show_overlap(
+    config: &Config,
+    store: &Store,
+    id: Option<RunId>,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    if config.overlap.mode != metaphor_factory::overlap::Mode::Off {
+        for report in store.overlap_estimates(id)? {
+            let action = if report["held"] == true {
+                "held"
+            } else {
+                "advisory"
+            };
+            let partial = if report["partial"] == true {
+                " (partial)"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "Run {}  overlap estimate  {}  {action}{partial}  {}",
+                report["run_id"],
+                report["estimate"].as_str().unwrap_or_default(),
+                printable(&report["files"].to_string())
+            )?;
+            if let Some(status) = report["pull_requests"].as_str() {
+                writeln!(out, "  Pull requests  {status}")?;
+            }
+            for pair in report["comparisons"].as_array().into_iter().flatten() {
+                let peer = pair["other_run"].as_i64().map_or_else(
+                    || format!("PR {}", pair["pull_request"]),
+                    |id| format!("run {id}"),
+                );
+                let evidence = pair["symbol"]
+                    .as_str()
+                    .or_else(|| pair["contract"].as_str())
+                    .unwrap_or_default();
+                writeln!(
+                    out,
+                    "  {peer}  {}  {}  {} / {}",
+                    pair["estimate"].as_str().unwrap_or_default(),
+                    printable(evidence),
+                    printable(&pair["files"].to_string()),
+                    printable(&pair["other_files"].to_string())
+                )?;
+                if let Some(revision) = pair["revision"].as_str() {
+                    writeln!(out, "    Revision  {}", printable(revision))?;
+                }
+                if let Some(order) = pair["order"].as_str() {
+                    writeln!(out, "    {}", printable(order))?;
+                }
+                if let Some(reason) = pair["override"]["reason"].as_str() {
+                    writeln!(
+                        out,
+                        "    Override  {}  {}",
+                        printable(&pair["override"]["operator"].to_string()),
+                        printable(reason)
+                    )?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -200,6 +254,30 @@ fn plan(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> 
     Ok(())
 }
 
+fn show_plan(
+    plan: &metaphor_factory::audit::PlanAudit,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    writeln!(out, "Technical plan  {}", printable(&plan.decision))?;
+    writeln!(out, "Base  {}", printable(&plan.base))?;
+    writeln!(out, "Policy  {}", printable(&plan.policy))?;
+    writeln!(out, "Plan digest  {}", printable(&plan.digest))?;
+    if let (Some(name), Some(at)) = (&plan.operator, &plan.decided_at) {
+        writeln!(
+            out,
+            "Plan decision by {} at {}",
+            printable(name),
+            printable(at)
+        )?;
+    }
+    // Re-encode string fields on one line each. Terminal escapes unsafe Unicode.
+    let document: serde_json::Value = serde_json::from_str(&plan.document)?;
+    writeln!(out, "Untrusted planner JSON")?;
+    serde_json::to_writer_pretty(&mut *out, &document)?;
+    writeln!(out)?;
+    Ok(())
+}
+
 fn show_slot(slot: &metaphor_factory::audit::SlotAudit, out: &mut impl Write) -> io::Result<()> {
     let state = if slot.recovery_required {
         "recovery required"
@@ -230,10 +308,14 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         audit.run.task.tracker(),
         audit.run.task.issue()
     )?;
+    show_overlap(config, &store, Some(id), out)?;
     if let Some(slot) = &audit.slot {
         show_slot(slot, out)?;
     }
     show_limits(&audit, out)?;
+    if let Some(plan) = &audit.technical_plan {
+        show_plan(plan, out)?;
+    }
     for attempt in &audit.attempts {
         show_attempt(out, attempt)?;
         show_usage(out, attempt)?;
@@ -385,7 +467,7 @@ fn show_criteria(
             "{} | {} | {}{suffix}",
             cell(&key),
             cell(&criterion.text),
-            cell(&criterion.evidence.to_string())
+            cell(&criterion.evidence_label())
         )?;
     }
     Ok(())
@@ -482,6 +564,9 @@ fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         }
         show_gate(&path, out)?;
     }
+    if artifacts.join("browser-skipped.json").try_exists()? {
+        writeln!(out, "Browser  not needed (no interface paths changed)")?;
+    }
     let completion = artifacts.join("completion.json");
     if completion.try_exists()? {
         show_gate(&completion, out)?;
@@ -497,6 +582,22 @@ fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         printable(&receipt.name),
         serde_json::to_string(&receipt.outcome)?.trim_matches('"')
     )?;
+    if let Some(browser) = receipt.browser {
+        let gallery = path.with_file_name("browser.html");
+        if gallery.try_exists()? {
+            writeln!(
+                out,
+                "  Browser review  {}",
+                printable(&gallery.to_string_lossy())
+            )?;
+        } else {
+            writeln!(out, "  Browser pictures unavailable")?;
+        }
+        writeln!(out, "  {}", printable(&browser.limits))?;
+        if let Some(note) = browser.comparison {
+            writeln!(out, "  {}", printable(&note))?;
+        }
+    }
     if let Some(details) = receipt.diagnostics {
         writeln!(
             out,
@@ -628,15 +729,31 @@ fn latest_round_patch(artifacts: &Path) -> io::Result<Option<(u8, PathBuf)>> {
     Ok(latest)
 }
 
-fn confirm(
-    config: &Config,
-    id: RunId,
-    revision: &str,
-    operator: &str,
-    out: &mut impl Write,
-) -> anyhow::Result<()> {
+fn confirm(config: &Config, args: &super::ApproveArgs, out: &mut impl Write) -> anyhow::Result<()> {
+    let id = args.id;
+    let revision = args.revision.as_str();
+    let operator = args.operator.as_str();
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
+    if let Some(digest) = &args.plan {
+        let plan = audit
+            .technical_plan
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no technical plan"))?;
+        anyhow::ensure!(
+            plan.base == revision && plan.digest == *digest && plan.decision == "pending",
+            "pending plan does not match base and digest"
+        );
+        show_plan(plan, out)?;
+        let action = if args.reject { "Reject" } else { "Approve" };
+        writeln!(
+            out,
+            "{action} plan for run {} as {}. Type the plan digest to confirm.",
+            id.get(),
+            printable(operator)
+        )?;
+        return confirm_text(digest, out);
+    }
     let review = audit
         .review
         .as_ref()
@@ -656,10 +773,14 @@ fn confirm(
         printable(operator)
     )?;
     writeln!(out, "Type the tested revision to confirm: {revision}")?;
+    confirm_text(revision, out)
+}
+
+fn confirm_text(expected: &str, out: &mut impl Write) -> anyhow::Result<()> {
     out.flush()?;
     let mut answer = String::new();
     io::BufReader::new(io::stdin().lock().take(128)).read_line(&mut answer)?;
-    anyhow::ensure!(answer.trim_end() == revision, "approval was not confirmed");
+    anyhow::ensure!(answer.trim_end() == expected, "approval was not confirmed");
     Ok(())
 }
 

@@ -119,10 +119,27 @@ impl std::fmt::Display for Proof {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Criterion {
+    #[serde(skip)]
+    pub(crate) gate_listed: bool,
     pub text: String,
     pub evidence: Proof,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub passes: BTreeMap<String, Proof>,
+}
+
+impl Criterion {
+    pub(crate) fn unchecked_gate(&self) -> bool {
+        !self.gate_listed && matches!(self.evidence, Proof::Gate { .. })
+    }
+
+    #[must_use]
+    pub fn evidence_label(&self) -> String {
+        if self.unchecked_gate() {
+            format!("{} (relevance not checked)", self.evidence)
+        } else {
+            self.evidence.to_string()
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]

@@ -587,6 +587,10 @@ fn test(kind: Kind, line: &str) -> bool {
     }
 }
 
+pub(crate) fn declaration_name<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    words.next()?.split('(').next()
+}
+
 fn test_name<'a>(
     kind: Kind,
     index: usize,
