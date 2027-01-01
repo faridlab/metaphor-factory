@@ -57,6 +57,8 @@ struct RepairPlan {
 pub(crate) enum StepKind {
     Plan,
     Reproduce,
+    Describe,
+    Compare,
     Implement,
     Prove,
     DependencyReview,
@@ -208,6 +210,9 @@ impl<'a> Plan<'a> {
                     None,
                     None,
                 ),
+                Kind::Describe | Kind::Compare => {
+                    append_comparison(&mut steps, step, gates, check_shell);
+                }
                 Kind::Reproduce | Kind::Prove => append_proof(&mut steps, step, gates, check_shell),
                 Kind::Implement => implementation.implement(&mut steps, id),
                 Kind::Gates => {
@@ -388,6 +393,30 @@ fn append_completion<'a>(
         Some(completion.plan(check_shell)),
         None,
     );
+}
+
+fn append_comparison<'a>(
+    steps: &mut Vec<Step<'a>>,
+    step: &crate::workflow::definition::Operation,
+    gates: &'a [Gate],
+    check_shell: bool,
+) {
+    let kind = if step.kind == Kind::Describe {
+        StepKind::Describe
+    } else {
+        StepKind::Compare
+    };
+    for &index in &step.gates {
+        let gate = &gates[index];
+        append(
+            steps,
+            format!("{}-{index}", step.id),
+            kind,
+            gate.name(),
+            Some(gate.environment_variables().plan(check_shell)),
+            None,
+        );
+    }
 }
 
 fn append_proof<'a>(

@@ -14,7 +14,7 @@ use crate::{
 
 mod definitions;
 pub(crate) mod reuse;
-pub(crate) use definitions::imports;
+pub(crate) use definitions::{changed_signatures, imports};
 
 pub(crate) use reuse::IntendedCopy;
 
@@ -30,6 +30,8 @@ pub(crate) struct Assessment {
     pub(crate) findings: Vec<ReportedFinding>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) reuse: Vec<ReportedFinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) interface: Vec<ReportedFinding>,
 }
 
 #[derive(Debug, Error)]
@@ -158,7 +160,7 @@ pub(crate) fn assess_reuse(
     Ok(checks)
 }
 
-fn assess_changes(
+pub(crate) fn assess_changes(
     root: &Path,
     base: &Revision,
     tested: &Revision,
@@ -200,14 +202,7 @@ fn assess_changes(
         let original = Path::new(old);
         result.touched.insert(original.to_owned());
         result.touched.insert(path.to_owned());
-        if status != "A"
-            && (test_path(original)
-                || matches!(kind(original), Some(Kind::Configuration | Kind::Snapshot))
-                || matches!(
-                    original.file_name().and_then(|name| name.to_str()),
-                    Some("Makefile" | "metaphor.done.json" | "phpcs.xml" | "tsconfig.json")
-                ))
-        {
+        if status != "A" && check_path(original) {
             result.protected.insert(original.to_owned());
         }
         if old != new && test_path(original) && (!test_path(path) || kind(original) != kind(path)) {
@@ -261,6 +256,15 @@ fn assess_changes(
         }
     }
     Ok(result)
+}
+
+pub(crate) fn check_path(path: &Path) -> bool {
+    test_path(path)
+        || matches!(kind(path), Some(Kind::Configuration | Kind::Snapshot))
+        || matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("Makefile" | "metaphor.done.json" | "phpcs.xml" | "tsconfig.json")
+        )
 }
 
 fn known_test_path(path: &Path) -> bool {

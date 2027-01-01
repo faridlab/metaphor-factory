@@ -286,3 +286,23 @@ fn bugfix_paths_cannot_skip_reproduction_or_proof() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn refactor_paths_cannot_bypass_the_base_or_final_comparison() -> Result<()> {
+    let mut definition: Value =
+        serde_json::from_str(include_str!("../workflows/refactor.v1.json"))?;
+    definition["steps"][2]["after"] = json!(["plan"]);
+    definition["steps"][4]["after"] = json!(["refactor"]);
+    let result = preview(&definition.to_string())?;
+    for (step, required) in [("refactor", "describe"), ("gates", "compare")] {
+        assert!(
+            result["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["step"] == step && e["reason"].as_str().unwrap().contains(required)),
+            "{result}"
+        );
+    }
+    Ok(())
+}
