@@ -74,7 +74,7 @@ pub(crate) fn combine_evidence(
 /// An ID is "ac-" followed by the lowercase SHA-256 of the trimmed UTF-8
 /// text. Keep case, punctuation and internal whitespace. The checkbox, source
 /// and position are excluded, so identical requirements share a single row.
-fn criterion_id(text: &str) -> String {
+pub(crate) fn criterion_id(text: &str) -> String {
     let mut id = String::from("ac-");
     for byte in Sha256::digest(text.trim().as_bytes()) {
         write!(id, "{byte:02x}").expect("writing to a String cannot fail");
@@ -154,7 +154,9 @@ impl Store {
         policy: &ReviewPolicy,
     ) -> Result<String, WorkflowError> {
         let issue = self.run(input.run)?.task.issue();
-        let criteria = tracker.criteria(issue, reference)?;
+        let mut criteria = tracker.criteria(issue, reference)?;
+        self.bind_rewrite(input)?;
+        criteria.extend(self.rewrite_criteria(input.run)?);
         if criteria.is_empty() {
             return Err(WorkflowError::MissingCriteria);
         }
@@ -243,7 +245,11 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
+        let rewrite = self.rewrite_criteria(run)?;
         let Some((source, saved, reviewed)) = snapshot else {
+            if !rewrite.is_empty() {
+                return Err(ApprovalError::Evidence);
+            }
             return Ok(Criteria::new());
         };
         let source: Source = serde_json::from_str(&source)?;
@@ -254,8 +260,11 @@ impl Store {
             Source::Shared => Tracker::Checkout(shared.ok_or(ApprovalError::Evidence)?.path()),
         };
         let reference = self.issue_binding(run)?.ok_or(ApprovalError::Evidence)?;
+        // Publication rechecks only DIT. Keep the local list out of that comparison.
         let current = tracker.criteria(self.run(run)?.task.issue(), &reference)?;
-        if !reviewed || current != serde_json::from_str::<Criteria>(&saved)? {
+        let mut combined = rewrite;
+        combined.extend(current.clone());
+        if !reviewed || combined != serde_json::from_str::<Criteria>(&saved)? {
             return Err(crate::dit::DitError::CriteriaChanged.into());
         }
         Ok(current)
@@ -302,6 +311,16 @@ impl Store {
                     {
                         return Err(ApprovalError::CriteriaOutput);
                     }
+                }
+                let fallback: Option<String> = self.connection.query_row(
+                    "SELECT old_gate FROM rewrite_runs WHERE run_id=?1 AND old_gate IS NOT NULL",
+                    [run.get()], |row| row.get(0)).optional()?;
+                if let Some(name) = fallback
+                    && rows
+                        .iter()
+                        .any(|row| matches!(&row.evidence,Proof::Gate {gate} if gate == &name))
+                {
+                    return Err(ApprovalError::CriteriaOutput);
                 }
                 let mut files = BTreeMap::new();
                 let mut expected: Criteria = serde_json::from_str(&saved)?;
@@ -532,7 +551,10 @@ pub(crate) fn claim_findings(
             handoff
                 .evidence
                 .iter()
-                .filter(|item| item.source == EvidenceSource::Runner)
+                .filter(|item| {
+                    item.source == EvidenceSource::Runner
+                        && item.outcome == crate::handoff::GateOutcome::Passed
+                })
                 .map(|item| item.gate.as_str())
                 .collect(),
         ),

@@ -96,7 +96,10 @@ impl Proof {
         tested: &Revision,
         outcome: GateOutcome,
     ) -> Option<GateRecord> {
-        if !gate.reusable() || self.slot != digest(&serde_json::to_vec(&slot).ok()?) {
+        if input.policy.document.selecting()
+            || !gate.reusable()
+            || self.slot != digest(&serde_json::to_vec(&slot).ok()?)
+        {
             return None;
         }
         let record = self.read(

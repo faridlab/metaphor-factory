@@ -640,9 +640,12 @@ impl Cleanup<'_> {
         let Some(stem) = receipt.file_stem().and_then(std::ffi::OsStr::to_str) else {
             return Ok(Vec::new());
         };
-        let gate = stem.strip_prefix("gate-").is_some_and(|index| {
-            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
-        });
+        let gate = ["gate-", "repeat-", "base-"]
+            .iter()
+            .find_map(|prefix| stem.strip_prefix(*prefix))
+            .is_some_and(|index| {
+                !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+            });
         let completion = matches!(stem, "completion" | "slot-prepare" | "slot-remove")
             && receipt.parent() == Some(self.artifacts.as_path());
         if receipt.extension().is_none_or(|ext| ext != "json") || !(gate || completion) {

@@ -20,6 +20,7 @@ mod architecture;
 mod owner;
 mod product;
 mod prompt;
+pub(super) mod rewrite;
 pub(super) use product::Product;
 mod security;
 #[cfg(test)]
@@ -61,7 +62,10 @@ fn paths(names: &[String]) -> bool {
 
 impl PolicyDocument {
     pub(super) fn is_report(&self) -> bool {
-        self.architecture.is_some() || self.security.is_some() || self.product.is_some()
+        self.architecture.is_some()
+            || self.security.is_some()
+            || self.product.is_some()
+            || self.rewrite.is_some()
     }
 
     pub(super) fn valid_report(&self, id: &str) -> bool {
@@ -91,6 +95,14 @@ impl PolicyDocument {
             || self.attempts != 1
         {
             return false;
+        }
+        if let Some(scope) = &self.rewrite {
+            return id == "rewrite.v1"
+                && self.architecture.is_none()
+                && self.security.is_none()
+                && self.product.is_none()
+                && self.gates.is_empty()
+                && paths(&scope.files);
         }
         if let Some(product) = &self.product {
             return id == "product.v1"
@@ -378,6 +390,9 @@ fn generate(
     let result = if let Some(settings) = &policy.document.architecture {
         let template = files.remove(&settings.template).ok_or(InvalidReport)?;
         architecture::review(&session, &files, input.task, &template, author, critic)
+    } else if policy.document.rewrite.is_some() {
+        store.set_status(run, RunStatus::Reviewing)?;
+        rewrite::start(&session, &files, input.task, author, critic)
     } else if policy.document.product.is_some() {
         store.set_status(run, RunStatus::Reviewing)?;
         product::start(&session, &files, input.task, author, critic, search)
@@ -390,7 +405,10 @@ fn generate(
     report["policy"] = json!(policy.digest);
     report["workflow"] = json!(policy.flow.sha256);
     report["issues"] = json!({});
-    let templates = policy.document.prompts.identities(crate::prompts::ALL);
+    let templates = policy
+        .document
+        .prompts
+        .identities(crate::prompts::templates(policy.document.uses_rewrite()));
     if !templates.is_empty() {
         report["templates"] = json!(templates);
     }
@@ -400,7 +418,7 @@ fn generate(
         write_private(&state.join(&name), draft.as_bytes())?;
         report["draft"] = json!(name);
     }
-    if policy.document.product.is_some() {
+    if policy.document.product.is_some() || policy.document.rewrite.is_some() {
         product::seal(&mut report)?;
     }
     let handoff = state.join(format!("report-{}.json", run.get()));

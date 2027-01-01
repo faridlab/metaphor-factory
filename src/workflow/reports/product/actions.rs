@@ -8,7 +8,7 @@ use super::{
 };
 
 impl Store {
-    fn product_source(&self, run: RunId) -> Result<PathBuf> {
+    pub(in crate::workflow::reports) fn report_source(&self, run: RunId) -> Result<PathBuf> {
         let path: String = self.connection.query_row(
             "SELECT source FROM local_reports WHERE run_id=?1",
             [run.get()],
@@ -30,7 +30,11 @@ impl Store {
         Ok(report)
     }
 
-    fn product_receipt(&self, operator: &str, expected: &str) -> Result<Value> {
+    pub(in crate::workflow::reports) fn report_receipt(
+        &self,
+        operator: &str,
+        expected: &str,
+    ) -> Result<Value> {
         let at: String = self
             .connection
             .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))?;
@@ -57,7 +61,7 @@ impl Store {
                     .is_some_and(|q| q.len() == answers.len()),
             "supply the current hash and one answer per question in order"
         );
-        let mut decision = self.product_receipt(operator, expected)?;
+        let mut decision = self.report_receipt(operator, expected)?;
         decision["questions"] = report["questions"].take();
         decision["answers"] = json!(answers);
         check_strings(&decision, Scanner::new(self.state_dir()?, &[]))?;
@@ -111,7 +115,7 @@ impl Store {
                 && report["owner_decisions"][0].is_object(),
             "expected an answered product report and the original policy"
         );
-        let source = self.product_source(run)?;
+        let source = self.report_source(run)?;
         let revision = serde_json::from_value(report["revision"].clone())?;
         let session = Session {
             store: self,
@@ -143,7 +147,7 @@ impl Store {
             report["hash"] == expected && report["plan"].is_object(),
             "expected the current plan hash"
         );
-        let mut decision = self.product_receipt(operator, expected)?;
+        let mut decision = self.report_receipt(operator, expected)?;
         decision["status"] = json!("approved");
         check_strings(&decision, Scanner::new(self.state_dir()?, &[]))?;
         report["decision"] = decision;
@@ -182,7 +186,7 @@ impl Store {
             files.push((format!("{id}.md"), issue.reference.into_bytes()));
             files.push((format!("{id}.policy.json"), bytes));
         }
-        let root = destination(directory, &self.product_source(run)?, allow_repository)?;
+        let root = destination(directory, &self.report_source(run)?, allow_repository)?;
         let mut written = Vec::new();
         for (name, _) in &files {
             let path = root.join(name);

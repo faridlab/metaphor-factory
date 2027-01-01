@@ -20,6 +20,12 @@ pub(super) enum View {
         #[arg(long)]
         create: bool,
     },
+    /// Preview unreliable test issues. Only --create writes to the registered tracker.
+    Unreliable {
+        run: metaphor_factory::run::RunId,
+        #[arg(long)]
+        create: bool,
+    },
     /// Record the UTC date an owner introduced a rule for this group.
     RecordRule {
         group: String,
@@ -38,6 +44,14 @@ pub(super) enum View {
 pub(super) fn run(view: View, config: &Config, mut out: impl Write) -> anyhow::Result<()> {
     let path = config.database_path();
     match view {
+        View::Unreliable { run, create } => {
+            let store = if create {
+                Store::open_for_write(&path)?
+            } else {
+                Store::open_for_read(&path)?
+            };
+            writeln!(out, "{}", store.propose_unreliable(run, create)?)?;
+        }
         View::Propose { group, create } => {
             let store = if create {
                 Store::open_for_write(&path)?

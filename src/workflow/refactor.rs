@@ -411,6 +411,9 @@ impl Round<'_> {
             )?;
             report.checkpoint(self)?;
             if record.outcome != GateOutcome::Passed {
+                if gate.failed_test(&record, self.input.worker.is_some()) {
+                    self.diagnose(&record, current, 0)?;
+                }
                 return Err(WorkflowError::GateHeld(record.hold_reason()));
             }
             current.evidence.push(record.evidence(artifact));

@@ -225,6 +225,7 @@ impl Store {
             } else {
                 match (hold_reason.as_deref(), audit.run.status) {
                     (_, RunStatus::GateHeld) if audit.limit_hold.is_some() => "limit",
+                    (_, RunStatus::GateHeld) if self.gate_decision_pending(id)? => "gate_failure",
                     (Some("question"), _) => "question",
                     (Some("exception"), _) => "exception",
                     (_, RunStatus::ReportReady) => {
@@ -239,8 +240,10 @@ impl Store {
                 }
             };
             let risk = if row.get::<_, bool>(7)?
-                || matches!(reason, "integration_conflict" | "exception" | "limit")
-            {
+                || matches!(
+                    reason,
+                    "integration_conflict" | "exception" | "limit" | "gate_failure"
+                ) {
                 "high"
             } else if matches!(reason, "changes_required" | "question") {
                 "medium"
@@ -271,19 +274,23 @@ impl Store {
                 estimated_review_minutes: 5_u32.saturating_add(findings.saturating_mul(2)),
             });
         }
-        decisions.sort_by(|a, b| {
-            let rank = |decision: &Decision| match decision.risk {
-                "high" => 0,
-                "medium" => 1,
-                _ => 2,
-            };
-            rank(a)
-                .cmp(&rank(b))
-                .then_with(|| a.waiting_since.cmp(&b.waiting_since))
-                .then_with(|| a.item.run.id.get().cmp(&b.item.run.id.get()))
-        });
+        sort_decisions(&mut decisions);
         Ok(decisions)
     }
+}
+
+fn sort_decisions(decisions: &mut [Decision]) {
+    decisions.sort_by(|a, b| {
+        let rank = |decision: &Decision| match decision.risk {
+            "high" => 0,
+            "medium" => 1,
+            _ => 2,
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.waiting_since.cmp(&b.waiting_since))
+            .then_with(|| a.item.run.id.get().cmp(&b.item.run.id.get()))
+    });
 }
 
 impl Store {

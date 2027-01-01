@@ -44,6 +44,8 @@ pub struct RunAudit {
     pub rounds: Vec<RoundAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline: Vec<BaselineAudit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gate_decisions: Vec<GateDecision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub technical_plan: Option<PlanAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,6 +156,36 @@ impl Store {
             )
             .optional()
     }
+}
+
+#[derive(Serialize)]
+pub struct GateDecision {
+    pub gate: String,
+    pub revision: String,
+    pub outcome: String,
+    pub reason: Option<String>,
+}
+
+fn gate_decisions(
+    db: &rusqlite::Connection,
+    id: RunId,
+    version: u32,
+) -> rusqlite::Result<Vec<GateDecision>> {
+    if version < crate::store::SELECTION_VERSION {
+        return Ok(Vec::new());
+    }
+    db.prepare(
+        "SELECT gate, revision, outcome, reason FROM gate_decisions WHERE run_id=?1 ORDER BY rowid",
+    )?
+    .query_map([id.get()], |row| {
+        Ok(GateDecision {
+            gate: row.get(0)?,
+            revision: row.get(1)?,
+            outcome: row.get(2)?,
+            reason: row.get(3)?,
+        })
+    })?
+    .collect()
 }
 
 #[derive(Serialize)]
@@ -902,6 +934,7 @@ impl Store {
             attempts: Vec::new(),
             rounds: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
+            gate_decisions: gate_decisions(&db, id, version)?,
             technical_plan: self.technical_plan(id)?,
             health: None,
             #[cfg(unix)]

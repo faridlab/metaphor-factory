@@ -130,6 +130,7 @@ impl Settings {
             let gates = draft
                 .evidence
                 .iter()
+                .filter(|gate| gate.outcome == crate::handoff::GateOutcome::Passed)
                 .take(3)
                 .map(|gate| gate.gate.as_str())
                 .collect::<Vec<_>>()

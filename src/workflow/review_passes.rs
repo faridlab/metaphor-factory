@@ -87,6 +87,9 @@ impl Round<'_> {
         let source = input
             .policy
             .review_source(checkout.path(), input.scope, "HEAD")?;
+        let losses = self.loss_review()?;
+        let combined = losses.as_ref().map(|extra| format!("{extra}{body}"));
+        let body = combined.as_deref().unwrap_or(body);
         let (mut review, offset) =
             context::review_prompt(&source, body, input.policy.allows_review_files()).map_err(
                 |error| match error {
@@ -103,6 +106,15 @@ impl Round<'_> {
                 .prompts
                 .identities(&[crate::prompts::REVIEW_EVIDENCE]),
         );
+        if losses.is_some() {
+            review.snapshot.templates.extend(
+                input
+                    .policy
+                    .document
+                    .prompts
+                    .identities(&[crate::prompts::LOSSES]),
+            );
+        }
         if review.snapshot.revision != changes.tested.as_str() {
             return Err(WorkflowError::ReviewMismatch);
         }

@@ -141,6 +141,8 @@ fn audit_records_only_pinned_identities_and_resume_checks_them() -> Result<()> {
         );
         let audit = serde_json::to_value(store.audit(run)?)?;
         assert!(!audit.to_string().contains("Extra wording"));
+        assert!(!audit.to_string().contains("rewrite-"));
+        assert!(!reviewer.prompts.borrow()[0].contains("missing_behaviour"));
         assert!(!audit.to_string().contains(task));
         let attempt = &audit["attempts"][0];
         let snapshot = serde_json::to_value(

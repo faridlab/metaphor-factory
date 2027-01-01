@@ -47,6 +47,9 @@ impl<'a> Prepared<'a> {
             &spec.base,
             saved,
         )?;
+        if spec.full {
+            decoded.force_full();
+        }
         decoded.set_resource_limits(&config.resource_limits)?;
         decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
@@ -99,6 +102,9 @@ impl<'a> Prepared<'a> {
         digest.update(self.policy_digest);
         if let Some(route) = self.policy.route() {
             digest.update(serde_json::to_vec(route)?);
+        }
+        if self.spec.full {
+            digest.update(b"full");
         }
         if let Some(workflow) = self.policy.workflow_digest() {
             digest.update(workflow);

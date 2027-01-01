@@ -266,7 +266,7 @@ impl Review {
 
 // Bind the entire owner-visible proposal, including comparisons and executable
 // policies. Subsequent receipts cannot change what the owner approved.
-fn hash(report: &Value) -> Result<String, WorkflowError> {
+pub(super) fn hash(report: &Value) -> Result<String, WorkflowError> {
     let mut data = report.clone();
     let fields = data.as_object_mut().ok_or(InvalidReport)?;
     for key in ["hash", "decision", "issues"] {

@@ -31,6 +31,8 @@ pub struct Plan<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     parallel: Option<&'a crate::workflow::parallel::Settings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    selection: BTreeMap<&'static str, serde_json::Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     gate_resources: BTreeMap<&'a str, &'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<&'a crate::workflow::ContextPolicy>,
@@ -238,8 +240,8 @@ impl<'a> Plan<'a> {
         check_shell: bool,
     ) -> Self {
         let workflow = implementation.flow.identity.as_ref();
-        let product = workflow.is_some_and(|w| w["id"] == "product.v1");
-        let mut steps = if product {
+        let selected = workflow.and_then(|w| w["id"].as_str());
+        let mut steps = if selected == Some("product.v1") {
             Vec::new()
         } else {
             baseline_steps(gates, check_shell)
@@ -253,7 +255,7 @@ impl<'a> Plan<'a> {
                 | Kind::Audit
                 | Kind::Disprove
                 | Kind::Report => {
-                    append_report(&mut steps, id, step.kind, product);
+                    append_report(&mut steps, id, step.kind, selected);
                 }
                 Kind::Plan => append(
                     &mut steps,
@@ -324,6 +326,7 @@ impl<'a> Plan<'a> {
             remediation: None,
             slot: None,
             parallel: None,
+            selection: BTreeMap::new(),
             gate_resources: BTreeMap::new(),
             context: None,
             questions: implementation.questions,
@@ -335,6 +338,14 @@ impl<'a> Plan<'a> {
             extensions: BTreeMap::new(),
             steps,
         }
+    }
+
+    pub(crate) fn with_selection(
+        mut self,
+        selection: BTreeMap<&'static str, serde_json::Value>,
+    ) -> Self {
+        self.selection = selection;
+        self
     }
 
     pub(crate) fn with_resources(
@@ -427,14 +438,22 @@ fn append<'a>(
     });
 }
 
-fn append_report(steps: &mut Vec<Step<'_>>, id: String, kind: Kind, product: bool) {
+fn append_report(steps: &mut Vec<Step<'_>>, id: String, kind: Kind, workflow: Option<&str>) {
     let (kind, name) = match kind {
         Kind::Collect => (StepKind::Collect, "Read scoped files at the base"),
-        Kind::Proposal if product => (
+        Kind::Proposal if workflow == Some("rewrite.v1") => {
+            (StepKind::Proposal, "List behaviour with source locations")
+        }
+        Kind::Critique if workflow == Some("rewrite.v1") => {
+            (StepKind::Critique, "Find missing behaviour independently")
+        }
+        Kind::Proposal if workflow == Some("product.v1") => (
             StepKind::Proposal,
             "Clarify the requirement and propose tasks",
         ),
-        Kind::Critique if product => (StepKind::Critique, "Compare tasks with existing issues"),
+        Kind::Critique if workflow == Some("product.v1") => {
+            (StepKind::Critique, "Compare tasks with existing issues")
+        }
         Kind::Proposal => (StepKind::Proposal, "Compare options"),
         Kind::Critique => (StepKind::Critique, "Challenge the deciding assumption"),
         Kind::Audit => (StepKind::Audit, "Review the scoped code and checks"),
