@@ -385,6 +385,7 @@ fn stem(path: &str) -> &str {
 }
 
 /// What `context explain` reports about a selection, outside the context itself.
+#[derive(Clone)]
 pub(super) struct Diagnostics {
     matched: usize,
     file: Option<String>,
