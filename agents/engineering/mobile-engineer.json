@@ -1,0 +1,22 @@
+{
+  "id": "mobile-engineer",
+  "version": "1",
+  "group": "engineering",
+  "role": "mobile engineer",
+  "responsibilities": "Implement mobile behavior across supported devices.",
+  "instructions": "Check lifecycle transitions, offline behavior and permission denial. Do not require new device permissions without approval.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "implement"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "implement": "workspace_write"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

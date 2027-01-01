@@ -430,6 +430,48 @@ Factory saves the validated execution plan before invoking the implementer. `con
 
 Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.
 
+### Choose agents for implementation and review
+
+The optional `agents` object in an execution policy assigns a specialist to either or both positions.
+
+```json
+{
+  "agents": {
+    "implement": "database-engineer",
+    "review": "security-engineer"
+  }
+}
+```
+
+```sh
+metaphor-factory agent list
+metaphor-factory agent show database-engineer
+metaphor-factory agent check
+metaphor-factory agent check candidate.json --policy policy.json
+```
+
+The [shipped definitions](agents) are strict JSON files embedded in the CLI. Each file names its group, role, responsibilities and instructions. Use the file for a similar specialist as a template. Give each agent a unique ID and a version string. Both use the provider ID syntax with a 64-byte limit. Instruction and skill references are identifiers for documentation. Factory does not load files or enable tools from those references.
+
+Each capability needs a matching entry in `tool_permissions`. Implementation requires `workspace_write` within the existing write scope. Review accepts `disabled` or, when `review.mode` is `context`, `filtered_read`. A tools-disabled reviewer gets no file tools even when the policy allows them. Use `context: "policy"` to follow the policy or `context: "patch_only"` on a tools-disabled reviewer to omit repository guidance as well. The lower of the policy and agent timeouts applies to each specialist call. Any provider or model preference must match the policy's resolved choice. Factory rejects excess permissions and incompatible assignments before a run.
+
+Without a path, `agent check` validates the catalogue. With a path it checks a candidate JSON file. Supply `--policy` to check against that policy's profiles and assignments. The default uses the built-in provider IDs and patch-only review.
+
+To import a definition by reference, add an entry to the operator's `factory.json`. Replace each sample hash with the lowercase SHA-256 of the exact file bytes. For existing UTF-8 instructions, also supply an ID and one capability. Factory treats the whole text as operator instructions and uses workspace write for implementation or disabled tools for review.
+
+```json
+{
+  "version": 1,
+  "state_dir": "state",
+  "agents": [
+    {"path": "specialists/storage.json", "version": "2", "sha256": "<file hash>"},
+    {"path": "specialists/guide.md", "version": "1", "sha256": "<file hash>",
+     "id": "local-reviewer", "capability": "review"}
+  ]
+}
+```
+
+Paths resolve relative to the configuration file. Keep imports under operator control. Factory reads local files up to 64 KiB, verifies the pin and scans for secrets without exceptions. JSON versions must match the configured version. The execution plan, context snapshots and `run audit` record the ID, version and SHA-256. Queued work checks those identities again before dispatch.
+
 ### Select provider versions
 
 Without a registry, Factory uses the built-in IDs `codex` for implementation and `claude` for review. To give the installed tools other IDs, replace the built-in list with a `providers` array in the operator's `factory.json`. For example, these entries use an absolute executable for the writer and look up the reviewer on `PATH`.

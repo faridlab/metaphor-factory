@@ -516,6 +516,7 @@ pub(crate) struct PreparedCall<'a> {
     pub request: &'a Request<'a>,
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
+    pub agent: Option<crate::context::AgentIdentity>,
     pub round: Option<RoundMarker>,
     pub planning: bool,
     pub review_pass: Option<String>,
@@ -528,6 +529,7 @@ pub(crate) struct PreparedCall<'a> {
 pub(crate) struct AttemptOptions<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
+    pub agent: Option<crate::context::AgentIdentity>,
     pub round: Option<RoundMarker>,
     pub planning: bool,
     pub review_pass: Option<String>,
@@ -610,6 +612,35 @@ pub(crate) fn append_event(
             "INSERT INTO event_details(event_id,summary) VALUES (?1,?2)",
             params![db.last_insert_rowid(), summary],
         )?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn record_markers(
+    tx: &Connection,
+    attempt: i64,
+    round: Option<RoundMarker>,
+    agent: Option<&crate::context::AgentIdentity>,
+    review_pass: Option<&str>,
+) -> rusqlite::Result<()> {
+    // Commit the round with the running attempt, before the provider can start.
+    if let Some(round) = round {
+        tx.execute(
+            "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
+            params![attempt, format!("round_{}", round.number)],
+        )?;
+        if round.start {
+            append_event(tx, attempt, "round_started", None)?;
+        }
+    }
+    if let Some(agent) = agent {
+        let identity = serde_json::to_string(agent)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        append_event(tx, attempt, "agent", Some(&identity))?;
+    }
+    if let Some(pass) = review_pass {
+        append_event(tx, attempt, "review_pass", Some(pass))?;
     }
     Ok(())
 }
@@ -1044,6 +1075,7 @@ impl Store {
             AttemptOptions {
                 project: request.checkout,
                 selection,
+                agent: None,
                 round: None,
                 planning: false,
                 review_pass: None,
@@ -1063,6 +1095,7 @@ impl Store {
         AttemptOptions {
             project,
             selection,
+            agent,
             round,
             planning,
             review_pass,
@@ -1098,6 +1131,7 @@ impl Store {
                 request,
                 project,
                 selection,
+                agent,
                 round,
                 planning,
                 review_pass,
@@ -1119,6 +1153,7 @@ impl Store {
             request,
             project,
             selection,
+            agent,
             round,
             planning,
             review_pass,
@@ -1163,19 +1198,7 @@ impl Store {
                 i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
             ),
         )?;
-        // Commit the round with the running attempt, before the provider can start.
-        if let Some(round) = round {
-            tx.execute(
-                "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
-                params![attempt, format!("round_{}", round.number)],
-            )?;
-            if round.start {
-                append_event(&tx, attempt, "round_started", None)?;
-            }
-        }
-        if let Some(pass) = review_pass {
-            append_event(&tx, attempt, "review_pass", Some(&pass))?;
-        }
+        record_markers(&tx, attempt, round, agent.as_ref(), review_pass.as_deref())?;
         tx.execute(
             "INSERT INTO attempt_models (attempt_id, provider, tool_version, requested_model, effort, prompt_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1191,7 +1214,12 @@ impl Store {
         )?;
         tx.commit()?;
         let mut started = false;
-        let mut progress = Progress::default();
+        // Charge the identity event to the routine budget, preserving the
+        // reserved terminal, gate and approval events.
+        let mut progress = Progress {
+            count: usize::from(agent.is_some()),
+            ..Progress::default()
+        };
         let mut outcome = invocation.and_then(|invocation| {
             supervisor::execute_observed(
                 adapter,

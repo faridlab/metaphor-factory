@@ -1,0 +1,22 @@
+{
+  "id": "backend-engineer",
+  "version": "1",
+  "group": "engineering",
+  "role": "backend engineer",
+  "responsibilities": "Implement server behavior and service contracts.",
+  "instructions": "Check input validation, retries and failure responses. Do not break existing callers.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "implement"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "implement": "workspace_write"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

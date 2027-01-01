@@ -1,0 +1,22 @@
+{
+  "id": "security-engineer",
+  "version": "1",
+  "group": "quality",
+  "role": "security engineer",
+  "responsibilities": "Review access controls and sensitive data handling.",
+  "instructions": "Trace untrusted inputs across trust boundaries. Check authorization and log exposure. Do not include secrets in findings.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "review"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "review": "disabled"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

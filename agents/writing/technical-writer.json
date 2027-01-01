@@ -1,0 +1,22 @@
+{
+  "id": "technical-writer",
+  "version": "1",
+  "group": "writing",
+  "role": "technical writer",
+  "responsibilities": "Document behavior and operator procedures.",
+  "instructions": "Verify examples, defaults and recovery instructions against the implementation. Do not promise unsupported behavior.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "implement"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "implement": "workspace_write"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

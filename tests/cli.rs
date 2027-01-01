@@ -579,3 +579,111 @@ fn restart_and_queue_start_cannot_bypass_an_offline_stop() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn agent_catalogue_and_policy_checks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("absent.json");
+    let list: Value = serde_json::from_slice(&factory(&config, &["agent", "list"])?.stdout)?;
+    let agents = list.as_array().ok_or_else(|| anyhow::anyhow!("list"))?;
+    assert_eq!(agents.len(), 13);
+    assert!(factory(&config, &["agent", "check"])?.status.success());
+    for id in [
+        "product-analyst",
+        "lead-architect",
+        "domain-expert",
+        "backend-engineer",
+        "frontend-engineer",
+        "mobile-engineer",
+        "database-engineer",
+        "infrastructure-engineer",
+        "security-engineer",
+        "quality-engineer",
+        "code-reviewer",
+        "release-manager",
+        "technical-writer",
+    ] {
+        let show = factory(&config, &["agent", "show", id])?;
+        let file: Value = serde_json::from_slice(&show.stdout)?;
+        assert_eq!(file["id"], id);
+        assert!(agents.iter().any(|a| a["id"] == id));
+        assert_eq!(file["sha256"].as_str().map(str::len), Some(64));
+    }
+    let path = dir.path().join("review.json");
+    let arg = path.to_str().unwrap();
+    let mut file: Value =
+        serde_json::from_str(include_str!("../agents/quality/security-engineer.json"))?;
+    fs::write(&path, serde_json::to_vec(&file)?)?;
+    assert!(factory(&config, &["agent", "check", arg])?.status.success());
+    file["tool_permissions"]["review"] = json!("filtered_read");
+    fs::write(&path, serde_json::to_vec(&file)?)?;
+    assert!(!factory(&config, &["agent", "check", arg])?.status.success());
+    let policy = dir.path().join("policy.json");
+    let policy_arg = policy.to_str().unwrap();
+    let mut doc = json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":10,"attempts":1,
+        "review":{"mode":"context"},
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    fs::write(&policy, serde_json::to_vec(&doc)?)?;
+    assert!(
+        factory(&config, &["agent", "check", arg, "--policy", policy_arg])?
+            .status
+            .success()
+    );
+    for assignments in [
+        json!({"implement":"security-engineer"}),
+        json!({"review":"database-engineer"}),
+        json!({"review":"missing"}),
+    ] {
+        doc["agents"] = assignments;
+        fs::write(&policy, serde_json::to_vec(&doc)?)?;
+        assert!(
+            !factory(&config, &["plan", "--policy", policy_arg])?
+                .status
+                .success()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn imported_instructions_are_pinned_scanned_and_bounded() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    let path = dir.path().join("guide.md");
+    for (text, valid) in [
+        ("Check rollback steps.".to_owned(), true),
+        ("-----BEGIN PRIVATE KEY-----".to_owned(), false),
+        ("x".repeat(65537), false),
+    ] {
+        fs::write(&path, &text)?;
+        let mut hash = String::new();
+        for byte in Sha256::digest(text.as_bytes()) {
+            use std::fmt::Write;
+            write!(hash, "{byte:02x}")?;
+        }
+        fs::write(
+            &config,
+            serde_json::to_vec(&json!({
+                "version":1,"state_dir":"state",
+                "agents":[{"id":"local","version":"2","path":"guide.md","sha256":hash,"capability":"review"}]
+            }))?,
+        )?;
+        let result = factory(&config, &["agent", "show", "local"])?;
+        assert_eq!(result.status.success(), valid);
+        if valid {
+            let shown: Value = serde_json::from_slice(&result.stdout)?;
+            assert_eq!(shown["sha256"], hash);
+            assert_eq!(shown["instructions"], text);
+            fs::write(&path, "Other instructions.")?;
+            assert!(!factory(&config, &["agent", "check"])?.status.success());
+        } else {
+            assert!(!String::from_utf8_lossy(&result.stderr).contains(&text));
+        }
+    }
+    Ok(())
+}

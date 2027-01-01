@@ -605,6 +605,7 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
                 request: &request,
                 project: dir.path(),
                 selection: None,
+                agent: None,
                 round: None,
                 planning: false,
                 review_pass: None,

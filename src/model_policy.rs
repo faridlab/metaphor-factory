@@ -211,6 +211,7 @@ impl ProviderPolicy {
                         request: &request,
                         project,
                         selection: Some(selection),
+                        agent: None,
                         round: None,
                         planning: false,
                         review_pass: None,
