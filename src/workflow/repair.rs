@@ -9,7 +9,7 @@ use super::{Inputs, MAX_INPUT_BYTES, Policy, Round, WorkflowError, write_private
 use crate::{
     approval::ApprovalError,
     check_changes,
-    gates::{Baseline, Gate, GateRecord, verify_revision},
+    gates::{Baseline, Gate, GateFailure, GateRecord, verify_revision},
     handoff::{GateOutcome, Revision},
     store::StoreError,
     worktree::{Changes, Worktree},
@@ -50,12 +50,22 @@ impl Round<'_> {
                     (input.run.get(), gate.name(), base.as_str(), outcome),
                 )
                 .map_err(StoreError::from)?;
+            // Observe tolerates a failing check, but the required worker must be available.
+            let reason = record.diagnostics.and_then(|data| data.failure_reason);
+            if input.worker.is_some()
+                && (reason == Some(GateFailure::Execution) || record.exit_code == Some(125))
+            {
+                return Err(WorkflowError::GateHeld(format!(
+                    "{} (baseline worker unavailable)",
+                    gate.name()
+                )));
+            }
             if mode == Baseline::MustPass && record.outcome != GateOutcome::Passed {
                 blocked.get_or_insert(gate.name());
             }
             summary.push(serde_json::json!({
                 "gate": gate.name(), "outcome": outcome, "exit_code": record.exit_code,
-                "reason": record.diagnostics.and_then(|data| data.failure_reason),
+                "reason": reason,
             }));
         }
         if let Some(name) = blocked {

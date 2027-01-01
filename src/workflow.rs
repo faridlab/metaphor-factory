@@ -21,7 +21,7 @@ use crate::{
     gates::{Gate, GateError, GateRecord, verify_revision},
     handoff::{Draft, Evidence, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
     integration::Mode,
-    isolation::{IsolationError, Worker},
+    isolation::{GateIsolation, IsolationError, Worker},
     model_policy::{ModelSelection, ProviderPolicy},
     plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
@@ -54,6 +54,8 @@ struct PolicyDocument {
     attempts: u8,
     #[serde(default)]
     remediation: Remediation,
+    #[serde(default)]
+    gate_isolation: GateIsolation,
     gates: Vec<Gate>,
     #[serde(default)]
     secret_exceptions: Vec<Exception>,
@@ -198,6 +200,11 @@ impl Policy {
             .is_some_and(|(policy, _)| policy.mode == Mode::PullRequest)
     }
 
+    #[must_use]
+    pub fn requires_container(&self) -> bool {
+        self.document.gate_isolation == GateIsolation::Container
+    }
+
     /// Reject host-dependent gates before an isolated run can claim the task.
     ///
     /// # Errors
@@ -231,7 +238,31 @@ impl Policy {
         reviewer: &mut impl Adapter,
         cancel: &AtomicBool,
     ) -> Result<(), WorkflowError> {
+        self.check_providers_with_worker(implementation, reviewer, cancel, None)
+    }
+
+    /// Check host providers after enforcing the policy's worker requirement.
+    ///
+    /// # Errors
+    /// Returns an error for a missing required worker, incompatible gate or failed model check.
+    pub fn check_providers_with_worker(
+        &self,
+        implementation: &mut impl Adapter,
+        reviewer: &mut impl Adapter,
+        cancel: &AtomicBool,
+        worker: Option<&Worker>,
+    ) -> Result<(), WorkflowError> {
+        self.validate_worker(worker)?;
         self.check_providers_before_run(implementation, reviewer, cancel, &|| Ok(()), None)
+    }
+
+    fn validate_worker(&self, worker: Option<&Worker>) -> Result<(), GateError> {
+        if worker.is_some() {
+            self.verify_worker()?;
+        } else if self.requires_container() {
+            return Err(IsolationError::Required.into());
+        }
+        Ok(())
     }
 
     fn check_providers_before_run(
@@ -296,6 +327,7 @@ impl Policy {
                 .then_some(&self.document.completion_environment_variables),
             check_shell,
         )
+        .with_isolation(self.document.gate_isolation, None)
         .with_remediation(self.document.remediation.gate_attempts)
     }
 }
@@ -479,6 +511,7 @@ fn execute_with_dispatch(
     if cancel.load(Ordering::Relaxed) {
         return Err(WorkflowError::Cancelled);
     }
+    input.policy.validate_worker(input.worker)?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let item = store.run(input.run)?;
@@ -976,7 +1009,10 @@ fn stages(
     fs::create_dir(&artifact_dir)?;
     crate::clean::record_artifacts(store, input.run, &artifact_dir)?;
     let pending_plan = artifact_dir.join("plan.pending");
-    let plan = input.policy.plan();
+    let mut plan = input.policy.plan();
+    if let Some(worker) = input.worker {
+        plan = plan.with_worker_limits(worker.limits());
+    }
     input
         .scanner()
         .check("plan.json", &serde_json::to_string(&plan)?)?;
@@ -1232,6 +1268,15 @@ impl Round<'_> {
         artifact: &Path,
     ) -> Result<GateRecord, WorkflowError> {
         let input = self.input;
+        if input.worker.is_some() {
+            crate::isolation::verify_gate_mount(
+                input.state_dir,
+                &self.store.path,
+                input.run,
+                self.checkout.path(),
+            )
+            .map_err(GateError::from)?;
+        }
         self.store
             .gate_event(input.run, "gate_started", gate.name())?;
         let result = gate.run_with_worker(

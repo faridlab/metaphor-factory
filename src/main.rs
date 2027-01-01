@@ -272,17 +272,18 @@ fn main() -> anyhow::Result<()> {
             check_environment,
         } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            write_json(stdout, &policy.plan_with_environment(check_environment))
+            let mut plan = policy.plan_with_environment(check_environment);
+            if cli.config.try_exists()?
+                && let Some(worker) = config()?.unattended_worker
+            {
+                plan = plan.with_worker_limits(worker.limits());
+            }
+            write_json(stdout, &plan)
         }
         #[cfg(unix)]
         Command::CheckProviders { policy } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            let cancel = execution::cancellation(false)?;
-            policy.check_providers(
-                &mut metaphor_factory::codex::Codex::default(),
-                &mut metaphor_factory::claude::Claude::default(),
-                &cancel,
-            )?;
+            execution::check_providers(&policy, &cli.config)?;
             write_json(stdout, &json!({"provider_check": "passed"}))
         }
         #[cfg(unix)]
@@ -367,12 +368,13 @@ fn access_check(
     if let Some(path) = policy {
         metaphor_factory::workflow::Policy::decode(&read_input(path)?)?.verify_worker()?;
     }
-    worker.open()?;
+    let cancel = execution::cancellation(false)?;
+    worker.open_with_cancel(&cancel)?;
     if let Some(name) = tracker {
         metaphor_factory::codex::Codex::verified_host(
             config.state_dir(),
             &metaphor_factory::dit::Tracker::Registered(name),
-            &std::sync::atomic::AtomicBool::new(false),
+            &cancel,
         )?;
     }
     let needed = ["dedicated worktree", "scratch home"];
