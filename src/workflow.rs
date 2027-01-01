@@ -143,6 +143,8 @@ struct PolicyDocument {
     context: Option<ContextPolicy>,
     #[serde(default)]
     gate_isolation: GateIsolation,
+    #[serde(default)]
+    require_provider_isolation: bool,
     gates: Vec<Gate>,
     #[serde(default)]
     chaos: Vec<affected::chaos::Rule>,
@@ -556,8 +558,17 @@ impl Policy {
         &self,
         implementation: &dyn Adapter,
         reviewer: &dyn Adapter,
+        worker: bool,
     ) -> Result<(), WorkflowError> {
         self.require_route()?;
+        if (worker || self.needs_verified_cli())
+            && [implementation, reviewer].iter().any(|a| {
+                a.provider() == Some(crate::model_policy::Provider::Generic)
+                    && a.permission_profile(false) == "unknown"
+            })
+        {
+            return Err(WorkflowError::ProviderIsolation);
+        }
         if let (Some(policy), Some(writer), Some(reader)) = (
             &self.document.providers,
             implementation.provider(),
@@ -642,7 +653,7 @@ impl Policy {
         worker: Option<&Worker>,
     ) -> Result<(), WorkflowError> {
         self.validate_worker(worker)?;
-        self.check_assignment(implementation, reviewer)?;
+        self.check_assignment(implementation, reviewer, worker.is_some())?;
         if self.document.hidden_scenarios.is_some() && self.document.providers.is_some() {
             return Err(IsolationError::Sandbox(
                 "hidden scenarios require the run's host probe before a model compatibility call"
@@ -921,6 +932,8 @@ pub enum WorkflowError {
     ProviderPolicy,
     #[error("no eligible routing profile: {0}")]
     Routing(Box<serde_json::Value>),
+    #[error("generic CLI isolation is unknown or incompatible with the requested profile")]
+    ProviderIsolation,
     #[error("unknown provider ID {0}")]
     UnknownProvider(String),
     #[error("provider {0} cannot perform role {1:?}")]
@@ -1085,7 +1098,9 @@ fn execute_with_dispatch(
     safety::check()?;
     let _run_scope = safety::for_run(input.run);
     input.validate_start(cancel)?;
-    input.policy.check_assignment(implementation, reviewer)?;
+    input
+        .policy
+        .check_assignment(implementation, reviewer, input.worker.is_some())?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let resuming = matches!(dispatch, Dispatch::Resume(_));

@@ -105,7 +105,7 @@ impl Store {
         let _scope = safety::for_store(self)?;
         let _run = safety::for_run(run);
         self.check_schedule()?;
-        policy.check_assignment(author, critic)?;
+        policy.check_assignment(author, critic, false)?;
         let mut report = self.pending_product(run)?;
         ensure!(
             report["policy"] == policy.digest

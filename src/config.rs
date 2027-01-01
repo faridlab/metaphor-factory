@@ -90,6 +90,9 @@ pub(crate) enum ConfigError {
     )]
     Notifications,
     #[cfg(unix)]
+    #[error("invalid CLI configuration: {0}")]
+    Cli(#[source] anyhow::Error),
+    #[cfg(unix)]
     #[error("invalid operator preview configuration: {0}")]
     Preview(#[source] anyhow::Error),
     #[cfg(unix)]
@@ -157,6 +160,11 @@ impl Config {
         }
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
+        #[cfg(unix)]
+        config
+            .providers
+            .bind_cli(&path, &config.state_dir, config.unattended_worker.as_ref())
+            .map_err(ConfigError::Cli)?;
         #[cfg(unix)]
         std::mem::take(&mut config.extensions).bind(&path, &mut config.providers)?;
         #[cfg(unix)]

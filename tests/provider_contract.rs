@@ -124,6 +124,60 @@ fn invocation_respects_availability_and_capabilities() -> anyhow::Result<()> {
 }
 
 #[cfg(unix)]
+fn scripted_contract(
+    adapter: &mut dyn Adapter,
+    role: Role,
+    root: &Path,
+    (version, authentication, session): (&str, AuthStatus, &str),
+    events: &mut Vec<&'static str>,
+) -> anyhow::Result<metaphor_factory::provider::Completion> {
+    let caps = adapter.probe()?;
+    assert_eq!(caps.roles, [role]);
+    assert_eq!(caps.version, version);
+    assert_eq!(caps.authentication, authentication);
+    let report = serde_json::to_value(&caps)?;
+    for feature in ["structured_output", "resume", "usage", "model_selection"] {
+        assert!(matches!(
+            report[feature].as_str(),
+            Some("supported" | "unsupported" | "unknown")
+        ));
+    }
+    if !adapter.final_output() {
+        assert!(adapter.decode("invalid").is_err());
+    }
+    let mut request = Request {
+        role: if role == Role::Review {
+            Role::Implement
+        } else {
+            Role::Review
+        },
+        checkout: root,
+        prompt: "fixture",
+    };
+    assert!(matches!(
+        adapter.prepare(&request),
+        Err(ProviderError::UnsupportedRole(_))
+    ));
+    request.role = role;
+    let invocation = adapter.prepare(&request)?;
+    assert_eq!(invocation.command.get_current_dir(), Some(root));
+    assert_eq!(invocation.stdin, b"fixture");
+    let result = metaphor_factory::supervisor::execute(
+        adapter,
+        invocation,
+        std::time::Duration::from_secs(5),
+        &std::sync::atomic::AtomicBool::new(false),
+        |name, _| {
+            events.push(name);
+            Ok(())
+        },
+    )?;
+    assert_eq!(result.session, session);
+    assert!(result.output.contains("done"));
+    Ok(result)
+}
+
+#[cfg(unix)]
 #[test]
 fn every_adapter_obeys_the_scripted_contract() -> anyhow::Result<()> {
     use metaphor_factory::registry::Registry;
@@ -131,44 +185,14 @@ fn every_adapter_obeys_the_scripted_contract() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     fn exercise(adapter: &mut dyn Adapter, role: Role, root: &Path) -> anyhow::Result<()> {
-        let caps = adapter.probe()?;
-        assert_eq!(caps.roles, [role]);
-        assert_eq!(caps.version, "1");
-        assert_eq!(caps.authentication, AuthStatus::ReportedAvailable);
-        let report = serde_json::to_value(&caps)?;
-        for feature in ["structured_output", "resume", "usage", "model_selection"] {
-            assert!(matches!(
-                report[feature].as_str(),
-                Some("supported" | "unsupported" | "unknown")
-            ));
-        }
-        assert!(adapter.decode("invalid").is_err());
-        let mut request = Request {
-            role: if role == Role::Review {
-                Role::Implement
-            } else {
-                Role::Review
-            },
-            checkout: root,
-            prompt: "fixture",
-        };
-        assert!(matches!(
-            adapter.prepare(&request),
-            Err(ProviderError::UnsupportedRole(_))
-        ));
-        request.role = role;
-        let invocation = adapter.prepare(&request)?;
-        assert_eq!(invocation.command.get_current_dir(), Some(root));
-        assert_eq!(invocation.stdin, b"fixture");
-        let result = metaphor_factory::supervisor::execute(
+        assert!(!adapter.final_output());
+        scripted_contract(
             adapter,
-            invocation,
-            std::time::Duration::from_secs(5),
-            &std::sync::atomic::AtomicBool::new(false),
-            |_, _| Ok(()),
+            role,
+            root,
+            ("1", AuthStatus::ReportedAvailable, "script"),
+            &mut vec![],
         )?;
-        assert_eq!(result.session, "script");
-        assert!(result.output.contains("done"));
         Ok(())
     }
     let root = tempfile::tempdir()?;
@@ -291,3 +315,7 @@ fn registered_context_reviewer_forwards_both_schema_switches() -> anyhow::Result
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[path = "provider_contract/generic.rs"]
+mod generic;

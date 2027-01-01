@@ -225,6 +225,7 @@ fn agents(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
         let (label, limit) = match entry.adapter {
             Provider::Codex => ("Codex", "implementation with worktree writes"),
             Provider::Claude => ("Claude Code", "review with tools disabled"),
+            Provider::Generic => ("Generic CLI", "operator-defined roles"),
         };
         if config.providers.is_explicit() {
             writeln!(out, "{}  {label}", entry.id)?;

@@ -1286,6 +1286,7 @@ impl Store {
         let _lock = self.lock_attempt(id)?;
         let provider = adapter.adapter_name();
         self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
+        crate::limits::check_usage(adapter.provider(), &self.limits)?;
         let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel);
         // A claim can change hands during a slow sign-in probe.
         if capabilities.is_ok() {
@@ -1422,6 +1423,10 @@ impl Store {
         call: PreparedCall<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
         let redactor = Redactor::for_process();
+        let mut permit = adapter
+            .local_model()
+            .then(|| crate::workflow::slots::local_permit(self, call.id))
+            .transpose()?;
         let attempt = self.reserve_call(adapter, timeout, &redactor, None, &call)?;
         let PreparedCall {
             id,
@@ -1471,6 +1476,9 @@ impl Store {
                 )
             })
         });
+        if let Some(slot) = &mut permit {
+            slot.retain = matches!(outcome, Err(ExecutionError::Cleanup { .. }));
+        }
         if outcome.is_err()
             && !matches!(outcome, Err(ExecutionError::Cleanup { .. }))
             && crate::safety::check().is_err()

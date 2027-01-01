@@ -78,6 +78,12 @@ impl<'a> Prepared<'a> {
             return Err(workflow::WorkflowError::HiddenPolicy.into());
         }
         let providers = decoded.resolve_with_agents(&config.providers, &config.agents)?;
+        for entry in providers {
+            entry.check_requirements(
+                selected.require_provider_isolation || config.unattended_worker.is_some(),
+                &config.provider_limits,
+            )?;
+        }
         decoded.verify_extensions(&selected.project_root)?;
         Ok(Self {
             config,
@@ -216,7 +222,9 @@ impl<'a> Prepared<'a> {
         };
         // The sandbox probe starts Codex. Defer it until required criteria
         // and instruction checks have run under the claim.
-        let [mut implementation, mut reviewer] = self.providers.map(Entry::install);
+        let [mut implementation, mut reviewer] = self
+            .providers
+            .map(|entry| entry.install_for_run(worker.as_ref()));
         if resume.is_none()
             && worker.is_some()
             && !self.policy.is_report()
@@ -304,7 +312,19 @@ pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::R
     let _scope = config.as_ref().map(Config::monitor);
     metaphor_factory::safety::check()?;
     let cancel = cancellation(false)?;
-    let worker = if policy.requires_container() {
+    let entries = match &config {
+        Some(cfg) => policy.resolve_with_agents(&cfg.providers, &cfg.agents)?,
+        None => policy.resolve_providers(&defaults)?,
+    };
+    let generic = entries
+        .iter()
+        .any(|entry| entry.adapter == metaphor_factory::model_policy::Provider::Generic);
+    if let Some(cfg) = &config {
+        for entry in entries {
+            entry.check_requirements(cfg.unattended_worker.is_some(), &cfg.provider_limits)?;
+        }
+    }
+    let worker = if policy.requires_container() || generic {
         config
             .as_ref()
             .and_then(|config| config.unattended_worker.as_ref())
@@ -313,17 +333,18 @@ pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::R
     } else {
         None
     };
-    let entries = match &config {
-        Some(cfg) => policy.resolve_with_agents(&cfg.providers, &cfg.agents)?,
-        None => policy.resolve_providers(&defaults)?,
-    };
-    let [mut implementation, mut reviewer] = entries.map(Entry::install);
-    policy.check_providers_with_worker(
+    let [mut implementation, mut reviewer] =
+        entries.map(|entry| entry.install_for_run(worker.as_ref()));
+    let result = policy.check_providers_with_worker(
         &mut implementation,
         &mut reviewer,
         &cancel,
         worker.as_ref(),
-    )?;
+    );
+    if generic && let Some(worker) = worker {
+        worker.finish()?;
+    }
+    result?;
     Ok(())
 }
 

@@ -296,3 +296,58 @@ fn interrupted_run_rejects_new_wording_even_if_policy_digest_is_unchanged() -> R
     );
     Ok(())
 }
+
+#[test]
+fn unused_cli_keeps_builtin_identity_arguments_and_prompts() -> Result<()> {
+    use crate::registry::Registry;
+    let root = tempfile::tempdir()?;
+    let source = root.path().join("project");
+    initialize(&source)?;
+    let mut extra: Value = serde_json::from_str(include_str!("../../docs/opencode.json"))?;
+    extra["executable"] = json!(std::env::current_exe()?);
+    let defaults = Registry::default();
+    let mut entries = serde_json::to_value(defaults.entries())?;
+    for item in entries.as_array().unwrap() {
+        assert!(item.get("cli").is_none());
+    }
+    entries.as_array_mut().unwrap().push(extra);
+    let extended: Registry = serde_json::from_value(entries)?;
+    let capture = |registry: &Registry| -> Result<_> {
+        let mut policy = Policy::decode(&serde_json::to_vec(&document())?)?;
+        let pair = policy.resolve_providers(registry)?;
+        let mut calls = vec![];
+        for (entry, role) in pair.into_iter().zip([Role::Implement, Role::Review]) {
+            let prompt = policy.preview_prompt(
+                &source,
+                Path::new("."),
+                "HEAD",
+                role,
+                "Check answer",
+                None,
+            )?;
+            let call = entry.install().prepare_probed(
+                &Request {
+                    role,
+                    checkout: &source,
+                    prompt: &prompt,
+                },
+                None,
+                false,
+            )?;
+            calls.push((
+                call.command
+                    .get_args()
+                    .map(std::ffi::OsStr::to_owned)
+                    .collect::<Vec<_>>(),
+                call.stdin,
+            ));
+        }
+        Ok((
+            digest(&serde_json::to_vec(&pair)?),
+            policy.document.prompts.fingerprint(false),
+            calls,
+        ))
+    };
+    assert_eq!(capture(&defaults)?, capture(&extended)?);
+    Ok(())
+}

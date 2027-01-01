@@ -1,5 +1,7 @@
 //! Operator-owned provider identities. Policy files can name an entry but cannot supply a command.
 
+mod generic;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -25,6 +27,10 @@ pub struct Entry {
     roles: Vec<Role>,
     #[serde(default)]
     limits: Limits,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cli: Option<Box<generic::Definition>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
 }
 
 impl Entry {
@@ -36,11 +42,19 @@ impl Entry {
             model: None,
             roles: adapter.roles().to_vec(),
             limits: Limits::new(),
+            cli: None,
+            receipt: None,
         }
     }
 
     fn valid(&self) -> bool {
-        valid_id(&self.id)
+        let configured = match (&self.cli, self.adapter) {
+            (Some(cli), Provider::Generic) => cli.valid(self),
+            (None, Provider::Codex | Provider::Claude) => self.receipt.is_none(),
+            _ => false,
+        };
+        configured
+            && valid_id(&self.id)
             && (!matches!(self.id.as_str(), "codex" | "claude") || self.id == self.adapter.as_str())
             && self.executable.as_deref().is_none_or(|path| {
                 Path::new(path).is_absolute()
@@ -59,14 +73,30 @@ impl Entry {
         if selection.model.is_empty() {
             selection.model = self.model.clone().ok_or(WorkflowError::ProviderPolicy)?;
         }
+        if self.cli.as_ref().is_some_and(|cli| !cli.accepts(selection)) {
+            return Err(WorkflowError::ProviderPolicy);
+        }
         Ok(())
     }
 
     #[must_use]
     pub fn install(&self) -> Registered<'_> {
+        self.install_for_run(None)
+    }
+
+    #[must_use]
+    pub fn install_for_run(&self, worker: Option<&crate::isolation::Worker>) -> Registered<'_> {
         let inner = match self.adapter {
             Provider::Codex => Installed::Codex(Codex::new(self.executable.clone())),
             Provider::Claude => Installed::Claude(Claude::new(self.executable.clone())),
+            Provider::Generic => {
+                let Some(cli) = &self.cli else {
+                    unreachable!("registry requires a CLI definition");
+                };
+                let mut adapter = generic::Generic::new(self, cli);
+                adapter.bind_worker(worker);
+                Installed::Generic(Box::new(adapter))
+            }
         };
         Registered { entry: self, inner }
     }
@@ -168,19 +198,29 @@ impl Entry {
     }
 }
 
-enum Installed {
+enum Installed<'a> {
+    Generic(Box<generic::Generic<'a>>),
     Codex(Codex),
     Claude(Claude),
 }
 
 pub struct Registered<'a> {
     entry: &'a Entry,
-    inner: Installed,
+    inner: Installed<'a>,
 }
 
 impl Registered<'_> {
+    #[must_use]
+    pub fn unknown_events(&self) -> u64 {
+        match &self.inner {
+            Installed::Generic(adapter) => adapter.unknown(),
+            _ => 0,
+        }
+    }
+
     fn adapter(&self) -> &dyn Adapter {
         match &self.inner {
+            Installed::Generic(adapter) => adapter.as_ref(),
             Installed::Codex(adapter) => adapter,
             Installed::Claude(adapter) => adapter,
         }
@@ -188,6 +228,7 @@ impl Registered<'_> {
 
     fn adapter_mut(&mut self) -> &mut dyn Adapter {
         match &mut self.inner {
+            Installed::Generic(adapter) => adapter.as_mut(),
             Installed::Codex(adapter) => adapter,
             Installed::Claude(adapter) => adapter,
         }
@@ -203,6 +244,16 @@ impl Registered<'_> {
 }
 
 impl Adapter for Registered<'_> {
+    fn begin_call(&mut self) -> Result<crate::provider::AttemptFiles, ProviderError> {
+        self.adapter_mut().begin_call()
+    }
+    fn local_model(&self) -> bool {
+        self.adapter().local_model()
+    }
+    fn final_output(&self) -> bool {
+        self.adapter().final_output()
+    }
+
     fn supports_broker(&self) -> bool {
         self.adapter().supports_broker()
     }
@@ -238,6 +289,7 @@ impl Adapter for Registered<'_> {
     fn context_reviewer(&self) -> Result<Self, ProviderError> {
         self.require(Role::Review)?;
         let inner = match &self.inner {
+            Installed::Generic(_) => return Err(ProviderError::ReviewContext),
             Installed::Codex(adapter) => Installed::Codex(adapter.context_reviewer()?),
             Installed::Claude(adapter) => Installed::Claude(adapter.context_reviewer()?),
         };

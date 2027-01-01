@@ -113,6 +113,9 @@ enum Command {
         #[arg(long)]
         tracker: Option<String>,
     },
+    /// Test a configured CLI inside the offline worker and issue a receipt.
+    #[cfg(unix)]
+    CheckIsolation { provider: String },
     /// Record one disclosed example in the owner's scenario directory.
     #[cfg(unix)]
     MarkVisible {
@@ -515,6 +518,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Start { all, operator } => start_all(&config()?, all, operator, stdout),
         #[cfg(unix)]
+        Command::CheckIsolation { provider } => check_isolation(&config()?, &provider, stdout),
+        #[cfg(unix)]
         Command::AccessCheck { policy, tracker } => {
             access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
         }
@@ -754,6 +759,17 @@ fn mark_visible(
 }
 
 #[cfg(unix)]
+fn check_isolation(config: &Config, provider: &str, stdout: impl Write) -> anyhow::Result<()> {
+    let worker = config
+        .unattended_worker
+        .as_ref()
+        .ok_or(metaphor_factory::isolation::IsolationError::Required)?;
+    let cancel = execution::cancellation(false)?;
+    let receipt = config.providers.test_isolation(provider, worker, &cancel)?;
+    write_json(stdout, &json!({"receipt":receipt}))
+}
+
+#[cfg(unix)]
 fn access_check(
     config: &Config,
     policy: Option<&std::path::Path>,
@@ -774,7 +790,13 @@ fn access_check(
             None,
         )?;
         policy.verify_worker()?;
-        let [entry, _] = policy.resolve_with_agents(&config.providers, &config.agents)?;
+        let [entry, review] = policy.resolve_with_agents(&config.providers, &config.agents)?;
+        anyhow::ensure!(
+            [entry, review]
+                .iter()
+                .all(|e| e.adapter != metaphor_factory::model_policy::Provider::Generic),
+            "use check-isolation for generic providers"
+        );
         (policy.review_with_files(), entry)
     } else {
         let [entry, _] = config.providers.default_pair()?;

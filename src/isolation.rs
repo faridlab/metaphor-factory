@@ -248,6 +248,10 @@ fn nonce() -> io::Result<String> {
 }
 
 impl WorkerConfig {
+    pub(crate) fn image_digest(&self) -> &str {
+        &self.image
+    }
+
     #[must_use]
     pub fn limits(&self) -> GateLimits {
         self.limits

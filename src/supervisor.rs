@@ -200,6 +200,7 @@ pub(crate) fn execute_observed(
     started: &mut bool,
     mut observe: impl FnMut(Observation<'_>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
+    let _files = adapter.begin_call()?;
     // Only synthetic checks capture stderr for compatibility diagnostics.
     manage(
         invocation,
@@ -516,7 +517,7 @@ impl Pipe {
     ) -> Result<bool, ExecutionError> {
         let mut buffer = [0; 8192];
         let size = match self.output.read(&mut buffer) {
-            Ok(0) if self.line.is_empty() => return Ok(true),
+            Ok(0) if self.line.is_empty() || adapter.final_output() => return Ok(true),
             Ok(0) => return Err(ExecutionError::PartialEvent),
             Ok(size) => size,
             Err(error)
@@ -535,7 +536,7 @@ impl Pipe {
                 return Err(ExecutionError::OutputLimit);
             }
             self.line.extend_from_slice(chunk);
-            if chunk.ends_with(b"\n") {
+            if !adapter.final_output() && chunk.ends_with(b"\n") {
                 let decoded = match adapter.decode(std::str::from_utf8(&self.line)?) {
                     Err(ProviderError::InvalidCompletion { usage, error }) => {
                         observe(Observation::from_event(&Event::Failed {
@@ -573,6 +574,13 @@ fn supervise(
 ) -> Result<Completion, ExecutionError> {
     let started = Instant::now();
     let mut stream = Stream::default();
+    if adapter.final_output() {
+        let event = Event::Started {
+            session: "unknown".to_owned(),
+        };
+        observe(Observation::from_event(&event))?;
+        stream.apply(event)?;
+    }
     loop {
         check_limit(started, timeout, cancel)?;
         pipe.send()?;
@@ -595,6 +603,13 @@ fn supervise(
         if received? && let Some(exit) = group_exit(child, cancel)? {
             if pipe.input.is_some() {
                 return Err(ExecutionError::IncompleteInput);
+            }
+            if adapter.final_output() && exit.success() {
+                let event = adapter
+                    .decode(std::str::from_utf8(&pipe.line)?)?
+                    .ok_or(ProviderError::Incomplete)?;
+                observe(Observation::from_event(&event))?;
+                stream.apply(event)?;
             }
             return Ok(stream.finish(exit.success())?);
         }

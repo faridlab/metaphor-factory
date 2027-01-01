@@ -1,0 +1,31 @@
+{
+  "id": "opencode",
+  "adapter": "generic",
+  "executable": "/usr/local/bin/opencode",
+  "roles": ["implement"],
+  "model": "local/writer",
+  "cli": {
+    "version_args": ["--version"],
+    "versions": ["1.17.9"],
+    "models": ["local/writer"],
+    "arguments": {
+      "implement": ["run", "--pure", "--format", "json", "--model", "{model}"]
+    },
+    "input": "stdin",
+    "output": "json_lines",
+    "events": {
+      "kind": "/type",
+      "started": "step_start",
+      "session": "/sessionID",
+      "text": "text",
+      "output": "/part/text",
+      "progress": "tool_use",
+      "completed": "step_finish",
+      "reason": "/part/reason",
+      "failed": "error"
+    },
+    "environment": ["HOME", "PATH", "LANG"],
+    "min_free_memory_bytes": 15032385536,
+    "isolation": "unknown"
+  }
+}

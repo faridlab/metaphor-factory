@@ -45,10 +45,36 @@ impl Policy {
     ) -> Result<[&'a Entry; 2], WorkflowError> {
         self.require_route()?;
         if !self.uses_agents() {
-            return registry.resolve(self.document.providers.as_mut());
+            return self.resolve_entries(registry);
         }
         self.agents.clear();
         self.resolve_catalogue(registry, &Catalogue::load(imports)?)
+    }
+
+    pub(super) fn needs_verified_cli(&self) -> bool {
+        self.document.require_provider_isolation
+            || self.requires_container()
+            || self.document.hidden_scenarios.is_some()
+    }
+
+    fn resolve_entries<'a>(
+        &mut self,
+        registry: &'a Registry,
+    ) -> Result<[&'a Entry; 2], WorkflowError> {
+        let pair = registry.resolve(self.document.providers.as_mut())?;
+        if (self.needs_verified_cli() && pair.iter().any(|entry| entry.unknown_isolation()))
+            || ((self.is_report() || self.document.hidden_scenarios.is_some())
+                && pair
+                    .iter()
+                    .any(|entry| entry.adapter == crate::model_policy::Provider::Generic))
+            || (pair[1].adapter == crate::model_policy::Provider::Generic
+                && (self.review_with_files()
+                    || self.document.planning.is_some()
+                    || !self.document.parallel.reviewers.is_empty()))
+        {
+            return Err(WorkflowError::ProviderIsolation);
+        }
+        Ok(pair)
     }
 
     pub(crate) fn resolve_catalogue<'a>(
@@ -57,7 +83,7 @@ impl Policy {
         catalogue: &Catalogue,
     ) -> Result<[&'a Entry; 2], WorkflowError> {
         self.require_route()?;
-        let entries = registry.resolve(self.document.providers.as_mut())?;
+        let entries = self.resolve_entries(registry)?;
         let mut bound = BTreeMap::new();
         let mut errors = Vec::new();
         for (role, entry) in [Role::Implement, Role::Review].into_iter().zip(entries) {

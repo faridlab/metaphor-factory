@@ -16,6 +16,7 @@ use crate::{
 pub enum Provider {
     Codex,
     Claude,
+    Generic,
 }
 
 impl Provider {
@@ -24,6 +25,7 @@ impl Provider {
         match self {
             Self::Codex => &[Role::Implement],
             Self::Claude => &[Role::Review],
+            Self::Generic => &[Role::Implement, Role::Review],
         }
     }
 
@@ -31,6 +33,7 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Generic => "generic",
         }
     }
 }
@@ -198,9 +201,9 @@ impl ProviderPolicy {
                 continue;
             }
             let duration = std::time::Duration::from_secs(self.compatibility_timeout_seconds);
-            if let Some((db, id, project)) = context
-                .filter(|(db, _, _)| !db.limits.is_empty() || adapter.extra_limits().is_some())
-            {
+            if let Some((db, id, project)) = context.filter(|(db, _, _)| {
+                adapter.local_model() || !db.limits.is_empty() || adapter.extra_limits().is_some()
+            }) {
                 let _lock = db.lock_attempt(id)?;
                 db.execute_prepared(
                     adapter,
@@ -307,7 +310,7 @@ impl ModelSelection {
         use std::path::Path;
 
         let kind = adapter.provider()?;
-        if adapter.provider_id() != self.provider {
+        if kind == Provider::Generic || adapter.provider_id() != self.provider {
             return None;
         }
         let command = &invocation.command;
