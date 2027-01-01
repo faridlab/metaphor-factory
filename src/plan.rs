@@ -59,6 +59,12 @@ struct RepairPlan {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StepKind {
+    Collect,
+    Proposal,
+    Critique,
+    Audit,
+    Disprove,
+    Report,
     Plan,
     Reproduce,
     Describe,
@@ -128,6 +134,27 @@ pub(crate) struct Implementation<'a> {
 }
 
 impl Implementation<'_> {
+    fn append_gates<'a>(
+        self,
+        steps: &mut Vec<Step<'a>>,
+        step: &crate::workflow::definition::Operation,
+        gates: &'a [Gate],
+        check_shell: bool,
+    ) {
+        for &index in &step.gates {
+            let gate = &gates[index];
+            let gate_id = if step.remaining {
+                format!("gate-{index}")
+            } else {
+                step.id.clone()
+            };
+            append_gate(steps, gate_id, gate, check_shell, None);
+        }
+        if step.remaining {
+            self.extra_gates(steps);
+        }
+    }
+
     fn implement(self, steps: &mut Vec<Step<'_>>, id: String) {
         append(
             steps,
@@ -208,6 +235,14 @@ impl<'a> Plan<'a> {
         for step in &implementation.flow.steps {
             let id = step.id.clone();
             match step.kind {
+                Kind::Collect
+                | Kind::Proposal
+                | Kind::Critique
+                | Kind::Audit
+                | Kind::Disprove
+                | Kind::Report => {
+                    append_report(&mut steps, id, step.kind);
+                }
                 Kind::Plan => append(
                     &mut steps,
                     id,
@@ -221,20 +256,7 @@ impl<'a> Plan<'a> {
                 }
                 Kind::Reproduce | Kind::Prove => append_proof(&mut steps, step, gates, check_shell),
                 Kind::Implement => implementation.implement(&mut steps, id),
-                Kind::Gates => {
-                    for &index in &step.gates {
-                        let gate = &gates[index];
-                        let gate_id = if step.remaining {
-                            format!("gate-{index}")
-                        } else {
-                            id.clone()
-                        };
-                        append_gate(&mut steps, gate_id, gate, check_shell, None);
-                    }
-                    if step.remaining {
-                        implementation.extra_gates(&mut steps);
-                    }
-                }
+                Kind::Gates => implementation.append_gates(&mut steps, step, gates, check_shell),
                 Kind::Review => append(
                     &mut steps,
                     id,
@@ -384,6 +406,19 @@ fn append<'a>(
         baseline,
         environment,
     });
+}
+
+fn append_report(steps: &mut Vec<Step<'_>>, id: String, kind: Kind) {
+    let (kind, name) = match kind {
+        Kind::Collect => (StepKind::Collect, "Read scoped files at the base"),
+        Kind::Proposal => (StepKind::Proposal, "Compare options"),
+        Kind::Critique => (StepKind::Critique, "Challenge the deciding assumption"),
+        Kind::Audit => (StepKind::Audit, "Review the scoped code and checks"),
+        Kind::Disprove => (StepKind::Disprove, "Challenge high findings"),
+        Kind::Report => (StepKind::Report, "Save the local report"),
+        _ => unreachable!("expected a report step"),
+    };
+    append(steps, id, kind, name, None, None);
 }
 
 fn baseline_steps(gates: &[Gate], check_shell: bool) -> Vec<Step<'_>> {

@@ -286,3 +286,19 @@ fn every_status_that_waits_for_the_owner_gives_one_notice() -> anyhow::Result<()
     assert_eq!(f.messages().matches("Answer needed.").count(), 1);
     Ok(())
 }
+
+#[test]
+fn private_report_notice_contains_only_count() -> anyhow::Result<()> {
+    let f = Fixture::new()?;
+    let run = f.run(1, "sensitive-place", RunStatus::ReportReady)?;
+    let report = json!({"kind":"security","findings":[{"title":"private title","file":"sensitive-place",
+        "attack_path":"private path","status":"open","severity":"high"}]});
+    f.store.connection.execute(
+        "INSERT INTO local_reports(run_id,source,document) VALUES(?1,'fixture',?2)",
+        (run.get(), report.to_string()),
+    )?;
+    f.tick(100, 600)?;
+    f.tick(110, 600)?;
+    assert_eq!(f.messages(), "1 high-severity finding pending.|\n");
+    Ok(())
+}

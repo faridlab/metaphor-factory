@@ -44,7 +44,8 @@ pub(crate) const NOTICE_VERSION: u32 = 32;
 pub(crate) const QUESTIONS_VERSION: u32 = 34;
 pub(crate) const EXPLANATION_VERSION: u32 = 35;
 pub(crate) const INSTRUCTIONS_VERSION: u32 = 36;
-const SCHEMA_VERSION: u32 = INSTRUCTIONS_VERSION;
+pub(crate) const REPORTS_VERSION: u32 = 38;
+const SCHEMA_VERSION: u32 = REPORTS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -434,7 +435,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 26] = [
+const ADDED_TABLES: [(u32, &str); 27] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -461,6 +462,7 @@ const ADDED_TABLES: [(u32, &str); 26] = [
     (QUESTIONS_VERSION, QUESTIONS_SCHEMA),
     (EXPLANATION_VERSION, EXPLANATION_SCHEMA),
     (INSTRUCTIONS_VERSION, include_str!("instructions.sql")),
+    (REPORTS_VERSION, include_str!("workflow/reports/schema.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -637,6 +639,14 @@ pub(crate) struct RoundMarker {
 }
 
 #[cfg(unix)]
+pub(crate) enum AttemptKind {
+    Compatibility,
+    Role,
+    Plan,
+    Report,
+}
+
+#[cfg(unix)]
 pub(crate) struct PreparedCall<'a> {
     pub id: RunId,
     pub request: &'a Request<'a>,
@@ -644,10 +654,9 @@ pub(crate) struct PreparedCall<'a> {
     pub selection: Option<&'a ModelSelection>,
     pub agent: Option<crate::context::AgentIdentity>,
     pub round: Option<RoundMarker>,
-    pub planning: bool,
+    pub kind: AttemptKind,
     pub review_pass: Option<String>,
     pub version: &'a str,
-    pub compatibility: bool,
     pub invocation: Result<crate::provider::Invocation, ExecutionError>,
 }
 
@@ -657,7 +666,7 @@ pub(crate) struct AttemptOptions<'a> {
     pub selection: Option<&'a ModelSelection>,
     pub agent: Option<crate::context::AgentIdentity>,
     pub round: Option<RoundMarker>,
-    pub planning: bool,
+    pub kind: AttemptKind,
     pub review_pass: Option<String>,
     pub verify_claim: &'a dyn Fn() -> Result<(), crate::dit::DitError>,
 }
@@ -1233,7 +1242,7 @@ impl Store {
                 selection,
                 agent: None,
                 round: None,
-                planning: false,
+                kind: AttemptKind::Role,
                 review_pass: None,
                 verify_claim: &|| Ok(()),
             },
@@ -1253,7 +1262,7 @@ impl Store {
             selection,
             agent,
             round,
-            planning,
+            kind,
             review_pass,
             verify_claim,
         }: AttemptOptions<'_>,
@@ -1289,10 +1298,9 @@ impl Store {
                 selection,
                 agent,
                 round,
-                planning,
+                kind,
                 review_pass,
                 version: &version,
-                compatibility: false,
                 invocation,
             },
         )
@@ -1312,10 +1320,9 @@ impl Store {
             selection,
             agent,
             round,
-            planning,
+            kind,
             review_pass,
             version,
-            compatibility,
             ..
         }: &PreparedCall<'_>,
     ) -> Result<i64, StoreError> {
@@ -1329,22 +1336,20 @@ impl Store {
         let project_id: String =
             self.connection
                 .query_row("SELECT lower(hex(?1))", [hash.as_slice()], |row| row.get(0))?;
+        let compatibility = matches!(kind, AttemptKind::Compatibility);
+        let role = match kind {
+            AttemptKind::Compatibility => "compatibility",
+            AttemptKind::Role => request.role.as_str(),
+            AttemptKind::Plan => "plan",
+            AttemptKind::Report => "report",
+        };
         let tx = match reservation {
             Some(value) => self.reserve_admission(*id, &project_id, adapter, Some(value))?,
             None => self.admission(*id, &project_id, adapter)?,
         };
         let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
-            params![
-                id.get(),
-                if *compatibility {
-                    "compatibility"
-                } else if *planning {
-                    "plan"
-                } else {
-                    request.role.as_str()
-                }
-            ],
+            params![id.get(), role],
             |row| row.get(0),
         )?;
         tx.execute(
@@ -1370,7 +1375,7 @@ impl Store {
         tx.execute(
             "INSERT INTO attempt_profiles (attempt_id, adapter, permission_profile) VALUES (?1, ?2, ?3)",
             params![attempt, adapter.adapter_name(),
-                adapter.permission_profile(*compatibility)],
+                adapter.permission_profile(compatibility)],
         )?;
         if let Some(value) = reservation {
             let data = serde_json::to_string(&value)
@@ -1396,7 +1401,7 @@ impl Store {
             request,
             selection,
             agent,
-            compatibility,
+            kind,
             invocation,
             ..
         } = call;
@@ -1413,7 +1418,7 @@ impl Store {
                 invocation,
                 timeout,
                 cancel,
-                selection.filter(|_| compatibility),
+                selection.filter(|_| matches!(kind, AttemptKind::Compatibility)),
                 &mut started,
                 |event| progress.observe(self, attempt, request, &redactor, event),
             )

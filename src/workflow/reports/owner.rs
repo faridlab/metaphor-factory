@@ -1,0 +1,180 @@
+use super::{
+    DitError, InvalidReport, RunId, RunStatus, Scanner, Store, Tracker, Value, check_strings,
+    digest, json, params,
+};
+use anyhow::{Result, ensure};
+use rusqlite::OptionalExtension;
+
+impl Store {
+    /// Read the full private report including owner actions and re-checks.
+    ///
+    /// # Errors
+    /// The run must have a completed local report.
+    pub fn local_report(&self, run: RunId) -> Result<Value> {
+        ensure!(
+            self.run(run)?.status == RunStatus::ReportReady,
+            "no completed report"
+        );
+        let text: String = self.connection.query_row(
+            "SELECT document FROM local_reports WHERE run_id=?1",
+            [run.get()],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    // Writers hold the workflow lease across the read and all side effects.
+    pub(super) fn update_report(&self, run: RunId, report: &Value) -> Result<()> {
+        ensure!(
+            self.connection.execute(
+                "UPDATE local_reports SET document=?2 WHERE run_id=?1",
+                params![run.get(), report.to_string()]
+            )? == 1,
+            "missing local report"
+        );
+        Ok(())
+    }
+
+    /// Bind an owner decision to a single architecture report.
+    ///
+    /// # Errors
+    /// Rejects unknown options, missing attribution or an existing decision.
+    pub fn decide_report(
+        &self,
+        run: RunId,
+        choice: Option<&str>,
+        operator: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let _lease = self.lock_workflow(run)?;
+        self.ensure_current(run)?;
+        let mut report = self.local_report(run)?;
+        ensure!(
+            report["kind"] == "architecture" && report["decision"].is_null(),
+            "expected an undecided architecture report"
+        );
+        if let Some(id) = choice {
+            ensure!(
+                report["options"]
+                    .as_array()
+                    .ok_or(InvalidReport)?
+                    .iter()
+                    .any(|o| o["id"] == id),
+                "unknown option"
+            );
+        }
+        let now: String = self
+            .connection
+            .query_row("SELECT CURRENT_TIMESTAMP", [], |r| r.get(0))?;
+        let decision = json!({"status":if choice.is_some(){"accepted"}else{"rejected"},
+            "option":choice,"operator":operator,"reason":reason,"at":now});
+        check_strings(&decision, Scanner::new(self.state_dir()?, &[]))?;
+        report["decision"] = decision;
+        self.update_report(run, &report)
+    }
+
+    /// Explicitly create backlog tasks in the run's registered tracker.
+    ///
+    /// # Errors
+    /// Refuses undecided or rejected options and propagates tracker errors.
+    pub fn create_report_issues(&self, run: RunId, tracker: &Tracker<'_>) -> Result<Value> {
+        let _scope = crate::safety::for_store(self)?;
+        let task = self.run(run)?.task;
+        let identity = self.issue_binding(run)?.ok_or(DitError::IssueIdentity)?;
+        follow(self, run, |marker, title, body| {
+            self.check_schedule()?;
+            let create = |snapshot: &Tracker<'_>| {
+                if snapshot.issue_id(task.issue())? != identity {
+                    return Err(DitError::IssueIdentity);
+                }
+                snapshot.propose(self, marker, title, body)
+            };
+            Ok(match tracker {
+                Tracker::Shared(shared) => shared.update(create)?,
+                _ => create(tracker)?,
+            })
+        })
+    }
+
+    pub(crate) fn report_summary(&self, run: RunId) -> rusqlite::Result<Option<Value>> {
+        self.connection.query_row(
+            "SELECT json_extract(document,'$.kind'),json_extract(document,'$.decision.status'),
+               (SELECT count(*) FROM json_each(document,'$.findings')
+                  WHERE json_extract(value,'$.status')='open' AND json_extract(value,'$.severity')='high'),
+               coalesce(json_array_length(document,'$.refused'),0)
+             FROM local_reports WHERE run_id=?1",[run.get()],|row|{
+            Ok(json!({"kind":row.get::<_,String>(0)?,"decision":row.get::<_,Option<String>>(1)?,
+                "open_high":row.get::<_,u32>(2)?, "refused":row.get::<_,u32>(3)?}))
+        }).optional()
+    }
+}
+
+fn tasks(report: &Value) -> Result<Vec<(String, String)>> {
+    if report["kind"] == "security" {
+        return report["findings"]
+            .as_array()
+            .ok_or(InvalidReport)?
+            .iter()
+            .filter(|row| row["status"] == "open")
+            .map(|row| {
+                Ok((
+                    row["id"].as_u64().ok_or(InvalidReport)?.to_string(),
+                    "Follow up on a private review".to_owned(),
+                ))
+            })
+            .collect();
+    }
+    let decision = &report["decision"];
+    ensure!(decision["status"] == "accepted", "accept an option first");
+    let choice = report["options"]
+        .as_array()
+        .ok_or(InvalidReport)?
+        .iter()
+        .find(|o| o["id"] == decision["option"])
+        .ok_or(InvalidReport)?;
+    choice["tasks"]
+        .as_array()
+        .ok_or(InvalidReport)?
+        .iter()
+        .enumerate()
+        .map(|(i, task)| {
+            Ok((
+                (i + 1).to_string(),
+                format!("Implement {}", task.as_str().ok_or(InvalidReport)?),
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn follow(
+    store: &Store,
+    run: RunId,
+    mut create: impl FnMut(&str, &str, &str) -> Result<String>,
+) -> Result<Value> {
+    let _lease = store.lock_workflow(run)?;
+    store.ensure_current(run)?;
+    let mut report = store.local_report(run)?;
+    let number = run.get();
+    for (key, title) in tasks(&report)? {
+        if report["issues"].get(&key).is_some() {
+            continue;
+        }
+        let marker = format!(
+            "factoryreport{}",
+            digest(format!("{number}:{}:{key}", report["policy"]).as_bytes())
+        );
+        let reference = if report["kind"] == "security" {
+            format!("Local finding {key}")
+        } else {
+            format!(
+                "Accepted decision {}",
+                report["decision"]["option"].as_str().ok_or(InvalidReport)?
+            )
+        };
+        let body = format!("{marker}\n\n{reference} · metaphor-factory run report show {number}");
+        let handle = create(&marker, &title, &body)?;
+        report["issues"][key] = json!(handle);
+        store.update_report(run, &report)?;
+    }
+    Ok(report["issues"].take())
+}

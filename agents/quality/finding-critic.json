@@ -1,0 +1,22 @@
+{
+  "id": "finding-critic",
+  "version": "1",
+  "group": "quality",
+  "role": "finding critic",
+  "responsibilities": "Check the supplied evidence independently.",
+  "instructions": "Try to disprove every high finding from the supplied code. Explain why the reported condition is possible or why a safeguard rules it out. Keep uncertain cases open.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "review"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "review": "disabled"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

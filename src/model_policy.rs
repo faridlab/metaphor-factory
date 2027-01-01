@@ -213,10 +213,9 @@ impl ProviderPolicy {
                         selection: Some(selection),
                         agent: None,
                         round: None,
-                        planning: false,
+                        kind: crate::store::AttemptKind::Compatibility,
                         review_pass: None,
                         version: &selection.accepted_tool_version,
-                        compatibility: true,
                         invocation: Ok(invocation),
                     },
                 )

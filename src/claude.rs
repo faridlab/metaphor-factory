@@ -68,12 +68,20 @@ const REVIEW_SCHEMA: &str = r#"{
     "additionalProperties": false
 }"#;
 
+#[derive(Default, PartialEq, Eq)]
+enum OutputMode {
+    #[default]
+    Review,
+    Plan,
+    Report,
+}
+
 #[derive(Default)]
 pub struct Claude {
     executable: Option<String>,
     execution: ProviderExecution,
     reads: Option<Reads>,
-    planning: bool,
+    mode: OutputMode,
     require_criteria: bool,
     require_resolutions: bool,
 }
@@ -192,7 +200,7 @@ impl Adapter for Claude {
             executable: self.executable.clone(),
             execution: self.execution.clone(),
             reads: Some(Reads::default()),
-            planning: false,
+            mode: OutputMode::Review,
             require_criteria: self.require_criteria,
             require_resolutions: self.require_resolutions,
         })
@@ -207,7 +215,19 @@ impl Adapter for Claude {
     }
 
     fn require_plan(&mut self, enabled: bool) {
-        self.planning = enabled;
+        self.mode = if enabled {
+            OutputMode::Plan
+        } else {
+            OutputMode::Review
+        };
+    }
+
+    fn require_report(&mut self, enabled: bool) {
+        self.mode = if enabled {
+            OutputMode::Report
+        } else {
+            OutputMode::Review
+        };
     }
 
     fn require_criteria(&mut self, enabled: bool) {
@@ -324,6 +344,9 @@ impl Adapter for Claude {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
+        if self.mode == OutputMode::Report && used_tool(&event) {
+            return Err(ProviderError::ReviewOperation);
+        }
         if let Some(reads) = &mut self.reads {
             reads.observe(&event);
             if event["type"] == "result"
@@ -343,11 +366,11 @@ impl Adapter for Claude {
         {
             "system" if subtype == Some("init") => {
                 // StructuredOutput returns the schema result and has no file access.
-                if (self.reads.is_some() || self.planning)
+                if (self.reads.is_some() || self.mode != OutputMode::Review)
                     && (event["tools"].as_array().is_some_and(|tools| {
                         tools.iter().any(|name| {
                             name != "StructuredOutput"
-                                && (self.planning
+                                && (self.mode != OutputMode::Review
                                     || !matches!(name.as_str(), Some("Read" | "Grep" | "Glob")))
                         })
                     }) || event["mcp_servers"]
@@ -410,11 +433,7 @@ impl Adapter for Claude {
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
             {
-                let output = if self.planning {
-                    plan_output(line, &event)
-                } else {
-                    review_output(&event, self.require_criteria)
-                };
+                let output = self.result(line, &event);
                 usage(&event).complete(output)?
             }
             "result" => usage(&event).failed(),
@@ -425,6 +444,17 @@ impl Adapter for Claude {
 }
 
 impl Claude {
+    fn result(&self, line: &str, event: &Value) -> Result<String, ProviderError> {
+        match self.mode {
+            OutputMode::Report => event["result"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(ProviderError::InvalidField("result")),
+            OutputMode::Plan => plan_output(line, event),
+            OutputMode::Review => review_output(event, self.require_criteria),
+        }
+    }
+
     fn invocation(
         &self,
         request: &Request<'_>,
@@ -433,7 +463,7 @@ impl Claude {
         if request.role != Role::Review {
             return Err(ProviderError::UnsupportedRole(request.role));
         }
-        if self.planning && self.reads.is_some() {
+        if self.mode != OutputMode::Review && self.reads.is_some() {
             return Err(ProviderError::ReviewContext);
         }
         let mut schema = self.require_criteria.then(criteria_schema).transpose()?;
@@ -453,18 +483,21 @@ impl Claude {
             schema = Some(serde_json::to_string(&extended)?);
         }
         let mut command = command(self.executable.as_deref());
-        command
-            .args([
-                "--print",
-                "--output-format",
-                "stream-json",
-                "--verbose",
+        command.args(["--print", "--output-format", "stream-json", "--verbose"]);
+        if self.mode == OutputMode::Report {
+            command.arg("--disable-slash-commands");
+        } else {
+            command.args([
                 "--json-schema",
-                if self.planning {
+                if self.mode == OutputMode::Plan {
                     PLAN_SCHEMA
                 } else {
                     schema.as_deref().unwrap_or(REVIEW_SCHEMA)
                 },
+            ]);
+        }
+        command
+            .args([
                 "--restricted",
                 "--safe-mode",
                 "--no-session-persistence",
@@ -565,6 +598,16 @@ fn usage(event: &Value) -> Usage {
             .as_f64()
             .filter(|cost| cost.is_finite() && *cost >= 0.0),
     }
+}
+
+fn used_tool(event: &Value) -> bool {
+    event["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"))
+        || event["event"]["content_block"]["type"] == "tool_use"
+        || event["permission_denials"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
 }
 
 fn is_edit(name: &Value) -> bool {

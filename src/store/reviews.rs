@@ -2,8 +2,9 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Adapter, AtomicBool, AttemptOptions, Completion, Duration, ExecutionError, PreparedCall,
-    Progress, RecordedAttempt, Redactor, Request, RunId, Store, StoreError, supervisor,
+    Adapter, AtomicBool, AttemptKind, AttemptOptions, Completion, Duration, ExecutionError,
+    PreparedCall, Progress, RecordedAttempt, Redactor, Request, RunId, Store, StoreError,
+    supervisor,
 };
 use crate::limits::Reservation;
 use crate::provider::{Invocation, ProviderError, Role, Usage};
@@ -106,10 +107,9 @@ impl Store {
             selection: options.selection,
             agent: options.agent,
             round: options.round,
-            planning: false,
+            kind: AttemptKind::Role,
             review_pass: options.review_pass,
             version,
-            compatibility: false,
             invocation,
         };
         let attempt = self.reserve_call(

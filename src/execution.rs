@@ -35,6 +35,23 @@ impl<'a> Prepared<'a> {
         decoded.set_resource_limits(&config.resource_limits)?;
         decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
+        if decoded.is_report() {
+            anyhow::ensure!(
+                !spec.with_metaphor_brief,
+                "reports use only their named files and task"
+            );
+            let state = config
+                .state_dir()
+                .ancestors()
+                .find(|path| path.exists())
+                .ok_or_else(|| anyhow::anyhow!("cannot locate state directory"))?;
+            anyhow::ensure!(
+                !state
+                    .canonicalize()?
+                    .starts_with(selected.project_root.canonicalize()?),
+                "reports require a state directory outside the repository"
+            );
+        }
         let task = read_input(&spec.task)?;
         if decoded
             .scenario_digest()
@@ -170,6 +187,7 @@ impl<'a> Prepared<'a> {
         let [mut implementation, mut reviewer] = self.providers.map(Entry::install);
         if resume.is_none()
             && worker.is_some()
+            && !self.policy.is_report()
             && !self.policy.requires_criteria()
             && !self.policy.checks_instructions()
         {

@@ -587,11 +587,13 @@ fn agent_catalogue_and_policy_checks() -> Result<()> {
     let config = dir.path().join("absent.json");
     let list: Value = serde_json::from_slice(&factory(&config, &["agent", "list"])?.stdout)?;
     let agents = list.as_array().ok_or_else(|| anyhow::anyhow!("list"))?;
-    assert_eq!(agents.len(), 13);
+    assert_eq!(agents.len(), 15);
     assert!(factory(&config, &["agent", "check"])?.status.success());
     for id in [
         "product-analyst",
         "lead-architect",
+        "architecture-critic",
+        "finding-critic",
         "domain-expert",
         "backend-engineer",
         "frontend-engineer",

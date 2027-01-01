@@ -17,6 +17,8 @@ use crate::secret_scan::Scanner;
 use crate::workflow::{Policy, WorkflowError, digest};
 
 const SHIPPED: &[&[u8]] = &[
+    include_bytes!("../agents/quality/finding-critic.json"),
+    include_bytes!("../agents/architecture/architecture-critic.json"),
     include_bytes!("../agents/product/product-analyst.json"),
     include_bytes!("../agents/architecture/lead-architect.json"),
     include_bytes!("../agents/product/domain-expert.json"),

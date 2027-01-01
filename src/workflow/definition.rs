@@ -14,6 +14,8 @@ mod validate;
 const DEFAULT: &str = "feature.v1";
 const PIN_ERROR: &str = "workflow version or SHA-256 does not match the operator configuration";
 const SHIPPED: &[&str] = &[
+    include_str!("../../workflows/architecture.v1.json"),
+    include_str!("../../workflows/security.v1.json"),
     include_str!("../../workflows/feature.v1.json"),
     include_str!("../../workflows/bugfix.v1.json"),
     include_str!("../../workflows/refactor.v1.json"),
@@ -70,6 +72,12 @@ struct Step {
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
+    Collect,
+    Proposal,
+    Critique,
+    Audit,
+    Disprove,
+    Report,
     Plan,
     Reproduce,
     Describe,
