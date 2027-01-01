@@ -29,6 +29,30 @@ pub struct Claim {
 pub enum Disposition {
     ReadyForReview,
     Failed,
+    OwnerStopped,
+}
+
+impl Disposition {
+    fn evidence(
+        self,
+        id: RunId,
+        tested: Option<&crate::handoff::Revision>,
+    ) -> (String, &'static str) {
+        let (message, status) = match self {
+            Self::ReadyForReview => ("is ready for review", "review"),
+            Self::OwnerStopped => ("was stopped by the owner", "todo"),
+            Self::Failed => ("did not pass its required steps", "todo"),
+        };
+        let revision = tested.map_or_else(String::new, |value| {
+            format!(" at tested revision {}", value.as_str())
+        });
+        let evidence = format!(
+            "Factory run {} {message}{revision}. Inspect the local run history with `metaphor-factory run attempts {}`.",
+            id.get(),
+            id.get()
+        );
+        (evidence, status)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -224,6 +248,11 @@ impl Tracker<'_> {
         };
         self.invoke(Some(&claim.actor), "claim", &[&claim.issue_id])?;
         if let Err(start) = self.status(&claim, "in_progress") {
+            #[cfg(unix)]
+            if crate::safety::check().is_err() {
+                // The claim already exists. Keep the actor so restart can release it.
+                return Ok(claim);
+            }
             if let Err(release) = self.release(&claim) {
                 return Err(DitError::StartAndRelease {
                     start: Box::new(start),
@@ -269,23 +298,58 @@ impl Tracker<'_> {
         if verify {
             self.verify_local_claim_locked(claim)?;
         }
-        let (message, status) = match disposition {
-            Disposition::ReadyForReview => ("is ready for review", "review"),
-            Disposition::Failed => ("did not pass its required steps", "todo"),
-        };
-        let revision = tested.map_or_else(String::new, |value| {
-            format!(" at tested revision {}", value.as_str())
-        });
-        let evidence = format!(
-            "Factory run {} {message}{revision}. Inspect the local run history with `metaphor-factory run attempts {}`.",
-            id.get(),
-            id.get()
-        );
+        let (evidence, status) = disposition.evidence(id, tested);
         self.invoke(
             Some(&claim.actor),
             "issue",
             &["comment", &claim.issue_id, &evidence],
         )?;
+        self.status(claim, status)?;
+        self.release(claim)
+    }
+
+    // A stop can fall between comment, status and release. Resume only our own
+    // last result and never release a claim belonging to another worker.
+    #[cfg(unix)]
+    pub(crate) fn resume_local(
+        &self,
+        claim: &Claim,
+        run: RunId,
+        tested: Option<&crate::handoff::Revision>,
+    ) -> Result<(), DitError> {
+        let _mutation = self.lock_mutation()?;
+        let disposition = if tested.is_some() {
+            Disposition::ReadyForReview
+        } else {
+            Disposition::OwnerStopped
+        };
+        let (evidence, status) = disposition.evidence(run, tested);
+        let current = self.issue_context(&claim.issue_id)?;
+        if current.id != claim.issue_id {
+            return Err(DitError::StaleClaim);
+        }
+        let history = self.invoke(None, "issue", &["show", &claim.issue_id])?;
+        let published = String::from_utf8_lossy(&history)
+            .lines()
+            .rfind(|line| line.trim().starts_with("Factory run "))
+            .is_some_and(|line| line.trim() == evidence);
+        if current.status == status && (published || tested.is_none()) {
+            return match current.claim {
+                Some(lease) if lease.by.as_deref() == Some(claim.actor.as_str()) => {
+                    self.release(claim)
+                }
+                Some(lease) if lease.state == "live" => Err(DitError::StaleClaim),
+                _ => Ok(()),
+            };
+        }
+        self.verify_local_claim_locked(claim)?;
+        if !published {
+            self.invoke(
+                Some(&claim.actor),
+                "issue",
+                &["comment", &claim.issue_id, &evidence],
+            )?;
+        }
         self.status(claim, status)?;
         self.release(claim)
     }
@@ -617,6 +681,7 @@ impl Tracker<'_> {
     #[cfg(unix)]
     pub(crate) fn propose(
         &self,
+        store: &crate::store::Store,
         marker: &str,
         title: &str,
         body: &str,
@@ -635,6 +700,11 @@ impl Tracker<'_> {
                     "issue",
                     &["new", "--status", "backlog", "--body", body, title],
                 )?;
+                let now = crate::limits::clock(&store.connection)
+                    .map_err(crate::store::StoreError::from)?;
+                store
+                    .created_issue(now)
+                    .map_err(crate::store::StoreError::from)?;
                 proposal_handle(std::str::from_utf8(&created).map_err(|_| DitError::Proposal)?)
             }
             (Some(hit), Some("1 issue"), None) => {
@@ -684,6 +754,13 @@ impl Tracker<'_> {
         command: &'static str,
         args: &[&str],
     ) -> Result<Vec<u8>, DitError> {
+        #[cfg(unix)]
+        if command == "claim"
+            || (command == "issue"
+                && matches!(args.first().copied(), Some("comment" | "new" | "set")))
+        {
+            crate::safety::check()?;
+        }
         #[cfg(unix)]
         if command == "issue"
             && let ["comment", _, body] = args

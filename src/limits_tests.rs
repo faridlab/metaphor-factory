@@ -230,6 +230,27 @@ fn releasing_a_queue_hold_preserves_the_request_and_rechecks_the_budget() -> any
 }
 
 #[test]
+fn owner_stop_keeps_elapsed_time_without_spending_an_attempt() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("factory.sqlite3"))?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute_batch(
+        "
+        INSERT INTO attempts(run_id,status,started_at,finished_at)
+            VALUES (1,'cancelled',datetime(100,'unixepoch'),datetime(105,'unixepoch'));
+        INSERT INTO attempt_events(attempt_id,name) VALUES(1,'owner_stopped');
+    ",
+    )?;
+    let limits: Limits = serde_json::from_str(r#"{"run":{"attempts":1}}"#)?;
+    let usage = totals(&store.connection, id, "fixture", 110, &limits, None)?;
+    assert_eq!(usage[&Scope::Run].attempts, 0);
+    assert_eq!(usage[&Scope::Run].seconds, 5);
+    Ok(())
+}
+
+#[test]
 fn ids_have_separate_extra_budgets_but_share_account_pauses() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open_for_write(&dir.path().join("state"))?;

@@ -151,14 +151,16 @@ impl SharedTracker {
                 }
             });
             let lost = &mut lost;
+            let control = crate::safety::current();
             let renewal_interrupt = Arc::clone(&interrupt);
             scope.spawn(move || {
+                let _scope = crate::safety::install(control);
                 let mut renewal = None;
                 while matches!(
                     stop.recv_timeout(interval),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ) {
-                    if cancel.load(Ordering::Relaxed) {
+                    if cancel.load(Ordering::Relaxed) || crate::safety::check().is_err() {
                         break;
                     }
                     if renewal.is_none() {
@@ -238,7 +240,8 @@ impl SharedTracker {
                 matches!(disposition, Disposition::ReadyForReview),
             )?;
             let current = snapshot.issue_context(&claim.issue_id)?;
-            let failed_run = matches!(disposition, Disposition::Failed).then_some(run.get());
+            let failed_run = matches!(disposition, Disposition::Failed | Disposition::OwnerStopped)
+                .then_some(run.get());
             if failed_run.is_some() && receipt.failed_run == failed_run && current.status == "todo"
             {
                 return Ok(());
@@ -273,12 +276,15 @@ impl SharedTracker {
         issue: String,
         run: RunId,
         tested: Option<&Revision>,
+        stopped: bool,
     ) -> Result<(), DitError> {
         let claim = Claim {
             issue_id: issue,
             actor: self.actor.clone(),
         };
-        let disposition = if tested.is_some() {
+        let disposition = if stopped {
+            Disposition::OwnerStopped
+        } else if tested.is_some() {
             Disposition::ReadyForReview
         } else {
             Disposition::Failed
@@ -440,6 +446,7 @@ impl SharedTracker {
     }
 
     fn push(&self) -> Result<(), DitError> {
+        crate::safety::check()?;
         let refspec = format!("HEAD:{}", self.branch_ref());
         self.git(
             "publish",

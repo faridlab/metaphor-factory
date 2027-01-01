@@ -29,6 +29,7 @@ pub(crate) const SLOT_VERSION: u32 = 16;
 pub(crate) const FINDINGS_VERSION: u32 = 17;
 pub(crate) const DEPENDENCY_VERSION: u32 = 18;
 pub(crate) const PROFILES_VERSION: u32 = 19;
+pub(crate) const SAFETY_VERSION: u32 = 20;
 pub(crate) const MIGRATIONS_VERSION: u32 = 21;
 const SCHEMA_VERSION: u32 = MIGRATIONS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
@@ -253,12 +254,26 @@ const PROFILES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS attempt_profiles (
     permission_profile TEXT NOT NULL
 ) STRICT;";
 
+const SAFETY_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS watchdog_runs (
+    seq INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL UNIQUE REFERENCES runs(id),
+    epoch TEXT NOT NULL,
+    signature TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS factory_creations (created INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS held_results (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    actor TEXT NOT NULL,
+    status TEXT NOT NULL
+) STRICT;";
+
 const MIGRATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS migration_databases (
     run_id INTEGER PRIMARY KEY REFERENCES runs(id),
     record TEXT NOT NULL
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 15] = [
+const ADDED_TABLES: [(u32, &str); 16] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -273,6 +288,7 @@ const ADDED_TABLES: [(u32, &str); 15] = [
     (FINDINGS_VERSION, FINDINGS_SCHEMA),
     (DEPENDENCY_VERSION, DEPENDENCY_SCHEMA),
     (PROFILES_VERSION, PROFILES_SCHEMA),
+    (SAFETY_VERSION, SAFETY_SCHEMA),
     (MIGRATIONS_VERSION, MIGRATIONS_SCHEMA),
 ];
 
@@ -658,6 +674,7 @@ impl Store {
         name: &'static str,
         gate: &str,
     ) -> Result<(), StoreError> {
+        crate::safety::event();
         let summary = safe_summary(gate, &Redactor::for_process());
         // Gates on the approved base run before the first provider attempt.
         let Some(attempt) = self
@@ -1002,6 +1019,8 @@ impl Store {
             verify_claim,
         }: AttemptOptions<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
+        let _scope = crate::safety::for_store(self)?;
+        crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
         let _lock = self.lock_attempt(id)?;
         let provider = adapter.adapter_name();
         self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
@@ -1056,6 +1075,7 @@ impl Store {
             invocation,
         }: PreparedCall<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
+        crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
         let redactor = Redactor::for_process();
         let tool_version = safe_identifier(version)
             .filter(|value| safe_label(value, &redactor))
@@ -1118,7 +1138,7 @@ impl Store {
         tx.commit()?;
         let mut started = false;
         let mut progress = Progress::default();
-        let outcome = invocation.and_then(|invocation| {
+        let mut outcome = invocation.and_then(|invocation| {
             supervisor::execute_observed(
                 adapter,
                 invocation,
@@ -1129,6 +1149,12 @@ impl Store {
                 |event| progress.observe(self, attempt, request, &redactor, event),
             )
         });
+        if outcome.is_err()
+            && !matches!(outcome, Err(ExecutionError::Cleanup { .. }))
+            && crate::safety::check().is_err()
+        {
+            outcome = Err(ExecutionError::Cancelled);
+        }
         self.finish_attempt(
             id,
             attempt,
@@ -1164,14 +1190,17 @@ impl Store {
             Err(_) => "failed",
         };
         let finished = self.connection.unchecked_transaction()?;
-        if outcome.is_err() {
+        let owner_stop = status == "cancelled" && crate::safety::check().is_err();
+        if owner_stop {
+            append_event(&finished, attempt, "owner_stopped", None)?;
+        } else if outcome.is_err() {
             append_event(&finished, attempt, "error", Some(status))?;
         }
         finished.execute(
             "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![status, attempt],
         )?;
-        if started && metered {
+        if started && !owner_stop && metered {
             self.note_missing_usage(&finished, id, attempt, adapter.extra_limits())?;
         }
         if outcome.is_ok() && !rate_limited {

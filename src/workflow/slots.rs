@@ -123,8 +123,7 @@ impl ResourceLimits {
         names: &[String],
     ) -> Result<Option<String>, WorkflowError> {
         if self.min_free_disk_bytes > 0 {
-            let disk = nix::sys::statvfs::statvfs(store.state_dir()?).map_err(io::Error::from)?;
-            let available = u128::from(disk.blocks_available()) * u128::from(disk.fragment_size());
+            let available = free_disk(store.state_dir()?)?;
             if available < u128::from(self.min_free_disk_bytes) {
                 return Ok(Some("minimum free disk space".into()));
             }
@@ -169,8 +168,13 @@ fn release(store: &Store, run: RunId) -> Result<usize, StoreError> {
         .execute("DELETE FROM gate_resources WHERE run_id=?1", [run.get()])?)
 }
 
+pub(crate) fn free_disk(path: &Path) -> io::Result<u128> {
+    let disk = nix::sys::statvfs::statvfs(path).map_err(io::Error::from)?;
+    Ok(u128::from(disk.blocks_available()) * u128::from(disk.fragment_size()))
+}
+
 #[cfg(target_os = "linux")]
-fn free_memory() -> Option<u64> {
+pub(crate) fn free_memory() -> Option<u64> {
     fs::read_to_string("/proc/meminfo")
         .ok()?
         .lines()
@@ -183,7 +187,8 @@ fn free_memory() -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn free_memory() -> Option<u64> {
+pub(crate) fn free_memory() -> Option<u64> {
+    let _scope = crate::safety::install(None);
     let mut command = Command::new("/usr/bin/vm_stat");
     command.env_clear();
     let output =
@@ -208,7 +213,7 @@ fn free_memory() -> Option<u64> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn free_memory() -> Option<u64> {
+pub(crate) fn free_memory() -> Option<u64> {
     None
 }
 
@@ -703,6 +708,7 @@ impl Slot {
         policy: Option<&Policy>,
     ) -> Result<(), WorkflowError> {
         if let Some(path) = &self.removal_policy {
+            crate::safety::check()?;
             // Recovery reads the approved policy again. Never run a command from a cleanup record.
             let restored;
             let policy = if let Some(policy) = policy {

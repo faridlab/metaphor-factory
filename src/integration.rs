@@ -230,6 +230,8 @@ impl Store {
         artifacts: &Path,
         shared: Option<&crate::shared_dit::SharedTracker>,
     ) -> Result<IntegrationReceipt, IntegrationError> {
+        let _scope = crate::safety::for_store(self)?;
+        crate::safety::check()?;
         let (policy, digest) = execution_policy
             .integration()
             .ok_or(IntegrationError::Policy)?;
@@ -282,6 +284,7 @@ impl Store {
             existing
         } else {
             if let Some(destination) = destination {
+                crate::safety::check()?;
                 push_branch(&approved, destination, &reference)?;
             }
             body.map(|body| policy.create_pull_request(&approved, &branch, &body))
@@ -552,6 +555,7 @@ fn push_branch(
         return Err(IntegrationError::Conflict);
     }
     let refspec = format!("{}:{reference}", approved.revision.as_str());
+    crate::safety::check()?;
     git::output(
         cwd,
         &[
@@ -567,6 +571,7 @@ fn push_branch(
 }
 
 fn gh(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, IntegrationError> {
+    crate::safety::check()?;
     let output = Command::new("gh")
         .current_dir(cwd)
         .env("GH_PROMPT_DISABLED", "1")

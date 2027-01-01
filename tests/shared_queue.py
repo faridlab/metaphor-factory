@@ -1200,6 +1200,101 @@ def second_project(group):
         name: {"root": path, "source": "git", "environments": {"local": {}}}
         for name, path in (("example", "source"), ("second", "second"))})
 
+# Stop a direct provider and an isolated gate in a concurrent scheduled pass.
+def recorded_groups(state):
+    groups = set()
+    for record in (state / "groups").glob("group-*"):
+        try:
+            fields = record.read_text().split()
+        except FileNotFoundError:
+            continue
+        if fields:
+            groups.add(int(fields[0]))
+    return groups
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+        return True
+    except PermissionError:
+        return True  # macOS: the group has exited and its parent has not collected it yet
+    except ProcessLookupError:
+        return False
+
+
+env["PATH"] = clean_path
+drill = member("emergency")
+second_project(drill)
+configure_queue(drill, shared_dit=None)
+isolate(drill)
+implementing = str(obj(drill, "run", "register", "--tracker", "dit-emergency", "--issue", "42")["id"])
+checking = enqueue(drill, 43, "second")
+direct_work = cli(drill, "run", "execute", implementing, "--workspace", "example", "--project", ".",
+                  "--environment", "local", "--base", drill[1], "--policy", str(policy), "--task", str(task))
+intake_file = catalog(root / "drill.json")
+pass_args = ("queue", "work", "--scheduled", "--intake", str(intake_file))
+engine_mode.write_text("pause")
+(root / "started").unlink(missing_ok=True)
+(root / "pause-run").write_text(f"run-{implementing}")
+(root / "pause").touch()
+try:
+    with subprocess.Popen(direct_work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as provider, \
+            subprocess.Popen(cli(drill, *pass_args), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as scheduled:
+        try:
+            container = containers / ("a" * 64)
+            wait_for((root / "started").exists, "direct provider never started")
+            wait_for(container.exists, "scheduled gate never started")
+            state = drill[0] / "state"
+            wait_for(lambda: len(recorded_groups(state)) >= 2, "missing provider or gate group")
+            groups = recorded_groups(state)
+            assert len(groups) >= 2 and all(map(group_alive, groups))
+            start = time.monotonic()
+            obj(drill, "stop", "--all", "--reason", "drill")
+            response, errors = scheduled.communicate(timeout=10)
+            assert scheduled.returncode == 0 and b"drill" in response, errors
+            provider.communicate(timeout=10)
+            while any(map(group_alive, groups)) and time.monotonic() - start < 10:
+                time.sleep(0.01)
+            assert not any(map(group_alive, groups)), groups
+            assert time.monotonic() - start < 10 and not container.exists()
+            assert obj(drill, "queue", "work", "--scheduled", "--intake", "missing.json")["stop_reason"] == "drill"
+            assert obj(drill, "run", "attempts", implementing)[-1]["status"] == "cancelled"
+            for job in (implementing, checking):
+                assert status(drill, job) == "cancelled"
+                assert (drill[0] / "state" / "worktrees" / f"run-{job}").is_dir()
+        finally:
+            (root / "pause").unlink(missing_ok=True)
+            engine_mode.write_text("normal")
+finally:
+    (root / "pause-run").unlink(missing_ok=True)
+    env["PATH"] = f"{spies}:{clean_path}"
+
+# Stop between writing the review comment and changing status. Retrying the
+# publication must neither duplicate the comment nor spend another attempt.
+deferred = member("deferred")
+configure_queue(deferred, shared_dit=None)
+review_id = enqueue(deferred, 44)
+stop_command = shlex.join(cli(deferred, "stop", "--all", "--reason", "wait"))
+script(spies / "dit", f"""
+{shlex.quote(real_dit)} "$@"
+case "$*" in
+    *"issue comment "*"is ready for review"*) {stop_command} >/dev/null ;;
+esac
+""")
+try:
+    output(deferred, "queue", "work")
+    assert status(deferred, review_id) == "tracker_held"
+    assert obj(deferred, "queue", "status")["stop_reason"] == "wait"
+finally:
+    (spies / "dit").unlink()
+before = provider_calls.read_text()
+(deferred[0] / "state" / "stop-all").unlink()
+assert obj(deferred, "queue", "work")["resumed_review"]
+assert status(deferred, review_id) == "awaiting_approval" and provider_calls.read_text() == before
+history = run([real_dit, "issue", "show", "#44"], cwd=deferred[0] / "dit-deferred").stdout
+assert history.count(f"Factory run {review_id} is ready for review") == 1
+
 control = member("control")
 second_project(control)
 target = enqueue(control, 42)
@@ -1284,6 +1379,11 @@ obj(publish, "queue", "wait", question, "question")
 configure_queue(publish, decision_limits={"total": 1})
 fresh = enqueue(publish, 56)
 before_retry = provider_calls.read_text()
+obj(publish, "stop", "--all", "--reason", "publication drill")
+assert obj(publish, "queue", "work")["stopped"]
+assert status(publish, held_review) == "tracker_held"
+# Simulate the owner clearing the stop in this disposable state directory.
+(publish[0] / "state" / "stop-all").unlink()
 output(publish, "queue", "work")
 assert status(publish, held_review) == "awaiting_approval"
 assert provider_calls.read_text() == before_retry and status(publish, fresh) == "registered"

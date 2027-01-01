@@ -19,6 +19,7 @@ use metaphor_factory::{
     isolation::IsolationError,
     queue::{Decision, QueueHold, QueueRequest},
     run::{RunId, RunStatus},
+    safety,
     shared_dit::{SharedConfig, SharedTracker},
     store::{Store, StoreError},
     workflow::WorkflowError,
@@ -217,6 +218,9 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
             allow_p0,
             operator,
         } => {
+            if let Some(reason) = safety::reason(config.state_dir()) {
+                return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
+            }
             anyhow::ensure!(
                 !scheduled || jobs == 1,
                 "scheduled queue work must be serial"
@@ -253,6 +257,9 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
         }
         View::Start => {
             Store::open_for_write(&config.database_path())?.start_queue()?;
+            if let Some(reason) = safety::reason(config.state_dir()) {
+                return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
+            }
             write_json(stdout, &json!({"stopped": false}))
         }
         View::Wait { id, reason } => {
@@ -287,6 +294,8 @@ struct Status {
     worker_active: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stopped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_reason: Option<String>,
     running: usize,
     pending: usize,
     paused: usize,
@@ -297,14 +306,34 @@ struct Status {
 }
 
 fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    let stop_reason = safety::reason(config.state_dir());
+    let mut summary = Status {
+        stopped: stop_reason.is_some(),
+        stop_reason,
+        ..Status::default()
+    };
+    if let Err(error) = queue_counts(config, &mut summary) {
+        if let Some(reason) = summary.stop_reason {
+            return write_json(
+                stdout,
+                &json!({
+                    "stopped": true, "stop_reason": reason, "queue_error": error.to_string()
+                }),
+            );
+        }
+        return Err(error);
+    }
+    write_json(stdout, &summary)
+}
+
+fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
     let path = config.database_path();
-    let mut summary = Status::default();
     if path.try_exists()? {
         let store = Store::open_for_read(&path)?;
         let decisions = store.queue_decisions()?;
         summary.decisions = decisions.len();
         summary.decision_limit = config.decision_limits.blockers(&decisions);
-        summary.stopped = store.queue_stopped()?;
+        summary.stopped |= store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
         for item in store.queue_items()?.into_iter().filter(|item| item.current) {
             match (
@@ -344,7 +373,7 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
             }
         }
     }
-    write_json(stdout, &summary)
+    Ok(())
 }
 
 fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -445,6 +474,12 @@ fn work(
         if store.queue_stopped()? {
             return Ok(());
         }
+        if let Err(error) = store.check_schedule() {
+            if let Some(reason) = safety::reason(config.state_dir()) {
+                return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
+            }
+            return Err(error);
+        }
         let intake_failures = match intake {
             Some(catalog) => {
                 match crate::intake::import(catalog, config, &store, &mut stdout, false) {
@@ -461,6 +496,9 @@ fn work(
             None => 0,
         };
         let failures = work_pass(config, &store, jobs, &cancel, priority, &mut stdout)?;
+        if let Some(reason) = safety::reason(config.state_dir()) {
+            return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
+        }
         if interval.is_none() {
             anyhow::ensure!(
                 intake_failures == 0,
@@ -477,6 +515,9 @@ fn work(
         };
         let deadline = Instant::now() + interval;
         while !cancel.load(Ordering::Relaxed) {
+            if let Some(reason) = safety::reason(config.state_dir()) {
+                return write_json(stdout, &json!({"stopped":true,"stop_reason":reason}));
+            }
             if store.queue_stopped()? {
                 return Ok(());
             }
@@ -529,6 +570,7 @@ fn work_pass(
         loop {
             while active.len() < jobs
                 && !cancel.load(Ordering::Relaxed)
+                && safety::check().is_ok()
                 && !store.queue_stopped()?
                 && !pending.is_empty()
             {
@@ -553,6 +595,8 @@ fn work_pass(
                 let path = &path;
                 scope.spawn(move || {
                     let result = catch_unwind(AssertUnwindSafe(|| {
+                        let _scope = config.monitor();
+                        safety::check()?;
                         let store = Store::open_for_write(path)?
                             .with_limits(config.provider_limits.clone());
                         dispatch(
@@ -585,6 +629,18 @@ fn report_result(
     id: RunId,
     result: anyhow::Result<serde_json::Value>,
 ) -> anyhow::Result<bool> {
+    if let Err(reason) = safety::check() {
+        let status = store.run(id)?.status;
+        write_json(
+            stdout,
+            &json!({"run_id":id,"status":status,"stop_reason":reason.to_string()}),
+        )?;
+        if status == RunStatus::Interrupted {
+            let _ = result?;
+            anyhow::bail!("run {} cleanup is unconfirmed", id.get());
+        }
+        return Ok(true);
+    }
     match result {
         Ok(event) => {
             write_json(stdout, &event)?;
@@ -611,6 +667,7 @@ fn dispatch(
     cancel: &AtomicBool,
     override_operator: Option<&str>,
 ) -> anyhow::Result<serde_json::Value> {
+    store.check_schedule()?;
     let id = entry.run;
     let request: Request = serde_json::from_str(&entry.request)?;
     if require_shared_config(config, &request).is_err() {
@@ -622,17 +679,17 @@ fn dispatch(
         .as_ref()
         .map(|request| request.open(record.task.tracker(), id))
         .transpose()?;
+    let tracker = shared
+        .as_ref()
+        .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
     if entry.resume_publication && store.pending_failure(id)? {
-        let shared = shared
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("missing shared DIT request"))?;
-        let result = metaphor_factory::workflow::resume_shared_failure(store, shared, id, cancel)
+        let result = metaphor_factory::workflow::resume_failure(store, &tracker, id, cancel)
             .map(|()| None)
             .map_err(anyhow::Error::from);
         return publication_result(store, entry, result);
     }
-    let tracker = Tracker::Registered(record.task.tracker());
-    let current_path = tracker
+    let registered = Tracker::Registered(record.task.tracker());
+    let current_path = registered
         .workspace_location()
         .ok()
         .and_then(|(_, path)| path.canonicalize().ok());
@@ -648,15 +705,11 @@ fn dispatch(
         _ => return hold(store, entry, QueueHold::InputsUnavailable),
     };
     if entry.resume_publication {
-        let shared = shared
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("missing shared DIT request"))?;
-        let result = prepared.resume_review(store, id, shared, cancel).map(Some);
+        let result = prepared
+            .resume_review(store, id, &tracker, cancel)
+            .map(Some);
         return publication_result(store, entry, result);
     }
-    let tracker = shared
-        .as_ref()
-        .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
     if let Some(operator) = override_operator {
         anyhow::ensure!(
             tracker.is_p0(record.task.issue(), &entry.issue)?,
@@ -771,6 +824,9 @@ fn publication_result(
                     "tested_revision": revision,
                     "resumed_review": true,
                 }),
+                None if status == RunStatus::Cancelled => {
+                    json!({"run_id":id,"status":status,"published_cancellation":true})
+                }
                 None => json!({"run_id": id, "status": status, "published_failure": true}),
             })
         }

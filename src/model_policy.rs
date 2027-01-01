@@ -181,6 +181,7 @@ impl ProviderPolicy {
             (reviewer as &mut dyn Adapter, Role::Review),
         ] {
             verify_claim()?;
+            crate::safety::begin_provider(adapter)?;
             let selection = self.current.selection(role);
             let request = Request {
                 role,
