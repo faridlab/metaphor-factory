@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider::{Activity, Event};
+use crate::provider::{Activity, Event, Role};
 use crate::{claude::Claude, codex::Codex};
 
 #[test]
@@ -61,6 +61,83 @@ fn paths_are_relative_bounded_and_redacted() -> anyhow::Result<()> {
             .unwrap_or_default()
             .contains("canary")
     );
+    Ok(())
+}
+
+#[test]
+fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
+    for version in [14, 15] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let id = store
+            .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
+            .id;
+        let db = &store.connection;
+        db.execute_batch(
+            "DROP TABLE slot_store; DROP TABLE run_slots;
+             DROP TABLE gate_resources; DROP TABLE initial_waits;",
+        )?;
+        if version == 14 {
+            db.execute_batch(
+                "DROP TABLE limit_holds; DROP TABLE limit_notices; DROP TABLE limit_raises;
+                 DROP TABLE provider_pauses; DROP TABLE attempt_timeouts;",
+            )?;
+        } else {
+            store.record_limit_hold(id, "provider budget")?;
+        }
+        db.pragma_update(None, "user_version", version)?;
+        drop(store);
+        let before = Store::open_for_read(&path)?.audit(id)?;
+        let upgraded = Store::open_for_write(&path)?;
+        assert_eq!(schema_version(&upgraded.connection)?, super::SCHEMA_VERSION);
+        let after = upgraded.audit(id)?;
+        assert_eq!(after.limit_hold, before.limit_hold);
+        assert!(after.slot.is_none() && after.held_resources.is_empty());
+        upgraded.check_providers_available()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn upgrading_an_early_slots_store_preserves_its_identity() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    store.connection.execute_batch(
+        "DROP TABLE limit_holds; DROP TABLE limit_notices; DROP TABLE limit_raises;
+         DROP TABLE provider_pauses; DROP TABLE attempt_timeouts;
+         UPDATE slot_store SET nonce='1234567890abcdef12345678';
+         PRAGMA user_version = 15;",
+    )?;
+    drop(store);
+    let upgraded = Store::open_for_write(&path)?;
+    upgraded.check_providers_available()?;
+    let nonce: String =
+        upgraded
+            .connection
+            .query_row("SELECT nonce FROM slot_store", [], |row| row.get(0))?;
+    assert_eq!(nonce, "1234567890abcdef12345678");
+    Ok(())
+}
+
+#[test]
+fn released_hold_stays_registered_while_cleanup_is_pending() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute(
+        "INSERT INTO run_slots VALUES (?1,32000,32000,'{}')",
+        [id.get()],
+    )?;
+    assert!(store.audit(id)?.run.status == RunStatus::Interrupted);
+    store.record_limit_hold(id, "provider budget")?;
+    store.release_limit(id)?;
+    let audit = store.audit(id)?;
+    assert!(audit.run.status == RunStatus::Registered);
+    assert!(audit.slot.is_some_and(|slot| slot.recovery_required));
     Ok(())
 }
 
@@ -305,5 +382,187 @@ fn usage_groups_distinguish_projects_trackers_and_utc_weeks() -> anyhow::Result<
     assert_eq!(totals["week"][1]["key"], "2026-12-28");
     assert_eq!(totals["week"][1]["reporting_attempts"], 1);
     assert_eq!(totals["week"][1]["attempts"], 2);
+    Ok(())
+}
+
+#[test]
+fn a_refused_review_creates_no_attempt_and_the_exception_only_applies_to_one_run()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let limits = serde_json::from_str(r#"{"day":{"attempts":1}}"#)?;
+    let store = Store::open_for_write(&path)?.with_limits(limits);
+    let task = || TaskRef::new("fixture".into(), std::num::NonZeroU32::MIN);
+    let id = store.register(task()?)?.id;
+    let other = store.register(task()?)?.id;
+    let call = |run, role| {
+        store.execute(
+            run,
+            &mut Offline {
+                decoder: Codex::default(),
+                cancel: None,
+            },
+            &Request {
+                role,
+                checkout: dir.path(),
+                prompt: "",
+            },
+            Duration::from_secs(3),
+            &AtomicBool::new(false),
+        )
+    };
+    assert!(matches!(
+        call(id, Role::Implement),
+        Err(StoreError::Execution(_))
+    ));
+    assert!(matches!(call(id, Role::Review), Err(StoreError::Limit(_))));
+    assert_eq!(store.attempts(id)?.len(), 1);
+    assert!(store.audit(id)?.limit_hold.is_some());
+    assert_eq!(store.queue_decisions()?[0].reason, "limit");
+    for (value, reason) in [("1", "no increase"), ("2", " ")] {
+        assert!(
+            store
+                .raise_limit(
+                    id,
+                    crate::limits::Scope::Day,
+                    "attempts",
+                    value,
+                    "owner",
+                    reason
+                )
+                .is_err()
+        );
+    }
+    store.raise_limit(
+        id,
+        crate::limits::Scope::Day,
+        "attempts",
+        "2",
+        "owner",
+        "allow review",
+    )?;
+    assert!(store.queue_decisions()?.is_empty());
+    assert!(store.audit(id)?.limit_hold.is_none());
+    assert!(matches!(
+        call(other, Role::Implement),
+        Err(StoreError::Limit(_))
+    ));
+    assert!(store.attempts(other)?.is_empty());
+    assert!(matches!(
+        call(id, Role::Implement),
+        Err(StoreError::Execution(_))
+    ));
+    assert_eq!(store.audit(id)?.limit_raises.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn parallel_runs_share_the_last_attempt() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let db = Store::open_for_write(&path)?;
+    let task = || TaskRef::new("fixture".into(), std::num::NonZeroU32::MIN);
+    let ids = [db.register(task()?)?.id, db.register(task()?)?.id];
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+        let (barrier, path, dir) = (&barrier, &path, &dir);
+        let workers = ids.map(|id| {
+            threads.spawn(move || -> anyhow::Result<bool> {
+                barrier.wait();
+                let db = Store::open_for_write(path)?
+                    .with_limits(serde_json::from_str(r#"{"issue":{"attempts":1}}"#)?);
+                let outcome = db.execute(
+                    id,
+                    &mut Offline {
+                        decoder: Codex::default(),
+                        cancel: None,
+                    },
+                    &Request {
+                        role: crate::provider::Role::Implement,
+                        checkout: dir.path(),
+                        prompt: "",
+                    },
+                    Duration::from_secs(3),
+                    &AtomicBool::new(false),
+                );
+                Ok(matches!(outcome, Err(StoreError::Limit(_))))
+            })
+        });
+        let [first, second] = workers.map(|worker| worker.join().expect("worker panicked"));
+        assert_ne!(first?, second?);
+        anyhow::Ok(())
+    })?;
+    assert_eq!(db.attempts(ids[0])?.len() + db.attempts(ids[1])?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> anyhow::Result<()> {
+    use crate::provider::Invocation;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?.with_limits(serde_json::from_str(
+        r#"{"run":{"attempts":1,"cost_usd":10}}"#,
+    )?);
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    let request = Request {
+        role: Role::Implement,
+        checkout: dir.path(),
+        prompt: "",
+    };
+    let call = |db: &Store, command| {
+        db.execute_prepared(
+            &mut Codex::default(),
+            Duration::from_secs(3),
+            &AtomicBool::new(false),
+            PreparedCall {
+                id,
+                request: &request,
+                project: dir.path(),
+                selection: None,
+                round: None,
+                review_pass: None,
+                version: "fixture",
+                compatibility: false,
+                invocation: Ok(Invocation {
+                    command,
+                    stdin: Vec::new(),
+                }),
+            },
+        )
+    };
+    assert!(matches!(
+        call(
+            &store,
+            std::process::Command::new(dir.path().join("missing"))
+        ),
+        Err(StoreError::Execution(ExecutionError::Io(_)))
+    ));
+    let mut reject = std::process::Command::new("sh");
+    reject.args(["-c",r#"echo '{"type":"turn.failed","error":{"code":"rate_limit_exceeded"},"usage":{"input_tokens":9}}'"#]);
+    assert!(matches!(
+        call(&store, reject),
+        Err(StoreError::Paused { .. })
+    ));
+    let other = Store::open_for_write(&path)?;
+    assert!(matches!(
+        call(&other, std::process::Command::new("false")),
+        Err(StoreError::Paused { .. })
+    ));
+    let audit = other.audit(id)?;
+    assert_eq!(audit.attempts.len(), 2);
+    assert_eq!(audit.attempts[0].status, "not_started");
+    assert_eq!(
+        audit.token_usage.and_then(|usage| usage.input_tokens),
+        Some(9)
+    );
+    assert!(
+        audit
+            .limit_warning
+            .is_some_and(|text| text.contains("cost_usd"))
+    );
     Ok(())
 }

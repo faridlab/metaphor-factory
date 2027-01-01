@@ -65,13 +65,17 @@ enum Command {
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Context {
+        #[cfg(unix)]
+        #[command(subcommand)]
+        action: Option<ContextCommand>,
         #[command(flatten)]
-        target: Target,
-        #[arg(long)]
-        run: RunId,
-        #[arg(long, value_enum)]
-        role: Role,
+        target: Option<Target>,
+        #[arg(long, required = true)]
+        run: Option<RunId>,
+        #[arg(long, value_enum, required = true)]
+        role: Option<Role>,
         #[arg(long, default_value = ".")]
         scope: PathBuf,
         #[arg(long)]
@@ -120,6 +124,24 @@ enum Command {
     Run {
         #[command(subcommand)]
         command: RunCommand,
+    },
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum ContextCommand {
+    /// Preview the implementation files, exclusions and byte counts for a task.
+    Explain {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long, default_value = "HEAD")]
+        base: String,
+        #[arg(long, default_value = ".")]
+        scope: PathBuf,
+        #[arg(long)]
+        task: PathBuf,
+        #[arg(long)]
+        policy: Option<PathBuf>,
     },
 }
 
@@ -173,6 +195,24 @@ enum RunCommand {
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
+    /// Increase a configured provider limit for one run and record the reason.
+    #[cfg(unix)]
+    RaiseLimit {
+        id: RunId,
+        #[arg(long, value_enum)]
+        scope: metaphor_factory::limits::Scope,
+        #[arg(long,value_parser=["attempts","wall_seconds","tokens","cost_usd"])]
+        metric: String,
+        #[arg(long)]
+        value: String,
+        #[arg(long)]
+        operator: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Release a provider hold for a fresh dispatch under the current provider limits.
+    #[cfg(unix)]
+    ReleaseLimit { id: RunId },
     /// Ask the active worker to stop this run.
     #[cfg(unix)]
     Cancel {
@@ -278,16 +318,7 @@ fn main() -> anyhow::Result<()> {
         Command::Plan {
             policy,
             check_environment,
-        } => {
-            let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            let mut plan = policy.plan_with_environment(check_environment);
-            if cli.config.try_exists()?
-                && let Some(worker) = config()?.unattended_worker
-            {
-                plan = plan.with_worker_limits(worker.limits());
-            }
-            write_json(stdout, &plan)
-        }
+        } => preview(&policy, check_environment, &cli.config, stdout),
         #[cfg(unix)]
         Command::CheckProviders { policy } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
@@ -317,40 +348,44 @@ fn main() -> anyhow::Result<()> {
         Command::Console { view } => console::run(view, &config()?, stdout),
         #[cfg(unix)]
         Command::Findings { view } => findings_cli::run(view, &config()?, stdout),
+        #[cfg(unix)]
         Command::Context {
-            target,
-            run,
-            role,
-            scope,
-            with_metaphor_brief,
+            action:
+                Some(ContextCommand::Explain {
+                    root,
+                    base,
+                    scope,
+                    task,
+                    policy,
+                }),
+            ..
         } => {
-            let config = config()?;
-            let selected = target.resolve(&config)?;
-            let record = Store::open_for_read(&config.database_path())?.run(run)?;
-            let description = format!(
-                "DIT {} issue #{}",
-                record.task.tracker(),
-                record.task.issue()
-            );
-            let brief = if with_metaphor_brief {
-                Some(context::metaphor_brief(
-                    &selected.workspace_root,
-                    &target.project,
-                    record.task.tracker(),
-                    record.task.issue(),
-                )?)
-            } else {
-                None
+            let budget = match policy {
+                Some(path) => metaphor_factory::workflow::Policy::decode(&read_input(&path)?)?
+                    .context_budget(),
+                None => context::DEFAULT_BUDGET,
             };
-            let prepared = context::assemble(
-                &selected.project_root,
-                &scope,
-                role,
-                &description,
-                brief.as_deref(),
-            )?;
+            let task = String::from_utf8(read_input(&task)?)?;
+            let prepared = context::implementation(&root, &scope, &base, &task, None, budget)?;
             write_json(stdout, &prepared.snapshot)
         }
+        Command::Context {
+            target: Some(target),
+            run: Some(run),
+            role: Some(role),
+            scope,
+            with_metaphor_brief,
+            ..
+        } => describe_context(
+            &config()?,
+            &target,
+            run,
+            role,
+            &scope,
+            with_metaphor_brief,
+            stdout,
+        ),
+        Command::Context { .. } => anyhow::bail!("context requires a target, run and role"),
         #[cfg(unix)]
         Command::Queue { view } => queue_cli::run(view, &config()?, stdout),
         #[cfg(unix)]
@@ -366,6 +401,62 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(unix)]
+fn preview(
+    policy: &std::path::Path,
+    check_environment: bool,
+    config: &std::path::Path,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let policy = metaphor_factory::workflow::Policy::decode(&read_input(policy)?)?;
+    let mut plan = policy.plan_with_environment(check_environment);
+    if config.try_exists()?
+        && let Some(worker) = Config::load(config)?.unattended_worker
+    {
+        if policy.uses_slot() {
+            policy.verify_worker()?;
+        }
+        plan = plan.with_worker_limits(worker.limits());
+    }
+    write_json(stdout, &plan)
+}
+
+fn describe_context(
+    config: &Config,
+    target: &Target,
+    run: RunId,
+    role: Role,
+    scope: &std::path::Path,
+    with_metaphor_brief: bool,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let selected = target.resolve(config)?;
+    let record = Store::open_for_read(&config.database_path())?.run(run)?;
+    let description = format!(
+        "DIT {} issue #{}",
+        record.task.tracker(),
+        record.task.issue()
+    );
+    let brief = if with_metaphor_brief {
+        Some(context::metaphor_brief(
+            &selected.workspace_root,
+            &target.project,
+            record.task.tracker(),
+            record.task.issue(),
+        )?)
+    } else {
+        None
+    };
+    let prepared = context::assemble(
+        &selected.project_root,
+        scope,
+        role,
+        &description,
+        brief.as_deref(),
+    )?;
+    write_json(stdout, &prepared.snapshot)
+}
+
+#[cfg(unix)]
 fn access_check(
     config: &Config,
     policy: Option<&std::path::Path>,
@@ -375,9 +466,13 @@ fn access_check(
     let worker = config.unattended_worker.as_ref().ok_or_else(|| anyhow::anyhow!(
                 "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
             ))?;
-    if let Some(path) = policy {
-        metaphor_factory::workflow::Policy::decode(&read_input(path)?)?.verify_worker()?;
-    }
+    let context = if let Some(path) = policy {
+        let policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+        policy.verify_worker()?;
+        policy.review_with_files()
+    } else {
+        false
+    };
     let cancel = execution::cancellation(false)?;
     worker.open_with_cancel(&cancel)?;
     if let Some(name) = tracker {
@@ -421,11 +516,45 @@ fn access_check(
                 "location": "host",
                 "cli": ["Claude sign-in", "provider network"],
                 "reviewer": ["supplied review context"],
-                "tools": [],
-                "blocked": ["file tools", "shell", "MCP", "browser"],
+                "tools": if context { vec!["Read","Grep","Glob"] } else { vec![] },
+                "blocked": [if context { "writes" } else { "file tools" }, "shell", "MCP", "browser"],
             },
         }),
     )
+}
+
+#[cfg(unix)]
+fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
+    use std::io::{BufRead, IsTerminal};
+    anyhow::ensure!(
+        io::stdin().is_terminal()
+            && io::stderr().is_terminal()
+            && ![
+                "CODEX_THREAD_ID",
+                "CODEX_SANDBOX",
+                "CLAUDECODE",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "CI"
+            ]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some()),
+        "an interactive operator terminal is required"
+    );
+    anyhow::ensure!(
+        !action.chars().any(char::is_control),
+        "invalid provider limit"
+    );
+    eprintln!(
+        "{action} for run {}. Held work will restart from the base on the next dispatch. Type the run ID to confirm.",
+        id.get()
+    );
+    let mut answer = String::new();
+    io::BufReader::new(io::stdin().lock().take(64)).read_line(&mut answer)?;
+    anyhow::ensure!(
+        answer.trim_end() == id.get().to_string(),
+        "provider limit change was not confirmed"
+    );
+    Ok(())
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -467,6 +596,31 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         }
         #[cfg(unix)]
         RunCommand::Finding { decision } => decide_finding(decision, config, stdout),
+        #[cfg(unix)]
+        RunCommand::RaiseLimit {
+            id,
+            scope,
+            metric,
+            value,
+            operator,
+            reason,
+        } => {
+            confirm_limit(
+                id,
+                &format!("Raise provider limit for {scope} {metric} to {value}"),
+            )?;
+            let store = Store::open_for_write(&config.database_path())?
+                .with_limits(config.provider_limits.clone());
+            store.raise_limit(id, scope, &metric, &value, &operator, &reason)?;
+            write_json(stdout, &store.audit(id)?.limit_raises)
+        }
+        #[cfg(unix)]
+        RunCommand::ReleaseLimit { id } => {
+            confirm_limit(id, "Release provider limit hold")?;
+            let store = Store::open_for_write(&config.database_path())?;
+            store.release_limit(id)?;
+            write_json(stdout, &store.run(id)?)
+        }
         #[cfg(unix)]
         RunCommand::Cancel { id, operator } => {
             let operator = queue_cli::operator_name(operator)?;
@@ -550,7 +704,8 @@ fn execute_workflow(
         "use queue enqueue and queue work with a shared DIT workspace"
     );
     let prepared = execution::Prepared::read(&args.spec, config)?;
-    let store = Store::open_for_write(&config.database_path())?;
+    let store =
+        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
     let cancel = execution::cancellation(terminal)?;
     store.record_target(
         args.id,

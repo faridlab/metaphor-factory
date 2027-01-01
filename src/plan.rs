@@ -1,5 +1,6 @@
 //! The operator-visible execution order for a validated policy.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -7,6 +8,7 @@ use serde::Serialize;
 use crate::gate_environment::{EnvironmentPlan, GateEnvironment};
 use crate::gates::{Baseline, Gate};
 use crate::isolation::{GateIsolation, GateLimits};
+use crate::workflow::slots::{Pool, SlotPlan};
 
 #[derive(Serialize)]
 pub struct Plan<'a> {
@@ -19,6 +21,12 @@ pub struct Plan<'a> {
     implementation_attempts: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     remediation: Option<RepairPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<SlotPlan<'a>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    gate_resources: BTreeMap<&'a str, &'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<&'a crate::workflow::ContextPolicy>,
     steps: Vec<Step<'a>>,
 }
 
@@ -59,7 +67,7 @@ impl GateIsolation {
                 "Gates run on the host with the operator's file and network access. Environment filtering does not sandbox code.".to_owned()
             }
             Self::Container => {
-                let label = if limits.is_some() { "Limits" } else { "Default worker limits" };
+                let label = if limits.is_some() { "Worker limits" } else { "Default worker limits" };
                 let GateLimits { memory_mib, cpus, processes } = limits.unwrap_or_default();
                 let cpu_unit = if cpus == 1 { "CPU" } else { "CPUs" };
                 format!(
@@ -149,8 +157,29 @@ impl<'a> Plan<'a> {
             timeout_seconds,
             implementation_attempts,
             remediation: None,
+            slot: None,
+            gate_resources: BTreeMap::new(),
+            context: None,
             steps,
         }
+    }
+
+    pub(crate) fn with_resources(mut self, slot: Option<&'a Pool>, gates: &'a [Gate]) -> Self {
+        self.slot = slot.map(Pool::plan);
+        self.gate_resources = gates
+            .iter()
+            .filter(|gate| !gate.resources().is_empty())
+            .map(|gate| (gate.name(), gate.resources()))
+            .collect();
+        self
+    }
+
+    pub(crate) fn with_context(
+        mut self,
+        context: Option<&'a crate::workflow::ContextPolicy>,
+    ) -> Self {
+        self.context = context;
+        self
     }
 
     #[must_use]

@@ -29,6 +29,8 @@ cargo run -- run show 1
 
 Registration stores a run linked to the supplied DIT reference in SQLite. It prints the assigned ID and emits a JSON event on stderr. Use the returned ID to reopen the record. Provider execution and DIT state updates are separate workflow steps.
 
+Set optional [provider limits](docs/local-audit.md#provider-limits) in the operator configuration to share attempt, time, token and reported cost budgets across direct and scheduled work.
+
 `run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. If the runner stopped before recording an outcome, check that its earlier provider processes have stopped before running `run recover <id> --confirmed-stopped`.
 
 `run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures.
@@ -87,6 +89,16 @@ metaphor-factory plan --policy policy.json
 
 The versioned JSON plan shows the write scope, timeout, implementation attempt limit and ordered dependencies from implementation through human approval. Gate steps show names and kinds. Run the preview before selecting a target or registering a DIT issue.
 
+Add `"context": {}` to the policy for up to 64 KiB of implementation context. This includes whole committed files and a short ranked list of additional paths with reasons. The implementer can open those files in the checkout. The selection can miss relevant files. Set `"context": {"budget_bytes": 32768}` for a smaller allowance. Omitting `context` or setting the budget to zero keeps the original prompt. The reviewer still receives the tested patch, handoff and scoped guidance.
+
+Preview the selection from a project checkout without starting a run or printing file contents.
+
+```sh
+metaphor-factory context explain --task task.md --base "$BASE_COMMIT" --policy policy.json
+```
+
+The defaults are the current directory for `--root`, `HEAD` for `--base` and `.` for `--scope`. Without `--policy`, this preview uses the 64 KiB allowance. See [context snapshots](docs/local-audit.md#context-snapshots) for ranking, exclusions and limits.
+
 Set the top-level policy field `"gate_isolation": "container"` to require the [offline worker](docs/continuation.md#isolated-workers) for every native gate, including baselines and repairs. A missing worker, engine or pinned image holds the run before provider checks. Codex and Claude keep their host sign-ins. The plan shows the gate level and its limits.
 
 Omitting the field or choosing `"trusted_local"` permits gates to run with the operator's file and network access. A configured `unattended_worker` still enforces container gates for every policy. Container gates default to 4096 MiB of memory, 4 CPUs and 1024 processes. For a larger Rust link step, set `"limits": {"memory_mib": 8192}` inside `unattended_worker` in `factory.json`. See the [worker example and ranges](docs/continuation.md#gate-limits). A preview without a worker configuration labels the container limits as defaults.
@@ -113,6 +125,8 @@ metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR
 Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
 
 Set `retention_days` in `factory.json` to enable cleanup. `metaphor-factory clean` reports the recorded paths it can remove and estimates the bytes they occupy. Use `clean --apply` to remove them. Cleanup considers cancelled runs, runs explicitly superseded by a replacement, and approved runs with completed integration. A worktree must be detached, clean including ignored files, and have its revision reachable from a local branch. Audit history, handoff, reviews and receipts are retained. Gate and completion logs named by their receipts can expire with the run.
+
+Review defaults to `"mode": "patch_only"` in the `review` section. To let Claude inspect callers, helpers and tests, set `"review": {"mode": "context"}` in the operator policy. Context review requires a Claude Code installation that documents file confinement. Read the [review permissions and evidence](docs/local-audit.md#review-permissions-and-evidence) before enabling it. Both modes split large patches by file and record each pass.
 
 Set `review.blocking_severity` to `critical`, `major`, `minor`, or `nit` to choose the lowest blocking severity. The default is `minor`. The console shows all findings grouped by severity and marks locations outside the reviewed patch or supplied context as unanchored.
 
@@ -151,6 +165,8 @@ Set `review.require_criteria` to `true` to require independent evidence for ever
 Factory saves the requirements in the local database. Each ID is `ac-` plus the lowercase SHA-256 of the trimmed text. Reordering items and changing checkbox marks preserve IDs. Identical text counts once. To suggest gates, add `review.criterion_gates`, a JSON object mapping IDs to arrays of configured gate names. Factory checks these links before implementation.
 
 The implementer returns JSON with `changed_files` and `gates_run` arrays. Factory reports each claim missing from the final handoff as a major finding. The reviewer supplies one evidence row per ID. A gate needs a passing runner receipt on the tested revision. A code reference needs a reviewed file and a one-based line. Use `not_proven` when neither applies.
+
+For a split patch, each file group and the final synthesis must cover every ID. One valid proof in any pass proves the criterion. The private review keeps each pass's evidence under `passes`. When several proofs qualify, Factory displays the first passing gate by name, or the first code reference by path and line if no gate was cited. Blocking findings from every pass still apply.
 
 `console show` and the pull request display the evidence table. `run audit` exports IDs and evidence kinds without the requirement text. An unproven row blocks approval at every severity threshold. To accept that risk, use the criterion ID in the existing finding command.
 
@@ -192,6 +208,8 @@ approved SHA, uses a new delivery branch, records `integration.json`, and
 publishes PR state to DIT. Open and closed PRs stay in review. Integration
 never merges a pull request.
 
+
+Use [run slots and gate limits](docs/run-slots.md) to give parallel local runs separate ports, test databases and scratch directories, and to bound simultaneous builds.
 
 A DIT blocker keeps its run queued until the issue is ready. If the policy, task file, target, or registered DIT checkout changes, the worker holds that run and continues the pass. Restore the approved inputs to proceed. Use `queue list` to inspect holds and [restart recovery](docs/recovery.md) for an interrupted dispatch.
 

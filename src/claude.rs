@@ -1,5 +1,6 @@
-//! Claude Code tool-free review adapter.
+//! Claude Code review adapter. Only a context reviewer can use file tools.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -44,6 +45,7 @@ const REVIEW_SCHEMA: &str = r#"{
 #[derive(Default)]
 pub struct Claude {
     execution: ProviderExecution,
+    reads: Option<Reads>,
     require_criteria: bool,
 }
 
@@ -64,7 +66,87 @@ struct LoginStatus {
     logged_in: bool,
 }
 
+#[derive(Default)]
+struct Reads {
+    pending: BTreeMap<String, String>,
+    opened: BTreeSet<String>,
+}
+
+impl Reads {
+    fn observe(&mut self, event: &Value) {
+        let Some(blocks) = event["message"]["content"].as_array() else {
+            return;
+        };
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("tool_use") if event["type"] == "assistant" => {
+                    if let (
+                        Some(id),
+                        Some(Event::Activity {
+                            kind: Activity::Reading,
+                            path: Some(path),
+                        }),
+                    ) = (block["id"].as_str(), activity(block))
+                    {
+                        self.pending.insert(id.to_owned(), path);
+                    }
+                }
+                Some("tool_result") if event["type"] == "user" => {
+                    if let Some(id) = block["tool_use_id"].as_str()
+                        && let Some(path) = self.pending.remove(id)
+                        && block["is_error"] != true
+                    {
+                        self.opened.insert(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn supports_context(help: &str) -> bool {
+    let words = help.split_whitespace().collect::<Vec<_>>();
+    [
+        "--restricted",
+        "--safe-mode",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--json-schema",
+        "--tools",
+        "--permission-mode",
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--print",
+        "--verbose",
+        "--output-format",
+    ]
+    .iter()
+    .all(|flag| words.contains(flag))
+        && help.contains("dontAsk")
+        && help.contains("stream-json")
+        && words
+            .join(" ")
+            .contains("confines the file tools to the working directories")
+}
+
 impl Adapter for Claude {
+    fn context_reviewer(&self) -> Result<Self, ProviderError> {
+        Ok(Self {
+            execution: self.execution.clone(),
+            reads: Some(Reads::default()),
+            require_criteria: self.require_criteria,
+        })
+    }
+
+    fn take_review_reads(&mut self) -> Vec<String> {
+        let Some(reads) = &mut self.reads else {
+            return Vec::new();
+        };
+        reads.pending.clear();
+        std::mem::take(&mut reads.opened).into_iter().collect()
+    }
+
     fn require_criteria(&mut self, enabled: bool) {
         self.require_criteria = enabled;
     }
@@ -79,8 +161,12 @@ impl Adapter for Claude {
         cancel: &AtomicBool,
     ) -> Result<Capabilities, ProviderError> {
         let probe = |args: &[&str]| {
+            let mut probe = command();
+            if self.reads.is_some() {
+                probe.env("CLAUDE_CODE_SAFE_MODE", "1");
+            }
             self.execution
-                .probe(command(), args, Role::Review, EXECUTABLE, timeout, cancel)
+                .probe(probe, args, Role::Review, EXECUTABLE, timeout, cancel)
         };
         let output = probe(&["--version"])?;
         let label = String::from_utf8_lossy(&output.stdout);
@@ -94,6 +180,9 @@ impl Adapter for Claude {
             return Err(ProviderError::ProbeFailed(EXECUTABLE));
         }
         let help = String::from_utf8_lossy(&output.stdout);
+        if self.reads.is_some() && !supports_context(&help) {
+            return Err(ProviderError::ReviewContext);
+        }
         let available = [
             "--restricted",
             "--safe-mode",
@@ -158,6 +247,17 @@ impl Adapter for Claude {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
+        if let Some(reads) = &mut self.reads {
+            reads.observe(&event);
+            if event["type"] == "result"
+                && let Some(denials) = event["permission_denials"].as_array()
+                && let Some(edit) = denials.iter().find(|entry| is_edit(&entry["tool_name"]))
+            {
+                return Ok(Some(
+                    Activity::Editing.event(edit["tool_input"]["file_path"].as_str()),
+                ));
+            }
+        }
         let subtype = event.get("subtype").and_then(Value::as_str);
         let normalized = match event
             .get("type")
@@ -165,6 +265,21 @@ impl Adapter for Claude {
             .ok_or(ProviderError::InvalidField("type"))?
         {
             "system" if subtype == Some("init") => {
+                // StructuredOutput returns the schema result and has no file access.
+                if self.reads.is_some()
+                    && (event["tools"].as_array().is_some_and(|tools| {
+                        tools.iter().any(|name| {
+                            !matches!(
+                                name.as_str(),
+                                Some("Read" | "Grep" | "Glob" | "StructuredOutput")
+                            )
+                        })
+                    }) || event["mcp_servers"]
+                        .as_array()
+                        .is_some_and(|servers| !servers.is_empty()))
+                {
+                    return Err(ProviderError::ReviewContext);
+                }
                 let session = event
                     .get("session_id")
                     .and_then(Value::as_str)
@@ -179,11 +294,42 @@ impl Adapter for Claude {
                 }
             }
             "system" if subtype == Some("thinking_tokens") => Activity::Thinking.event(None),
+            "assistant" if event["error"] == "rate_limit" => Event::RateLimited {
+                usage: None,
+                terminal: false,
+            },
             "assistant" => event["message"]["content"]
                 .as_array()
-                .and_then(|blocks| blocks.iter().find_map(activity))
+                .and_then(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(activity)
+                        .max_by_key(|event| match event {
+                            Event::Activity {
+                                kind: Activity::Editing | Activity::RunningCommand,
+                                ..
+                            } => 2,
+                            Event::Activity {
+                                kind: Activity::Reading,
+                                ..
+                            } => 1,
+                            _ => 0,
+                        })
+                })
                 .unwrap_or(Event::Progress),
             "stream_event" => activity(&event["event"]["content_block"]).unwrap_or(Event::Progress),
+            "rate_limit_event" if event["rate_limit_info"]["status"] == "rejected" => {
+                Event::RateLimited {
+                    usage: None,
+                    terminal: false,
+                }
+            }
+            "result" if event["is_error"] == true && event["api_error_status"] == 429 => {
+                Event::RateLimited {
+                    usage: usage(&event).reported(),
+                    terminal: true,
+                }
+            }
             "result"
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
@@ -218,12 +364,19 @@ impl Claude {
                 "--no-session-persistence",
                 "--strict-mcp-config",
                 "--tools",
-                "",
+                if self.reads.is_some() {
+                    "Read,Grep,Glob"
+                } else {
+                    ""
+                },
                 "--permission-mode",
                 "dontAsk",
                 "--no-chrome",
             ])
             .current_dir(request.checkout);
+        if self.reads.is_some() {
+            command.arg("--disable-slash-commands");
+        }
         if let Some(selection) = selection {
             command.args(["--model", &selection.model]);
             if let Some(effort) = &selection.effort {
@@ -289,7 +442,13 @@ fn usage(event: &Value) -> Usage {
     }
 }
 
-// The capture lacks stream_event, tool_use, structured_output and error results.
+fn is_edit(name: &Value) -> bool {
+    matches!(
+        name.as_str(),
+        Some("Write" | "Edit" | "MultiEdit" | "NotebookEdit")
+    )
+}
+
 fn activity(block: &Value) -> Option<Event> {
     match block["type"].as_str()? {
         "thinking" => Some(Activity::Thinking.event(None)),
@@ -297,8 +456,8 @@ fn activity(block: &Value) -> Option<Event> {
             let path = block["input"]["file_path"].as_str();
             match block["name"].as_str()? {
                 "Read" => Some(Activity::Reading.event(path)),
-                "Write" | "Edit" => Some(Activity::Editing.event(path)),
-                "Bash" => Some(Activity::RunningCommand.event(None)),
+                _ if is_edit(&block["name"]) => Some(Activity::Editing.event(path)),
+                "Bash" | "PowerShell" => Some(Activity::RunningCommand.event(None)),
                 _ => None,
             }
         }
@@ -341,6 +500,34 @@ mod tests {
     }
 
     #[test]
+    fn context_reviewer_inherits_the_required_criteria_schema() -> anyhow::Result<()> {
+        let mut adapter = Claude::default();
+        adapter.require_criteria(true);
+        let mut reviewer = adapter.context_reviewer()?;
+        let invocation = reviewer.invocation(
+            &Request {
+                role: Role::Review,
+                checkout: std::path::Path::new("."),
+                prompt: "review",
+            },
+            None,
+        )?;
+        let args: Vec<_> = invocation.command.get_args().collect();
+        let schema = args
+            .windows(2)
+            .find(|pair| pair[0] == "--json-schema")
+            .unwrap()[1];
+        assert_eq!(schema.to_str(), Some(criteria_schema()?.as_str()));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
+        );
+        let legacy = r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"done","findings":[]}}"#;
+        assert!(reviewer.decode(legacy).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn review_has_no_tools_or_external_integrations() -> anyhow::Result<()> {
         let request = Request {
             role: Role::Review,
@@ -363,6 +550,82 @@ mod tests {
         ] {
             assert!(args.iter().any(|arg| *arg == flag));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[test]
+    fn context_requires_confinement_and_only_exposes_read_tools() -> anyhow::Result<()> {
+        let help = "--restricted confines the file tools to the working directories --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json --permission-mode dontAsk --disable-slash-commands --no-chrome --print --verbose --output-format";
+        assert!(supports_context(help));
+        for missing in [
+            "--tools",
+            "--disable-slash-commands",
+            "confines",
+            "--restricted",
+            "--permission-mode",
+        ] {
+            assert!(!supports_context(&help.replace(missing, "missing")));
+        }
+        let reviewer = Claude::default().context_reviewer()?;
+        let invocation = reviewer.invocation(
+            &Request {
+                role: Role::Review,
+                checkout: std::path::Path::new("."),
+                prompt: "review",
+            },
+            None,
+        )?;
+        let args: Vec<_> = invocation.command.get_args().collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
+        );
+        assert!(args.iter().any(|arg| *arg == "--disable-slash-commands"));
+        assert!(!args.iter().any(|arg| *arg == "--add-dir"));
+        Ok(())
+    }
+
+    #[test]
+    fn unexpected_tools_hold_context_and_denied_edits_are_observable() -> anyhow::Result<()> {
+        let mut reviewer = Claude::default().context_reviewer()?;
+        for tool in ["Bash", "Write", "WebFetch", "mcp__external"] {
+            let init = serde_json::json!({"type":"system","subtype":"init","session_id":"fixture","tools":["Read",tool]});
+            assert!(matches!(
+                reviewer.decode(&init.to_string()),
+                Err(ProviderError::ReviewContext)
+            ));
+        }
+        let denied = reviewer.decode(r#"{"type":"result","permission_denials":[{"tool_name":"Write","tool_input":{"file_path":"source.rs"}}]}"#)?;
+        assert_eq!(denied, Some(Activity::Editing.event(Some("source.rs"))));
+        Ok(())
+    }
+
+    #[test]
+    fn all_successful_reads_are_evidence_and_a_later_edit_is_visible() -> anyhow::Result<()> {
+        let mut reviewer = Claude::default().context_reviewer()?;
+        let _ = reviewer.decode(
+            r#"{"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"1","name":"Read","input":{"file_path":"one"}},
+            {"type":"tool_use","id":"2","name":"Read","input":{"file_path":"two"}},
+            {"type":"tool_use","id":"3","name":"Read","input":{"file_path":"missing"}}]}}"#,
+        )?;
+        let _ = reviewer.decode(
+            r#"{"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"1"},
+            {"type":"tool_result","tool_use_id":"2","is_error":false},
+            {"type":"tool_result","tool_use_id":"3","is_error":true}]}}"#,
+        )?;
+        assert_eq!(reviewer.take_review_reads(), ["one", "two"]);
+        let event = reviewer.decode(
+            r#"{"type":"assistant","message":{"content":[
+            {"type":"thinking"},{"type":"tool_use","name":"Edit","input":{"file_path":"one"}}]}}"#,
+        )?;
+        assert_eq!(event, Some(Activity::Editing.event(Some("one"))));
         Ok(())
     }
 }

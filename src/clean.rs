@@ -99,6 +99,67 @@ pub(crate) fn record_artifacts(store: &Store, run: RunId, path: &Path) -> io::Re
     Ok(())
 }
 
+// Preserve unfinished work before a fresh dispatch. Only move directories
+// whose identities still match those recorded by the previous dispatch.
+pub(crate) fn archive_held_work(
+    store: &Store,
+    id: RunId,
+    source: &Path,
+    state: &Path,
+) -> Result<()> {
+    let root = state.canonicalize()?;
+    let name = format!("run-{}", id.get());
+    let paths = Cleanup {
+        store,
+        root: &root,
+        id,
+        version: schema_version(&store.connection)?,
+        cutoff: None,
+        checkout: root.join("worktrees").join(&name),
+        artifacts: root.join("artifacts").join(&name),
+    };
+    let tree = inside(&root, &paths.checkout)?.is_some();
+    let artifacts = inside(&root, &paths.artifacts)?;
+    if !tree && artifacts.is_none() {
+        return Ok(());
+    }
+    let owner = paths.ownership()?;
+    if tree {
+        ensure!(
+            owner.worktree.as_deref().map(Path::new) == Some(paths.checkout.as_path())
+                && owner.git_dir.as_deref().map(Path::new)
+                    == Some(git_directory(&paths.checkout)?.as_path())
+                && owner.worktree_identity == Some(worktree_identity(&paths.checkout)?),
+            "held checkout no longer matches its record"
+        );
+    }
+    ensure!(
+        artifacts.as_ref().map(identity) == owner.artifacts_identity,
+        "held artifacts no longer match their record"
+    );
+    let archive = tempfile::Builder::new()
+        .prefix(&format!("{name}-held-"))
+        .tempdir_in(&root)?
+        .keep();
+    if tree {
+        let destination = archive.join("worktree");
+        crate::git::output(
+            source,
+            &[
+                "worktree",
+                "move",
+                "--",
+                paths.checkout.to_str().context("invalid checkout path")?,
+                destination.to_str().context("invalid archive path")?,
+            ],
+        )?;
+    }
+    if artifacts.is_some() {
+        fs::rename(paths.artifacts, archive.join("artifacts"))?;
+    }
+    Ok(())
+}
+
 /// Preview or apply the configured retention policy to local run data.
 ///
 /// # Errors
@@ -284,6 +345,10 @@ impl Cleanup<'_> {
                 .iter()
                 .any(|attempt| attempt.status == "running" || attempt.status == "interrupted"),
             "an unfinished attempt needs recovery"
+        );
+        ensure!(
+            audit.slot.is_none() && audit.held_resources.is_empty(),
+            "recorded resources need recovery"
         );
         let worker = self.artifacts.with_extension("worker.json");
         ensure!(
@@ -550,7 +615,8 @@ impl Cleanup<'_> {
         let gate = stem.strip_prefix("gate-").is_some_and(|index| {
             !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
         });
-        let completion = stem == "completion" && receipt.parent() == Some(self.artifacts.as_path());
+        let completion = matches!(stem, "completion" | "slot-prepare" | "slot-remove")
+            && receipt.parent() == Some(self.artifacts.as_path());
         if receipt.extension().is_none_or(|ext| ext != "json") || !(gate || completion) {
             return Ok(None);
         }
@@ -723,7 +789,7 @@ fn git_directory(checkout: &Path) -> Result<PathBuf> {
     Ok(admin)
 }
 
-fn identity(meta: &Metadata) -> String {
+pub(crate) fn identity(meta: &Metadata) -> String {
     format!("{}:{}", meta.dev(), meta.ino())
 }
 

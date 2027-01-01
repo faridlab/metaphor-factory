@@ -35,6 +35,16 @@ access lists describe gates. Add `--tracker NAME` to run the Codex checks agains
 a registered DIT checkout once the state directory exists. Without a tracker,
 the report marks the sandbox check as pending. Neither form calls a model.
 
+Container gates have no network access and cannot see a run slot's cache or
+temporary directory. Factory rejects `slot` before claiming work whenever
+`"gate_isolation": "container"` or a configured `unattended_worker` selects
+container gates. This also applies to a worker running a `trusted_local` policy.
+
+To limit simultaneous builds, omit `slot` and add `"resources": ["rust-build"]`
+to the gate. Factory takes the [shared permits](run-slots.md#operator-limits)
+before checking the mount and starting the container. These counts apply
+across runs in the same store alongside the per-container limits below.
+
 ### Gate limits
 
 For projects with large link steps, set the limits inside `unattended_worker`
@@ -136,8 +146,9 @@ all use the same arrangement.
   Git configuration are inaccessible. Factory runs gates in the container
   and makes commits on the host.
 * The trusted Claude CLI runs on the host with its own sign-in and network.
-  The reviewer receives the supplied context and patch. Factory disables tools,
-  MCP integrations, browser access and session persistence.
+  The reviewer receives the supplied context and patch. Tools are disabled by
+  default. Optional [context review](local-audit.md#review-permissions-and-evidence)
+  permits Read, Grep and Glob in a filtered, read-only copy of the tested commit.
 
 Before claiming a task, Factory runs `codex sandbox` with the same permission
 settings it passes to `codex exec`. Under each profile the canonical executable
@@ -235,7 +246,7 @@ gates separately with its prepared image.
 2. With a disposable project and tracker, run
    `access-check --policy POLICY --tracker NAME`. Require a passed Codex probe
    and confirm that the report lists `/tmp` as blocked for Codex commands,
-   offline gates and a tool-free reviewer.
+   offline gates and the tools allowed by the review policy.
 3. Use a small approved task with explicit model versions and a native gate.
    Run it once with `run execute`, then use separate tasks for `queue work`,
    `queue work --watch` and a manual supervisor `tick` with the approved catalog.

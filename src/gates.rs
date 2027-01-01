@@ -59,6 +59,8 @@ pub struct Gate {
     pub(crate) baseline: Option<Baseline>,
     #[serde(default)]
     environment_variables: GateEnvironment,
+    #[serde(default)]
+    resources: Vec<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -278,6 +280,8 @@ pub enum GateError {
     InvalidCommand,
     #[error("gate environment variables must be distinct shell variable names")]
     EnvironmentVariables,
+    #[error("gate resources must be distinct resource names")]
+    Resources,
     #[error("Orcargo configuration is unavailable: {}", .0.display())]
     MissingOrcargoConfig(PathBuf),
     #[error("Orcargo gate does not match the approved configuration and environment")]
@@ -357,6 +361,10 @@ impl Gate {
         }
     }
 
+    pub(crate) fn resources(&self) -> &[String] {
+        &self.resources
+    }
+
     pub(crate) fn environment_variables(&self) -> &GateEnvironment {
         &self.environment_variables
     }
@@ -364,6 +372,14 @@ impl Gate {
     pub(crate) fn validate_definition(&self) -> Result<(), GateError> {
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(GateError::MissingName);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if self
+            .resources
+            .iter()
+            .any(|name| crate::model_policy::safe_identifier(name).is_none() || !seen.insert(name))
+        {
+            return Err(GateError::Resources);
         }
         if !self.environment_variables.valid() {
             return Err(GateError::EnvironmentVariables);
@@ -469,6 +485,29 @@ impl Gate {
         cancel: &AtomicBool,
         (worker, scanner): (Option<&Worker>, Scanner<'_>),
     ) -> Result<GateRecord, GateError> {
+        self.run_in_slot(
+            root,
+            revision,
+            environment,
+            timeout,
+            cancel,
+            (worker, scanner, None),
+        )
+    }
+
+    pub(crate) fn run_in_slot(
+        &self,
+        root: &Path,
+        revision: &Revision,
+        environment: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        (worker, scanner, slot): (
+            Option<&Worker>,
+            Scanner<'_>,
+            Option<&crate::workflow::slots::Slot>,
+        ),
+    ) -> Result<GateRecord, GateError> {
         if self.name.trim().is_empty() || environment.trim().is_empty() {
             return Err(GateError::MissingName);
         }
@@ -483,6 +522,8 @@ impl Gate {
             self.verify_worker()?;
             command = worker.command(&command, Some(root), MountAccess::Gate(name))?;
             Vec::new()
+        } else if let Some(slot) = slot {
+            self.environment_variables.apply_slot(&mut command, slot)
         } else {
             self.environment_variables.apply(&mut command)
         };
