@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
+mod acceptance;
+#[cfg(unix)]
 pub mod approval;
 pub mod audit;
 #[cfg(unix)]

@@ -81,6 +81,9 @@ impl Store {
                     row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
         ).optional()?.ok_or(ApprovalError::FindingUnavailable)?;
         verify_checkout(Path::new(&checkout), input.revision.as_str())?;
+        if input.finding.starts_with("ac-") && matches!(input.disposition, Disposition::Reject) {
+            return Err(ApprovalError::CriterionDecision);
+        }
         if severity == "critical" && input.confirmation != Some(summary.as_str()) {
             return Err(ApprovalError::FindingConfirmation);
         }
@@ -133,13 +136,15 @@ pub(crate) fn unresolved(
     original: u32,
 ) -> rusqlite::Result<u32> {
     // Legacy reviews may have a count without rows. Keep those blockers. For structured
-    // reviews, the original count consists of the highest severities at the policy threshold.
+    // reviews, unproven criteria always block. The remaining blockers are the
+    // highest severities at the policy threshold. Only Factory generates ac- IDs.
     db.query_row(
         "SELECT ?1 - COUNT(*) FROM finding_decisions d
          JOIN (SELECT id FROM review_findings WHERE attempt_id = ?2
-               ORDER BY CASE severity WHEN 'critical' THEN 4 WHEN 'major' THEN 3 WHEN 'minor' THEN 2 ELSE 1 END DESC, id
+               ORDER BY (id GLOB 'ac-*') DESC, CASE severity WHEN 'critical' THEN 4 WHEN 'major' THEN 3 WHEN 'minor' THEN 2 ELSE 1 END DESC, id
                LIMIT ?1) blocking ON blocking.id = d.finding_id
-         WHERE d.attempt_id = ?2 AND d.revision = ?3 AND d.policy = ?4",
+         WHERE d.attempt_id = ?2 AND d.revision = ?3 AND d.policy = ?4
+           AND (d.finding_id NOT GLOB 'ac-*' OR d.disposition = 'accepted')",
         params![original, attempt, revision, policy], |row| row.get(0),
     )
 }
