@@ -446,6 +446,8 @@ For a Codex successor that checks DIT between interactive sessions, see the [loc
 
 ## Local operator console
 
+Use [private app previews](docs/previews.md) to open a reviewed change on loopback before approval.
+
 Run `metaphor-factory console serve` and open the printed URL on the same machine. Keep that one-use URL private.
 The browser receives a session cookie and redirects to the dashboard. Use Refresh to read new evidence. The
 [web console](docs/decisions/0004-local-console.md) shows owner decisions first, then running, blocked and recent

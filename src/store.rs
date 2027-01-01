@@ -1588,7 +1588,8 @@ impl Store {
         let state = self.state_dir()?;
         let worker = crate::isolation::Worker::recover(state, id, config)?;
         let resources = crate::workflow::slots::cleanup(self, id, None)?;
-        let cleaned = worker || resources;
+        let preview = self.stop_preview(id)?;
+        let cleaned = worker || resources || preview;
         let attempts = self.connection.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
             [id.get()],
