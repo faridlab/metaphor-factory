@@ -10,6 +10,8 @@ mod execution;
 #[cfg(unix)]
 mod findings_cli;
 #[cfg(unix)]
+mod health_cli;
+#[cfg(unix)]
 mod intake;
 #[cfg(unix)]
 mod notify_cli;
@@ -31,8 +33,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use config::Config;
-use metaphor_factory::run::{RunId, TaskRef};
-use metaphor_factory::store::Store;
+use metaphor_factory::run::{Run, RunId, TaskRef};
+use metaphor_factory::store::{Store, StoreError};
 use metaphor_factory::{
     context,
     handoff::{Handoff, MAX_HANDOFF_BYTES},
@@ -146,6 +148,12 @@ enum Command {
     Console {
         #[command(subcommand)]
         view: Option<console::View>,
+    },
+    /// Inspect committed code health and local trends.
+    #[cfg(unix)]
+    Health {
+        #[command(subcommand)]
+        view: health_cli::View,
     },
     /// Inspect repeated review findings and propose prevention.
     #[cfg(unix)]
@@ -294,6 +302,16 @@ enum RunCommand {
         #[arg(long)]
         policy: PathBuf,
     },
+    /// Register the next slice once the integration branch contains this approval.
+    #[cfg(unix)]
+    NextSlice {
+        id: RunId,
+        #[arg(long)]
+        base: String,
+    },
+    /// Stop after this integrated slice and report the remaining titles.
+    #[cfg(unix)]
+    StopSeries { id: RunId },
     /// Approve the reviewed revision or decide a technical plan.
     #[cfg(unix)]
     Approve(ApproveArgs),
@@ -463,6 +481,8 @@ fn main() -> anyhow::Result<()> {
         Command::Console { view } => console::safely(config(), stdout, |config, out| {
             console::run(view, config, out)
         }),
+        #[cfg(unix)]
+        Command::Health { view } => health_cli::run(view, config, stdout),
         #[cfg(unix)]
         Command::Findings { view } => console::safely(config(), stdout, |config, out| {
             findings_cli::run(view, config, out)
@@ -726,6 +746,27 @@ fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn registered(run: &Run, stdout: impl Write) -> anyhow::Result<()> {
+    write_json(
+        io::stderr().lock(),
+        &json!({ "event": "run_registered", "run_id": run.id }),
+    )?;
+    write_json(stdout, run)
+}
+
+fn register(
+    config: &Config,
+    task: TaskRef,
+    #[cfg(unix)] supersedes: Option<RunId>,
+) -> Result<Run, StoreError> {
+    let store = Store::open_for_write(&config.database_path())?;
+    #[cfg(unix)]
+    if let Some(previous) = supersedes {
+        return store.register_replacement(&task, previous);
+    }
+    store.register(task)
+}
+
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match command {
         #[cfg(unix)]
@@ -741,20 +782,13 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             #[cfg(unix)]
             supersedes,
         } => {
-            let task = TaskRef::new(tracker, issue)?;
-            let store = Store::open_for_write(&config.database_path())?;
-            #[cfg(unix)]
-            let run = match supersedes {
-                Some(previous) => store.register_replacement(&task, previous)?,
-                None => store.register(task)?,
-            };
-            #[cfg(not(unix))]
-            let run = store.register(task)?;
-            write_json(
-                io::stderr().lock(),
-                &json!({ "event": "run_registered", "run_id": run.id }),
+            let run = register(
+                config,
+                TaskRef::new(tracker, issue)?,
+                #[cfg(unix)]
+                supersedes,
             )?;
-            write_json(stdout, &run)
+            registered(&run, stdout)
         }
         RunCommand::Show { id } => {
             let store = Store::open_for_read(&config.database_path())?;
@@ -821,6 +855,16 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         }
         #[cfg(unix)]
         RunCommand::Integrate { id, policy } => integrate(id, &policy, config, stdout),
+        #[cfg(unix)]
+        RunCommand::NextSlice { id, base } => {
+            let store = Store::open_for_write(&config.database_path())?;
+            registered(&store.next_slice(id, &base.try_into()?)?, stdout)
+        }
+        #[cfg(unix)]
+        RunCommand::StopSeries { id } => {
+            let store = Store::open_for_write(&config.database_path())?;
+            write_json(stdout, &store.stop_series(id)?)
+        }
         #[cfg(unix)]
         RunCommand::Approve(args) => approve(args, config, stdout),
     }
@@ -963,7 +1007,13 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
         !(integration_required && complete_issue),
         "this run completes DIT through run integrate"
     );
-    let approval = if complete_issue || integration_required {
+    let more = store.more_slices(id)?;
+    anyhow::ensure!(
+        !(more && complete_issue),
+        "only the final slice can complete the issue"
+    );
+    let shared_slice = more && queue_cli::is_shared(&store, id)?;
+    let approval = if complete_issue || integration_required || shared_slice {
         use metaphor_factory::dit::Tracker;
 
         let target = queue_cli::approval_target(&store, id)?;
@@ -1071,7 +1121,9 @@ fn publish_integration(
         tracker.publish_integration(
             task.issue(),
             &receipt,
-            policy.complete_on_merge && matches!(pr.state, PullRequestState::Merged),
+            policy.complete_on_merge
+                && matches!(pr.state, PullRequestState::Merged)
+                && !store.more_slices(id)?,
         )?;
     }
     Ok(receipt)

@@ -457,6 +457,8 @@ fn reviewed_result_survives_pending_cleanup_and_recovery() -> Result<()> {
                 worktree: root.to_owned(),
                 review: serde_json::from_value(json!({"summary":"checked","findings":[]}))?,
                 draft_decision_for_owner: None,
+                health: None,
+                measurement: None,
             })
         },
     )?;

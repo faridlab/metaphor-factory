@@ -97,6 +97,42 @@ pub struct Changes {
     pub files: Vec<PathBuf>,
 }
 
+impl Changes {
+    pub(crate) fn between(
+        root: &Path,
+        base: &Revision,
+        tested: Revision,
+    ) -> Result<Self, WorktreeError> {
+        git::output(
+            root,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                base.as_str(),
+                tested.as_str(),
+            ],
+        )?;
+        let names = git::text(
+            root,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                base.as_str(),
+                tested.as_str(),
+                "--",
+            ],
+        )?;
+        Ok(Self {
+            base: base.clone(),
+            tested,
+            files: names.split_terminator('\0').map(PathBuf::from).collect(),
+        })
+    }
+}
+
 /// Resolve Git's common directory so linked worktrees share the same writer key.
 ///
 /// # Errors
@@ -259,33 +295,7 @@ impl Worktree {
         if !dirty.is_empty() {
             return Err(WorktreeError::Dirty);
         }
-        git::output(
-            &self.path,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                self.base.as_str(),
-                tested.as_str(),
-            ],
-        )?;
-        let names = git::text(
-            &self.path,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                self.base.as_str(),
-                tested.as_str(),
-                "--",
-            ],
-        )?;
-        Ok(Changes {
-            base: self.base.clone(),
-            tested,
-            files: names.split_terminator('\0').map(PathBuf::from).collect(),
-        })
+        Changes::between(&self.path, &self.base, tested)
     }
 
     /// Commit exactly the worktree's current approved paths and capture the result.

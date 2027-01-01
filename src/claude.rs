@@ -27,7 +27,20 @@ const PLAN_SCHEMA: &str = r#"{
         "risks":{"type":"array","items":{"type":"string"}},
         "test_plan":{"type":"array","items":{"type":"string"}},
         "open_questions":{"type":"array","items":{"type":"string"}},
-        "estimated_lines":{"type":"integer"}
+        "estimated_lines":{"type":"integer"},
+        "slices":{"type":"array","items":{
+            "type":"object","additionalProperties":false,
+            "required":["title","criteria","files","estimated_lines","behaviour","test_plan","after"],
+            "properties":{
+                "title":{"type":"string"},
+                "criteria":{"type":"array","items":{"type":"string"}},
+                "files":{"type":"array","items":{"type":"string"}},
+                "estimated_lines":{"type":"integer"},
+                "behaviour":{"type":"string"},
+                "test_plan":{"type":"array","items":{"type":"string"}},
+                "after":{"type":["integer","null"]}
+            }
+        }}
     }
 }"#;
 const REVIEW_SCHEMA: &str = r#"{
@@ -504,8 +517,12 @@ fn plan_output(line: &str, event: &Value) -> Result<String, ProviderError> {
     if !event["structured_output"].is_object() {
         return Err(ProviderError::InvalidField("structured_output"));
     }
-    let reply: Reply =
-        serde_json::from_str(line).map_err(|_| ProviderError::InvalidField("structured_output"))?;
+    let reply: Reply = serde_json::from_str(line).map_err(|_| {
+        crate::provider::TechnicalPlan::slice_error(&event["structured_output"]).map_or(
+            ProviderError::InvalidField("structured_output"),
+            ProviderError::InvalidSlice,
+        )
+    })?;
     Ok(serde_json::to_string(&reply.structured_output)?)
 }
 
@@ -606,6 +623,13 @@ mod tests {
             r#""estimated_lines":99,"estimated_lines":1"#,
         );
         assert!(adapter.decode(&duplicate).is_err());
+        let malformed = event.replace(
+            r#""estimated_lines":1"#,
+            r#""estimated_lines":1,"slices":[{"title":"private text","criteria":false}]"#,
+        );
+        let error = adapter.decode(&malformed).unwrap_err().to_string();
+        assert!(error.contains("slice 1: criteria"), "{error}");
+        assert!(!error.contains("private text"));
         adapter.require_plan(false);
         assert!(adapter.decode(event).is_err());
         Ok(())
