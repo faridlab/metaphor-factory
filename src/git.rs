@@ -15,12 +15,21 @@ pub enum GitError {
     Encoding(#[from] std::string::FromUtf8Error),
     #[error("Git returned an invalid or unresolved Git link")]
     InvalidLink,
+    #[error("Git filter configuration cannot be safely overridden")]
+    FilterConfig,
+    #[error(
+        "Git LFS files require a configured LFS driver and the exact name \"lfs\" in allowed_git_filters in factory.json before claiming this task"
+    )]
+    Lfs,
 }
 
 pub(crate) fn command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .env_remove("GIT_CONFIG")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
@@ -35,11 +44,157 @@ pub(crate) fn command(root: &Path) -> Command {
     command
 }
 
-pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
-    let output = command(root)
-        .arg("--literal-pathspecs")
-        .args(args)
+#[cfg(unix)]
+use crate::safety::allows_git_filter as allowed;
+
+#[cfg(not(unix))]
+fn allowed(_: &str) -> bool {
+    false
+}
+
+// Discover the effective configuration with the same directory, environment
+// and Git administration paths as the operation. Never copy driver commands.
+fn filters(mut config: Command) -> Result<BTreeSet<String>, GitError> {
+    let result = config
+        .args(["config", "--null", "--name-only", "--list"])
         .output()?;
+    if !result.status.success() {
+        return Err(GitError::Failed {
+            command: "config".into(),
+            status: result.status,
+        });
+    }
+    let mut names = BTreeSet::new();
+    for key in result.stdout.split(|&b| b == 0) {
+        let Some(rest) = key.strip_prefix(b"filter.") else {
+            continue;
+        };
+        let rest = std::str::from_utf8(rest).map_err(|_| GitError::FilterConfig)?;
+        if let Some((name, "clean" | "smudge" | "process" | "required")) = rest.rsplit_once('.') {
+            // Git parses the first '=' as the start of the value in -c.
+            if name.contains('=') {
+                return Err(GitError::FilterConfig);
+            }
+            names.insert(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+pub(crate) fn guarded(make: impl Fn() -> Command, args: &[&str]) -> Result<Command, GitError> {
+    let mut cmd = make();
+    let (options, rest) =
+        args.split_at(args.iter().take_while(|arg| arg.starts_with("--")).count());
+    let Some((&action, paths)) = rest.split_first() else {
+        return Err(GitError::FilterConfig);
+    };
+    // Object and metadata reads never convert worktree contents.
+    if !matches!(
+        action,
+        "rev-parse"
+            | "rev-list"
+            | "ls-tree"
+            | "ls-files"
+            | "cat-file"
+            | "merge-base"
+            | "for-each-ref"
+            | "check-ref-format"
+            | "config"
+            | "init"
+            | "remote"
+    ) {
+        for name in filters(make())? {
+            if !allowed(&name) {
+                for setting in ["clean=", "smudge=", "process=", "required=false"] {
+                    cmd.arg("-c").arg(format!("filter.{name}.{setting}"));
+                }
+            }
+        }
+    }
+    cmd.args(options).arg(action);
+    if matches!(action, "diff" | "show" | "log") {
+        for flag in ["--no-ext-diff", "--no-textconv"] {
+            if !paths
+                .iter()
+                .take_while(|&&arg| arg != "--")
+                .any(|&arg| arg == flag)
+            {
+                cmd.arg(flag);
+            }
+        }
+    }
+    cmd.args(paths);
+    Ok(cmd)
+}
+
+#[cfg(unix)]
+fn lfs_configured(root: &Path) -> Result<bool, GitError> {
+    let setting = |key: &str| -> Result<Option<bool>, GitError> {
+        let result = command(root).args(["config", "--get", key]).output()?;
+        match result.status.code() {
+            Some(0) => Ok(Some(!result.stdout.trim_ascii().is_empty())),
+            Some(1) => Ok(None),
+            _ => Err(GitError::Failed {
+                command: "config".into(),
+                status: result.status,
+            }),
+        }
+    };
+    // Git ignores clean and smudge when process is present, even if it is empty.
+    if let Some(ready) = setting("filter.lfs.process")? {
+        return Ok(ready);
+    }
+    Ok(setting("filter.lfs.clean")? == Some(true) && setting("filter.lfs.smudge")? == Some(true))
+}
+
+#[cfg(unix)]
+pub(crate) fn check_lfs(root: &Path, base: &str) -> Result<(), GitError> {
+    use std::io::{Seek, Write};
+    // Resolve attributes from the approved tree, including nested rules and
+    // macros. A host with LFS installed need not use LFS in every repository.
+    let paths = output(root, &["ls-tree", "-rz", "--name-only", base])?;
+    let mut input = tempfile::tempfile()?;
+    input.write_all(&paths)?;
+    input.rewind()?;
+    let attrs = command(root)
+        .args([
+            "check-attr",
+            &format!("--source={base}"),
+            "--stdin",
+            "-z",
+            "filter",
+        ])
+        .stdin(input)
+        .output()?;
+    if !attrs.status.success() {
+        return Err(GitError::Failed {
+            command: "check-attr".into(),
+            status: attrs.status,
+        });
+    }
+    if attrs
+        .stdout
+        .split(|&b| b == 0)
+        .skip(2)
+        .step_by(3)
+        .any(|value| value == b"lfs")
+        && (!allowed("lfs") || !lfs_configured(root)?)
+    {
+        return Err(GitError::Lfs);
+    }
+    Ok(())
+}
+
+pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let output = guarded(
+        || {
+            let mut cmd = command(root);
+            cmd.arg("--literal-pathspecs");
+            cmd
+        },
+        args,
+    )?
+    .output()?;
     if !output.status.success() {
         return Err(GitError::Failed {
             command: args.first().copied().unwrap_or_default().to_owned(),

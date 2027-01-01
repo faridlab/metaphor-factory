@@ -1,5 +1,8 @@
 //! Allocate a single writer for a repository and inspect its actual changes.
 
+#[cfg(unix)]
+mod links;
+
 use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 
@@ -36,6 +39,10 @@ pub enum WorktreeError {
     UnexpectedHead,
     #[error("worktree contains a change outside the approved paths: {}", .0.display())]
     OutOfScope(PathBuf),
+    #[error("tracked symlink {} is absolute, unresolved or outside the checkout. Use a relative link to an existing checkout path", .0.display())]
+    UnsafeLink(PathBuf),
+    #[error("an ignored file reachable through a tracked link changed or cannot be checked: {}", .0.display())]
+    IgnoredTarget(PathBuf),
     #[error("the implementation created a Git repository inside the checkout: {}", .0.display())]
     NestedRepository(PathBuf),
     #[error("a Git link must be empty, unchanged and outside the approved paths: {}", .0.display())]
@@ -145,12 +152,15 @@ impl Worktree {
             &[
                 "worktree",
                 "add",
+                "--no-checkout",
                 "--detach",
                 "--",
                 path.to_str().ok_or(WorktreeError::UnsupportedPath)?,
                 base.as_str(),
             ],
         )?;
+        // Read conditional Git configuration in the new worktree before populating it.
+        git::output(&path, &["reset", "--hard", base.as_str()])?;
         let git_file = fs::read(path.join(".git")).map_err(WorktreeError::Directory)?;
         Ok(Self {
             git_file,

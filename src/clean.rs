@@ -884,29 +884,32 @@ fn detached_registration(list: &[u8], checkout: &Path) -> bool {
 }
 
 fn git(root: &Path, admin: &Path, checkout: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
-    let mut command = Command::new("git");
-    command.current_dir(root);
-    for (key, _) in std::env::vars_os().filter(|(key, _)| key.as_bytes().starts_with(b"GIT_")) {
-        command.env_remove(key);
-    }
-    command
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .args([
-            "--no-optional-locks",
-            "--no-replace-objects",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "submodule.recurse=false",
-            "--git-dir",
-        ])
-        .arg(admin);
-    if let Some(checkout) = checkout {
-        command.arg("--work-tree").arg(checkout);
-    }
-    let output = command.args(args).output()?;
+    let make = || {
+        let mut command = Command::new("git");
+        command.current_dir(root);
+        for (key, _) in std::env::vars_os().filter(|(key, _)| key.as_bytes().starts_with(b"GIT_")) {
+            command.env_remove(key);
+        }
+        command
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "--no-optional-locks",
+                "--no-replace-objects",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "submodule.recurse=false",
+                "--git-dir",
+            ])
+            .arg(admin);
+        if let Some(checkout) = checkout {
+            command.arg("--work-tree").arg(checkout);
+        }
+        command
+    };
+    let output = crate::git::guarded(make, args)?.output()?;
     ensure!(
         output.status.success(),
         "Git {} failed: {}",

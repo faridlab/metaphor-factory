@@ -385,7 +385,7 @@ fn show_criteria(
             "{} | {} | {}{suffix}",
             cell(&key),
             cell(&criterion.text),
-            cell(&criterion.evidence.to_string())
+            cell(&criterion.evidence_label())
         )?;
     }
     Ok(())
