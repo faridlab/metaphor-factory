@@ -506,20 +506,31 @@ fn execute_with_dispatch(
         .map_err(WorkflowError::from)
         .and(workflow_result(run, recorded));
     // Keep the workflow lease until cleanup finishes, including on a failed status write.
-    if let Some((worker, path)) = pending
-        && let Err(cleanup) = worker.finish_recorded(&path)
-    {
-        let outcome = result.as_ref().map_or_else(ToString::to_string, |ready| {
-            format!(
-                "run {} finished with status {} at {}",
-                input.run.get(),
-                status.as_str(),
-                ready.tested.as_str()
-            )
-        });
-        return Err(WorkflowError::WorkerCleanup { outcome, cleanup });
+    match pending {
+        Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
+        None => result,
     }
-    result
+}
+
+fn finish_worker(
+    worker: &crate::isolation::Worker,
+    record: &Path,
+    run: RunId,
+    status: RunStatus,
+    result: Result<ReviewReady, WorkflowError>,
+) -> Result<ReviewReady, WorkflowError> {
+    let Err(cleanup) = worker.finish_recorded(record) else {
+        return result;
+    };
+    let outcome = result.as_ref().map_or_else(ToString::to_string, |ready| {
+        format!(
+            "run {} finished with status {} at {}",
+            run.get(),
+            status.as_str(),
+            ready.tested.as_str()
+        )
+    });
+    Err(WorkflowError::WorkerCleanup { outcome, cleanup })
 }
 
 fn workflow_result(
