@@ -453,9 +453,9 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
         {
             let (round, path) = latest_round_patch(&artifacts)?
                 .ok_or_else(|| anyhow::anyhow!("No patch recorded for run {}.", id.get()))?;
-            let patch = fs::read(path)?;
+            let bytes = fs::read(path)?;
             writeln!(out, "Round {round} patch was not reviewed.")?;
-            writeln!(out, "{}", printable(&String::from_utf8_lossy(&patch)))?;
+            writeln!(out, "{}", printable(&String::from_utf8_lossy(&bytes)))?;
             return Ok(());
         }
         Err(error) => return Err(error),
