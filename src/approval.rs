@@ -57,6 +57,8 @@ pub struct Approval {
     pub recorded_at: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub accepted_findings: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_gates: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bugfix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -492,6 +494,9 @@ impl Store {
                 *accepted_findings.entry(decision.severity).or_default() += 1;
             }
         }
+        let skipped_gates = self.connection.prepare(
+            "SELECT gate FROM gate_decisions WHERE run_id=?1 AND revision=?2 AND outcome='skipped' ORDER BY gate"
+        )?.query_map((run.get(), &revision), |row|row.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(Approval {
             run,
             tested,
@@ -499,6 +504,7 @@ impl Store {
             operator,
             recorded_at,
             accepted_findings,
+            skipped_gates,
             bugfix,
             reading,
             reason,
@@ -564,20 +570,32 @@ pub(crate) fn validate_handoff<'a>(
     if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
         return Err(ApprovalError::Evidence);
     }
+    verified_gates(handoff, input.gates)
+}
+
+pub(crate) fn verified_gates<'a>(
+    handoff: &crate::handoff::Draft,
+    gates: &'a [GateRecord],
+) -> Result<BTreeSet<&'a str>, ApprovalError> {
     let expected: BTreeSet<_> = handoff
         .evidence
         .iter()
         .filter(|item| item.source == EvidenceSource::Runner)
         .map(|item| item.gate.as_str())
         .collect();
-    let actual: BTreeSet<_> = input.gates.iter().map(|gate| gate.name.as_str()).collect();
+    let actual: BTreeSet<_> = gates.iter().map(|gate| gate.name.as_str()).collect();
     if expected != actual
-        || actual.len() != input.gates.len()
+        || actual.len() != gates.len()
+        || !gates.iter().any(|gate| gate.outcome == GateOutcome::Passed)
         || handoff.evidence.iter().any(|item| {
-            item.source == EvidenceSource::Runner && item.outcome != GateOutcome::Passed
+            item.source == EvidenceSource::Runner
+                && !gates
+                    .iter()
+                    .any(|gate| gate.name == item.gate && gate.outcome == item.outcome)
         })
-        || input.gates.iter().any(|gate| {
-            gate.outcome != GateOutcome::Passed
+        || gates.iter().any(|gate| {
+            !matches!(gate.outcome, GateOutcome::Passed | GateOutcome::Skipped)
+                || (gate.outcome == GateOutcome::Skipped) != gate.skipped.is_some()
                 || gate.environment != handoff.environment
                 || gate.revision != handoff.tested
         })
@@ -585,7 +603,11 @@ pub(crate) fn validate_handoff<'a>(
         return Err(ApprovalError::Evidence);
     }
 
-    Ok(actual)
+    Ok(gates
+        .iter()
+        .filter(|gate| gate.outcome == GateOutcome::Passed)
+        .map(|gate| gate.name.as_str())
+        .collect())
 }
 
 pub(crate) fn checked_review(

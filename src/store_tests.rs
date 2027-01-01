@@ -798,3 +798,25 @@ fn local_report_upgrade_preserves_an_ordinary_run() -> anyhow::Result<()> {
         .prepare("SELECT document FROM local_reports")?;
     Ok(())
 }
+
+#[test]
+fn gate_decisions_upgrade_keeps_the_original_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE gate_decisions;")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", REPORTS_VERSION)?;
+    drop(store);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(id)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(id)?)?);
+    Ok(())
+}

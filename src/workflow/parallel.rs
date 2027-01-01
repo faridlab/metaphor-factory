@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Evidence, Gate, GateError, GateOutcome, GateRecord, Revision, Round, WorkflowError, Worktree,
+    Candidate, Gate, GateError, GateOutcome, GateRecord, Revision, Round, WorkflowError, Worktree,
     definition, digest, repair, safety, slots, verify_revision,
 };
 use crate::gates::Operation;
@@ -85,6 +85,7 @@ struct Check<'a> {
     gate: &'a Gate,
     artifact: PathBuf,
     key: String,
+    cache: Option<String>,
     saved: Option<GateRecord>,
 }
 
@@ -147,6 +148,7 @@ impl Round<'_> {
             record.persist(&input.state_dir.join(artifact))?;
             Ok(record)
         });
+        let checkpoint = checkpoint.filter(|_| !input.policy.document.selecting());
         let receipt = match (&result, checkpoint) {
             (Ok(record), Some((key, slot))) if record.outcome == GateOutcome::Passed => Some((
                 key,
@@ -168,11 +170,11 @@ impl Round<'_> {
     pub(super) fn verify_gates(
         &self,
         operation: &definition::Operation,
-        tested: &Revision,
-        artifacts: &Path,
-        records: &mut Vec<GateRecord>,
-        evidence: &mut Vec<Evidence>,
+        current: &mut Candidate,
     ) -> Result<Option<GateRecord>, WorkflowError> {
+        let tested = &current.changes.tested;
+        let artifacts = &current.directory;
+        let selection = &current.selection;
         let policy = &self.input.policy.document;
         let slot = digest(&serde_json::to_vec(&self.slot)?);
         let mut remaining = operation.gates.as_slice();
@@ -194,8 +196,16 @@ impl Round<'_> {
                     gate.verify_target(self.checkout.path(), self.input.orcargo)?;
                 }
                 let artifact = artifacts.join(format!("gate-{index}.json"));
-                let saved = self.cached_gate(index, gate, tested, &artifact, &slot)?;
+                let (saved, cache) = if policy.selecting() {
+                    selection.lookup(self, gate, tested, &artifact)?
+                } else {
+                    (
+                        self.cached_gate(index, gate, tested, &artifact, &slot)?,
+                        None,
+                    )
+                };
                 checks.push(Check {
+                    cache,
                     gate,
                     artifact,
                     key: format!("$.g{index}"),
@@ -203,7 +213,12 @@ impl Round<'_> {
                 });
             }
             if width > 0 {
-                self.run_checks(&mut checks, tested, &slot)?;
+                self.run_checks(&mut checks, tested, tested, &slot)?;
+                for check in &checks {
+                    if let Some(record) = &check.saved {
+                        self.save_decision(&check.artifact, record, check.cache.as_deref())?;
+                    }
+                }
             }
             for check in checks {
                 let gate = check.gate;
@@ -217,6 +232,9 @@ impl Round<'_> {
                             .then_some((check.key.as_str(), slot.as_str())),
                     )?,
                 };
+                if width == 0 {
+                    self.save_decision(&check.artifact, &record, check.cache.as_deref())?;
+                }
                 // A cancelled sibling can precede the first actual failure.
                 if record.cancelled() {
                     continue;
@@ -224,24 +242,46 @@ impl Round<'_> {
                 if gate.baseline.is_some() {
                     self.record_comparison(&record)?;
                 }
-                if record.outcome != GateOutcome::Passed {
-                    if self.number.is_some()
-                        && gate.repairable(&record, self.input.worker.is_some())
-                    {
+                if !matches!(record.outcome, GateOutcome::Passed | GateOutcome::Skipped) {
+                    let isolated = self.input.worker.is_some();
+                    if self.number.is_some() && gate.repairable(&record, isolated) {
                         return Ok(Some(record));
+                    }
+                    if policy.repeat_failed && gate.failed_test(&record, isolated) {
+                        self.diagnose(&record, current, 0)?;
                     }
                     return Err(WorkflowError::GateHeld(record.hold_reason()));
                 }
-                evidence.push(record.evidence(check.artifact));
-                records.push(record);
+                current.evidence.push(record.evidence(check.artifact));
+                current.records.push(record);
             }
         }
         Ok(None)
     }
 
+    // Keep the original checkout pinned while testing a clean copy of either revision.
+    pub(super) fn check_copy(
+        &self,
+        gate: &Gate,
+        current: &Revision,
+        tested: &Revision,
+        artifact: &Path,
+    ) -> Result<GateRecord, WorkflowError> {
+        let mut check = Check {
+            gate,
+            artifact: artifact.to_owned(),
+            cache: None,
+            key: String::new(),
+            saved: None,
+        };
+        self.run_checks(std::slice::from_mut(&mut check), current, tested, "")?;
+        check.saved.ok_or(WorkflowError::ReviewMismatch)
+    }
+
     fn run_checks(
         &self,
         checks: &mut [Check<'_>],
+        current: &Revision,
         tested: &Revision,
         slot: &str,
     ) -> Result<(), WorkflowError> {
@@ -257,7 +297,7 @@ impl Round<'_> {
             .cloned()
             .collect();
         limits.run(self.store, input.run, &resources, self.cancel, || {
-            verify_revision(self.checkout.path(), tested)?;
+            verify_revision(self.checkout.path(), current)?;
             let mut trees = Vec::new();
             let mut jobs = Vec::new();
             for check in &pending {
@@ -304,7 +344,7 @@ impl Round<'_> {
                 }
             }
             result?;
-            Ok(verify_revision(self.checkout.path(), tested)?)
+            Ok(verify_revision(self.checkout.path(), current)?)
         })
     }
 

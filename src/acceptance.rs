@@ -532,7 +532,10 @@ pub(crate) fn claim_findings(
             handoff
                 .evidence
                 .iter()
-                .filter(|item| item.source == EvidenceSource::Runner)
+                .filter(|item| {
+                    item.source == EvidenceSource::Runner
+                        && item.outcome == crate::handoff::GateOutcome::Passed
+                })
                 .map(|item| item.gate.as_str())
                 .collect(),
         ),

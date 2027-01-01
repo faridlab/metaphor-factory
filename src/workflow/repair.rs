@@ -15,8 +15,9 @@ use crate::{
     worktree::{Changes, Worktree},
 };
 
-fn outcome_name(outcome: GateOutcome) -> &'static str {
+pub(super) fn outcome_name(outcome: GateOutcome) -> &'static str {
     match outcome {
+        GateOutcome::Skipped => "skipped",
         GateOutcome::Passed => "passed",
         GateOutcome::Failed => "failed",
         GateOutcome::Unavailable => "unavailable",
@@ -154,10 +155,12 @@ impl Round<'_> {
 pub(super) fn definitions(policy: &Policy, root: &Path) -> BTreeSet<PathBuf> {
     let mut paths = BTreeSet::new();
     paths.extend(policy.project_path.iter().cloned());
+    let probes: Vec<_> = policy.document.probes().collect();
     for path in policy
         .document
         .gates
         .iter()
+        .chain(&probes)
         .flat_map(Gate::definition_paths)
     {
         let file = root.join(path);

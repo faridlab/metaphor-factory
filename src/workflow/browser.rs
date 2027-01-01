@@ -210,7 +210,7 @@ impl Settings {
         artifact: &Path,
     ) -> Result<Option<GateRecord>, WorkflowError> {
         let input = round.input;
-        if !self.needed(&changes.files) {
+        if !input.policy.document.selecting() && !self.needed(&changes.files) {
             write_record(
                 &artifact.with_file_name("browser-skipped.json"),
                 &json!({

@@ -394,7 +394,9 @@ impl Round<'_> {
                 return Err(unproven("no conclusive test result on the fixed revision"));
             }
             if record.outcome != GateOutcome::Passed {
-                if step.gate_repairs > 0 && gate.repairable(&record, self.input.worker.is_some()) {
+                if (step.gate_repairs > 0 || self.input.policy.document.repeat_failed)
+                    && gate.repairable(&record, self.input.worker.is_some())
+                {
                     return Ok(Some(record));
                 }
                 return Err(unproven("the regression still fails"));

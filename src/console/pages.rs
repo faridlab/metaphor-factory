@@ -472,13 +472,25 @@ fn timeline(h: &mut Html, id: RunId, after: i64, events: &[AuditEvent]) {
 
 fn gates(h: &mut Html, audit: &RunAudit, events: &[AuditEvent]) {
     h.heading("Gates");
-    if audit.baseline.is_empty() {
+    if !audit.gate_decisions.is_empty() {
+        h.table(&["Gate", "Revision", "Outcome", "Reason"]);
+        for decision in &audit.gate_decisions {
+            h.row(&[
+                &decision.gate,
+                &decision.revision,
+                &decision.outcome,
+                decision.reason.as_deref().unwrap_or(""),
+            ]);
+        }
+        h.end_table();
+    }
+    if audit.baseline.is_empty() && audit.gate_decisions.is_empty() {
         if events.iter().any(|event| event.name == "ci_required") {
             h.note("This review requires GitHub Actions evidence. Inspect the job link and attempt in the terminal.");
         } else {
             h.note("Gate outcomes unknown. Inspect local receipts in the terminal.");
         }
-    } else {
+    } else if !audit.baseline.is_empty() {
         h.table(&["Gate", "Baseline", "After change"]);
         for gate in &audit.baseline {
             h.row(&[

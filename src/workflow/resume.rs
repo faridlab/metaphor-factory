@@ -572,7 +572,8 @@ impl Restart {
             }
         }
         let policy = &input.policy.document;
-        if policy.slot.is_some()
+        if policy.selecting()
+            || policy.slot.is_some()
             || policy.browser.is_some()
             || policy.migrations.is_some()
             || policy.hidden_scenarios.is_some()
@@ -788,7 +789,7 @@ impl Round<'_> {
         artifact: &Path,
         slot: &str,
     ) -> Result<Option<GateRecord>, WorkflowError> {
-        if !gate.reusable() {
+        if self.input.policy.document.selecting() || !gate.reusable() {
             return Ok(None);
         }
         let key = format!("$.g{index}");
