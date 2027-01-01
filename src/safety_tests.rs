@@ -223,3 +223,25 @@ fn resume_distinguishes_a_live_runner_from_an_unknown_identity() -> anyhow::Resu
     processes::check_stopped(state.path(), id, None, true)?;
     Ok(())
 }
+
+#[test]
+fn work_beside_a_run_leaves_no_marker_that_blocks_its_resume() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let _scope = enter(dir.path(), &Watchdog::default(), None);
+    let _run = for_run(RunId::new(1)?);
+    let marker = || -> anyhow::Result<bool> {
+        let file = processes::reserve()?.ok_or_else(|| anyhow::anyhow!("no marker"))?;
+        let name = file.path().file_name().unwrap_or_default();
+        Ok(name.to_string_lossy().starts_with("group-run-1-"))
+    };
+    assert!(marker()?);
+    {
+        let _beside = install(beside_run());
+        assert!(!marker()?);
+        // The emergency stop still reaches this work.
+        stop(dir.path(), "operator")?;
+        assert!(check().is_err());
+    }
+    assert!(marker()?);
+    Ok(())
+}
