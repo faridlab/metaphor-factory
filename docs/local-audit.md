@@ -34,18 +34,18 @@ Set `provider_limits` in the operator's `factory.json`, alongside `state_dir`. F
 }
 ```
 
-Each scope accepts any combination of the four fields. Omit a field to leave it unrestricted. Zero blocks new calls. Use nonnegative integers except for `cost_usd`, which accepts fractional dollars. The operator controls the configuration and SQLite state. Keep both outside agent-writable directories. Use the same configuration and state for direct runs, queue workers and scheduled passes. Restart watching workers after a configuration change. A worker loads its limits once and never consults the agent's checkout for them.
+Each scope accepts any combination of the fields above and `sessions`, the maximum number of concurrent provider calls. Omit a field to leave it unrestricted. Zero blocks new calls. Use nonnegative integers except for `cost_usd`, which accepts fractional dollars. The operator controls the configuration and SQLite state. Keep both outside agent-writable directories. Use the same configuration and state for direct runs, queue workers and scheduled passes. Restart watching workers after a configuration change. A worker loads its limits once and never consults the agent's checkout for them.
 
 The approved workflow policy still sets `timeout_seconds`, retries through `attempts`, and gate repairs through `remediation.gate_attempts`. Those settings depend on the task. A shared allowance must cover different policies, including successive runs on the same issue. Changing an operator limit leaves the policy digest intact. The worker's `--jobs` and repository writer lease still bound simultaneous work.
 
 - A run covers all its provider attempts, including retries, repairs and independent review. With limits enabled, uncached synthetic model calls made by the workflow count too. Local installation and sign-in probes consume no attempt. Standalone `check-providers` runs outside a workflow and has no run or state database.
 - An issue combines the tracker name and issue number across runs. A project uses the same hashed source root as `console usage`. These scopes cover retained local history. Attempts from before project telemetry have no project key.
 - A day spans local midnight to the next local midnight on the runner. Attempts, tokens and prices belong to the start day. Wall time sums provider elapsed seconds, including active attempts, with only the portion since midnight counted for the day. Parallel calls each contribute time.
-- Tokens are input plus output. Only reported USD prices count. An incomplete total is a lower bound. Factory reports missing data in `run audit` and `console show`. Set attempts and time as fallbacks for providers that omit usage.
+- Tokens are input plus output. Only reported USD prices count as usage. An incomplete total is a lower bound. Factory reports missing data in `run audit` and `console show`. Set attempts and time as fallbacks for providers that omit usage.
 
-Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A provider process that could not start releases its attempt reservation. Waiting for a run slot or a shared gate resource uses no provider time. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. Token and price limits can only block the next call once usage is known.
+Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A provider process that could not start releases its attempt reservation. Waiting for a run slot or a shared gate resource uses no provider time. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. For [parallel review passes](run-slots.md#parallel-work-inside-one-run), running estimates also count toward token and price limits during admission.
 
-A refusal creates no attempt. Inspect `queue decisions` and `run audit <id>` for the scope, amount used and threshold. A held workflow returns the issue to `todo` and stays `gate_held` until an operator acts. To raise one configured threshold for a single run, use an interactive operator terminal and confirm the run ID.
+A refused call creates no attempt. Earlier reservations in the same batch become `not_started` if admission fails. Inspect `queue decisions` and `run audit <id>` for the scope, amount used and threshold. A held workflow returns the issue to `todo` and stays `gate_held` until an operator acts. To raise one configured threshold for a single run, use an interactive operator terminal and confirm the run ID.
 
 ```sh
 metaphor-factory --config "$CONFIG" run raise-limit "$RUN" \
@@ -61,7 +61,7 @@ Structured provider rejections start a shared pause of 5 seconds. Repeated rejec
 
 ## Execution boundaries
 
-- Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and a single provider execution lock per state database.
+- Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and one provider execution lock per run, shared by the read-only passes in a review batch.
 - Claude review defaults to restricted mode with tools disabled. The default input includes scoped guidance, the patch and the validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
 - The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Native, Orcargo, and Metaphor completion checks inherit a basic host environment. Additional names are declared separately for each check. Names resembling credentials are withheld even when requested.
 - Factory consumes native checks and read-only Orcargo health or readiness checks. A project release or production operation follows its existing owner-controlled procedure.

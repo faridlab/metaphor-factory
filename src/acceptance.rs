@@ -464,6 +464,7 @@ pub(crate) fn blocker(id: &str, text: &str) -> RecordedFinding {
     RecordedFinding {
         id: id.to_owned(),
         anchored: false,
+        reviewers: Vec::new(),
         details: ReportedFinding {
             severity: Severity::Major,
             category: "acceptance_criterion".into(),

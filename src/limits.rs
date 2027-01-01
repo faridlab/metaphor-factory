@@ -34,6 +34,8 @@ impl fmt::Display for Scope {
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sessions: Option<u64>,
     attempts: Option<u64>,
     wall_seconds: Option<u64>,
     tokens: Option<u128>,
@@ -51,10 +53,29 @@ fn price<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::E
     Ok(value)
 }
 
+// A projection belongs to a running review only. Keep it separate from
+// provider-reported usage, including after interruption or recovery.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reservation {
+    tokens: u64,
+    cost_usd: f64,
+}
+
+impl Reservation {
+    pub(crate) fn valid(self) -> bool {
+        self.tokens > 0
+            && i64::try_from(self.tokens).is_ok()
+            && self.cost_usd.is_finite()
+            && self.cost_usd > 0.0
+    }
+}
+
 pub type Limits = BTreeMap<Scope, Budget>;
 
 #[derive(Default)]
 struct Total {
+    sessions: u64,
     attempts: u64,
     seconds: u64,
     running: Vec<(i64, i64)>,
@@ -108,6 +129,7 @@ fn decide(limits: &Limits, totals: &BTreeMap<Scope, Total>, now: i64) -> Result<
     for (&scope, cap) in limits {
         let total = &totals[&scope];
         for (metric, values) in [
+            ("sessions", reached(&total.sessions, cap.sessions.as_ref())),
             ("attempts", reached(&total.attempts, cap.attempts.as_ref())),
             (
                 "wall_seconds",
@@ -130,6 +152,20 @@ fn decide(limits: &Limits, totals: &BTreeMap<Scope, Total>, now: i64) -> Result<
     Ok(warning)
 }
 
+fn reservation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Reservation>> {
+    row.get::<_, Option<String>>(10)?
+        .map(|text| {
+            serde_json::from_str::<Reservation>(&text).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    10,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
+}
+
 fn totals(
     db: &Connection,
     id: RunId,
@@ -149,7 +185,11 @@ fn totals(
         "SELECT a.run_id = current_run.id, r.tracker = current_run.tracker AND r.issue = current_run.issue,
                 u.project IS ?2, unixepoch(a.started_at), unixepoch(a.finished_at),
                 u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds,
-                a.status='cancelled' AND EXISTS(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.name='owner_stopped')
+                a.status='cancelled' AND EXISTS(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.name='owner_stopped'),
+                CASE WHEN a.status='running' THEN (
+                    SELECT d.summary FROM attempt_events e JOIN event_details d ON d.event_id=e.id
+                    WHERE e.attempt_id=a.id AND e.name='review_reservation'
+                ) END
          FROM attempts a JOIN runs r ON r.id=a.run_id JOIN runs current_run ON current_run.id=?1
          LEFT JOIN attempt_usage u ON u.attempt_id=a.id
          LEFT JOIN attempt_timeouts t ON t.attempt_id=a.id
@@ -174,6 +214,7 @@ fn totals(
         let input: Option<i64> = row.get(5)?;
         let output: Option<i64> = row.get(6)?;
         let cost: Option<f64> = row.get(7)?;
+        let reserved = reservation(row)?;
         // Older attempts lack an exact timeout. Both workflow and compatibility
         // policies allowed at most one hour. Bound the original interval before
         // clipping it to the local day, even if recovery happened much later.
@@ -192,6 +233,7 @@ fn totals(
                     .seconds
                     .saturating_add(end.min(deadline).max(from).abs_diff(from));
             } else {
+                total.sessions += 1;
                 total.running.push((from, deadline));
             }
             // Attribute indivisible reports and reservations to the day of dispatch.
@@ -200,6 +242,11 @@ fn totals(
             }
             if !row.get::<_, bool>(9)? {
                 total.attempts += 1;
+            }
+            if let Some(value) = reserved {
+                total.tokens += u128::from(value.tokens);
+                total.cost += value.cost_usd;
+                continue;
             }
             total.missing_tokens |= input.is_none() || output.is_none();
             total.missing_cost |= cost.is_none();
@@ -233,7 +280,8 @@ impl Store {
     #[must_use]
     pub fn with_limits(mut self, mut limits: Limits) -> Self {
         limits.retain(|_, cap| {
-            cap.attempts.is_some()
+            cap.sessions.is_some()
+                || cap.attempts.is_some()
                 || cap.wall_seconds.is_some()
                 || cap.tokens.is_some()
                 || cap.cost_usd.is_some()
@@ -339,6 +387,37 @@ impl Store {
         project: &str,
         adapter: &dyn crate::provider::Adapter,
     ) -> Result<Transaction<'_>, StoreError> {
+        self.reserve_admission(id, project, adapter, None)
+    }
+
+    pub(crate) fn review_width(
+        &self,
+        adapter: &dyn crate::provider::Adapter,
+        requested: usize,
+        priced: bool,
+    ) -> usize {
+        self.limits
+            .values()
+            .chain(adapter.extra_limits().into_iter().flat_map(Limits::values))
+            .fold(requested, |width, cap| {
+                if !priced && (cap.tokens.is_some() || cap.cost_usd.is_some()) {
+                    return 1;
+                }
+                let sessions = cap
+                    .sessions
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(width);
+                width.min(sessions.max(1))
+            })
+    }
+
+    pub(crate) fn reserve_admission(
+        &self,
+        id: RunId,
+        project: &str,
+        adapter: &dyn crate::provider::Adapter,
+        reservation: Option<Reservation>,
+    ) -> Result<Transaction<'_>, StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let now = clock(&tx)?;
         let account = adapter.adapter_name();
@@ -356,7 +435,39 @@ impl Store {
             .chain(local)
         {
             let history = totals(&tx, id, project, now, limits, provider_id)?;
-            match decide(limits, &history, now) {
+            let decision = decide(limits, &history, now).and_then(|warning| {
+                if let Some(value) = reservation {
+                    for (&scope, cap) in limits {
+                        let total = &history[&scope];
+                        let tokens = total.tokens + u128::from(value.tokens);
+                        let cost = total.cost + value.cost_usd;
+                        if let Some(limit) = cap.tokens
+                            && tokens > limit
+                        {
+                            return Err(Reached {
+                                scope,
+                                metric: "tokens",
+                                used: tokens.to_string(),
+                                limit: limit.to_string(),
+                                warning,
+                            });
+                        }
+                        if let Some(limit) = cap.cost_usd
+                            && cost > limit
+                        {
+                            return Err(Reached {
+                                scope,
+                                metric: "cost_usd",
+                                used: cost.to_string(),
+                                limit: limit.to_string(),
+                                warning,
+                            });
+                        }
+                    }
+                }
+                Ok(warning)
+            });
+            match decision {
                 Ok(warning) => {
                     if !warning.is_empty() {
                         notice(&tx, id, &warning)?;
@@ -405,6 +516,7 @@ impl Budget {
             None
         }
         match metric {
+            "sessions" => increase(&mut self.sessions, value),
             "attempts" => increase(&mut self.attempts, value),
             "wall_seconds" => increase(&mut self.wall_seconds, value),
             "tokens" => increase(&mut self.tokens, value),

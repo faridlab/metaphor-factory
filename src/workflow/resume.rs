@@ -760,31 +760,30 @@ fn cached(
 }
 
 impl Round<'_> {
-    pub(super) fn checked_gate(
+    pub(super) fn cached_gate(
         &self,
         index: usize,
         gate: &Gate,
         tested: &Revision,
         artifact: &Path,
-    ) -> Result<GateRecord, WorkflowError> {
+        slot: &str,
+    ) -> Result<Option<GateRecord>, WorkflowError> {
         if !gate.reusable() {
-            return self.run_gate(gate, tested, artifact, None);
+            return Ok(None);
         }
-        let run = self.input.run.get();
         let key = format!("$.g{index}");
         let path = self.input.state_dir.join(artifact);
-        let slot = digest(&serde_json::to_vec(&self.slot)?);
-        if let Some(record) = cached(self.store, self.input, gate, tested, &path, &key, &slot)? {
-            return Ok(record);
+        let saved = cached(self.store, self.input, gate, tested, &path, &key, slot)?;
+        if saved.is_none() {
+            self.store
+                .connection
+                .execute(
+                    "UPDATE run_checkpoints SET receipts=json_remove(receipts,?2) WHERE run_id=?1",
+                    params![self.input.run.get(), key],
+                )
+                .map_err(StoreError::from)?;
         }
-        self.store
-            .connection
-            .execute(
-                "UPDATE run_checkpoints SET receipts=json_remove(receipts,?2) WHERE run_id=?1",
-                params![run, key],
-            )
-            .map_err(StoreError::from)?;
-        self.run_gate(gate, tested, artifact, Some((&key, &slot)))
+        Ok(saved)
     }
 }
 

@@ -4,7 +4,6 @@ mod cargo;
 mod commands;
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -300,7 +299,8 @@ impl Proposal {
         let cancel = AtomicBool::new(false);
         for gate in &policy.document.gates {
             let temp = tempfile::tempdir()?;
-            let checkout = checkout(root, &self.revision, temp.path())?;
+            let checkout =
+                crate::worktree::Worktree::disposable(root, &self.revision, temp.path())?;
             let result = gate.run_with_worker(
                 &checkout,
                 &self.revision,
@@ -329,46 +329,4 @@ impl Proposal {
         }
         Ok(())
     }
-}
-
-// Keep Git administration outside the worker mount. A private object alternate
-// reads the pinned tree without adding worktree records or locks to the source.
-fn checkout(root: &Path, revision: &Revision, temp: &Path) -> Result<PathBuf> {
-    let objects = git::text(
-        root,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "objects",
-        ],
-    )?;
-    let objects = objects.strip_suffix('\n').unwrap_or(&objects);
-    ensure!(
-        !objects.contains(['\r', '\n']),
-        "Unsupported Git object directory"
-    );
-    let format = if revision.as_str().len() == 64 {
-        "sha256"
-    } else {
-        "sha1"
-    };
-    git::output(
-        temp,
-        &[
-            "init",
-            "--template=",
-            &format!("--object-format={format}"),
-            "--separate-git-dir=metadata",
-            "work",
-        ],
-    )?;
-    fs::create_dir_all(temp.join("metadata/objects/info"))?;
-    fs::write(
-        temp.join("metadata/objects/info/alternates"),
-        format!("{objects}\n"),
-    )?;
-    let path = temp.join("work").canonicalize()?;
-    git::output(&path, &["checkout", "--detach", revision.as_str()])?;
-    Ok(path)
 }

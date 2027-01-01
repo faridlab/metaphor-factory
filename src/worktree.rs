@@ -488,3 +488,55 @@ fn revision(root: &Path) -> Result<Revision, WorktreeError> {
             .try_into()?,
     )
 }
+
+#[cfg(unix)]
+impl Worktree {
+    // Keep Git administration outside the worker mount. A private object alternate
+    // reads the pinned tree without adding worktree records or locks to the source.
+    pub(crate) fn disposable(
+        root: &Path,
+        revision: &Revision,
+        temp: &Path,
+    ) -> Result<PathBuf, WorktreeError> {
+        let objects = git::text(
+            root,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "objects",
+            ],
+        )?;
+        let objects = objects.strip_suffix('\n').unwrap_or(&objects);
+        if objects.contains(['\r', '\n']) {
+            return Err(WorktreeError::UnsupportedPath);
+        }
+        let format = if revision.as_str().len() == 64 {
+            "sha256"
+        } else {
+            "sha1"
+        };
+        git::output(
+            temp,
+            &[
+                "init",
+                "--template=",
+                &format!("--object-format={format}"),
+                "--separate-git-dir=metadata",
+                "work",
+            ],
+        )?;
+        fs::create_dir_all(temp.join("metadata/objects/info")).map_err(WorktreeError::Directory)?;
+        fs::write(
+            temp.join("metadata/objects/info/alternates"),
+            format!("{objects}\n"),
+        )
+        .map_err(WorktreeError::Directory)?;
+        let path = temp
+            .join("work")
+            .canonicalize()
+            .map_err(WorktreeError::Directory)?;
+        git::output(&path, &["checkout", "--detach", revision.as_str()])?;
+        Ok(path)
+    }
+}

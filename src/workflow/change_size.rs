@@ -317,6 +317,7 @@ impl Round<'_> {
         Ok(Some(Finding::Structured(RecordedFinding {
             id: "change-size".into(),
             anchored: false,
+            reviewers: Vec::new(),
             details,
         })))
     }

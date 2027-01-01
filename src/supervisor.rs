@@ -63,7 +63,14 @@ struct RunPoll {
 }
 
 thread_local! {
+    static BATCH_CHILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RUN_POLL: RefCell<Option<RunPoll>> = const { RefCell::new(None) };
+}
+
+// A scoped worker has no database connection. Its owner polls the run and
+// signals the whole batch. Still wait for descendants after the leader exits.
+pub(crate) fn batch_child() {
+    BATCH_CHILD.set(true);
 }
 
 pub(crate) struct Watch(Option<RunPoll>);
@@ -404,10 +411,11 @@ fn manage<T>(
 fn group_exit(child: &mut Child, cancel: &AtomicBool) -> io::Result<Option<ExitStatus>> {
     let status = child.try_wait()?;
     if status.is_some()
-        && RUN_POLL.with_borrow(|slot| {
-            slot.as_ref()
-                .is_some_and(|run| std::ptr::eq(run.signal, std::ptr::from_ref(cancel)))
-        })
+        && (BATCH_CHILD.get()
+            || RUN_POLL.with_borrow(|slot| {
+                slot.as_ref()
+                    .is_some_and(|run| std::ptr::eq(run.signal, std::ptr::from_ref(cancel)))
+            }))
     {
         let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
         if killpg(group, None) != Err(Errno::ESRCH) {
