@@ -16,6 +16,9 @@ pub(crate) struct Config {
     state_dir: PathBuf,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) watchdog: metaphor_factory::safety::Watchdog,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) providers: metaphor_factory::registry::Registry,
     #[cfg(unix)]
     #[serde(default, alias = "limits")]
@@ -95,6 +98,15 @@ impl Config {
 
     pub(crate) fn database_path(&self) -> PathBuf {
         self.state_dir.join("factory.sqlite3")
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn monitor(&self) -> metaphor_factory::safety::Scope {
+        metaphor_factory::safety::enter(
+            &self.state_dir,
+            &self.watchdog,
+            self.unattended_worker.as_ref(),
+        )
     }
 
     #[cfg(unix)]

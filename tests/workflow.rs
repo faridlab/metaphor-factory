@@ -955,6 +955,12 @@ else
         echo 'int main(void) { return 0; }' > src/main.c
         echo 'it("more", () => {});' > src/more.test.ts ;;
     repeated|different) : ;;
+    tree-cycle)
+        if grep -q broken src/main.c; then
+            echo 'int main(void) { return 1; }' > src/main.c
+        else
+            echo 'int main(void) { return broken; }' > src/main.c
+        fi ;;
     cancel) printf '%s\n' '{"event":"started","session":"stop-now"}'; sleep 10 ;;
     script) echo 'exit 0' > src/check.sh ;;
     policy) echo '{"version":2}' > src/rules.json ;;
@@ -1002,6 +1008,7 @@ fn repair_cases() -> Result<()> {
     )?;
     exercise_repair("fixed", &compile, &[1, 2, 2])?;
     let fail = repair_policy(2, "false", &[])?;
+    exercise_repair("tree-cycle", &fail, &[1, 2, 3])?;
     exercise_repair("limit", &fail, &[1, 2, 3])?;
     exercise_repair("repeated", &fail, &[1, 2])?;
     exercise_repair("retry", &fail, &[1, 2, 2])?;
@@ -1258,6 +1265,15 @@ fn check_container_rounds(root: &Path, artifacts: &Path) -> Result<()> {
     Ok(())
 }
 
+fn check_tree_stop(root: &Path, result: &Result<workflow::ReviewReady, WorkflowError>) {
+    assert!(matches!(result, Err(WorkflowError::Cancelled)));
+    assert_eq!(
+        metaphor_factory::safety::reason(root).as_deref(),
+        Some("watchdog: patch returned to an earlier Git tree")
+    );
+    assert!(!root.join("artifacts/run-1/round-3/gate-0.json").exists());
+}
+
 fn check_repair_case(
     case: &str,
     expected: &[u8],
@@ -1287,6 +1303,7 @@ fn check_repair_case(
         result.as_ref().err()
     );
     match case {
+        "tree-cycle" => check_tree_stop(root, &result),
         "container" => {
             result?;
             check_container_rounds(root, &artifacts)?;
@@ -1876,7 +1893,10 @@ if test ! -e answer.txt; then
     if test "$(cat scenario)" = spent; then echo broken > answer.txt; else echo 'valid first' > answer.txt; fi
 elif grep -q broken answer.txt; then
     printf '%s' "$prompt" | grep -q 'Failed mandatory gate'
-    if test "$(cat scenario)" = spent; then echo 'valid first' > answer.txt; else echo 'valid after gate' > answer.txt; fi
+    case "$(cat scenario)" in
+    spent|cycle) echo 'valid first' > answer.txt ;;
+    *) echo 'valid after gate' > answer.txt ;;
+    esac
 else
     for word in 'wrong answer' 'untrusted' 'existing tests' 'answer.txt'; do
         printf '%s' "$prompt" | grep -q "$word"
@@ -1884,7 +1904,7 @@ else
     if printf '%s' "$prompt" | grep -q 'minor note'; then exit 1; fi
     case "$(cat scenario)" in
     cancel) echo '{"event":"started","session":"cancel"}'; sleep 10 ;;
-    gate|spent|dependency) echo broken-again > answer.txt ;;
+    gate|spent|dependency|cycle) echo broken-again > answer.txt ;;
     unchanged) : ;;
     *) echo 'valid repaired' > answer.txt ;;
     esac
@@ -1898,6 +1918,10 @@ echo '{"event":"started","session":"review"}'
 if grep -q first answer.txt; then
     cat ../../initial-review
 else
+    if test "$(cat scenario)" = stop-review; then
+        printf 'operator drill' > ../../stop-all
+        exec sleep 20
+    fi
     for word in 'corrected the calculation' 'wrong answer' 'minor note' '+valid' 'resolutions'; do
         printf '%s' "$prompt" | grep -Fq "$word"
     done
@@ -1916,6 +1940,21 @@ else
     printf '{"event":"completed","output":"{\\"summary\\":\\"checked\\",\\"findings\\":[],\\"resolutions\\":[{\\"id\\":\\"%s\\",\\"status\\":\\"%s\\"}%s]}"}\n' "$1" "$status" "$extra"
 fi
 "#;
+
+#[test]
+fn emergency_stop_during_second_review_releases_the_slot() -> Result<()> {
+    with_fixture_tracker(
+        "emergency_stop_during_second_review_releases_the_slot",
+        || exercise_review_rounds("stop-review"),
+    )
+}
+
+#[test]
+fn repeated_review_patch_holds_only_the_run() -> Result<()> {
+    with_fixture_tracker("repeated_review_patch_holds_only_the_run", || {
+        exercise_review_rounds("cycle")
+    })
+}
 
 #[test]
 fn bounded_review_repairs() -> Result<()> {
@@ -1975,6 +2014,7 @@ echo '{result}'
 fn exercise_review_rounds(case: &str) -> Result<()> {
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();
+    let _watchdog = owner_hold_watchdog(root, case)?;
     let source = root.join("source");
     initialize_source(&source)?;
     fs::create_dir(source.join(".dit"))?;
@@ -2002,7 +2042,7 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
         .id;
     let policy = review_round_policy(
         if case == "off" { 0 } else { 3 },
-        u8::from(matches!(case, "gate" | "spent")),
+        u8::from(matches!(case, "gate" | "spent" | "cycle")),
     )?;
     let cancel = AtomicBool::new(false);
     if case == "same" {
@@ -2028,8 +2068,8 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
         orcargo: None,
         worker: None,
     };
-    if case == "dependency" {
-        return exercise_dependency_repair(&store, &input);
+    if matches!(case, "dependency" | "stop-review") {
+        return exercise_slotted_repair(&store, &input, case);
     }
     let mut writer = FixtureProvider {
         script: REVIEW_REPAIR,
@@ -2059,10 +2099,64 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
             &cancel,
         )
     };
+    assert_eq!(metaphor_factory::safety::reason(root), None, "{case}");
+    if case == "cycle" {
+        assert!(
+            matches!(&result, Err(WorkflowError::ReviewHeld(reason)) if reason.contains("repeated"))
+        );
+        let dir = root.join("artifacts/run-1/round-3");
+        assert!(dir.join("changes.patch").is_file());
+        assert!(!dir.join("gate-0.json").exists());
+    }
     check_review_rounds(case, root, &store, run, result)
 }
 
-fn exercise_dependency_repair(store: &Store, input: &Inputs<'_>) -> Result<()> {
+fn owner_hold_watchdog(root: &Path, case: &str) -> Result<Option<metaphor_factory::safety::Scope>> {
+    if !matches!(
+        case,
+        "dependency" | "missing" | "unchanged" | "cycle" | "budget" | "entry-budget"
+    ) {
+        return Ok(None);
+    }
+    let rules = serde_json::from_value(json!({"issue_failures":1, "consecutive_failures":1}))?;
+    Ok(Some(metaphor_factory::safety::enter(root, &rules, None)))
+}
+
+fn check_stopped_review(
+    store: &Store,
+    input: &Inputs<'_>,
+    db: &rusqlite::Connection,
+) -> Result<()> {
+    let run = input.run;
+    let root = input.state_dir;
+    assert_eq!(store.run(run)?.status.as_str(), "cancelled");
+    let audit = store.audit(run)?;
+    assert!(audit.review.is_none() && audit.slot.is_none() && audit.held_resources.is_empty());
+    assert_eq!(audit.rounds.len(), 2);
+    assert!(
+        root.join("artifacts/run-1/round-1/review-details.json")
+            .is_file()
+    );
+    assert!(!root.join("artifacts/run-1/handoff.json").exists());
+    let revision = audit.rounds[1]
+        .revision
+        .clone()
+        .expect("tested repair")
+        .try_into()?;
+    assert!(store.approve(run, revision, "owner").is_err());
+    let attempts = store.attempts(run)?;
+    assert_eq!(attempts.len(), 4);
+    assert!(attempts[3].events.iter().any(|e| e == "owner_stopped"));
+    let actor: String = db.query_row(
+        "SELECT cancel_operator FROM run_controls WHERE run_id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(actor, "owner");
+    Ok(())
+}
+
+fn exercise_slotted_repair(store: &Store, input: &Inputs<'_>, case: &str) -> Result<()> {
     let root = input.state_dir;
     let db = rusqlite::Connection::open(root.join("factory.sqlite3"))?;
     db.execute_batch(
@@ -2102,7 +2196,12 @@ fn exercise_dependency_repair(store: &Store, input: &Inputs<'_>) -> Result<()> {
         )
     };
     let run = input.run;
+    if case == "stop-review" {
+        assert!(matches!(execute(run), Err(WorkflowError::Cancelled)));
+        return check_stopped_review(store, input, &db);
+    }
     assert!(matches!(execute(run), Err(WorkflowError::GateHeld(_))));
+    assert!(metaphor_factory::safety::reason(root).is_none());
     assert_eq!(store.run(run)?.status.as_str(), "gate_held");
     let audit = store.audit(run)?;
     assert!(audit.review.is_none() && audit.slot.is_none() && audit.held_resources.is_empty());

@@ -43,6 +43,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Stop all Factory work using this state directory, including direct runs.
+    #[cfg(unix)]
+    Stop {
+        #[arg(long, required = true)]
+        all: bool,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Confirm a Factory restart from an interactive operator terminal.
+    #[cfg(unix)]
+    Start {
+        #[arg(long, required = true)]
+        all: bool,
+        #[arg(long)]
+        operator: String,
+    },
     /// Validate the configuration file.
     CheckConfig,
     /// Report gate and provider access. Supply a tracker to test the Codex sandbox.
@@ -304,11 +320,60 @@ fn default_scope() -> PathBuf {
     PathBuf::from(".")
 }
 
+#[cfg(unix)]
+fn stop_all(config: &Config, all: bool, reason: &str, stdout: impl Write) -> anyhow::Result<()> {
+    anyhow::ensure!(all, "stop requires --all");
+    let state = config.state_dir();
+    metaphor_factory::safety::stop(state, reason)?;
+    let cleanup = metaphor_factory::safety::stop_workers(state, config.unattended_worker.as_ref());
+    write_json(
+        stdout,
+        &json!({"stopped":true,"stop_reason":metaphor_factory::safety::reason(state)}),
+    )?;
+    cleanup
+}
+
+#[cfg(unix)]
+fn start_all(
+    config: &Config,
+    all: bool,
+    operator: String,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(all, "start requires --all");
+    let operator = queue_cli::operator_name(Some(operator))?;
+    metaphor_factory::safety::start(config.state_dir(), &operator)?;
+    write_json(stdout, &json!({"stopped":false,"operator":operator}))
+}
+
+fn check_handoff(file: &std::path::Path, stdout: impl Write) -> anyhow::Result<()> {
+    let mut contents = Vec::new();
+    File::open(file)?
+        .take(u64::try_from(MAX_HANDOFF_BYTES)? + 1)
+        .read_to_end(&mut contents)?;
+    let handoff = Handoff::decode(&contents)?;
+    write_json(
+        stdout,
+        &json!({ "version": handoff.details().version, "run_id": handoff.details().run_id, "tested": handoff.details().tested }),
+    )
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let config = || Config::load(&cli.config);
+    #[cfg(unix)]
+    let scope = std::cell::OnceCell::new();
+    let config = || -> Result<Config, config::ConfigError> {
+        let config = Config::load(&cli.config)?;
+        #[cfg(unix)]
+        scope.get_or_init(|| config.monitor());
+        Ok(config)
+    };
     let stdout = io::stdout().lock();
     match cli.command {
+        #[cfg(unix)]
+        Command::Stop { all, reason } => stop_all(&config()?, all, &reason, stdout),
+        #[cfg(unix)]
+        Command::Start { all, operator } => start_all(&config()?, all, operator, stdout),
         #[cfg(unix)]
         Command::AccessCheck { policy, tracker } => {
             access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
@@ -333,15 +398,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::CheckHandoff { file } => {
             config()?;
-            let mut contents = Vec::new();
-            File::open(file)?
-                .take(u64::try_from(MAX_HANDOFF_BYTES)? + 1)
-                .read_to_end(&mut contents)?;
-            let handoff = Handoff::decode(&contents)?;
-            write_json(
-                stdout,
-                &json!({ "version": handoff.details().version, "run_id": handoff.details().run_id, "tested": handoff.details().tested }),
-            )
+            check_handoff(&file, stdout)
         }
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
@@ -470,6 +527,7 @@ fn access_check(
     tracker: Option<&str>,
     stdout: impl Write,
 ) -> anyhow::Result<()> {
+    metaphor_factory::safety::check()?;
     let worker = config.unattended_worker.as_ref().ok_or_else(|| anyhow::anyhow!(
                 "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
             ))?;
@@ -535,21 +593,8 @@ fn access_check(
 
 #[cfg(unix)]
 fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
-    use std::io::{BufRead, IsTerminal};
-    anyhow::ensure!(
-        io::stdin().is_terminal()
-            && io::stderr().is_terminal()
-            && ![
-                "CODEX_THREAD_ID",
-                "CODEX_SANDBOX",
-                "CLAUDECODE",
-                "CLAUDE_CODE_ENTRYPOINT",
-                "CI"
-            ]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some()),
-        "an interactive operator terminal is required"
-    );
+    use std::io::BufRead;
+    metaphor_factory::safety::require_operator()?;
     anyhow::ensure!(
         !action.chars().any(char::is_control),
         "invalid provider limit"
@@ -713,10 +758,26 @@ fn execute_workflow(
         config.shared_dit.is_none(),
         "use queue enqueue and queue work with a shared DIT workspace"
     );
+    metaphor_factory::safety::check()?;
     let prepared = execution::Prepared::read(&args.spec, config)?;
     let store =
         Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
+    store.check_schedule()?;
     let cancel = execution::cancellation(terminal)?;
+    if store.held_result(args.id)? {
+        anyhow::ensure!(
+            store.queue_request(args.id)?.is_none(),
+            "use queue work for queued publication"
+        );
+        let task = store.run(args.id)?.task;
+        let tracker = metaphor_factory::dit::Tracker::Registered(task.tracker());
+        if store.pending_failure(args.id)? {
+            metaphor_factory::workflow::resume_failure(&store, &tracker, args.id, &cancel)?;
+        } else {
+            prepared.resume_review(&store, args.id, &tracker, &cancel)?;
+        }
+        return write_json(stdout, &store.run(args.id)?);
+    }
     store.record_target(
         args.id,
         &args.spec.target.workspace,
@@ -779,6 +840,7 @@ fn approve(
                 Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
                 None => Tracker::Registered(task.tracker()),
             };
+            metaphor_factory::safety::check()?;
             tracker.publish_approval(
                 task.issue(),
                 &publication.issue,
@@ -850,6 +912,7 @@ fn integrate(
             Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
             None => Tracker::Registered(task.tracker()),
         };
+        metaphor_factory::safety::check()?;
         tracker.publish_integration(
             task.issue(),
             &receipt,

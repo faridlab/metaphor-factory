@@ -28,6 +28,7 @@ use crate::{
     provider::{Adapter, ProviderError, Request, Role},
     review::{ReviewMode, ReviewPolicy},
     run::{RunId, RunStatus},
+    safety,
     secret_scan::{Exception, ScanError, Scanner},
     store::{AttemptOptions, RecordedAttempt, RoundMarker, Store, StoreError},
     supervisor::ExecutionError,
@@ -709,6 +710,8 @@ fn execute_with_dispatch(
     cancel: &AtomicBool,
     dispatch: Dispatch,
 ) -> Result<ReviewReady, WorkflowError> {
+    let _scope = safety::for_store(store)?;
+    safety::check()?;
     input.validate_start(cancel)?;
     input.policy.check_assignment(implementation, reviewer)?;
     let _lease = store.lock_workflow(input.run)?;
@@ -741,6 +744,7 @@ fn execute_with_dispatch(
         .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
         .map_err(WorkflowError::from)
         .and_then(|()| {
+            safety::check()?;
             let task = prepare_criteria(
                 store,
                 tracker,
@@ -780,7 +784,7 @@ fn execute_with_dispatch(
         });
     // A cancelled gate can outlive its container client. Keep the claim
     // until the worker confirms removal, even if the process group is gone.
-    if run.as_ref().is_err_and(WorkflowError::cancelled)
+    if (run.as_ref().is_err_and(WorkflowError::cancelled) || safety::check().is_err())
         && let Some((worker, path)) = pending.take()
         && let Err(cleanup) = worker.finish_recorded(&path)
     {
@@ -801,7 +805,52 @@ fn execute_with_dispatch(
         Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
         None => result,
     };
-    store.set_status(input.run, status)?;
+    finish_run(store, input.run, &claim, status, result)
+}
+
+fn finish_run(
+    store: &Store,
+    id: RunId,
+    claim: &crate::dit::Claim,
+    status: RunStatus,
+    result: Result<ReviewReady, WorkflowError>,
+) -> Result<ReviewReady, WorkflowError> {
+    if status != RunStatus::Interrupted && safety::check().is_err() {
+        let reviewed = store
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM reviews WHERE run_id=?1)",
+                [id.get()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(StoreError::from)?;
+        let held = if reviewed {
+            RunStatus::TrackerHeld
+        } else {
+            RunStatus::Cancelled
+        };
+        store.hold_result(id, claim, held)?;
+        return Err(WorkflowError::Cancelled);
+    }
+    store.set_status(id, status)?;
+    if !matches!(status, RunStatus::Interrupted | RunStatus::TrackerHeld) {
+        // Owner decisions break a failure streak, even when stored as gate_held.
+        let failure = match (&result, status) {
+            (Err(error), RunStatus::Failed) => Some(safety::failure_signature(error)),
+            (Err(error @ WorkflowError::GateHeld(_)), RunStatus::GateHeld)
+                if !store.has_dependency_hold(id)? =>
+            {
+                Some(safety::failure_signature(error))
+            }
+            _ => None,
+        };
+        if let Some(message) = safety::rules()
+            .outcome(store, id, failure.as_deref())
+            .map_err(StoreError::from)?
+        {
+            safety::trip(message)?;
+        }
+    }
     result
 }
 
@@ -835,6 +884,9 @@ fn publish_result(
 ) -> (RunStatus, Result<ReviewReady, WorkflowError>) {
     if run.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
         return (RunStatus::Interrupted, run);
+    }
+    if safety::check().is_err() {
+        return (RunStatus::TrackerHeld, Err(WorkflowError::Cancelled));
     }
     let disposition = if run.is_ok() {
         Disposition::ReadyForReview
@@ -958,6 +1010,7 @@ fn claim_for_dispatch(
     issue: std::num::NonZeroU32,
     dispatch: Dispatch,
 ) -> Result<crate::dit::Claim, WorkflowError> {
+    safety::check()?;
     let binding = match dispatch {
         Dispatch::Direct => {
             store.require_direct_run(run)?;
@@ -967,6 +1020,12 @@ fn claim_for_dispatch(
     };
     match tracker.begin_bound(issue, binding.as_deref()) {
         Ok(claim) => Ok(claim),
+        Err(_) if safety::check().is_err() => {
+            if dispatch == Dispatch::Queue {
+                store.defer_unclaimed(run, "factory_stopped")?;
+            }
+            Err(WorkflowError::Cancelled)
+        }
         Err(error @ DitError::NotReady(_)) if dispatch == Dispatch::Queue => {
             store.defer_unclaimed(run, "dit_not_ready")?;
             Err(error.into())
@@ -976,6 +1035,41 @@ fn claim_for_dispatch(
             Err(error.into())
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+impl Store {
+    fn publish_held(
+        &self,
+        tracker: &Tracker<'_>,
+        identity: String,
+        run: RunId,
+        tested: Option<&Revision>,
+    ) -> Result<(), WorkflowError> {
+        safety::check()?;
+        if let Tracker::Shared(shared) = tracker {
+            shared.resume_result(
+                identity,
+                run,
+                tested,
+                self.held_result(run)? && tested.is_none(),
+            )?;
+        } else {
+            let actor = self
+                .connection
+                .query_row(
+                    "SELECT actor FROM held_results WHERE run_id=?1",
+                    [run.get()],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::from)?;
+            let claim = crate::dit::Claim {
+                actor,
+                issue_id: identity,
+            };
+            tracker.resume_local(&claim, run, tested)?;
+        }
+        Ok(())
     }
 }
 
@@ -989,6 +1083,21 @@ pub fn resume_shared_failure(
     run: RunId,
     cancel: &AtomicBool,
 ) -> Result<(), WorkflowError> {
+    resume_failure(store, &Tracker::Shared(shared), run, cancel)
+}
+
+/// Publish a held result without starting an implementation or review.
+///
+/// # Errors
+/// Returns an error for a stale claim or unavailable evidence.
+pub fn resume_failure(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    run: RunId,
+    cancel: &AtomicBool,
+) -> Result<(), WorkflowError> {
+    let _scope = safety::for_store(store)?;
+    safety::check()?;
     let _lease = store.lock_workflow(run)?;
     store.ensure_current(run)?;
     if !store.pending_failure(run)? {
@@ -998,7 +1107,7 @@ pub fn resume_shared_failure(
     if cancel.load(Ordering::Relaxed) {
         return Err(WorkflowError::Cancelled);
     }
-    shared.resume_result(identity, run, None)?;
+    store.publish_held(tracker, identity, run, None)?;
     let status = if store.cancel_requested(run)? {
         RunStatus::Cancelled
     } else if store.has_dependency_hold(run)? || store.audit(run)?.limit_hold.is_some() {
@@ -1006,7 +1115,7 @@ pub fn resume_shared_failure(
     } else {
         RunStatus::Failed
     };
-    store.set_status(run, status)?;
+    store.finish_result(run, status)?;
     Ok(())
 }
 
@@ -1020,6 +1129,21 @@ pub fn resume_shared_review(
     input: &Inputs<'_>,
     cancel: &AtomicBool,
 ) -> Result<Revision, WorkflowError> {
+    resume_review(store, &Tracker::Shared(shared), input, cancel)
+}
+
+/// Resume a held review after checking its run, policy, worktree and revision.
+///
+/// # Errors
+/// Returns an error for stale evidence, a lost claim or an incomplete gate.
+pub fn resume_review(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    cancel: &AtomicBool,
+) -> Result<Revision, WorkflowError> {
+    let _scope = safety::for_store(store)?;
+    safety::check()?;
     if cancel.load(Ordering::Relaxed) {
         return Err(WorkflowError::Cancelled);
     }
@@ -1052,7 +1176,7 @@ pub fn resume_shared_review(
     let identity = store
         .issue_binding(input.run)?
         .ok_or(StoreError::IssueBinding)?;
-    shared.resume_result(identity, input.run, Some(&tested))?;
+    store.publish_held(tracker, identity, input.run, Some(&tested))?;
     let unresolved = crate::finding_decisions::unresolved(
         &store.connection,
         attempt,
@@ -1067,12 +1191,16 @@ pub fn resume_shared_review(
         store.set_status(input.run, RunStatus::Checking)?;
         if let Err(error) = check_completion(
             store,
-            &Tracker::Shared(shared),
+            tracker,
             item.task.issue(),
             input,
             (checkout, &tested),
             cancel,
         ) {
+            if safety::check().is_err() {
+                store.set_status(input.run, RunStatus::TrackerHeld)?;
+                return Err(WorkflowError::Cancelled);
+            }
             match error {
                 WorkflowError::Cancelled => store.set_status(input.run, RunStatus::Cancelled)?,
                 WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. })) => {
@@ -1091,7 +1219,7 @@ pub fn resume_shared_review(
     } else {
         RunStatus::ChangesRequired
     };
-    store.set_status(input.run, status)?;
+    store.finish_result(input.run, status)?;
     Ok(tested)
 }
 
@@ -1103,6 +1231,7 @@ fn check_completion(
     tested: (&Path, &Revision),
     cancel: &AtomicBool,
 ) -> Result<(), WorkflowError> {
+    safety::check()?;
     let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
     store.gate_event(input.run, "gate_started", "Metaphor completion")?;
     let result = completion::check(
@@ -1128,6 +1257,7 @@ fn check_completion(
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
     record.bind_policy(&input.policy.digest);
     record.persist(&artifact)?;
+    safety::check()?;
     if store.close_cancellation(input.run)? || record.cancelled() {
         let reference = store
             .issue_binding(input.run)?
@@ -1330,22 +1460,14 @@ fn run_rounds(
     let mut parent = checkout.base().clone();
     let mut repaired = None;
     let mut previous = None;
+    let mut trees = safety::Trees::default();
+    if round.number.is_some() {
+        trees.observe(checkout.path(), parent.as_str())?;
+    }
     let mut protected = repair::definitions(input.policy, checkout.path());
     loop {
-        let directory = round.directory();
-        if round.number.is_some() {
-            fs::create_dir(input.state_dir.join(&directory))?;
-        }
+        let directory = round.prepare_directory(repaired.as_ref())?;
         let current = repaired.as_ref().unwrap_or(&project);
-        if repaired.is_some() {
-            write_record(
-                &input
-                    .state_dir
-                    .join(&directory)
-                    .join("implementation-context.json"),
-                &current.snapshot,
-            )?;
-        }
         let (changes, report) = round.implement(implementation, &current.prompt, &parent)?;
         store.set_status(input.run, RunStatus::Checking)?;
         if input.policy.document.remediation.review_rounds > 0 {
@@ -1364,13 +1486,16 @@ fn run_rounds(
                 &mut protected,
                 &patch,
             )?;
-        }
-        if input.policy.document.remediation.review_rounds > 0
-            && !patches.insert(Sha256::digest(&patch))
-        {
-            return Err(WorkflowError::ReviewHeld(
-                "repair left the diff unchanged or repeated an earlier diff".into(),
-            ));
+            // Review repairs hold this run for unchanged or repeated diffs.
+            // The watchdog checks Git tree cycles only after those local rules pass.
+            if input.policy.document.remediation.review_rounds > 0
+                && !patches.insert(Sha256::digest(&patch))
+            {
+                return Err(WorkflowError::ReviewHeld(
+                    "repair left the diff unchanged or repeated an earlier diff".into(),
+                ));
+            }
+            trees.observe(checkout.path(), changes.tested.as_str())?;
         }
         round.history.claim(input, report.output())?;
         let next = round.number.unwrap_or(1) + 1;
@@ -1461,6 +1586,7 @@ impl Round<'_> {
         directory: &Path,
         attempt: i64,
     ) -> Result<String, WorkflowError> {
+        safety::check()?;
         let input = self.input;
         let Some(policy) = &input.policy.document.dependency_review else {
             return Ok(String::new());
@@ -1531,6 +1657,22 @@ impl Round<'_> {
         Ok(report.summary)
     }
 
+    fn prepare_directory(
+        &self,
+        repair: Option<&context::Context>,
+    ) -> Result<PathBuf, WorkflowError> {
+        safety::check()?;
+        let directory = self.directory();
+        let path = self.input.state_dir.join(&directory);
+        if self.number.is_some() {
+            fs::create_dir(&path)?;
+        }
+        if let Some(repair) = repair {
+            write_record(&path.join("implementation-context.json"), &repair.snapshot)?;
+        }
+        Ok(directory)
+    }
+
     fn directory(&self) -> PathBuf {
         self.number.map_or_else(
             || self.artifacts.to_owned(),
@@ -1560,6 +1702,7 @@ impl Round<'_> {
     }
 
     fn check_owner(&self) -> Result<(), WorkflowError> {
+        safety::check()?;
         if self.cancel.load(Ordering::Relaxed) || self.store.cancel_requested(self.input.run)? {
             return Err(WorkflowError::Cancelled);
         }
@@ -1577,6 +1720,7 @@ impl Round<'_> {
         prompt: &str,
         parent: &Revision,
     ) -> Result<(Changes, RecordedAttempt), WorkflowError> {
+        safety::check()?;
         let policy = &self.input.policy.document;
         self.input
             .scanner()
@@ -1661,6 +1805,7 @@ impl Round<'_> {
     ) -> Result<GateRecord, WorkflowError> {
         let input = self.input;
         let execute = || {
+            safety::check()?;
             if input.worker.is_some() {
                 crate::isolation::verify_gate_mount(
                     input.state_dir,
@@ -1700,6 +1845,13 @@ impl Round<'_> {
         };
         record.bind_policy(&input.policy.digest);
         record.persist(&input.state_dir.join(artifact))?;
+        if record.outcome != GateOutcome::Passed {
+            safety::gate_failure(
+                &record.name,
+                record.exit_code,
+                &repair::normalize(record.redacted_log()),
+            );
+        }
         if record.cancelled() {
             return Err(WorkflowError::Cancelled);
         }
@@ -1713,6 +1865,7 @@ impl Round<'_> {
         let mut records = Vec::new();
         let mut evidence = Vec::new();
         for (index, gate) in input.policy.document.gates.iter().enumerate() {
+            safety::check()?;
             if self.number.is_some() {
                 gate.verify_target(checkout.path(), input.orcargo)?;
             }
@@ -1742,6 +1895,7 @@ impl Round<'_> {
         patch: &str,
         implementation: &str,
     ) -> Result<(ReviewReady, bool), WorkflowError> {
+        safety::check()?;
         let Self {
             store,
             input,
@@ -1841,6 +1995,7 @@ impl Round<'_> {
         {
             return Err(WorkflowError::Cancelled);
         }
+        safety::check()?;
         let details = self.store.save_review(
             input.run,
             receipt,

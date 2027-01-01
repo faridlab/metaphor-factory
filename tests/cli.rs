@@ -509,3 +509,73 @@ fn a_pipe_cannot_raise_a_run_limit() -> Result<()> {
     assert!(!dir.path().join("state").exists());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn restart_and_queue_start_cannot_bypass_an_offline_stop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    fs::write(&config, r#"{"version":1,"state_dir":"state"}"#)?;
+    let result = factory(&config, &["stop", "--all", "--reason", "owner drill"])?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!dir.path().join("state/factory.sqlite3").exists());
+    assert!(factory(&config, &["queue", "start"])?.status.success());
+    assert!(
+        !factory(&config, &["start", "--all", "--operator", "owner"])?
+            .status
+            .success()
+    );
+    for args in [
+        &["queue", "status"][..],
+        &["queue", "work", "--scheduled", "--intake", "missing"],
+        &["console"],
+    ] {
+        let result = factory(&config, args)?;
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("owner drill"));
+    }
+    let direct = factory(
+        &config,
+        &[
+            "run",
+            "execute",
+            "1",
+            "--workspace",
+            "example",
+            "--project",
+            ".",
+            "--environment",
+            "local",
+            "--base",
+            "missing",
+            "--policy",
+            "missing",
+            "--task",
+            "missing",
+        ],
+    )?;
+    assert!(!direct.status.success());
+    assert!(String::from_utf8_lossy(&direct.stderr).contains("owner drill"));
+    let flag = dir.path().join("state/stop-all");
+    fs::remove_file(&flag)?;
+    std::os::unix::fs::symlink("missing", flag)?;
+    let status: Value = serde_json::from_slice(&factory(&config, &["queue", "status"])?.stdout)?;
+    assert_eq!(status["stopped"], true);
+    assert!(
+        status["stop_reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("unreadable"))
+    );
+    fs::write(dir.path().join("state/factory.sqlite3"), b"broken database")?;
+    let status = factory(&config, &["queue", "status"])?;
+    assert!(status.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&status.stdout)?["stopped"],
+        true
+    );
+    Ok(())
+}

@@ -223,6 +223,41 @@ Use `queue pause "$RUN"` to hold a queued run before dispatch. Its pause persist
 
 `queue stop` drains active jobs and prevents new dispatches across restarts, including scheduled passes. `queue stop --now` also requests cancellation of all active queued runs. Use `queue start` to clear the stop, then run a worker or wait for the next scheduled pass. Individual pauses stay in effect.
 
+### Emergency stop and restart
+
+Use the same operator configuration and private state directory as the worker.
+
+```sh
+metaphor-factory --config "$CONFIG" stop --all --reason "Investigate repeated gate failures"
+metaphor-factory --config "$CONFIG" queue status
+metaphor-factory --config "$CONFIG" start --all --operator "$USER"
+```
+
+The stop works offline. It covers direct runs, queue workers, the scheduled pass and shared DIT work on this machine. Each separate state directory needs its own stop. The first reason stays in `stop-all` across reboots. An unreadable marker stops work too. Check `queue status`, `console` or the scheduled tick for the reason. Fix the cause before confirming `START` in an interactive terminal. A separate queue pause still requires `queue start`.
+
+Factory targets its recorded process groups by PID and start time and its worker containers by the recorded label. If both the supervisor and the recorded group leader are gone, Factory leaves any remaining children running because it can no longer prove that they belong to Factory.
+
+An interrupted attempt records `owner_stopped` and keeps elapsed time and reported usage. Factory preserves worktrees and receipts and releases local slots once the process groups have stopped. A slot that needs an external cleanup command stays reserved until recovery. Check [recovery](docs/recovery.md) for reserved slots or unconfirmed cleanup. A cancelled implementation needs a fresh run to retry.
+
+After restart, run `queue work` to publish held results and release stopped claims. For a direct run repeat the original `run execute` command. Factory checks the original claim and review evidence before retrying publication. It does not repeat the provider call. Repeat an interrupted approval or integration with its original arguments.
+
+The watchdog runs in the scheduler and supervisor. These are the defaults for the optional top-level `watchdog` object in `factory.json`.
+
+```json
+{
+  "issue_failures": 3,
+  "consecutive_failures": 5,
+  "repeated_steps": 6,
+  "tree_cycles": true,
+  "quiet_seconds": 3900,
+  "min_free_disk_bytes": 536870912,
+  "min_free_memory_bytes": 134217728,
+  "issues_per_hour": 10
+}
+```
+
+Set an individual number to zero or `tree_cycles` to false to disable that rule. Factory compares equal failures on one tracker issue and across consecutive runs. An owner restart starts fresh failure counts. In one provider call it checks repeated tool inputs. During repairs it compares Git tree IDs, including the base tree. A gate may run quietly for 3600 seconds, so the silence limit allows five extra minutes. Resource checks use available disk and measurable free memory. Creating more than ten Factory issues in a rolling hour stops work by default. The watchdog never clears a stop.
+
 ### Waiting for owner decisions
 
 The worker checks the database before filling each slot. By default it stops starting new tasks at three decisions overall or three in the same workspace and project. To allow more, set positive limits in the top level of `factory.json`, for example `"decision_limits": {"total": 10, "per_project": 5}`. Existing runs finish. Repair runs registered with `--supersedes`, shared publication retries and manual integration can proceed at capacity.

@@ -442,11 +442,15 @@ impl Store {
         let issue = if let Some(issue) = group.proposal {
             issue
         } else {
-            let issue = Tracker::Registered(&group.tracker).propose(&marker, &title, &body)?;
+            let _scope = crate::safety::for_store(self)?;
+            self.check_schedule()?;
+            let issue =
+                Tracker::Registered(&group.tracker).propose(self, &marker, &title, &body)?;
             self.connection.execute(
                 "INSERT OR IGNORE INTO finding_proposals(group_id,issue) VALUES (?1,?2)",
                 params![id, issue],
             )?;
+            self.check_schedule()?;
             issue
         };
         Ok(format!("Proposal {} {issue}", group.tracker))

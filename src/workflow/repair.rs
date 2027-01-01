@@ -38,6 +38,7 @@ impl Round<'_> {
             let artifact = directory.join(format!("gate-{index}.json"));
             let receipt = self.run_gate(gate, base, &artifact);
             // A gate may leave generated files even on timeout or cancellation.
+            crate::safety::check()?;
             self.checkout.restore_baseline(&git_file)?;
             verify_revision(self.checkout.path(), base)?;
             let record = receipt?;
@@ -236,7 +237,7 @@ pub(super) fn signature(
     )
 }
 
-fn normalize(log: &str) -> String {
+pub(super) fn normalize(log: &str) -> String {
     let mut result = String::with_capacity(log.len());
     for part in log.split_inclusive(char::is_whitespace) {
         let word = part.trim_end();

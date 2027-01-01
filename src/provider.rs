@@ -490,6 +490,7 @@ pub(crate) fn probe_for_run(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Capabilities, ExecutionError> {
+    crate::safety::begin_provider(adapter).map_err(|_| ExecutionError::Cancelled)?;
     adapter
         .probe_with_limits(timeout, cancel)
         .map_err(|error| match error {

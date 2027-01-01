@@ -351,6 +351,8 @@ impl WorkerConfig {
     ) -> Result<supervisor::Capture, IsolationError> {
         let mut command = self.runtime(client_config);
         command.arg(operation).args(args);
+        // Listing and removing our labelled containers must remain possible during a stop.
+        let _cleanup = matches!(operation, "ps" | "rm").then(|| crate::safety::install(None));
         supervisor::capture(command, timeout, &AtomicBool::new(false)).map_err(|source| {
             IsolationError::Engine {
                 operation,
@@ -437,8 +439,18 @@ impl Worker {
     }
 
     pub(crate) fn finish_recorded(&self, path: &Path) -> Result<(), IsolationError> {
-        self.finish()?;
-        fs::remove_file(path)?;
+        // An emergency stop can race the live supervisor. Only one client
+        // should remove the labelled containers, even if both saw the record.
+        let record = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        record.lock()?;
+        if path.try_exists()? {
+            self.finish()?;
+            fs::remove_file(path)?;
+        }
         Ok(())
     }
 

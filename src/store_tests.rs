@@ -66,8 +66,8 @@ fn paths_are_relative_bounded_and_redacted() -> anyhow::Result<()> {
 }
 
 #[test]
-fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
-    for version in 14..=18 {
+fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> anyhow::Result<()> {
+    for version in 14..=19 {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("state.sqlite3");
         let store = Store::open_for_write(&path)?;
@@ -75,8 +75,13 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 19);
-        db.execute_batch("DROP TABLE attempt_profiles;")?;
+        assert_eq!(schema_version(db)?, 20);
+        db.execute_batch(
+            "DROP TABLE watchdog_runs; DROP TABLE factory_creations; DROP TABLE held_results;",
+        )?;
+        if version < 19 {
+            db.execute_batch("DROP TABLE attempt_profiles;")?;
+        }
         if version < 18 {
             db.execute_batch("DROP TABLE dependency_holds;")?;
         }
@@ -103,6 +108,14 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
         let upgraded = Store::open_for_write(&path)?;
         assert_eq!(schema_version(&upgraded.connection)?, super::SCHEMA_VERSION);
         assert!(!upgraded.has_dependency_hold(id)?);
+        assert!(!upgraded.held_result(id)?);
+        upgraded.created_issue(1)?;
+        upgraded
+            .connection
+            .prepare("SELECT signature FROM watchdog_runs")?;
+        upgraded
+            .connection
+            .prepare("SELECT adapter FROM attempt_profiles")?;
         let after = upgraded.audit(id)?;
         assert_eq!(after.limit_hold, before.limit_hold);
         assert!(after.slot.is_none() && after.held_resources.is_empty());
@@ -605,6 +618,6 @@ fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Resu
         assert_eq!(store.attempts(run.id)?[0].permission_profile, "unknown");
     }
     let store = Store::open_for_write(&path)?;
-    assert_eq!(schema_version(&store.connection)?, PROFILES_VERSION);
+    assert_eq!(schema_version(&store.connection)?, SCHEMA_VERSION);
     Ok(())
 }

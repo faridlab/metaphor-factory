@@ -91,7 +91,7 @@ pub(crate) fn watch_run(
 }
 
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), ExecutionError> {
-    if cancel.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) || crate::safety::poll().is_err() {
         return Err(ExecutionError::Cancelled);
     }
     RUN_POLL.with_borrow_mut(|slot| {
@@ -344,6 +344,7 @@ fn manage<T>(
     capture_errors: bool,
     run: impl FnOnce(&mut Child, &mut Pipe, Option<&mut UnixStream>) -> Result<T, ExecutionError>,
 ) -> Result<T, ExecutionError> {
+    crate::safety::event();
     check_cancel(cancel)?;
     let (input, child_input) = UnixStream::pair()?;
     let (output, child_output) = UnixStream::pair()?;
@@ -356,6 +357,7 @@ fn manage<T>(
     } else {
         (None, Stdio::null())
     };
+    crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
     let mut child = invocation
         .command
         .stdin(Stdio::from(OwnedFd::from(child_input)))
@@ -366,8 +368,17 @@ fn manage<T>(
     // Dropping the invocation closes the parent's duplicate child-side descriptors.
     let mut pipe = Pipe::new(input, output, invocation.stdin);
     drop(invocation.command);
-    let result = run(&mut child, &mut pipe, errors.as_mut());
+    let record = crate::safety::processes::record(child.id());
+    let result = match &record {
+        Ok(_) => run(&mut child, &mut pipe, errors.as_mut()),
+        Err(error) => Err(ExecutionError::Io(io::Error::other(error.to_string()))),
+    };
     if let Err(outcome) = result {
+        let outcome = if crate::safety::check().is_err() {
+            ExecutionError::Cancelled
+        } else {
+            outcome
+        };
         let group = i32::try_from(child.id()).map_err(io::Error::other)?;
         let group = Pid::from_raw(group);
         if let Err(source) = stop_group(&mut child, group, || killpg(group, Signal::SIGKILL)) {
@@ -378,6 +389,7 @@ fn manage<T>(
         }
         return Err(outcome);
     }
+    crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
     result
 }
 
@@ -438,6 +450,7 @@ struct Pipe {
     remaining: Vec<u8>,
     sent: usize,
     line: Vec<u8>,
+    steps: crate::safety::Steps,
 }
 
 impl Pipe {
@@ -448,6 +461,7 @@ impl Pipe {
             remaining,
             sent: 0,
             line: Vec::new(),
+            steps: crate::safety::Steps::default(),
         }
     }
 
@@ -518,6 +532,9 @@ impl Pipe {
                     other => other?,
                 };
                 if let Some(event) = decoded {
+                    self.steps
+                        .observe(&self.line)
+                        .map_err(|_| ExecutionError::Cancelled)?;
                     observe(Observation::from_event(&event))?;
                     stream.apply(event)?;
                     if matches!(stream, Stream::Failed { .. }) {
