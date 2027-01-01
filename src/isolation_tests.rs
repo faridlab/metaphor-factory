@@ -84,6 +84,8 @@ fn verify_boundary(worker: &super::Worker, root: &Path) -> Result<()> {
         ".aws-credentials",
         ".pgpass",
         ".git-credentials",
+        "codex-sign-in",
+        "claude-sign-in",
     ];
     for name in protected {
         fs::write(controller.join(name), "synthetic-marker")?;
@@ -145,7 +147,12 @@ fn verify_boundary(worker: &super::Worker, root: &Path) -> Result<()> {
 
     let mut args = vec![
         "-c",
-        "for file do test ! -r \"$file\" || exit 9; done; test ! -e /var/run/docker.sock",
+        r#"for file do
+            test ! -r "$file" || exit 9
+            if ( : < "$file" ) 2>/dev/null; then exit 10; fi
+            if ( : >> "$file" ) 2>/dev/null; then exit 11; fi
+        done
+        test ! -e /var/run/docker.sock"#,
         "fixture",
     ];
     args.extend(marker_paths.iter().map(String::as_str));

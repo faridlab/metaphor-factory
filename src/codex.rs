@@ -11,6 +11,10 @@ use crate::provider::{
 
 use crate::model_policy::{ModelSelection, Provider};
 
+#[cfg(unix)]
+#[path = "codex_sandbox.rs"]
+mod sandbox;
+
 const EXECUTABLE: &str = "codex";
 const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"];
 
@@ -19,6 +23,22 @@ const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"]
 pub struct Codex {
     last_message: Option<String>,
     execution: ProviderExecution,
+    verified: Option<VerifiedHost>,
+}
+
+struct VerifiedHost {
+    executable: String,
+    fixture: tempfile::TempDir,
+}
+
+impl Codex {
+    fn command(&self) -> Command {
+        let executable = self
+            .verified
+            .as_ref()
+            .map_or(EXECUTABLE, |host| host.executable.as_str());
+        provider_process(executable, PROVIDER_ENV)
+    }
 }
 
 #[cfg(unix)]
@@ -36,7 +56,7 @@ impl Adapter for Codex {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         let version = self
             .execution
-            .probes(command(), &["--version"], Role::Implement)?
+            .probes(self.command(), &["--version"], Role::Implement)?
             .output()
             .map_err(unavailable)?;
         let label = String::from_utf8_lossy(&version.stdout);
@@ -47,7 +67,7 @@ impl Adapter for Codex {
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
         let status = self
             .execution
-            .probes(command(), &["login", "status"], Role::Implement)?
+            .probes(self.command(), &["login", "status"], Role::Implement)?
             .output()
             .map_err(unavailable)?;
         let authentication = if status.status.success() {
@@ -64,7 +84,7 @@ impl Adapter for Codex {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        invocation(&self.execution, request, None, false)
+        invocation(self, request, None, false)
     }
 
     fn provider(&self) -> Option<Provider> {
@@ -80,7 +100,7 @@ impl Adapter for Codex {
         let capabilities = self.probe()?;
         capabilities.require(request.role)?;
         selection.check_version(&capabilities.version)?;
-        invocation(&self.execution, request, Some(selection), preflight)
+        invocation(self, request, Some(selection), preflight)
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
@@ -120,28 +140,29 @@ impl Adapter for Codex {
 }
 
 fn invocation(
-    execution: &ProviderExecution,
+    adapter: &Codex,
     request: &Request<'_>,
     selection: Option<&ModelSelection>,
     preflight: bool,
 ) -> Result<Invocation, ProviderError> {
-    let mut command = command();
-    command
-        .args([
-            "--ask-for-approval",
-            "never",
-            "exec",
+    let mut command = adapter.command();
+    command.current_dir(request.checkout);
+    command.args(["--ask-for-approval", "never", "exec"]);
+    if let Some(host) = &adapter.verified {
+        command.args(["--strict-config", "--ignore-rules"]);
+        host.permission_profile(&mut command, preflight);
+        if preflight {
+            // The system temp directory may be /tmp, which both profiles deny.
+            command.current_dir(host.fixture.path());
+        }
+    } else {
+        command.args([
             "--sandbox",
             if preflight {
                 "read-only"
             } else {
                 "workspace-write"
             },
-            "--json",
-            "--ephemeral",
-            "--no-read-memories",
-            "--no-subagents",
-            "--ignore-user-config",
             "-c",
             "sandbox_workspace_write.exclude_slash_tmp=true",
             "-c",
@@ -150,22 +171,29 @@ fn invocation(
             "sandbox_workspace_write.writable_roots=[]",
             "-c",
             "sandbox_workspace_write.network_access=false",
-            "--web-search",
-            "disabled",
-        ])
-        .current_dir(request.checkout);
+        ]);
+    }
+    command.args([
+        "--json",
+        "--ephemeral",
+        "--no-read-memories",
+        "--no-subagents",
+        "--ignore-user-config",
+        "--web-search",
+        "disabled",
+    ]);
     if let Some(selection) = selection {
         command.args(["--model", &selection.model]);
         if let Some(effort) = &selection.effort {
             command.args(["-c", &format!("model_reasoning_effort={effort}")]);
         }
     }
-    if preflight || !matches!(execution, ProviderExecution::Host) {
+    if preflight || !matches!(adapter.execution, ProviderExecution::Host) {
         command.arg("--skip-git-repo-check");
     }
     command.arg("-");
     Ok(Invocation {
-        command: execution.command(
+        command: adapter.execution.command(
             command,
             if preflight {
                 Role::Review
@@ -175,10 +203,6 @@ fn invocation(
         )?,
         stdin: request.prompt.as_bytes().to_vec(),
     })
-}
-
-fn command() -> Command {
-    provider_process(EXECUTABLE, PROVIDER_ENV)
 }
 
 fn field<'a>(value: &'a Value, name: &'static str) -> Result<&'a str, ProviderError> {
@@ -192,5 +216,29 @@ fn unavailable(source: std::io::Error) -> ProviderError {
     ProviderError::Unavailable {
         name: EXECUTABLE,
         source,
+    }
+}
+
+impl VerifiedHost {
+    // Keep sandbox and exec on the same profile. A legacy --sandbox flag
+    // would override the filesystem restrictions.
+    fn permission_profile(&self, command: &mut Command, preflight: bool) {
+        let project = if preflight {
+            r#""read""#
+        } else {
+            r#"{"."="write",".git"="read",".codex"="read",".agents"="read"}"#
+        };
+        let executable = &self.executable;
+        let filesystem = format!(
+            r#"permissions.factory.filesystem={{":minimal"="read",":slash_tmp"="deny",":project_roots"={project},"{executable}"="read"}}"#
+        );
+        command.args([
+            "-c",
+            r#"default_permissions="factory""#,
+            "-c",
+            &filesystem,
+            "-c",
+            "permissions.factory.network.enabled=false",
+        ]);
     }
 }

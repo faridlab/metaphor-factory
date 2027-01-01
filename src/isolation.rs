@@ -34,6 +34,8 @@ pub enum IsolationError {
     Checkout,
     #[error("unattended work cannot access host resource {0}")]
     HostCheck(String),
+    #[error("run held: Codex sandbox {0}")]
+    Sandbox(String),
     #[error("isolated worker containers could not be checked or removed")]
     Cleanup,
     #[error("isolated worker I/O: {0}")]
