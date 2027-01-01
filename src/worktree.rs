@@ -26,6 +26,8 @@ pub enum WorktreeError {
     InsideSource,
     #[error("expected a Git checkout root at {}", .0.display())]
     Source(PathBuf),
+    #[error("the patch must be valid UTF-8")]
+    InvalidPatch,
     #[error("worktree paths must be valid UTF-8")]
     UnsupportedPath,
     #[error("worktree contains uncommitted changes")]
@@ -330,11 +332,14 @@ impl Worktree {
     /// # Errors
     /// Returns a Git error if the revisions cannot be read.
     pub fn patch(&self, tested: &Revision) -> Result<String, WorktreeError> {
-        Ok(git::text(
+        let bytes = git::output(
             &self.path,
             &[
                 "diff",
                 "--no-ext-diff",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 "--no-textconv",
                 "--submodule=short",
                 "--no-renames",
@@ -342,7 +347,9 @@ impl Worktree {
                 tested.as_str(),
                 "--",
             ],
-        )?)
+        )?;
+        // FromUtf8Error includes the input bytes in its debug representation.
+        String::from_utf8(bytes).map_err(|_| WorktreeError::InvalidPatch)
     }
 }
 

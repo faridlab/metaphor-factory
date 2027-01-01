@@ -677,3 +677,56 @@ fn an_unusable_integration_policy_is_refused_before_any_work() -> anyhow::Result
     }
     Ok(())
 }
+
+#[test]
+fn previously_reviewed_secret_holds_delivery_and_creates_a_private_incident() -> anyhow::Result<()>
+{
+    let f = Fixture::setup()?;
+    f.approve(false, None)?;
+    let root = f.root.path();
+    let checkout = root.join("state/worktrees/run-1");
+    let sample = format!("{}{}", "ghp_", "D".repeat(36));
+    fs::write(checkout.join("tests/one.rs"), format!("// {sample}\n"))?;
+    git(&checkout, &["commit", "--amend", "--no-edit", "-a"])?;
+    let revision = git(&checkout, &["rev-parse", "HEAD"])?;
+    // Simulate approval by a runner that did not scan the reviewed patch.
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    db.execute("UPDATE reviews SET revision=?1", [&revision])?;
+    db.execute("UPDATE approvals SET revision=?1", [&revision])?;
+    let handoff = root.join("state/artifacts/run-1/handoff.json");
+    fs::write(
+        &handoff,
+        fs::read_to_string(&handoff)?.replace(&f.revision, &revision),
+    )?;
+    f.integrate(Some("tests/one.rs:1"))?;
+    f.assert_no_delivery()?;
+    let incident = root.join("state/artifacts/run-1/secret-incident.json");
+    assert_eq!(fs::metadata(&incident)?.permissions().mode() & 0o077, 0);
+    let report = fs::read_to_string(incident)?;
+    assert!(!report.contains(&sample));
+    assert!(report.contains("fingerprint") && report.contains("Revoke"));
+    Ok(())
+}
+
+#[test]
+fn approval_cannot_store_or_post_a_credential_as_the_operator() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let root = f.root.path();
+    let sample = format!("{}{}", "sk-proj-", "Z".repeat(32));
+    f.cli(
+        &[
+            "run",
+            "approve",
+            "1",
+            "--revision",
+            &f.revision,
+            "--operator",
+            &sample,
+        ],
+        Some("fingerprint"),
+    )?;
+    for file in ["tracker/comments", "state/factory.sqlite3"] {
+        assert!(!String::from_utf8_lossy(&fs::read(root.join(file))?).contains(&sample));
+    }
+    Ok(())
+}

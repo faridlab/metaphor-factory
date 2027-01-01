@@ -321,6 +321,13 @@ pub(crate) fn safe_identifier(value: &str) -> Option<&str> {
 }
 
 fn identifier(value: &str) -> bool {
+    #[cfg(unix)]
+    if crate::secret_scan::Scanner::default()
+        .check("provider identifier", value)
+        .is_err()
+    {
+        return false;
+    }
     !value.is_empty()
         && !value.starts_with('-')
         && value.len() <= 128

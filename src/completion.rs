@@ -25,7 +25,7 @@ pub(crate) fn check(
     checkout: &Path,
     revision: (&Revision, &Revision),
     environment: (&str, &GateEnvironment),
-    limits: (Duration, &AtomicBool),
+    limits: (Duration, &AtomicBool, crate::secret_scan::Scanner<'_>),
 ) -> Result<GateRecord, WorkflowError> {
     let (base, tested) = revision;
     verify_revision(checkout, tested)?;
@@ -46,7 +46,13 @@ pub(crate) fn check(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
     let environment_variables = environment.1.apply(&mut command);
-    let check = GateCheck::run(command, StdoutKind::Diagnostic, limits.0, limits.1);
+    let check = GateCheck::run(
+        command,
+        StdoutKind::Diagnostic,
+        limits.0,
+        limits.1,
+        limits.2,
+    );
     if !matches!(check.status, Err(ExecutionError::Cancelled)) {
         verify_revision(checkout, tested)?;
     }
@@ -66,7 +72,7 @@ pub(crate) fn check(
         None,
         reason,
         check,
-    )
+    )?
     .with_environment_variables(environment_variables))
 }
 

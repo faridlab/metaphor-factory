@@ -226,6 +226,11 @@ pub(crate) struct AttemptOptions<'a> {
 }
 
 impl Store {
+    #[cfg(unix)]
+    pub(crate) fn state_dir(&self) -> Result<&Path, StoreError> {
+        self.path.parent().ok_or(StoreError::MissingParent)
+    }
+
     /// Open the database and apply pending schema migrations.
     ///
     /// # Errors
@@ -631,7 +636,7 @@ impl Store {
         self.run(id)?;
         let _workflow = self.lock_workflow(id)?;
         let _lock = self.lock_and_reconcile(id)?;
-        let state = self.path.parent().ok_or(StoreError::MissingParent)?;
+        let state = self.state_dir()?;
         let cleaned = crate::isolation::Worker::recover(state, id, config)?;
         let attempts = self.connection.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
