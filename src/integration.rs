@@ -88,7 +88,7 @@ pub enum IntegrationError {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct IntegrationReceipt {
     pub branch: String,
     pub revision: Revision,

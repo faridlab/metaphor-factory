@@ -838,6 +838,7 @@ fn stages(
     }
     let checkout =
         Worktree::allocate_with_writer(writer, &input.state_dir.join("worktrees"), input.run)?;
+    crate::clean::record_worktree(store, input.run, checkout.path())?;
     if checkout.base() != input.expected_base {
         return Err(WorkflowError::Base);
     }
@@ -849,6 +850,7 @@ fn stages(
     let artifact_dir = input.state_dir.join(&artifacts);
     fs::create_dir_all(input.state_dir.join("artifacts"))?;
     fs::create_dir(&artifact_dir)?;
+    crate::clean::record_artifacts(store, input.run, &artifact_dir)?;
     let pending_plan = artifact_dir.join("plan.pending");
     let plan = input.policy.plan();
     input
