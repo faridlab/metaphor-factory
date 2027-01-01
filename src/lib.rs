@@ -66,6 +66,8 @@ pub mod run;
 pub mod safety;
 #[cfg(unix)]
 mod secret_scan;
+#[cfg(unix)]
+pub mod solutions;
 pub mod store;
 #[cfg(unix)]
 pub mod supervisor;

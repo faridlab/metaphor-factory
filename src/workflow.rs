@@ -50,7 +50,7 @@ pub mod definition;
 #[cfg(test)]
 mod refactor_tests;
 #[cfg(test)]
-mod scripted;
+pub(crate) mod scripted;
 use definition::Kind;
 mod hidden;
 mod instructions;
@@ -75,6 +75,7 @@ mod resume;
 mod routing;
 #[cfg(test)]
 mod routing_tests;
+mod solutions;
 pub use resume::resume;
 mod review_copy;
 mod review_passes;
@@ -108,6 +109,8 @@ pub const MAX_INPUT_BYTES: usize = context::CONTEXT_LIMIT;
 pub(crate) struct ContextPolicy {
     #[serde(default = "default_context_budget")]
     pub(crate) budget_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solutions: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) decision_paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -788,9 +791,7 @@ impl Policy {
         .with_context(
             self.document.context.as_ref(),
             self.agent_identities(),
-            self.document
-                .prompts
-                .identities(prompts::templates(self.document.uses_rewrite())),
+            self.plan_templates(),
             self.extension_plan(),
         )
     }
@@ -2016,6 +2017,7 @@ fn prepare_artifacts(
     crate::clean::record_artifacts(store, input.run, &artifact_dir)?;
     let pending_plan = artifact_dir.join("plan.pending");
     let mut plan = input.policy.plan();
+    plan.solutions = input.policy.suggestions(store, input.source, input.task)?;
     if let Some(worker) = input.worker {
         plan = plan.with_worker_limits(worker.limits());
     }
@@ -2627,11 +2629,6 @@ impl Round<'_> {
             cancel,
             ..
         } = *self;
-        let request = Request {
-            role: Role::Implement,
-            checkout: checkout.path(),
-            prompt: &prompt.prompt,
-        };
         let timeout = input.policy.agent_timeout(Role::Implement);
         let limit = input.policy.document.attempts;
         for attempt in 1..=limit {
@@ -2648,14 +2645,21 @@ impl Round<'_> {
             let targets =
                 checkout.link_targets(step.held_tree.as_ref().unwrap_or(parent), paths)?;
             input.policy.recheck_skills(Role::Implement)?;
+            let (extra, kind) = self.solution_context(prompt, test_paths.is_none(), attempt)?;
+            let current = extra.as_ref().unwrap_or(prompt);
             let result = store.execute_round(
                 input.run,
                 adapter,
-                &request,
+                &Request {
+                    role: Role::Implement,
+                    checkout: checkout.path(),
+                    prompt: &current.prompt,
+                },
                 timeout,
                 cancel,
                 AttemptOptions {
-                    templates: prompt.snapshot.templates.clone(),
+                    templates: current.snapshot.templates.clone(),
+                    kind,
                     ..self.attempt_options(Role::Implement, test_paths.is_none() && attempt == 1)
                 },
             );

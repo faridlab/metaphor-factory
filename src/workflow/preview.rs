@@ -115,7 +115,7 @@ impl Policy {
                             0,
                         )?;
                     }
-                    let project = self.implementation_with_feedback(
+                    let mut project = self.implementation_with_feedback(
                         root,
                         scope,
                         revision,
@@ -128,22 +128,21 @@ impl Policy {
                             "reproduction prompt",
                             settings.reproduction(self, &project, "")?.prompt,
                         )
-                    } else if let Some(settings) = &self.document.refactor {
-                        if settings.tests_first {
-                            (
-                                "description prompt",
-                                settings.description(self, &project)?.prompt,
-                            )
-                        } else {
-                            (
-                                "implementation prompt",
+                    } else if let Some(settings) =
+                        self.document.refactor.as_ref().filter(|s| s.tests_first)
+                    {
+                        (
+                            "description prompt",
+                            settings.description(self, &project)?.prompt,
+                        )
+                    } else {
+                        if self.document.refactor.is_some() {
+                            project =
                                 self.document
                                     .prompts
-                                    .extend(&project, prompts::REFACTOR, &[])?
-                                    .prompt,
-                            )
+                                    .extend(&project, prompts::REFACTOR, &[])?;
                         }
-                    } else {
+                        self.preview_solutions(&mut project, root, task, state)?;
                         ("implementation prompt", project.prompt)
                     }
                 }

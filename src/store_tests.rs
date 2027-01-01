@@ -843,3 +843,28 @@ fn rewrite_upgrade_preserves_previous_audit() -> anyhow::Result<()> {
         .prepare("SELECT report_id, ids FROM rewrite_runs")?;
     Ok(())
 }
+
+#[test]
+fn solution_upgrade_preserves_the_previous_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE solution_uses; DROP TABLE solutions;")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", SELECTION_VERSION)?;
+    drop(store);
+    let previous = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(previous, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded.connection.prepare(
+        "SELECT solution_id FROM solution_uses JOIN solutions ON solutions.id=solution_id",
+    )?;
+    Ok(())
+}

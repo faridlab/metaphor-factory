@@ -154,7 +154,7 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         .transpose()?;
     let mut inputs = serde_json::json!({
         "policy digest": policy.digest,
-        "prompt templates": policy.document.prompts.fingerprint(policy.document.uses_rewrite()),
+        "prompt templates": policy.prompt_fingerprint(),
         "slice position": position,
         "technical plan": plan,
         "workflow definition": policy.flow.text,
@@ -381,8 +381,7 @@ fn check_templates(saved: &serde_json::Value, policy: &Policy) -> Result<(), Wor
     let expected = saved
         .get("prompt templates")
         .map_or(Some(ORIGINAL), serde_json::Value::as_str);
-    let document = &policy.document;
-    let current = document.prompts.fingerprint(document.uses_rewrite());
+    let current = policy.prompt_fingerprint();
     if expected != Some(current.as_str()) {
         return Err(WorkflowError::Resume(
             "prompt templates changed or unavailable".into(),

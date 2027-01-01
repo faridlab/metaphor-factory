@@ -78,6 +78,9 @@ pub(crate) fn run(action: Action, config: &Path, mut stdout: impl Write) -> anyh
 pub(crate) struct Preview {
     #[arg(long)]
     policy: PathBuf,
+    /// Task file for matching solutions when the policy enables them.
+    #[arg(long)]
+    task: Option<PathBuf>,
     /// Repository used to count the routing scope.
     #[arg(long, default_value = ".")]
     root: PathBuf,
@@ -125,7 +128,7 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         }
         None => None,
     };
-    let plan = definition::preview_at(
+    let mut plan = definition::preview_at(
         &read_input(&args.policy)?,
         candidate,
         imports,
@@ -134,6 +137,25 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         (worker, args.check_environment),
         (&args.root, &args.base),
     )?;
+    if plan["context"]["solutions"] == true
+        && plan["implementation_attempts"] != 0
+        && let Some(config) = config
+        && config.database_path().try_exists()?
+    {
+        let store = metaphor_factory::store::Store::open_for_read(&config.database_path())?;
+        let task = args
+            .task
+            .as_deref()
+            .map(read_input)
+            .transpose()?
+            .unwrap_or_default();
+        let paths: Vec<PathBuf> = serde_json::from_value(plan["write_paths"].clone())?;
+        let suggestions = store.suggestions(&args.root, &String::from_utf8(task)?, &paths)?;
+        if !suggestions.is_empty() {
+            plan["solutions"] = serde_json::to_value(suggestions)?;
+            return write_json(crate::console::Terminal(stdout), &plan);
+        }
+    }
     write_json(stdout, &plan)
 }
 

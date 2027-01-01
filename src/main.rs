@@ -103,6 +103,9 @@ enum Command {
         #[command(subcommand)]
         action: prompt_cli::Action,
     },
+    /// Manage local solutions and explicitly approve sharing.
+    #[cfg(unix)]
+    Solution(metaphor_factory::solutions::Command),
     /// Validate the configuration file.
     CheckConfig,
     /// Report gate and provider access. Supply a tracker to test the Codex sandbox.
@@ -522,6 +525,8 @@ fn main() -> anyhow::Result<()> {
         Command::Agent { action } => agent_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Solution(args) => solution(&args, &config()?, stdout),
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
@@ -584,6 +589,16 @@ fn main() -> anyhow::Result<()> {
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn solution(
+    args: &metaphor_factory::solutions::Command,
+    config: &Config,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let store = metaphor_factory::store::Store::open_for_write(&config.database_path())?;
+    write_json(console::Terminal(stdout), &args.run(&store)?)
 }
 
 #[cfg(unix)]
@@ -683,9 +698,11 @@ fn explain_context(
             policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
         }
         let mut preview = policy.implementation_context(root, scope, base, task, None)?;
-        if policy.checks_instructions() && config.try_exists()? {
-            let database = Config::load(config)?.database_path();
-            if database.try_exists()? {
+        if (policy.checks_instructions() || policy.solutions_enabled()) && config.try_exists()? {
+            let loaded = Config::load(config)?;
+            policy.preview_solutions(&mut preview, root, task, Some(loaded.state_dir()))?;
+            let database = loaded.database_path();
+            if policy.checks_instructions() && database.try_exists()? {
                 Store::open_for_read(&database)?
                     .apply_instruction_decisions(root, &mut preview.snapshot)?;
             }

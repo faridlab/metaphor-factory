@@ -107,6 +107,9 @@ pub struct Snapshot {
     pub layer_bytes: BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub solutions: Vec<crate::solutions::Receipt>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub decision_commits: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -431,6 +434,8 @@ fn build(
             budget_bytes: if role == Role::Implement { budget } else { 0 },
             layer_bytes,
             decisions: Vec::new(),
+            #[cfg(unix)]
+            solutions: Vec::new(),
             decision_commits: BTreeMap::new(),
             reuse: Vec::new(),
             selected: Vec::new(),
@@ -491,7 +496,7 @@ impl Context {
 
     // Hash the assembled prompt. A review adds its patch later. Diagnostics about optional tools
     // never affect the prompt.
-    fn hash(&mut self) -> Result<(), ContextError> {
+    pub(crate) fn hash(&mut self) -> Result<(), ContextError> {
         self.snapshot.context_hash.clear();
         for byte in Sha256::digest(self.prompt.as_bytes()) {
             write!(self.snapshot.context_hash, "{byte:02x}")?;
