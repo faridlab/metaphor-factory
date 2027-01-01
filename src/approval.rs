@@ -152,7 +152,7 @@ impl Store {
         &self,
         run: RunId,
         input: &ReviewInput<'_>,
-        checks: Assessment,
+        mut checks: Assessment,
         scanner: Scanner<'_>,
         groups: GroupEvidence,
         report: ReviewOutput,
@@ -170,6 +170,19 @@ impl Store {
                     id,
                     &criterion.text,
                 )));
+            } else if criterion.unchecked_gate() {
+                checks.findings.push(crate::review::ReportedFinding {
+                    severity: Severity::Minor,
+                    category: "gate_relevance".into(),
+                    file: None,
+                    line: None,
+                    summary: format!("{id}: {}", criterion.evidence_label()),
+                    failure_scenario: "A passing check may exercise a different requirement."
+                        .into(),
+                    suggested_fix:
+                        "Verify the gate covers this criterion or provide a reviewed code location."
+                            .into(),
+                });
             }
         }
         for finding in checks.findings.into_iter().chain(report.findings) {

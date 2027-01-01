@@ -9,9 +9,9 @@ use std::process::{Command, ExitStatus};
 use serde::Deserialize;
 use thiserror::Error;
 
-#[cfg(unix)]
-use crate::approval::Approval;
 use crate::run::RunId;
+#[cfg(unix)]
+use crate::{approval::Approval, store::Store};
 
 pub enum Tracker<'a> {
     Registered(&'a str),
@@ -87,8 +87,11 @@ pub enum DitError {
     #[error("shared DIT remote is temporarily unavailable")]
     SharedUnavailable,
     #[cfg(unix)]
-    #[error("shared DIT claim or result is no longer current")]
+    #[error("DIT claim or result is no longer current")]
     StaleClaim,
+    #[cfg(unix)]
+    #[error("cannot read or save the local DIT review receipt: {0}")]
+    Receipt(#[from] rusqlite::Error),
     #[cfg(unix)]
     #[error("could not lock DIT checkout: {0}")]
     MutationLock(#[from] crate::store::StoreError),
@@ -282,7 +285,7 @@ impl Tracker<'_> {
             disposition,
             None,
             #[cfg(unix)]
-            false,
+            None,
         )
     }
 
@@ -292,12 +295,12 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
         tested: Option<&crate::handoff::Revision>,
-        #[cfg(unix)] verify: bool,
+        #[cfg(unix)] local: Option<&Store>,
     ) -> Result<(), DitError> {
         #[cfg(unix)]
         let _mutation = self.lock_mutation()?;
         #[cfg(unix)]
-        if verify {
+        if local.is_some() {
             self.verify_local_claim_locked(claim)?;
         }
         let (evidence, status) = disposition.evidence(id, tested);
@@ -306,8 +309,73 @@ impl Tracker<'_> {
             "issue",
             &["comment", &claim.issue_id, &evidence],
         )?;
-        self.status(claim, status)?;
-        self.release(claim)
+        let result = self
+            .status(claim, status)
+            .and_then(|()| self.release(claim));
+        #[cfg(unix)]
+        if let (Some(store), Some(tested)) = (local, tested) {
+            // Even a stop after the comment must leave a resumable receipt.
+            self.save_review_receipt(store, &claim.issue_id, id, tested)?;
+        }
+        result
+    }
+
+    #[cfg(unix)]
+    fn history_digest(&self, issue: &str) -> Result<Vec<u8>, DitError> {
+        use sha2::{Digest, Sha256};
+        let history = self.invoke(None, "issue", &["show", issue])?;
+        Ok(Sha256::digest(history).to_vec())
+    }
+
+    #[cfg(unix)]
+    fn save_review_receipt(
+        &self,
+        store: &Store,
+        issue: &str,
+        run: RunId,
+        tested: &crate::handoff::Revision,
+    ) -> Result<(), DitError> {
+        let changed = store.connection.execute(
+            "INSERT INTO local_reviews(run_id,issue,revision,digest) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(run_id) DO UPDATE SET digest=excluded.digest
+             WHERE issue=excluded.issue AND revision=excluded.revision",
+            (
+                run.get(),
+                issue,
+                tested.as_str(),
+                self.history_digest(issue)?,
+            ),
+        )?;
+        if changed == 0 {
+            return Err(DitError::StaleClaim);
+        }
+        Ok(())
+    }
+
+    // DIT issue show has no authenticated event ID. Compare its complete
+    // output under the mutation lock. A pasted line changes the digest.
+    #[cfg(unix)]
+    fn review_published(
+        &self,
+        store: &Store,
+        issue: &str,
+        run: RunId,
+        tested: &crate::handoff::Revision,
+    ) -> Result<bool, DitError> {
+        use rusqlite::OptionalExtension;
+        let saved: Option<Vec<u8>> = store
+            .connection
+            .query_row(
+                "SELECT digest FROM local_reviews WHERE run_id=?1 AND issue=?2 AND revision=?3",
+                (run.get(), issue, tested.as_str()),
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(saved) = saved else { return Ok(false) };
+        if self.history_digest(issue)? != saved {
+            return Err(DitError::StaleClaim);
+        }
+        Ok(true)
     }
 
     // A stop can fall between comment, status and release. Resume only our own
@@ -315,6 +383,7 @@ impl Tracker<'_> {
     #[cfg(unix)]
     pub(crate) fn resume_local(
         &self,
+        store: &Store,
         claim: &Claim,
         run: RunId,
         tested: Option<&crate::handoff::Revision>,
@@ -330,30 +399,34 @@ impl Tracker<'_> {
         if current.id != claim.issue_id {
             return Err(DitError::StaleClaim);
         }
-        let history = self.invoke(None, "issue", &["show", &claim.issue_id])?;
-        let published = String::from_utf8_lossy(&history)
-            .lines()
-            .rfind(|line| line.trim().starts_with("Factory run "))
-            .is_some_and(|line| line.trim() == evidence);
-        if current.status == status && (published || tested.is_none()) {
-            return match current.claim {
+        let published = match tested {
+            Some(revision) => self.review_published(store, &claim.issue_id, run, revision)?,
+            None => false,
+        };
+        let result = if current.status == status && (published || tested.is_none()) {
+            match current.claim {
                 Some(lease) if lease.by.as_deref() == Some(claim.actor.as_str()) => {
                     self.release(claim)
                 }
-                Some(lease) if lease.state == "live" => Err(DitError::StaleClaim),
-                _ => Ok(()),
-            };
+                Some(lease) if lease.state == "live" => return Err(DitError::StaleClaim),
+                _ => return Ok(()),
+            }
+        } else {
+            self.verify_local_claim_locked(claim)?;
+            if !published {
+                self.invoke(
+                    Some(&claim.actor),
+                    "issue",
+                    &["comment", &claim.issue_id, &evidence],
+                )?;
+            }
+            self.status(claim, status)
+                .and_then(|()| self.release(claim))
+        };
+        if let Some(revision) = tested {
+            self.save_review_receipt(store, &claim.issue_id, run, revision)?;
         }
-        self.verify_local_claim_locked(claim)?;
-        if !published {
-            self.invoke(
-                Some(&claim.actor),
-                "issue",
-                &["comment", &claim.issue_id, &evidence],
-            )?;
-        }
-        self.status(claim, status)?;
-        self.release(claim)
+        result
     }
 
     #[cfg(unix)]
@@ -396,6 +469,7 @@ impl Tracker<'_> {
     #[cfg(unix)]
     pub(crate) fn record_result(
         &self,
+        store: &Store,
         claim: &Claim,
         id: RunId,
         disposition: Disposition,
@@ -403,7 +477,7 @@ impl Tracker<'_> {
     ) -> Result<(), DitError> {
         match self {
             Self::Shared(shared) => shared.record(claim, id, disposition, tested),
-            _ => self.record_with_revision(claim, id, disposition, tested, true),
+            _ => self.record_with_revision(claim, id, disposition, tested, Some(store)),
         }
     }
 
@@ -411,6 +485,7 @@ impl Tracker<'_> {
     #[cfg(unix)]
     pub(crate) fn cancel_review(
         &self,
+        store: &Store,
         issue: &str,
         run: RunId,
         tested: &crate::handoff::Revision,
@@ -419,20 +494,20 @@ impl Tracker<'_> {
             return shared.cancel_review(issue, run, tested);
         }
         let _mutation = self.lock_mutation()?;
+        if !self.review_published(store, issue, run, tested)? {
+            return Err(DitError::StaleClaim);
+        }
+        self.reset_review(issue)
+    }
+
+    // Caller has verified a local receipt under lock or a shared receipt
+    // in the snapshot that will be published by fast-forward.
+    #[cfg(unix)]
+    pub(crate) fn reset_review(&self, issue: &str) -> Result<(), DitError> {
         let current = self.issue_context(issue)?;
-        let evidence = format!(
-            "Factory run {} is ready for review at tested revision {}.",
-            run.get(),
-            tested.as_str()
-        );
-        let history = self.invoke(None, "issue", &["show", issue])?;
         if current.id != issue
             || current.status != "review"
             || current.claim.is_some_and(|lease| lease.state == "live")
-            || String::from_utf8_lossy(&history)
-                .lines()
-                .rfind(|line| line.trim().starts_with("Factory run "))
-                .is_none_or(|line| !line.trim().starts_with(&evidence))
         {
             return Err(DitError::StaleClaim);
         }

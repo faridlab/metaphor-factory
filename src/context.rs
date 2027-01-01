@@ -14,7 +14,7 @@ use crate::git::{self, GitError};
 use crate::provider::Role;
 
 #[cfg(unix)]
-mod selection;
+pub(crate) mod selection;
 
 pub(crate) const PROMPT_VERSION: &str = "2";
 pub const DEFAULT_BUDGET: usize = 64 * 1024;

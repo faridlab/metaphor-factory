@@ -12,7 +12,13 @@ fn evidence_covers_the_exact_set_once() -> anyhow::Result<()> {
                 evidence: Proof::NotProven {},
             })
             .collect();
-        validate(&criteria, rows, &BTreeSet::new(), |_, _| Ok(false))
+        validate(
+            &criteria,
+            &BTreeMap::new(),
+            rows,
+            &BTreeSet::new(),
+            |_, _| Ok(false),
+        )
     };
     check(&["b", "a"])?;
     for invalid in [&["a"][..], &["a", "a"], &["a", "z"], &["a", "b", "b"]] {
@@ -27,6 +33,7 @@ fn a_gate_must_pass_and_code_must_have_a_reviewed_location() -> anyhow::Result<(
     let check = |evidence| {
         validate(
             &criteria,
+            &BTreeMap::new(),
             vec![CriterionRow {
                 id: "a".into(),
                 evidence,
@@ -113,6 +120,7 @@ fn combining_passes_is_independent_of_which_proof_arrived_first() -> anyhow::Res
     let pass = |proof| {
         validate(
             &Criteria::from([("a".to_owned(), "Return rows".to_owned())]),
+            &BTreeMap::new(),
             vec![CriterionRow {
                 id: "a".to_owned(),
                 evidence: proof,
