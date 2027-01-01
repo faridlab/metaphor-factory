@@ -182,9 +182,21 @@ pub(crate) fn sensitive_path(path: &Path) -> bool {
         RESERVED.contains(&name.as_str())
             || name.starts_with(':')
             || name.starts_with(".env")
-            || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
-                .iter()
-                .any(|suffix| name.ends_with(suffix))
+            || [
+                ".pem",
+                ".key",
+                ".p12",
+                ".pfx",
+                ".jks",
+                ".keystore",
+                ".env",
+                ".ppk",
+                ".pk8",
+            ]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+            || name.contains(".key.")
+            || name.contains(".pem.")
             || (!source && WORDS.iter().any(|word| name.contains(word)))
     })
 }

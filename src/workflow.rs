@@ -46,7 +46,18 @@ struct Remediation {
     gate_attempts: u8,
 }
 
-pub const MAX_INPUT_BYTES: usize = 256 * 1024;
+pub const MAX_INPUT_BYTES: usize = context::CONTEXT_LIMIT;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContextPolicy {
+    #[serde(default = "default_context_budget")]
+    budget_bytes: usize,
+}
+
+fn default_context_budget() -> usize {
+    context::DEFAULT_BUDGET
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +69,7 @@ struct PolicyDocument {
     attempts: u8,
     #[serde(default)]
     remediation: Remediation,
+    context: Option<ContextPolicy>,
     gates: Vec<Gate>,
     #[serde(default)]
     secret_exceptions: Vec<Exception>,
@@ -104,6 +116,10 @@ impl Policy {
             return Err(WorkflowError::RepairLimit);
         }
         if document.version != 1
+            || document
+                .context
+                .as_ref()
+                .is_some_and(|policy| policy.budget_bytes > MAX_INPUT_BYTES)
             || !(1..=3600).contains(&document.timeout_seconds)
             || !(1..=3).contains(&document.attempts)
             || document.gates.is_empty()
@@ -300,6 +316,15 @@ impl Policy {
         Ok(document)
     }
 
+    /// Existing policies leave optional repository selection disabled.
+    #[must_use]
+    pub fn context_budget(&self) -> usize {
+        self.document
+            .context
+            .as_ref()
+            .map_or(0, |policy| policy.budget_bytes)
+    }
+
     /// Preview the same policy used for execution without starting it.
     #[must_use]
     pub fn plan(&self) -> Plan<'_> {
@@ -320,6 +345,7 @@ impl Policy {
             check_shell,
         )
         .with_remediation(self.document.remediation.gate_attempts)
+        .with_context(self.document.context.as_ref())
     }
 }
 
@@ -1056,21 +1082,24 @@ fn run_rounds(
     } = round;
     let artifact_dir = input.state_dir.join(round.artifacts);
     let limit = input.policy.document.remediation.gate_attempts;
-    let implementation_task = input.policy.requires_criteria().then(|| format!(
-        "{}\n\nReturn only a JSON object with changed_files and gates_run arrays of strings. Report repository-relative files changed and named gates actually run for the final change. Use empty arrays when appropriate.", input.task));
-    let project = context::assemble(
+    let implementation_task = input
+        .policy
+        .requires_criteria()
+        .then(|| format!("{}{}", input.task, context::REPORT_REQUEST));
+    let project = context::implementation(
         checkout.path(),
         input.scope,
-        Role::Implement,
+        checkout.base().as_str(),
         implementation_task.as_deref().unwrap_or(input.task),
         input.brief,
+        input.policy.context_budget(),
     )?;
     write_record(
         &artifact_dir.join("implementation-context.json"),
         &project.snapshot,
     )?;
     let mut parent = checkout.base().clone();
-    let mut prompt = project.prompt.clone();
+    let mut repaired = None;
     let mut previous = None;
     let mut protected = repair::definitions(input.policy, checkout.path());
     loop {
@@ -1078,7 +1107,17 @@ fn run_rounds(
         if round.number.is_some() {
             fs::create_dir(input.state_dir.join(&directory))?;
         }
-        let (changes, report) = round.implement(implementation, &prompt, &parent)?;
+        let current = repaired.as_ref().unwrap_or(&project);
+        if repaired.is_some() {
+            write_record(
+                &input
+                    .state_dir
+                    .join(&directory)
+                    .join("implementation-context.json"),
+                &current.snapshot,
+            )?;
+        }
+        let (changes, report) = round.implement(implementation, &current.prompt, &parent)?;
         store.set_status(input.run, RunStatus::Checking)?;
         let patch = checkout.patch(&changes.tested)?;
         input.scanner().patch(&patch)?;
@@ -1118,7 +1157,8 @@ fn run_rounds(
                 previous = Some(signature);
                 parent = changes.tested;
                 round.number = Some(number + 1);
-                prompt = repair::prompt(input, &project.prompt, number + 1, &patch, &failure)?;
+                let suffix = repair::prompt_suffix(input, number + 1, &patch, &failure)?;
+                repaired = Some(project.repair(&suffix)?);
                 store.set_status(input.run, RunStatus::Implementing)?;
             }
         }

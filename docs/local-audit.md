@@ -59,6 +59,28 @@ Pattern checks can flag intentional snapshot updates, option defaults that canno
 
 Record an owner decision with `run finding accept <run> <finding> --revision <sha> --operator <name> --reason <reason>`, or use `reject` for an inapplicable finding. Repeat a critical finding's summary with `--confirm-finding`. A decision applies to the exact review, revision and policy. Audit includes the reason and disposition. DIT approval evidence lists accepted findings by severity. Keep private material out of reasons. Use a separate DIT task for an accepted risk that needs follow-up.
 
+## Context snapshots
+
+`implementation-context.json` and `review-context.json` use version 2. The SHA-256 `context_hash` covers the exact prompt bytes of an implementation. For a review it covers the assembled text before Factory adds the patch and the list of omitted files. The snapshot records the Git revision, instruction blobs, selected files in prompt order, layer sizes including headings, and exclusion reasons. It contains no file bodies. A repair has its own snapshot under `round-N`.
+
+Set `context.budget_bytes` in the policy to an integer from 0 to 262144. An empty `context` object enables 65536 bytes. An absent object or zero disables selection. Factory still hashes the original policy bytes. Required text takes priority over optional files within the 256 KiB prompt limit. The task layer includes previous findings and baseline results when supplied. Repairs drop whole files from the end to make room for the patch and gate output. If required text alone exceeds the limit, the run stops.
+
+Factory reads optional files from the approved Git tree. The prompt marks file bodies and the path list as untrusted data. The snapshot separates three outcomes.
+
+- `selected` records files included in full, with their ranks, reasons, Git blobs and byte counts.
+- `listed` gives a ranked path and reason for each additional file the implementer can open in the checkout. It contains no file content. Files over 64 KiB and files that do not fit in full can appear here. The list uses at most one eighth of the available allowance, capped at 4 KiB, including its heading. The `paths` layer reports its actual size. Repairs can move files from full content to this list.
+- `excluded` records filtered entries and candidates that fit in neither form. The selector can miss relevant files. It does not inventory unrelated files in the snapshot.
+
+Task paths and file names take priority, including explicitly named documents. Other source and test files come before documents. Within each group, Factory reserves shares for related files (50%), linked decisions (20%), handoffs (15%) and recent changes (15%), then fills spare room in rank order. Exact identifiers, matching file names, module references and test names carry more weight than general word overlap. The score counts at most five distinct identifiers and four shared prose terms. Matching a word does not establish a dependency.
+
+Factory looks back at most 32 first-parent commits, excluding the root. It counts commits shared with named files or, when none are named, the top three related code candidates. Changes touching over 100 paths do not count toward this signal. The five most recent changes also supply candidates. Renames count as separate paths. Factory prefers the most recently changed handoff in that window and breaks ties by path. If none changed in the window, it falls back to path order.
+
+Both forms exclude non-regular entries, unsafe paths, binary data, recognized generated and lock files, environment and key files, and content flagged by the secret scanner. Secret exceptions do not grant access to optional files. For large files, ranking uses the first 64 KiB through the next line ending. Factory checks the remaining content before listing a path. It excludes files if a scan chunk needs more than another 1 MiB to reach a line ending.
+
+For the first eligible named file, Factory gives `dit code users` 500 ms. The `dit_code` field records the outcome and only reports paths independently confirmed by a reference in the base tree. The index cannot change the ranking or hash. A preview uses the supplied task and policy. An actual run can have a different prompt if it includes a brief, previous findings, baseline results or repair instructions.
+
+The ignored `replay_context_from_parents` test reads a JSON array from the file named by `FACTORY_CONTEXT_REPLAY`. Each object has a `commit` and the original `task` text. Run with `--ignored --nocapture` to see per-case paths and totals. Selection runs at each first parent before examining the diff. The report counts only changed paths that existed at that parent and separates full files, listed paths and misses. The replay measures coverage without a pass threshold. Ordinary fixture tests check the ranking signals and exclusions.
+
 ## Gate repairs
 
 With repairs enabled, each attempt has a round number recorded before the provider starts. Provider retries keep that number. The review belongs to the last passing round. The run retains its approved base throughout, so review and `console patch` cover the complete change. An interrupted implementation or verification still requires [operator recovery](recovery.md). Recovery never replays a round.
