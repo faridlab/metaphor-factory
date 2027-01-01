@@ -1,8 +1,11 @@
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Result, ensure};
 use metaphor_factory::dit::{Disposition, DitError, Tracker};
+
+mod support;
 
 fn dit(root: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("dit")
@@ -21,8 +24,13 @@ fn dit(root: &Path, args: &[&str]) -> Result<String> {
 #[test]
 #[ignore = "requires the local DIT CLI"]
 fn blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open() -> Result<()> {
-    let fixture = tempfile::tempdir()?;
-    let root = fixture.path();
+    let test = "blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open";
+    let Some(fixture) = support::dit_fixture(test)? else {
+        return Ok(());
+    };
+    let issues = fixture.join("issues");
+    fs::create_dir(&issues)?;
+    let root = issues.as_path();
     dit(root, &["init"])?;
     dit(root, &["issue", "new", "Blocking issue"])?;
     dit(root, &["issue", "new", "Pilot issue"])?;

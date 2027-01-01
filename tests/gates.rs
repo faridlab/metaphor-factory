@@ -125,6 +125,9 @@ fn cancelling_a_gate_that_changed_files_is_recorded_as_cancelled() -> Result<()>
 #[test]
 fn gates_filter_parent_credentials_in_a_synthetic_environment() -> Result<()> {
     const FIXTURE: &str = "FACTORY_ENV_FIXTURE";
+    const PROVIDER_KEY: &str = "synthetic-provider-key";
+    const CLOUD_KEY: &str = "synthetic-cloud-key";
+    const PORT_HINT: &str = "factory-gate-port-hint-fixture-value";
     if std::env::var_os(FIXTURE).is_none() {
         let child = Command::new(std::env::current_exe()?)
             .args([
@@ -134,9 +137,9 @@ fn gates_filter_parent_credentials_in_a_synthetic_environment() -> Result<()> {
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
             .env(FIXTURE, "enabled")
-            .env("OPENAI_API_KEY", "synthetic-provider-key")
-            .env("AWS_SECRET_ACCESS_KEY", "synthetic-cloud-key")
-            .env("FACTORY_PORT_HINT", "4321")
+            .env("OPENAI_API_KEY", PROVIDER_KEY)
+            .env("AWS_SECRET_ACCESS_KEY", CLOUD_KEY)
+            .env("FACTORY_PORT_HINT", PORT_HINT)
             .status()?;
         ensure!(child.success(), "gate environment fixture failed");
         return Ok(());
@@ -181,23 +184,31 @@ fn gates_filter_parent_credentials_in_a_synthetic_environment() -> Result<()> {
         "environment_variables": ["FACTORY_PORT_HINT", "OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY"],
         "operation": {
             "kind": "native", "program": "/bin/sh",
-            "args": ["-c", "test \"$FACTORY_PORT_HINT\" = 4321 && test -z \"${OPENAI_API_KEY+x}${AWS_SECRET_ACCESS_KEY+x}\""]
+            "args": ["-c", format!("test \"$FACTORY_PORT_HINT\" = {PORT_HINT} && test -z \"${{OPENAI_API_KEY+x}}${{AWS_SECRET_ACCESS_KEY+x}}\"")]
         }
     }))?;
     let allowed_receipt = allowed.run(
         repo.path(),
         &revision,
-        "fixture",
+        "fixture-4321",
         Duration::from_secs(2),
         &AtomicBool::new(false),
     )?;
     assert!(allowed_receipt.outcome == GateOutcome::Passed);
     let receipt = serde_json::to_value(allowed_receipt)?;
+    assert_eq!(receipt["environment"], "fixture-4321");
     assert_eq!(
         receipt["environment_variables"],
         json!(["FACTORY_PORT_HINT"])
     );
-    assert!(!receipt.to_string().contains("4321"));
+    for serialized in [serde_json::to_string(&record)?, receipt.to_string()] {
+        for value in [PROVIDER_KEY, CLOUD_KEY, PORT_HINT] {
+            assert!(
+                !serialized.contains(value),
+                "fixture value leaked into receipt"
+            );
+        }
+    }
     Ok(())
 }
 

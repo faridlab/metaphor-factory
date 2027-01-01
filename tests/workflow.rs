@@ -20,6 +20,8 @@ use metaphor_factory::{
 };
 use serde_json::json;
 
+mod support;
+
 struct FixtureProvider<'a> {
     script: &'static str,
     cancel_on_start: Option<&'a AtomicBool>,
@@ -165,8 +167,11 @@ fn confirm_review(
 #[test]
 #[ignore = "requires Git and the installed DIT CLI"]
 fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path();
+    let test = "workflow_tests_gates_review_approval_retry_and_cancellation";
+    let Some(fixture) = support::dit_fixture(test)? else {
+        return Ok(());
+    };
+    let root = fixture.as_path();
     let source = root.join("source");
     let issues = root.join("issues");
     fs::create_dir(&issues)?;
@@ -256,8 +261,11 @@ fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
 #[test]
 #[ignore = "requires the installed Metaphor and DIT CLIs"]
 fn metaphor_completion_runs_after_review_and_blocks_approval_on_failure() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path();
+    let test = "metaphor_completion_runs_after_review_and_blocks_approval_on_failure";
+    let Some(fixture) = support::dit_fixture(test)? else {
+        return Ok(());
+    };
+    let root = fixture.as_path();
     let source = root.join("source");
     let issues = root.join("issues");
     let base = initialize_source(&source)?;
@@ -359,8 +367,11 @@ fn metaphor_completion_runs_after_review_and_blocks_approval_on_failure() -> Res
 fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<()> {
     use metaphor_factory::{claude::Claude, codex::Codex};
 
-    let temp = tempfile::tempdir()?;
-    let root = temp.path();
+    let test = "live_provider_workflow_reaches_human_review_on_a_synthetic_task";
+    let Some(fixture) = support::dit_fixture(test)? else {
+        return Ok(());
+    };
+    let root = fixture.as_path();
     let source = root.join("source");
     let issues = root.join("issues");
     let base = initialize_source(&source)?;
@@ -410,8 +421,11 @@ fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<(
 #[test]
 #[ignore = "requires the installed DIT CLI"]
 fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
+    let test = "independent_weakened_check_finding_blocks_approval";
+    let Some(fixture) = support::dit_fixture(test)? else {
+        return Ok(());
+    };
+    let root = fixture.as_path();
     let source = root.join("source");
     initialize_source(&source)?;
     fs::write(
