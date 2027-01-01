@@ -2131,9 +2131,7 @@ impl Candidate {
         step.previous = Some(signature);
         let suffix = resume::Repair::Gate(repair::feedback(&failure)?);
         let checks = assess_checks(
-            round.store,
-            round.input,
-            round.checkout,
+            round,
             &self.changes,
             &self.directory,
             None,
