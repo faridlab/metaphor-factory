@@ -491,12 +491,37 @@ fn revision(root: &Path) -> Result<Revision, WorktreeError> {
 
 #[cfg(unix)]
 impl Worktree {
+    pub(crate) fn private_copy(
+        root: &Path,
+        revision: &Revision,
+        temp: &Path,
+        mount: Option<&tempfile::TempDir>,
+    ) -> Result<Self, WorktreeError> {
+        let destination = mount.map_or(Path::new("work"), tempfile::TempDir::path);
+        let path = Self::disposable_at(root, revision, temp, destination)?;
+        Ok(Self {
+            git_file: fs::read(path.join(".git")).map_err(WorktreeError::Directory)?,
+            _writer: RepositoryWriter::acquire(&path)?,
+            path,
+            base: revision.clone(),
+        })
+    }
+
     // Keep Git administration outside the worker mount. A private object alternate
     // reads the pinned tree without adding worktree records or locks to the source.
     pub(crate) fn disposable(
         root: &Path,
         revision: &Revision,
         temp: &Path,
+    ) -> Result<PathBuf, WorktreeError> {
+        Self::disposable_at(root, revision, temp, Path::new("work"))
+    }
+
+    fn disposable_at(
+        root: &Path,
+        revision: &Revision,
+        temp: &Path,
+        destination: &Path,
     ) -> Result<PathBuf, WorktreeError> {
         let objects = git::text(
             root,
@@ -523,7 +548,7 @@ impl Worktree {
                 "--template=",
                 &format!("--object-format={format}"),
                 "--separate-git-dir=metadata",
-                "work",
+                destination.to_str().ok_or(WorktreeError::UnsupportedPath)?,
             ],
         )?;
         fs::create_dir_all(temp.join("metadata/objects/info")).map_err(WorktreeError::Directory)?;
@@ -533,7 +558,7 @@ impl Worktree {
         )
         .map_err(WorktreeError::Directory)?;
         let path = temp
-            .join("work")
+            .join(destination)
             .canonicalize()
             .map_err(WorktreeError::Directory)?;
         git::output(&path, &["checkout", "--detach", revision.as_str()])?;

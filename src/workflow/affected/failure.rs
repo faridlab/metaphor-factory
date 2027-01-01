@@ -12,7 +12,7 @@ use crate::{
 };
 
 // Recognize individual libtest and pytest result lines, never arbitrary panic text.
-fn failures(record: &GateRecord) -> BTreeSet<String> {
+pub(in crate::workflow) fn failures(record: &GateRecord) -> BTreeSet<String> {
     if let Some(hidden) = &record.hidden {
         return hidden
             .scenarios

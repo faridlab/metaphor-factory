@@ -30,6 +30,8 @@ mod queue_cli;
 #[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
+mod weekly_cli;
+#[cfg(unix)]
 mod workflow_cli;
 mod workspace;
 
@@ -197,6 +199,12 @@ enum Command {
     Queue {
         #[command(subcommand)]
         view: queue_cli::View,
+    },
+    /// Plan, run or report on operator-configured weekly checks.
+    #[cfg(unix)]
+    Weekly {
+        #[command(subcommand)]
+        action: Option<metaphor_factory::workflow::weekly::Action>,
     },
     /// Preview retention cleanup of finished Factory runs.
     #[cfg(unix)]
@@ -580,6 +588,10 @@ fn main() -> anyhow::Result<()> {
         Command::Notify { action } => notify_cli::run(action, &config()?, stdout),
         #[cfg(unix)]
         Command::Queue { view } => queue(view, &cli.config, &config()?, stdout),
+        #[cfg(unix)]
+        Command::Weekly { action } => {
+            weekly_cli::run(action.unwrap_or_default(), &config()?, &cli.config, stdout)
+        }
         #[cfg(unix)]
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),

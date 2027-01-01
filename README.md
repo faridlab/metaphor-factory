@@ -169,6 +169,10 @@ If a review leaves blocking findings, return the DIT issue to the ready queue an
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
 
+### Weekly checks
+
+Run `metaphor-factory weekly` to preview checks for the repositories in the operator configuration. The [weekly guide](docs/weekly.md) covers full checks, risk patches, failure tracking and cleanup proposals.
+
 ### Code health
 
 Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. The [health guide](docs/health.md) covers versioned measurements, weekly trends, repair proposals and optional per-project queue limits.

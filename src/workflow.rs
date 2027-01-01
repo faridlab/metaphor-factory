@@ -84,6 +84,7 @@ mod review_tests;
 pub mod slices;
 pub(crate) mod slots;
 pub use slots::ResourceLimits;
+pub mod weekly;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]

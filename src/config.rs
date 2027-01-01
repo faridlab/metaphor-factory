@@ -59,6 +59,8 @@ pub(crate) struct Config {
     #[cfg(unix)]
     pub(crate) retention_days: Option<u32>,
     #[cfg(unix)]
+    pub(crate) weekly: Option<metaphor_factory::workflow::weekly::Settings>,
+    #[cfg(unix)]
     pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,
     #[cfg(unix)]
     pub(crate) unattended_worker: Option<metaphor_factory::isolation::WorkerConfig>,

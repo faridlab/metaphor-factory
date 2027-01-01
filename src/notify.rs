@@ -89,6 +89,18 @@ impl Settings {
         }
     }
 
+    pub(crate) fn weekly(&self, store: &Store, counts: [usize; 4]) -> anyhow::Result<bool> {
+        let [green, red, skipped, decisions] = counts;
+        let minute = store.connection.query_row(
+            "SELECT strftime('%H','now','localtime')*60+strftime('%M','now','localtime')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(!self.quiet(minute) && self.channel.send(&format!(
+            "Factory weekly. {green} green, {red} red, {skipped} did not run, {decisions} decisions."
+        )))
+    }
+
     #[must_use]
     pub fn test(&self) -> bool {
         self.valid() && self.channel.send("Factory notification test.")

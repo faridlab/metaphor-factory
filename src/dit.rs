@@ -1056,7 +1056,7 @@ pub(crate) fn short_reference(id: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn proposal_handle(line: &str) -> Result<String, DitError> {
+pub(crate) fn proposal_handle(line: &str) -> Result<String, DitError> {
     let handle = line.split_whitespace().next().ok_or(DitError::Proposal)?;
     let numbered = handle
         .strip_prefix('#')
