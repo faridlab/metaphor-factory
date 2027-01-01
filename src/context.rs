@@ -137,7 +137,7 @@ pub struct Context {
     pub snapshot: Snapshot,
     pub prompt: String,
     #[cfg(unix)]
-    diagnostics: Option<(String, std::collections::BTreeSet<String>)>,
+    diagnostics: Option<selection::Diagnostics>,
 }
 
 /// Load the brief for exactly one issue and app from the existing Metaphor CLI.
