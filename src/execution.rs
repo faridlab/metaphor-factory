@@ -72,6 +72,7 @@ impl<'a> Prepared<'a> {
         cancel: &AtomicBool,
         queued_tracker: Option<&Tracker<'_>>,
     ) -> anyhow::Result<ReviewReady> {
+        store.check_providers_available()?;
         let worker = self
             .config
             .unattended_worker

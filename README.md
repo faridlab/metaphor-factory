@@ -29,6 +29,8 @@ cargo run -- run show 1
 
 Registration stores a run linked to the supplied DIT reference in SQLite. It prints the assigned ID and emits a JSON event on stderr. Use the returned ID to reopen the record. Provider execution and DIT state updates are separate workflow steps.
 
+Set optional [provider limits](docs/local-audit.md#provider-limits) in the operator configuration to share attempt, time, token and reported cost budgets across direct and scheduled work.
+
 `run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. If the runner stopped before recording an outcome, check that its earlier provider processes have stopped before running `run recover <id> --confirmed-stopped`.
 
 `run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures.

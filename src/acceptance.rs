@@ -136,12 +136,17 @@ impl Store {
             return Err(WorkflowError::Input);
         }
         input.scanner().check("implementation prompt", &task)?;
-        self.connection
+        let stored = self.connection
             .execute(
-                "INSERT INTO run_acceptance(run_id, source, criteria) VALUES (?1, ?2, ?3)",
+                "INSERT INTO run_acceptance(run_id, source, criteria) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(run_id) DO UPDATE SET source=excluded.source
+                 WHERE source=excluded.source AND criteria=excluded.criteria AND attempt_id IS NULL",
                 params![input.run.get(), serde_json::to_string(&source)?, data],
             )
             .map_err(StoreError::from)?;
+        if stored == 0 {
+            return Err(WorkflowError::ReviewMismatch);
+        }
         Ok(task)
     }
 

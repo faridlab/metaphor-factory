@@ -225,7 +225,7 @@ impl Usage {
         value.as_u64().filter(|count| i64::try_from(*count).is_ok())
     }
 
-    fn reported(self) -> Option<Self> {
+    pub(crate) fn reported(self) -> Option<Self> {
         (self != Self::default()).then_some(self)
     }
 
@@ -269,6 +269,11 @@ pub enum Event {
         output: String,
         #[serde(default)]
         usage: Option<Usage>,
+    },
+    #[serde(skip)]
+    RateLimited {
+        usage: Option<Usage>,
+        terminal: bool,
     },
     Failed {
         #[serde(default)]
@@ -468,7 +473,13 @@ impl Stream {
             ) if !session.trim().is_empty() => {
                 *self = Self::Running { session };
             }
-            (Self::Running { .. }, Event::Progress | Event::Activity { .. }) => {}
+            (Self::Running { .. }, Event::Progress | Event::Activity { .. })
+            | (
+                _,
+                Event::RateLimited {
+                    terminal: false, ..
+                },
+            ) => {}
             (Self::Running { .. }, Event::Completed { output, usage }) => {
                 let Self::Running { session } = std::mem::take(self) else {
                     return Err(ProviderError::EventOrder);
@@ -479,7 +490,14 @@ impl Stream {
                     usage,
                 };
             }
-            (Self::Waiting | Self::Running { .. }, Event::Failed { usage }) => {
+            (
+                Self::Waiting | Self::Running { .. },
+                Event::Failed { usage }
+                | Event::RateLimited {
+                    usage,
+                    terminal: true,
+                },
+            ) => {
                 *self = Self::Failed { usage };
             }
             _ => return Err(ProviderError::EventOrder),

@@ -240,7 +240,7 @@ impl Policy {
         reviewer: &mut impl Adapter,
         cancel: &AtomicBool,
         verify_claim: &dyn Fn() -> Result<(), DitError>,
-        store: Option<&Store>,
+        store: Option<(&Store, RunId, &Path)>,
     ) -> Result<(), WorkflowError> {
         if let Some(policy) = &self.document.providers {
             policy.validate_models(
@@ -556,15 +556,13 @@ fn execute_with_dispatch(
             cleanup,
         });
     }
-    let (status, result) = publish_result(
-        store,
-        tracker,
-        input,
-        &claim,
-        item.task.issue(),
-        cancel,
-        run,
-    );
+    if let Err(WorkflowError::Store(error @ StoreError::Paused { .. })) = &run {
+        store
+            .record_limit_hold(input.run, &error.to_string())
+            .map_err(StoreError::from)?;
+    }
+    let issue = item.task.issue();
+    let (status, result) = publish_result(store, tracker, input, &claim, issue, cancel, run);
     let result = match pending {
         Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
         None => result,
@@ -701,7 +699,8 @@ fn final_status(
         ) => RunStatus::Interrupted,
         (
             Err(
-                WorkflowError::GateHeld(_)
+                WorkflowError::Store(StoreError::Limit(_) | StoreError::Paused { .. })
+                | WorkflowError::GateHeld(_)
                 | WorkflowError::Secret(_)
                 | WorkflowError::Gate(GateError::Secret(_))
                 | WorkflowError::Approval(ApprovalError::Secret(_)),
@@ -762,6 +761,8 @@ pub fn resume_shared_failure(
     shared.resume_result(identity, run, None)?;
     let status = if store.cancel_requested(run)? {
         RunStatus::Cancelled
+    } else if store.audit(run)?.limit_hold.is_some() {
+        RunStatus::GateHeld
     } else {
         RunStatus::Failed
     };
@@ -948,13 +949,17 @@ fn stages(
         .gates
         .iter()
         .any(|gate| gate.baseline.is_some());
+    if store.restarting(input.run).map_err(StoreError::from)? {
+        crate::clean::archive_held_work(store, input.run, input.source, input.state_dir)
+            .map_err(std::io::Error::other)?;
+    }
     let mut check_providers = || {
         input.policy.check_providers_before_run(
             implementation,
             reviewer,
             cancel,
             verify_claim,
-            Some(store),
+            Some((store, input.run, input.source)),
         )
     };
     if !baseline {

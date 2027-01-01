@@ -104,9 +104,13 @@ impl ProviderPolicy {
         timeout: std::time::Duration,
         cancel: &std::sync::atomic::AtomicBool,
         verify_claim: &dyn Fn() -> Result<(), crate::dit::DitError>,
-        store: Option<&Store>,
+        context: Option<(&Store, crate::run::RunId, &std::path::Path)>,
     ) -> Result<(), WorkflowError> {
         use WorkflowError::ProviderCompatibility;
+        let store = context.map(|(db, _, _)| db);
+        if let Some(db) = store {
+            db.check_providers_available()?;
+        }
 
         for (adapter, role) in [
             (implementer as &dyn Adapter, Role::Implement),
@@ -147,14 +151,31 @@ impl ProviderPolicy {
             {
                 continue;
             }
-            supervisor::check_model(
-                adapter,
-                invocation,
-                std::time::Duration::from_secs(self.compatibility_timeout_seconds),
-                cancel,
-                selection,
-            )
-            .map_err(ProviderCompatibility)?;
+            let duration = std::time::Duration::from_secs(self.compatibility_timeout_seconds);
+            if let Some((db, id, project)) = context.filter(|(db, _, _)| !db.limits.is_empty()) {
+                let _lock = db.lock_attempt(id)?;
+                db.execute_prepared(
+                    adapter,
+                    duration,
+                    cancel,
+                    crate::store::PreparedCall {
+                        id,
+                        request: &request,
+                        project,
+                        selection: Some(selection),
+                        round: None,
+                        version: &selection.accepted_tool_version,
+                        compatibility: true,
+                        invocation: Ok(invocation),
+                    },
+                )
+                .map_err(|error| match error {
+                    StoreError::Execution(error) => ProviderCompatibility(error),
+                    other => WorkflowError::Store(other),
+                })?;
+            } else {
+                check_unmetered(adapter, invocation, duration, cancel, selection, store)?;
+            }
             passed.extend(key);
         }
         if let Some(db) = store
@@ -168,6 +189,63 @@ impl ProviderPolicy {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn check_unmetered(
+    adapter: &mut dyn Adapter,
+    invocation: Invocation,
+    timeout: std::time::Duration,
+    cancel: &std::sync::atomic::AtomicBool,
+    selection: &ModelSelection,
+    store: Option<&Store>,
+) -> Result<(), WorkflowError> {
+    let provider = selection.provider.as_str();
+    if let Some(db) = store {
+        db.check_pause(
+            provider,
+            crate::limits::clock(&db.connection).map_err(StoreError::from)?,
+        )?;
+    }
+    let mut limited = false;
+    let result = supervisor::execute_observed(
+        adapter,
+        invocation,
+        timeout,
+        cancel,
+        Some(selection),
+        &mut false,
+        |event| {
+            if event.name == "rate_limited"
+                && !limited
+                && let Some(db) = store
+            {
+                limited = true;
+                let db = &db.connection;
+                crate::limits::clock(db)
+                    .and_then(|now| crate::limits::backoff(db, provider, now))
+                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+            }
+            Ok(())
+        },
+    );
+    if limited
+        && let Some(db) = store
+        && result.as_ref().is_err_and(|error| {
+            !matches!(
+                error,
+                ExecutionError::Cleanup { .. } | ExecutionError::Cancelled
+            )
+        })
+    {
+        db.check_pause(
+            provider,
+            crate::limits::clock(&db.connection).map_err(StoreError::from)?,
+        )?;
+    }
+    result
+        .map(|_| ())
+        .map_err(WorkflowError::ProviderCompatibility)
 }
 
 #[cfg(unix)]
@@ -257,13 +335,12 @@ impl ModelSelection {
             "login required",
         ]) {
             "sign-in required"
-        } else if has(&[
-            "rate limit",
-            "too many requests",
-            "usage limit",
-            "quota exceeded",
-        ]) {
-            "rate limit reached"
+        } else if String::from_utf8_lossy(stderr)
+            .to_ascii_lowercase()
+            .contains("rate limit")
+        {
+            // Preserve the synthetic CLI diagnostic without interpreting it as a rejection.
+            "provider failure (CLI mentions a rate limit)"
         } else if has(&[
             "unknown model",
             "model not found",

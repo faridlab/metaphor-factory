@@ -197,6 +197,16 @@ fn plan(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> 
     Ok(())
 }
 
+fn show_limits(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) -> io::Result<()> {
+    for message in [&audit.limit_hold, &audit.limit_warning]
+        .into_iter()
+        .flatten()
+    {
+        writeln!(out, "{}", printable(message))?;
+    }
+    Ok(())
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
@@ -208,6 +218,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         audit.run.task.tracker(),
         audit.run.task.issue()
     )?;
+    show_limits(&audit, out)?;
     for attempt in &audit.attempts {
         let duration = attempt
             .duration_seconds

@@ -46,7 +46,9 @@ impl Round<'_> {
                 .connection
                 .execute(
                     "INSERT INTO gate_baselines(run_id, name, revision, outcome)
-                     VALUES (?1, ?2, ?3, ?4)",
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(run_id,name) DO UPDATE SET revision=excluded.revision,
+                       outcome=excluded.outcome,tested=NULL,after_change=NULL",
                     (input.run.get(), gate.name(), base.as_str(), outcome),
                 )
                 .map_err(StoreError::from)?;

@@ -24,7 +24,8 @@ use crate::{
 };
 
 pub(crate) const ACCEPTANCE_VERSION: u32 = 14;
-const SCHEMA_VERSION: u32 = ACCEPTANCE_VERSION;
+pub(crate) const LIMITS_VERSION: u32 = 15;
+const SCHEMA_VERSION: u32 = LIMITS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -165,7 +166,39 @@ const ACCEPTANCE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_acceptance (
     evidence TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 9] = [
+const LIMITS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS limit_holds (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    reason TEXT NOT NULL,
+    released INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE IF NOT EXISTS limit_notices (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    warning TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS limit_raises (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    scope TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    previous TEXT NOT NULL,
+    value TEXT NOT NULL,
+    operator TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
+CREATE TABLE IF NOT EXISTS provider_pauses (
+    provider TEXT PRIMARY KEY,
+    seconds INTEGER NOT NULL,
+    until_time INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS attempt_timeouts (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    timeout_seconds INTEGER NOT NULL CHECK(timeout_seconds >= 0)
+) STRICT;
+";
+
+const ADDED_TABLES: [(u32, &str); 10] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -175,6 +208,7 @@ const ADDED_TABLES: [(u32, &str); 9] = [
     (CONTROL_VERSION, CONTROL_SCHEMA),
     (TELEMETRY_VERSION, TELEMETRY_SCHEMA),
     (ACCEPTANCE_VERSION, ACCEPTANCE_SCHEMA),
+    (LIMITS_VERSION, LIMITS_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -233,11 +267,19 @@ pub enum StoreError {
     #[error("run {0} is not an undispatched queue entry")]
     QueuePauseUnavailable(i64),
     #[cfg(unix)]
+    #[error(transparent)]
+    Limit(Box<crate::limits::Reached>),
+    #[cfg(unix)]
+    #[error("{provider} rate limited, deferred until Unix time {until}")]
+    Paused { provider: String, until: i64 },
+    #[cfg(unix)]
     #[error("provider execution: {0}")]
     Execution(#[from] ExecutionError),
 }
 
 pub struct Store {
+    #[cfg(unix)]
+    pub(crate) limits: crate::limits::Limits,
     pub(crate) connection: Connection,
     #[cfg(unix)]
     pub(crate) path: PathBuf,
@@ -310,6 +352,18 @@ impl RecordedAttempt {
     pub fn output(&self) -> &str {
         &self.completion.output
     }
+}
+
+#[cfg(unix)]
+pub(crate) struct PreparedCall<'a> {
+    pub id: RunId,
+    pub request: &'a Request<'a>,
+    pub project: &'a Path,
+    pub selection: Option<&'a ModelSelection>,
+    pub round: Option<u8>,
+    pub version: &'a str,
+    pub compatibility: bool,
+    pub invocation: Result<crate::provider::Invocation, ExecutionError>,
 }
 
 #[cfg(unix)]
@@ -403,6 +457,7 @@ pub(crate) fn append_event(
 #[cfg(unix)]
 #[derive(Default)]
 struct Progress {
+    rate_limited: bool,
     previous: Option<(&'static str, Option<String>)>,
     count: usize,
 }
@@ -420,7 +475,10 @@ impl Progress {
         // Allow a round marker, terminal report, 256 gate pairs and approval
         // within the 768-event limit even on a busy implementation attempt.
         const ROUTINE_LIMIT: usize = 253;
-        let terminal = matches!(event.name, "provider_completed" | "provider_failed");
+        let terminal = matches!(
+            event.name,
+            "provider_completed" | "provider_failed" | "rate_limited"
+        );
         if self.count >= ROUTINE_LIMIT && !terminal {
             return Ok(());
         }
@@ -428,11 +486,20 @@ impl Progress {
             .path
             .and_then(|path| file_summary(checkout, path, redactor));
         let current = (event.name, summary);
-        if self.previous.as_ref() == Some(&current) {
+        if self.previous.as_ref() == Some(&current) && event.usage.is_none() {
             return Ok(());
         }
         let tx = store.connection.unchecked_transaction()?;
         append_event(&tx, attempt, event.name, current.1.as_deref())?;
+        if event.name == "rate_limited" && !self.rate_limited {
+            let provider: String = tx.query_row(
+                "SELECT provider FROM attempt_models WHERE attempt_id=?1",
+                [attempt],
+                |row| row.get(0),
+            )?;
+            crate::limits::backoff(&tx, &provider, crate::limits::clock(&tx)?)?;
+            self.rate_limited = true;
+        }
         // Save the report before waiting for process exit or cancellation.
         if let Some(usage) = event.usage {
             let count = |value: Option<u64>| value.and_then(|count| i64::try_from(count).ok());
@@ -632,6 +699,8 @@ impl Store {
             connection,
             #[cfg(unix)]
             path: path.to_path_buf(),
+            #[cfg(unix)]
+            limits: crate::limits::Limits::default(),
         }
     }
 
@@ -805,39 +874,94 @@ impl Store {
             verify_claim,
         }: AttemptOptions<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
-        self.run(id)?;
-        let _lock = self.lock_and_reconcile(id)?;
-        let interrupted: bool = self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM attempts WHERE run_id = ?1 AND status = 'interrupted')",
-            [id.get()],
-            |row| row.get(0),
-        )?;
-        if interrupted {
-            return Err(StoreError::RecoveryRequired);
-        }
+        let _lock = self.lock_attempt(id)?;
+        let provider = adapter
+            .provider()
+            .map_or("unknown", crate::model_policy::Provider::as_str);
+        self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
         let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel);
         // A claim can change hands during a slow sign-in probe.
         if capabilities.is_ok() {
             verify_claim().map_err(|error| StoreError::Claim(Box::new(error)))?;
         }
-        let redactor = Redactor::for_process();
-        let tool_version = capabilities
+        let version = capabilities
             .as_ref()
-            .ok()
-            .and_then(|value| safe_identifier(&value.version))
+            .map_or_else(|_| String::new(), |value| value.version.clone());
+        let invocation = capabilities.and_then(|value| {
+            value.require(request.role)?;
+            if let Some(selection) = selection {
+                selection.check_version(&value.version)?;
+            }
+            Ok(adapter.prepare_probed(request, selection, false)?)
+        });
+        self.execute_prepared(
+            adapter,
+            timeout,
+            cancel,
+            PreparedCall {
+                id,
+                request,
+                project,
+                selection,
+                round,
+                version: &version,
+                compatibility: false,
+                invocation,
+            },
+        )
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn execute_prepared(
+        &self,
+        adapter: &mut dyn Adapter,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        PreparedCall {
+            id,
+            request,
+            project,
+            selection,
+            round,
+            version,
+            compatibility,
+            invocation,
+        }: PreparedCall<'_>,
+    ) -> Result<RecordedAttempt, StoreError> {
+        let redactor = Redactor::for_process();
+        let tool_version = safe_identifier(version)
             .filter(|value| safe_label(value, &redactor))
             .unwrap_or("unknown");
-        let tx = self.connection.unchecked_transaction()?;
+        let provider = adapter
+            .provider()
+            .map_or("unknown", crate::model_policy::Provider::as_str);
+        let hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
+        let project_id: String =
+            self.connection
+                .query_row("SELECT lower(hex(?1))", [hash.as_slice()], |row| row.get(0))?;
+        let tx = self.admission(id, &project_id, provider)?;
         let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
-            params![id.get(), request.role.as_str()],
+            params![
+                id.get(),
+                if compatibility {
+                    "compatibility"
+                } else {
+                    request.role.as_str()
+                }
+            ],
             |row| row.get(0),
         )?;
-        // Group attempts by their source repository without exporting a local path.
-        let project_id = Sha256::digest(project.as_os_str().as_encoded_bytes());
         tx.execute(
-            "INSERT INTO attempt_usage(attempt_id, project) VALUES (?1, lower(hex(?2)))",
-            params![attempt, project_id.as_slice()],
+            "INSERT INTO attempt_usage(attempt_id, project) VALUES (?1, ?2)",
+            params![attempt, project_id],
+        )?;
+        tx.execute(
+            "INSERT INTO attempt_timeouts(attempt_id, timeout_seconds) VALUES (?1, ?2)",
+            (
+                attempt,
+                i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
+            ),
         )?;
         // Commit the round with the running attempt, before the provider can start.
         if let Some(round) = round {
@@ -849,28 +973,55 @@ impl Store {
         tx.execute(
             "INSERT INTO attempt_models (attempt_id, provider, tool_version, requested_model, effort, prompt_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![attempt, adapter.provider().map_or("unknown", crate::model_policy::Provider::as_str),
+            params![attempt, provider,
                 tool_version, selection.map_or("unknown", |profile| profile.model.as_str()),
                 selection.and_then(|profile| profile.effort.as_deref()).unwrap_or("unknown"),
                 crate::context::PROMPT_VERSION],
         )?;
         tx.commit()?;
-        let invocation = capabilities.and_then(|value| {
-            value.require(request.role)?;
-            if let Some(selection) = selection {
-                selection.check_version(&value.version)?;
-            }
-            Ok(adapter.prepare_probed(request, selection, false)?)
-        });
+        let mut started = false;
+        let mut progress = Progress::default();
         let outcome = invocation.and_then(|invocation| {
-            let mut progress = Progress::default();
-            supervisor::execute_observed(adapter, invocation, timeout, cancel, |event| {
-                progress
-                    .record(self, attempt, request.checkout, &redactor, event)
-                    .map_err(|error| ExecutionError::Record(Box::new(error)))
-            })
+            supervisor::execute_observed(
+                adapter,
+                invocation,
+                timeout,
+                cancel,
+                selection.filter(|_| compatibility),
+                &mut started,
+                |event| {
+                    progress
+                        .record(self, attempt, request.checkout, &redactor, event)
+                        .map_err(|error| ExecutionError::Record(Box::new(error)))
+                },
+            )
         });
-        let status = match &outcome {
+        self.finish_attempt(
+            id,
+            attempt,
+            provider,
+            started,
+            progress.rate_limited,
+            &outcome,
+        )?;
+        Ok(RecordedAttempt {
+            id: attempt,
+            completion: outcome?,
+        })
+    }
+
+    #[cfg(unix)]
+    fn finish_attempt(
+        &self,
+        id: RunId,
+        attempt: i64,
+        provider: &str,
+        started: bool,
+        rate_limited: bool,
+        outcome: &Result<Completion, ExecutionError>,
+    ) -> Result<(), StoreError> {
+        let status = match outcome {
+            _ if !started && !self.limits.is_empty() => "not_started",
             Ok(_) => "completed",
             Err(ExecutionError::TimedOut) => "timed_out",
             Err(ExecutionError::Cancelled) => "cancelled",
@@ -885,11 +1036,27 @@ impl Store {
             "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![status, attempt],
         )?;
+        if started && !self.limits.is_empty() {
+            self.note_missing_usage(&finished, id, attempt)?;
+        }
+        if outcome.is_ok() && !rate_limited {
+            finished.execute(
+                "DELETE FROM provider_pauses WHERE provider=?1 AND until_time<=unixepoch()",
+                [provider],
+            )?;
+        }
         finished.commit()?;
-        Ok(RecordedAttempt {
-            id: attempt,
-            completion: outcome?,
-        })
+        if rate_limited
+            && outcome.as_ref().is_err_and(|error| {
+                !matches!(
+                    error,
+                    ExecutionError::Cleanup { .. } | ExecutionError::Cancelled
+                )
+            })
+        {
+            self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
+        }
+        Ok(())
     }
 
     /// Clear a run's restart hold after the operator has confirmed its processes stopped.
@@ -1005,6 +1172,21 @@ impl Store {
     pub fn lock_intake(&self) -> Result<LocalLease, StoreError> {
         let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         LocalLease::wait(&db.with_extension("intake.lock"))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn lock_attempt(&self, id: RunId) -> Result<LocalLease, StoreError> {
+        self.run(id)?;
+        let lock = self.lock_and_reconcile(id)?;
+        let interrupted: bool = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM attempts WHERE run_id = ?1 AND status = 'interrupted')",
+            [id.get()],
+            |row| row.get(0),
+        )?;
+        if interrupted {
+            return Err(StoreError::RecoveryRequired);
+        }
+        Ok(lock)
     }
 
     #[cfg(unix)]

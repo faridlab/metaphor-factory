@@ -16,6 +16,9 @@ pub(crate) struct Config {
     state_dir: PathBuf,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) limits: metaphor_factory::limits::Limits,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
     #[cfg(unix)]
     pub(crate) retention_days: Option<u32>,
