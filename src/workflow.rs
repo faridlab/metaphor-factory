@@ -50,9 +50,10 @@ pub mod definition;
 #[cfg(test)]
 mod refactor_tests;
 #[cfg(test)]
-mod scripted;
+pub(crate) mod scripted;
 use definition::Kind;
 mod hidden;
+pub(crate) use hidden::populate as copy_revision;
 mod instructions;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
@@ -75,6 +76,7 @@ mod resume;
 mod routing;
 #[cfg(test)]
 mod routing_tests;
+mod solutions;
 pub use resume::resume;
 mod review_copy;
 mod review_passes;
@@ -85,6 +87,7 @@ mod review_tests;
 pub mod slices;
 pub(crate) mod slots;
 pub use slots::ResourceLimits;
+pub mod weekly;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +111,8 @@ pub const MAX_INPUT_BYTES: usize = context::CONTEXT_LIMIT;
 pub(crate) struct ContextPolicy {
     #[serde(default = "default_context_budget")]
     pub(crate) budget_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solutions: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) decision_paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -143,6 +148,8 @@ struct PolicyDocument {
     context: Option<ContextPolicy>,
     #[serde(default)]
     gate_isolation: GateIsolation,
+    #[serde(default)]
+    require_provider_isolation: bool,
     gates: Vec<Gate>,
     #[serde(default)]
     chaos: Vec<affected::chaos::Rule>,
@@ -410,7 +417,9 @@ impl Policy {
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
         self.flow.outside(source)?;
         self.document.bind_morse()?;
-        if self.extensions().is_some() && !crate::extensions::operator_file(policy) {
+        if (self.extensions().is_some() || self.document.gates.iter().any(Gate::is_extension))
+            && !crate::extensions::operator_file(policy)
+        {
             return Err(crate::agent::AgentError::Registration.into());
         }
         if self
@@ -556,8 +565,17 @@ impl Policy {
         &self,
         implementation: &dyn Adapter,
         reviewer: &dyn Adapter,
+        worker: bool,
     ) -> Result<(), WorkflowError> {
         self.require_route()?;
+        if (worker || self.needs_verified_cli())
+            && [implementation, reviewer].iter().any(|a| {
+                a.provider() == Some(crate::model_policy::Provider::Generic)
+                    && a.permission_profile(false) == "unknown"
+            })
+        {
+            return Err(WorkflowError::ProviderIsolation);
+        }
         if let (Some(policy), Some(writer), Some(reader)) = (
             &self.document.providers,
             implementation.provider(),
@@ -642,7 +660,7 @@ impl Policy {
         worker: Option<&Worker>,
     ) -> Result<(), WorkflowError> {
         self.validate_worker(worker)?;
-        self.check_assignment(implementation, reviewer)?;
+        self.check_assignment(implementation, reviewer, worker.is_some())?;
         if self.document.hidden_scenarios.is_some() && self.document.providers.is_some() {
             return Err(IsolationError::Sandbox(
                 "hidden scenarios require the run's host probe before a model compatibility call"
@@ -788,9 +806,7 @@ impl Policy {
         .with_context(
             self.document.context.as_ref(),
             self.agent_identities(),
-            self.document
-                .prompts
-                .identities(prompts::templates(self.document.uses_rewrite())),
+            self.plan_templates(),
             self.extension_plan(),
         )
     }
@@ -921,6 +937,8 @@ pub enum WorkflowError {
     ProviderPolicy,
     #[error("no eligible routing profile: {0}")]
     Routing(Box<serde_json::Value>),
+    #[error("generic CLI isolation is unknown or incompatible with the requested profile")]
+    ProviderIsolation,
     #[error("unknown provider ID {0}")]
     UnknownProvider(String),
     #[error("provider {0} cannot perform role {1:?}")]
@@ -1085,7 +1103,9 @@ fn execute_with_dispatch(
     safety::check()?;
     let _run_scope = safety::for_run(input.run);
     input.validate_start(cancel)?;
-    input.policy.check_assignment(implementation, reviewer)?;
+    input
+        .policy
+        .check_assignment(implementation, reviewer, input.worker.is_some())?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let resuming = matches!(dispatch, Dispatch::Resume(_));
@@ -1655,7 +1675,7 @@ fn resume_review_locked(
     let tested: Revision = revision.try_into()?;
     let checkout = Path::new(&checkout);
     verify_revision(checkout, &tested)?;
-    resume::refresh_ci(store, input, checkout, &tested, cancel)?;
+    resume::refresh_external_gates(store, input, checkout, &tested, cancel)?;
     let health = publication_health(input, checkout, &tested);
     let identity = store
         .issue_binding(input.run)?
@@ -2016,6 +2036,7 @@ fn prepare_artifacts(
     crate::clean::record_artifacts(store, input.run, &artifact_dir)?;
     let pending_plan = artifact_dir.join("plan.pending");
     let mut plan = input.policy.plan();
+    plan.solutions = input.policy.suggestions(store, input.source, input.task)?;
     if let Some(worker) = input.worker {
         plan = plan.with_worker_limits(worker.limits());
     }
@@ -2627,11 +2648,6 @@ impl Round<'_> {
             cancel,
             ..
         } = *self;
-        let request = Request {
-            role: Role::Implement,
-            checkout: checkout.path(),
-            prompt: &prompt.prompt,
-        };
         let timeout = input.policy.agent_timeout(Role::Implement);
         let limit = input.policy.document.attempts;
         for attempt in 1..=limit {
@@ -2648,14 +2664,21 @@ impl Round<'_> {
             let targets =
                 checkout.link_targets(step.held_tree.as_ref().unwrap_or(parent), paths)?;
             input.policy.recheck_skills(Role::Implement)?;
+            let (extra, kind) = self.solution_context(prompt, test_paths.is_none(), attempt)?;
+            let current = extra.as_ref().unwrap_or(prompt);
             let result = store.execute_round(
                 input.run,
                 adapter,
-                &request,
+                &Request {
+                    role: Role::Implement,
+                    checkout: checkout.path(),
+                    prompt: &current.prompt,
+                },
                 timeout,
                 cancel,
                 AttemptOptions {
-                    templates: prompt.snapshot.templates.clone(),
+                    templates: current.snapshot.templates.clone(),
+                    kind,
                     ..self.attempt_options(Role::Implement, test_paths.is_none() && attempt == 1)
                 },
             );

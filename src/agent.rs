@@ -359,6 +359,7 @@ impl Agent {
         let profile = match entry.adapter {
             Provider::Codex => Permission::WorkspaceWrite,
             Provider::Claude => Permission::FilteredRead,
+            Provider::Generic => return Err(AgentError::Permission),
         };
         intersect(allowed, profile, requested)?;
         let selection = policy.and_then(|p| p.model(role));

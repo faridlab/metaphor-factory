@@ -19,6 +19,9 @@ pub(crate) struct Config {
     allowed_git_filters: std::collections::BTreeSet<String>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) fault_sources: BTreeMap<String, metaphor_factory::faults::Source>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) preview: Option<metaphor_factory::preview::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -59,6 +62,8 @@ pub(crate) struct Config {
     #[cfg(unix)]
     pub(crate) retention_days: Option<u32>,
     #[cfg(unix)]
+    pub(crate) weekly: Option<metaphor_factory::workflow::weekly::Settings>,
+    #[cfg(unix)]
     pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,
     #[cfg(unix)]
     pub(crate) unattended_worker: Option<metaphor_factory::isolation::WorkerConfig>,
@@ -89,6 +94,12 @@ pub(crate) enum ConfigError {
         "notifications require valid operator settings and configuration outside Git repositories"
     )]
     Notifications,
+    #[cfg(unix)]
+    #[error("invalid CLI configuration: {0}")]
+    Cli(#[source] anyhow::Error),
+    #[cfg(unix)]
+    #[error("invalid fault source or configuration inside Git")]
+    FaultSource,
     #[cfg(unix)]
     #[error("invalid operator preview configuration: {0}")]
     Preview(#[source] anyhow::Error),
@@ -121,6 +132,14 @@ impl Config {
         }
         if config.state_dir.as_os_str().is_empty() {
             return Err(ConfigError::EmptyStateDir);
+        }
+        #[cfg(unix)]
+        if config
+            .fault_sources
+            .iter()
+            .any(|(name, source)| !source.valid(&path, name))
+        {
+            return Err(ConfigError::FaultSource);
         }
         #[cfg(unix)]
         if let Some(settings) = &config.preview {
@@ -158,7 +177,18 @@ impl Config {
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
         #[cfg(unix)]
+        config
+            .providers
+            .bind_cli(&path, &config.state_dir, config.unattended_worker.as_ref())
+            .map_err(ConfigError::Cli)?;
+        #[cfg(unix)]
         std::mem::take(&mut config.extensions).bind(&path, &mut config.providers)?;
+        #[cfg(unix)]
+        if let Some(settings) = &mut config.notifications
+            && !settings.bind_extension(&config.providers)
+        {
+            return Err(ConfigError::Notifications);
+        }
         #[cfg(unix)]
         for workflow in &mut config.workflows {
             workflow.path = parent.join(&workflow.path);

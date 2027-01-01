@@ -173,10 +173,25 @@ impl<'a> GateRun<'a> {
             return Ok(None);
         }
         let before = tree(self.root, &self.changes.base, settings)?;
+        self.assess_from(settings, &before).map(Some)
+    }
+
+    // A full check replays the committed sequence from an empty database.
+    pub(super) fn full(&self, directory: &Path) -> Result<GateRecord, WorkflowError> {
+        let plan = self.assess_from(self.settings()?, &BTreeMap::new())?;
+        self.record(&plan, directory)?;
+        self.receipt(&plan, &directory.join("receipt.json"))
+    }
+
+    fn assess_from(
+        &self,
+        settings: &Settings,
+        before: &BTreeMap<PathBuf, String>,
+    ) -> Result<Assessment, WorkflowError> {
         let after = tree(self.root, &self.changes.tested, settings)?;
         let mut plan = Assessment::default();
         let mut added = BTreeSet::new();
-        for (path, entry) in &before {
+        for (path, entry) in before {
             if after.get(path) != Some(entry) {
                 plan.refuse(path, "A released migration was edited, removed or renamed");
             }
@@ -239,7 +254,7 @@ impl<'a> GateRun<'a> {
                 self.inspect_file(path, added.contains(path.as_path()), &mut plan)?;
             }
         }
-        Ok(Some(plan))
+        Ok(plan)
     }
 
     fn inspect_file(

@@ -248,6 +248,10 @@ fn nonce() -> io::Result<String> {
 }
 
 impl WorkerConfig {
+    pub(crate) fn image_digest(&self) -> &str {
+        &self.image
+    }
+
     #[must_use]
     pub fn limits(&self) -> GateLimits {
         self.limits
@@ -359,6 +363,16 @@ impl WorkerConfig {
                 source: Box::new(source),
             }
         })
+    }
+
+    pub(crate) fn image_inventory(
+        &self,
+        client_config: &Path,
+    ) -> Result<(Command, &str, &Path), IsolationError> {
+        if !self.runtime.is_absolute() || !self.socket.is_absolute() {
+            return Err(IsolationError::Configuration);
+        }
+        Ok((self.runtime(client_config), &self.image, &self.socket))
     }
 
     fn runtime(&self, client_config: &Path) -> Command {

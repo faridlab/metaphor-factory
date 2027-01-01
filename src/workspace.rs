@@ -10,6 +10,8 @@ use thiserror::Error;
 pub(crate) struct WorkspaceConfig {
     pub(crate) root: PathBuf,
     source: ProjectSource,
+    #[serde(default)]
+    require_provider_isolation: bool,
     environments: BTreeMap<String, EnvironmentConfig>,
 }
 
@@ -54,6 +56,8 @@ struct MetaphorProject {
 pub(crate) struct Selection<'a> {
     pub(crate) workspace_root: PathBuf,
     pub(crate) project_root: PathBuf,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) require_provider_isolation: bool,
     environment: &'a str,
     orcargo: OrcargoCapability<'a>,
 }
@@ -171,6 +175,7 @@ impl WorkspaceConfig {
         };
         Ok(Selection {
             workspace_root: root,
+            require_provider_isolation: self.require_provider_isolation,
             project_root,
             environment,
             orcargo,

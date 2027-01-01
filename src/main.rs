@@ -10,6 +10,10 @@ mod execution;
 #[cfg(unix)]
 mod explain_cli;
 #[cfg(unix)]
+mod extension_cli;
+#[cfg(unix)]
+mod fault_cli;
+#[cfg(unix)]
 mod findings_cli;
 #[cfg(unix)]
 mod health_cli;
@@ -29,6 +33,8 @@ mod prompt_cli;
 mod queue_cli;
 #[cfg(unix)]
 mod report_cli;
+#[cfg(unix)]
+mod weekly_cli;
 #[cfg(unix)]
 mod workflow_cli;
 mod workspace;
@@ -79,6 +85,12 @@ enum Command {
         #[arg(long)]
         operator: String,
     },
+    /// List or test installed gate and notification programs.
+    #[cfg(unix)]
+    Extension {
+        #[command(subcommand)]
+        action: extension_cli::Action,
+    },
     /// List, inspect or validate operator agents.
     #[cfg(unix)]
     Agent {
@@ -103,6 +115,9 @@ enum Command {
         #[command(subcommand)]
         action: prompt_cli::Action,
     },
+    /// Manage local solutions and explicitly approve sharing.
+    #[cfg(unix)]
+    Solution(metaphor_factory::solutions::Command),
     /// Validate the configuration file.
     CheckConfig,
     /// Report gate and provider access. Supply a tracker to test the Codex sandbox.
@@ -113,6 +128,9 @@ enum Command {
         #[arg(long)]
         tracker: Option<String>,
     },
+    /// Test a configured CLI inside the offline worker and issue a receipt.
+    #[cfg(unix)]
+    CheckIsolation { provider: String },
     /// Record one disclosed example in the owner's scenario directory.
     #[cfg(unix)]
     MarkVisible {
@@ -180,6 +198,9 @@ enum Command {
         #[command(subcommand)]
         view: health_cli::View,
     },
+    /// Import approved fault data locally and preview backlog issues.
+    #[cfg(unix)]
+    Faults(fault_cli::Args),
     /// Inspect repeated review findings and propose prevention.
     #[cfg(unix)]
     Findings {
@@ -197,6 +218,12 @@ enum Command {
     Queue {
         #[command(subcommand)]
         view: queue_cli::View,
+    },
+    /// Plan, run or report on operator-configured weekly checks.
+    #[cfg(unix)]
+    Weekly {
+        #[command(subcommand)]
+        action: Option<metaphor_factory::workflow::weekly::Action>,
     },
     /// Preview retention cleanup of finished Factory runs.
     #[cfg(unix)]
@@ -515,13 +542,19 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Start { all, operator } => start_all(&config()?, all, operator, stdout),
         #[cfg(unix)]
+        Command::CheckIsolation { provider } => check_isolation(&config()?, &provider, stdout),
+        #[cfg(unix)]
         Command::AccessCheck { policy, tracker } => {
             access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
         }
         #[cfg(unix)]
+        Command::Extension { action } => extension_cli::run(&action, &config()?, stdout),
+        #[cfg(unix)]
         Command::Agent { action } => agent_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Solution(args) => solution(&args, &config()?, stdout),
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
@@ -548,6 +581,8 @@ fn main() -> anyhow::Result<()> {
         Command::Console { view } => console::safely(config(), stdout, |config, out| {
             console::run(view, config, out)
         }),
+        #[cfg(unix)]
+        Command::Faults(args) => args.run(&config()?, stdout),
         #[cfg(unix)]
         Command::Health { view } => health_cli::run(view, config, stdout),
         #[cfg(unix)]
@@ -581,9 +616,23 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Queue { view } => queue(view, &cli.config, &config()?, stdout),
         #[cfg(unix)]
+        Command::Weekly { action } => {
+            weekly_cli::run(action.unwrap_or_default(), &config()?, &cli.config, stdout)
+        }
+        #[cfg(unix)]
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn solution(
+    args: &metaphor_factory::solutions::Command,
+    config: &Config,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let store = metaphor_factory::store::Store::open_for_write(&config.database_path())?;
+    write_json(console::Terminal(stdout), &args.run(&store)?)
 }
 
 #[cfg(unix)]
@@ -683,9 +732,11 @@ fn explain_context(
             policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
         }
         let mut preview = policy.implementation_context(root, scope, base, task, None)?;
-        if policy.checks_instructions() && config.try_exists()? {
-            let database = Config::load(config)?.database_path();
-            if database.try_exists()? {
+        if (policy.checks_instructions() || policy.solutions_enabled()) && config.try_exists()? {
+            let loaded = Config::load(config)?;
+            policy.preview_solutions(&mut preview, root, task, Some(loaded.state_dir()))?;
+            let database = loaded.database_path();
+            if policy.checks_instructions() && database.try_exists()? {
                 Store::open_for_read(&database)?
                     .apply_instruction_decisions(root, &mut preview.snapshot)?;
             }
@@ -754,6 +805,17 @@ fn mark_visible(
 }
 
 #[cfg(unix)]
+fn check_isolation(config: &Config, provider: &str, stdout: impl Write) -> anyhow::Result<()> {
+    let worker = config
+        .unattended_worker
+        .as_ref()
+        .ok_or(metaphor_factory::isolation::IsolationError::Required)?;
+    let cancel = execution::cancellation(false)?;
+    let receipt = config.providers.test_isolation(provider, worker, &cancel)?;
+    write_json(stdout, &json!({"receipt":receipt}))
+}
+
+#[cfg(unix)]
 fn access_check(
     config: &Config,
     policy: Option<&std::path::Path>,
@@ -774,7 +836,13 @@ fn access_check(
             None,
         )?;
         policy.verify_worker()?;
-        let [entry, _] = policy.resolve_with_agents(&config.providers, &config.agents)?;
+        let [entry, review] = policy.resolve_with_agents(&config.providers, &config.agents)?;
+        anyhow::ensure!(
+            [entry, review]
+                .iter()
+                .all(|e| e.adapter != metaphor_factory::model_policy::Provider::Generic),
+            "use check-isolation for generic providers"
+        );
         (policy.review_with_files(), entry)
     } else {
         let [entry, _] = config.providers.default_pair()?;
@@ -1226,6 +1294,9 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
                 &approval,
                 complete_issue,
             )?;
+            if complete_issue {
+                store.record_fault_fix(id)?;
+            }
             store.record_publication(id, &publication.key)?;
         }
         approval
@@ -1306,13 +1377,13 @@ fn publish_integration(
             None => Tracker::Registered(task.tracker()),
         };
         metaphor_factory::safety::check()?;
-        tracker.publish_integration(
-            task.issue(),
-            &receipt,
-            policy.complete_on_merge
-                && matches!(pr.state, PullRequestState::Merged)
-                && !store.more_slices(id)?,
-        )?;
+        let complete = policy.complete_on_merge
+            && matches!(pr.state, PullRequestState::Merged)
+            && !store.more_slices(id)?;
+        tracker.publish_integration(task.issue(), &receipt, complete)?;
+        if complete {
+            store.record_fault_fix(id)?;
+        }
     }
     Ok(receipt)
 }

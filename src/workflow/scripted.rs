@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde_json::json;
 use std::process::Command;
 
-pub(super) struct Script<'a> {
+pub(crate) struct Script<'a> {
     pub scripts: &'a [&'a str],
     pub prompts: std::cell::RefCell<Vec<String>>,
 }
@@ -84,7 +84,7 @@ impl Adapter for Script<'_> {
     }
 }
 
-pub(super) fn initialize(source: &Path) -> Result<Revision> {
+pub(crate) fn initialize(source: &Path) -> Result<Revision> {
     fs::create_dir(source)?;
     fs::write(source.join("answer"), "41\n")?;
     for args in [
@@ -126,6 +126,16 @@ pub(super) fn exercise(
     provider: &mut Script<'_>,
     reviewer: &mut Script<'_>,
 ) -> Result<Result<ReviewReady, WorkflowError>> {
+    exercise_with_restart(store, input, provider, reviewer, || Ok(()))
+}
+
+pub(crate) fn exercise_with_restart(
+    store: &Store,
+    input: &Inputs<'_>,
+    provider: &mut Script<'_>,
+    reviewer: &mut Script<'_>,
+    before_restart: impl FnOnce() -> Result<()>,
+) -> Result<Result<ReviewReady, WorkflowError>> {
     let run = input.run;
     let source = input.source;
     let scripts = provider.scripts;
@@ -153,6 +163,7 @@ pub(super) fn exercise(
     let mut result = execute(None, false);
     if scripts.contains(&"interrupt") || scripts.contains(&"reuse") {
         assert!(result.is_err());
+        before_restart()?;
         let restart = interrupt(store, input)?;
         result = execute(restart.progress, restart.archive);
     }

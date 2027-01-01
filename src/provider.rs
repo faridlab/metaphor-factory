@@ -430,7 +430,34 @@ pub enum ProviderError {
     ModelSelection,
 }
 
+/// Temporary resources held until the supervised process group exits.
+#[cfg(unix)]
+#[derive(Default)]
+pub struct AttemptFiles {
+    pub(crate) _prompt: Option<tempfile::NamedTempFile>,
+    pub(crate) _lock: Option<crate::store::LocalLease>,
+    pub(crate) _review_dir: Option<tempfile::TempDir>,
+}
+
 pub trait Adapter {
+    /// Check resources immediately before spawn and transfer private input files.
+    ///
+    /// # Errors
+    /// Refuses an unavailable local model slot or insufficient memory.
+    #[cfg(unix)]
+    fn begin_call(&mut self) -> Result<AttemptFiles, ProviderError> {
+        Ok(AttemptFiles::default())
+    }
+
+    fn local_model(&self) -> bool {
+        false
+    }
+
+    /// Decode a single bounded UTF-8 document at EOF instead of JSON lines.
+    fn final_output(&self) -> bool {
+        false
+    }
+
     /// Only a host adapter able to select a single stdio broker may opt in.
     fn supports_broker(&self) -> bool {
         false

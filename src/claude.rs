@@ -466,22 +466,7 @@ impl Claude {
         if self.mode != OutputMode::Review && self.reads.is_some() {
             return Err(ProviderError::ReviewContext);
         }
-        let mut schema = self.require_criteria.then(criteria_schema).transpose()?;
-        if self.require_resolutions {
-            let mut extended: Value =
-                serde_json::from_str(schema.as_deref().unwrap_or(REVIEW_SCHEMA))?;
-            extended["required"]
-                .as_array_mut()
-                .ok_or(ProviderError::InvalidField("required"))?
-                .push(Value::from("resolutions"));
-            extended["properties"]["resolutions"] = serde_json::json!({
-                "type":"array","items":{
-                    "type":"object","required":["id","status"],"additionalProperties":false,
-                    "properties":{"id":{"type":"string"},"status":{"enum":["fixed","still_open"]}}
-                }
-            });
-            schema = Some(serde_json::to_string(&extended)?);
-        }
+        let schema = review_schema(self.require_criteria, self.require_resolutions)?;
         let mut command = command(self.executable.as_deref());
         command.args(["--print", "--output-format", "stream-json", "--verbose"]);
         if self.mode == OutputMode::Report {
@@ -492,7 +477,7 @@ impl Claude {
                 if self.mode == OutputMode::Plan {
                     PLAN_SCHEMA
                 } else {
-                    schema.as_deref().unwrap_or(REVIEW_SCHEMA)
+                    &schema
                 },
             ]);
         }
@@ -527,6 +512,25 @@ impl Claude {
             stdin: request.prompt.as_bytes().to_vec(),
         })
     }
+}
+
+pub(crate) fn review_schema(criteria: bool, resolutions: bool) -> Result<String, ProviderError> {
+    let mut schema = criteria.then(criteria_schema).transpose()?;
+    if resolutions {
+        let mut extended: Value = serde_json::from_str(schema.as_deref().unwrap_or(REVIEW_SCHEMA))?;
+        extended["required"]
+            .as_array_mut()
+            .ok_or(ProviderError::InvalidField("required"))?
+            .push(Value::from("resolutions"));
+        extended["properties"]["resolutions"] = serde_json::json!({
+            "type":"array","items":{
+                "type":"object","required":["id","status"],"additionalProperties":false,
+                "properties":{"id":{"type":"string"},"status":{"enum":["fixed","still_open"]}}
+            }
+        });
+        schema = Some(serde_json::to_string(&extended)?);
+    }
+    Ok(schema.unwrap_or_else(|| REVIEW_SCHEMA.to_owned()))
 }
 
 fn criteria_schema() -> Result<String, ProviderError> {

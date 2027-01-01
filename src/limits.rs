@@ -73,6 +73,24 @@ impl Reservation {
 
 pub type Limits = BTreeMap<Scope, Budget>;
 
+pub(crate) fn needs_usage(limits: &Limits) -> bool {
+    limits
+        .values()
+        .any(|cap| cap.tokens.is_some() || cap.cost_usd.is_some())
+}
+
+pub(crate) fn check_usage(
+    provider: Option<crate::model_policy::Provider>,
+    limits: &Limits,
+) -> Result<(), crate::supervisor::ExecutionError> {
+    if provider == Some(crate::model_policy::Provider::Generic) && needs_usage(limits) {
+        return Err(
+            crate::provider::ProviderError::InvalidField("generic CLI usage is unknown").into(),
+        );
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Total {
     sessions: u64,
@@ -320,6 +338,7 @@ impl Store {
         // IDs using one adapter share the signed-in account and its rate limit.
         // Switching models or registry entries must never bypass a pause.
         for adapter in adapters.into_iter().flatten() {
+            check_usage(Some(adapter), &self.limits)?;
             self.check_pause(adapter.as_str(), now)?;
         }
         Ok(())
@@ -434,6 +453,7 @@ impl Store {
             .into_iter()
             .chain(local)
         {
+            check_usage(adapter.provider(), limits)?;
             let history = totals(&tx, id, project, now, limits, provider_id)?;
             let decision = decide(limits, &history, now).and_then(|warning| {
                 if let Some(value) = reservation {

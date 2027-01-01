@@ -47,7 +47,9 @@ pub(crate) const INSTRUCTIONS_VERSION: u32 = 36;
 pub(crate) const REPORTS_VERSION: u32 = 38;
 pub(crate) const REWRITE_VERSION: u32 = 39;
 pub(crate) const SELECTION_VERSION: u32 = 40;
-const SCHEMA_VERSION: u32 = SELECTION_VERSION;
+pub(crate) const FAULTS_VERSION: u32 = 41;
+pub(crate) const SOLUTIONS_VERSION: u32 = 43;
+const SCHEMA_VERSION: u32 = SOLUTIONS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -437,7 +439,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 29] = [
+const ADDED_TABLES: [(u32, &str); 31] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -473,10 +475,15 @@ const ADDED_TABLES: [(u32, &str); 29] = [
         SELECTION_VERSION,
         include_str!("workflow/affected/schema.sql"),
     ),
+    (FAULTS_VERSION, include_str!("faults/schema.sql")),
+    (SOLUTIONS_VERSION, include_str!("solutions/schema.sql")),
 ];
 
 #[derive(Debug, Error)]
 pub enum StoreError {
+    #[cfg(unix)]
+    #[error("solution unavailable or permission changed")]
+    Solution,
     #[error("database path must have a parent directory")]
     MissingParent,
     #[error("could not create the state directory: {0}")]
@@ -651,6 +658,7 @@ pub(crate) struct RoundMarker {
 #[cfg(unix)]
 pub(crate) enum AttemptKind {
     Compatibility,
+    Solutions(Vec<crate::solutions::Receipt>),
     Role,
     Plan,
     Report,
@@ -1286,6 +1294,7 @@ impl Store {
         let _lock = self.lock_attempt(id)?;
         let provider = adapter.adapter_name();
         self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
+        crate::limits::check_usage(adapter.provider(), &self.limits)?;
         let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel);
         // A claim can change hands during a slow sign-in probe.
         if capabilities.is_ok() {
@@ -1294,6 +1303,9 @@ impl Store {
         let version = capabilities
             .as_ref()
             .map_or_else(|_| String::new(), |value| value.version.clone());
+        if let AttemptKind::Solutions(items) = &kind {
+            crate::solutions::verify(self, project, items).map_err(|_| StoreError::Solution)?;
+        }
         let invocation = capabilities.and_then(|value| {
             value.require(request.role)?;
             if let Some(selection) = selection {
@@ -1339,7 +1351,7 @@ impl Store {
             kind,
             review_pass,
             version,
-            ..
+            invocation,
         }: &PreparedCall<'_>,
     ) -> Result<i64, StoreError> {
         crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
@@ -1355,7 +1367,7 @@ impl Store {
         let compatibility = matches!(kind, AttemptKind::Compatibility);
         let role = match kind {
             AttemptKind::Compatibility => "compatibility",
-            AttemptKind::Role => request.role.as_str(),
+            AttemptKind::Role | AttemptKind::Solutions(_) => request.role.as_str(),
             AttemptKind::Plan => "plan",
             AttemptKind::Report => "report",
         };
@@ -1386,6 +1398,12 @@ impl Store {
             agent.map(crate::agent::Agent::identity).as_ref(),
             review_pass.as_deref(),
         )?;
+        if let AttemptKind::Solutions(items) = kind {
+            crate::solutions::verify(self, project, items).map_err(|_| StoreError::Solution)?;
+            if invocation.is_ok() {
+                crate::solutions::record(&tx, attempt, items)?;
+            }
+        }
         for template in templates {
             let identity = serde_json::to_string(template)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -1422,6 +1440,10 @@ impl Store {
         call: PreparedCall<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
         let redactor = Redactor::for_process();
+        let mut permit = adapter
+            .local_model()
+            .then(|| crate::workflow::slots::local_permit(self, call.id))
+            .transpose()?;
         let attempt = self.reserve_call(adapter, timeout, &redactor, None, &call)?;
         let PreparedCall {
             id,
@@ -1471,6 +1493,9 @@ impl Store {
                 )
             })
         });
+        if let Some(slot) = &mut permit {
+            slot.retain = matches!(outcome, Err(ExecutionError::Cleanup { .. }));
+        }
         if outcome.is_err()
             && !matches!(outcome, Err(ExecutionError::Cleanup { .. }))
             && crate::safety::check().is_err()

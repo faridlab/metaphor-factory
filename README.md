@@ -112,7 +112,7 @@ metaphor-factory plan --policy policy.json
 
 The versioned JSON plan shows the write scope, timeout, implementation attempt limit and ordered dependencies from implementation through human approval. Gate steps show names and kinds. Run the preview before selecting a target or registering a DIT issue.
 
-Add `"context": {}` to the policy for up to 64 KiB of implementation context. This includes whole committed files and a short ranked list of additional paths with reasons. The implementer can open those files in the checkout. The selection can miss relevant files. Set `"context": {"budget_bytes": 32768}` for a smaller allowance. Omitting `context` or setting the budget to zero keeps the original prompt. The reviewer still receives the tested patch, handoff and scoped guidance. To include relevant [decisions and standards](docs/local-audit.md#decisions-and-standards) in both roles, add `context.decision_paths` for project files or `context.decision_sources` for named repositories pinned by the operator.
+Add `"context": {}` to the policy for up to 64 KiB of implementation context. This includes whole committed files and a short ranked list of additional paths with reasons. The implementer can open those files in the checkout. The selection can miss relevant files. Set `"context": {"budget_bytes": 32768}` for a smaller allowance. Omitting `context` or setting the budget to zero keeps the original prompt. The reviewer still receives the tested patch, handoff and scoped guidance. To include relevant [decisions and standards](docs/local-audit.md#decisions-and-standards) in both roles, add `context.decision_paths` for project files or `context.decision_sources` for named repositories pinned by the operator. To suggest solutions from previous work, see [solution sharing and permissions](docs/solutions.md).
 
 Use [prompt preview](docs/prompts.md) to inspect a compiled role prompt locally or pin a project template by SHA-256.
 
@@ -127,6 +127,8 @@ The defaults are the current directory for `--root`, `HEAD` for `--base` and `.`
 Set the top-level policy field `"gate_isolation": "container"` to require the [offline worker](docs/continuation.md#isolated-workers) for every native gate, including baselines and repairs. A missing worker, engine or pinned image holds the run before provider checks. Codex and Claude keep their host sign-ins. The plan shows the gate level and its limits.
 
 Omitting the field or choosing `"trusted_local"` permits gates to run with the operator's file and network access. A configured `unattended_worker` still enforces container gates for every policy. Container gates default to 4096 MiB of memory, 4 CPUs and 1024 processes. For a larger Rust link step, set `"limits": {"memory_mib": 8192}` inside `unattended_worker` in `factory.json`. See the [worker example and ranges](docs/continuation.md#gate-limits). A preview without a worker configuration labels the container limits as defaults.
+
+See [gate and notification programs](docs/program-extensions.md) to install a pinned executable, check its interface and grant permissions.
 
 Use a [GitHub Actions gate](docs/ci.md) when GitHub already has the tested commit before review. Factory reads the pinned job through the operator’s existing GitHub CLI sign-in. The gate never pushes.
 
@@ -171,9 +173,17 @@ If a review leaves blocking findings, return the DIT issue to the ready queue an
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
 
+### Weekly checks
+
+Run `metaphor-factory weekly` to preview checks for the repositories in the operator configuration. The [weekly guide](docs/weekly.md) covers full checks, risk patches, failure tracking and cleanup proposals.
+
 ### Code health
 
 Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. The [health guide](docs/health.md) covers versioned measurements, weekly trends, repair proposals and optional per-project queue limits.
+
+### Production faults
+
+Use [fault imports](docs/faults.md) to preview sanitized error groups and likely changes. Only `faults SOURCE --create` publishes backlog bugs. The owner decides which bugs enter the queue.
 
 ### Repeated review findings
 
@@ -657,7 +667,7 @@ The existing execution policy selects IDs in `providers.current`. In this exampl
 
 Each role still requires an accepted tool version and may specify `effort`. An explicit policy model wins. An omitted model uses that entry's preference, here `review-model`. Both paths use the same compatibility check and attempt history. Prefer versioned model IDs because moving aliases can change. Without policy profiles, Factory uses the built-in IDs and leaves model selection to the CLIs. Queued runs also check the selected registry entries for changes.
 
-The two IDs must differ. The adapters must also differ unless the policy sets `providers.allow_same_adapter` to `true` and selects different models. Such reviews identify both IDs and models in the review, audit, console and pull request. This exception grants no permissions. Today only Codex has an implementation profile and only Claude has a review profile. Factory refuses unsupported role assignments before claiming the issue. `console agents` reports each installation's allowed roles and adapter features. Handoffs use version 1 for built-in IDs and version 2 for custom IDs. Factory validates both versions.
+The two IDs must differ. The adapters must also differ unless the policy sets `providers.allow_same_adapter` to `true` and selects different models. Such reviews identify both IDs and models in the review, audit, console and pull request. This exception grants no permissions. The built-in profiles use Codex for implementation and Claude for review. Operators can also [register a CLI such as OpenCode](docs/cli-adapters.md) for approved roles. Factory refuses unsupported role assignments before claiming the issue. `console agents` reports each installation's allowed roles and adapter features. Handoffs use version 1 for built-in IDs and version 2 for custom IDs. Factory validates both versions.
 
 Test a candidate on the synthetic fixture with `metaphor-factory check-providers --policy candidate.json` before approving the policy. The check makes a provider call for each model. Explicit profiles also get an isolated compatibility check before implementation, and tool version drift holds the run. Keep the previous accepted pair in `providers.previous`. `metaphor-factory rollback-providers --policy policy.json` prints the policy with that pair active for operator review and reapproval.
 

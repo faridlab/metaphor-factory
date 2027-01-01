@@ -33,6 +33,7 @@ impl Adapter for Fixture {
             roles: vec![match self.provider {
                 Provider::Codex => Role::Implement,
                 Provider::Claude => Role::Review,
+                Provider::Generic => unreachable!("built-in fixture"),
             }],
             authentication: AuthStatus::Unknown,
         })

@@ -28,6 +28,25 @@ impl GateRun<'_> {
         plan: &Assessment,
         artifact: &Path,
     ) -> Result<GateRecord, WorkflowError> {
+        let record = self.receipt(plan, artifact)?;
+        if record.outcome != GateOutcome::Passed {
+            return Err(WorkflowError::GateHeld(
+                record
+                    .redacted_log()
+                    .lines()
+                    .last()
+                    .unwrap_or(NAME)
+                    .to_owned(),
+            ));
+        }
+        Ok(record)
+    }
+
+    pub(super) fn receipt(
+        &self,
+        plan: &Assessment,
+        artifact: &Path,
+    ) -> Result<GateRecord, WorkflowError> {
         self.store.gate_event(self.run, "gate_started", NAME)?;
         let result =
             self.policy
@@ -41,16 +60,6 @@ impl GateRun<'_> {
         record.persist(artifact)?;
         if record.cancelled() {
             return Err(WorkflowError::Cancelled);
-        }
-        if record.outcome != GateOutcome::Passed {
-            return Err(WorkflowError::GateHeld(
-                record
-                    .redacted_log()
-                    .lines()
-                    .last()
-                    .unwrap_or(NAME)
-                    .to_owned(),
-            ));
         }
         Ok(record)
     }

@@ -843,3 +843,50 @@ fn rewrite_upgrade_preserves_previous_audit() -> anyhow::Result<()> {
         .prepare("SELECT report_id, ids FROM rewrite_runs")?;
     Ok(())
 }
+
+#[test]
+fn solution_upgrade_preserves_the_previous_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE solution_uses; DROP TABLE solutions;")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", SELECTION_VERSION)?;
+    drop(store);
+    let previous = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(previous, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded.connection.prepare(
+        "SELECT solution_id FROM solution_uses JOIN solutions ON solutions.id=solution_id",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn fault_upgrade_keeps_existing_audits_unchanged() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute_batch(
+        "DROP TABLE fault_fixes; DROP TABLE fault_groups; DROP TABLE fault_receipts;",
+    )?;
+    store
+        .connection
+        .pragma_update(None, "user_version", SELECTION_VERSION)?;
+    drop(store);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(id)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(id)?)?);
+    Ok(())
+}

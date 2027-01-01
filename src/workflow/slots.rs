@@ -31,7 +31,7 @@ use crate::{
 pub struct ResourceLimits {
     counts: BTreeMap<String, u32>,
     min_free_disk_bytes: u64,
-    min_free_memory_bytes: u64,
+    pub(super) min_free_memory_bytes: u64,
 }
 
 impl Policy {
@@ -278,7 +278,7 @@ pub(crate) struct SlotPlan<'a> {
     remove: Option<&'a [String]>,
 }
 
-fn port_free(port: u16) -> bool {
+pub(super) fn port_free(port: u16) -> bool {
     // A wildcard listener can coexist with a loopback bind on macOS.
     // Drop each probe before testing the next address on the same port.
     [
@@ -787,6 +787,60 @@ pub(super) fn recovery_policy(
     file.take((MAX_INPUT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
     Policy::for_cleanup(&bytes, store, run)
+}
+
+// Keep the reservation for recovery if process cleanup could not be confirmed.
+const LOCAL_MODEL: &str = "local-model";
+
+pub(crate) struct ModelPermit<'a> {
+    store: &'a Store,
+    run: RunId,
+    pub(crate) retain: bool,
+}
+
+impl Drop for ModelPermit<'_> {
+    fn drop(&mut self) {
+        if !self.retain {
+            let _ = self.store.connection.execute(
+                "DELETE FROM gate_resources WHERE name=?1 AND run_id=?2",
+                (LOCAL_MODEL, self.run.get()),
+            );
+        }
+    }
+}
+
+pub(crate) fn local_permit(store: &Store, run: RunId) -> Result<ModelPermit<'_>, StoreError> {
+    let mut limits = ResourceLimits::default();
+    limits.counts.insert(LOCAL_MODEL.to_owned(), 1);
+    let busy = limits
+        .try_take(store, run, &[LOCAL_MODEL.to_owned()])
+        .map_err(|error| StoreError::Resources(run.get(), error.to_string()))?;
+    if busy.is_some() {
+        return Err(
+            ExecutionError::Protocol(crate::provider::ProviderError::InvalidField(
+                "local model slot busy",
+            ))
+            .into(),
+        );
+    }
+    Ok(ModelPermit {
+        store,
+        run,
+        retain: false,
+    })
+}
+
+// Standalone compatibility checks have no run ID. Serialize them with real
+// attempts in the same state directory as well.
+pub(crate) fn lock_model(
+    state: Option<&Path>,
+) -> Result<crate::store::LocalLease, crate::provider::ProviderError> {
+    let directory = state.map_or_else(std::env::temp_dir, Path::to_path_buf);
+    let unavailable = crate::provider::ProviderError::InvalidField("local model slot unavailable");
+    fs::create_dir_all(&directory)
+        .map_err(|_| crate::provider::ProviderError::InvalidField("local model state directory"))?;
+    let name = format!("factory-local-model-{}.lock", nix::unistd::geteuid());
+    crate::store::LocalLease::open(&directory.join(name)).map_err(|_| unavailable)
 }
 
 #[cfg(test)]

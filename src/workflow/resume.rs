@@ -154,7 +154,7 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         .transpose()?;
     let mut inputs = serde_json::json!({
         "policy digest": policy.digest,
-        "prompt templates": policy.document.prompts.fingerprint(policy.document.uses_rewrite()),
+        "prompt templates": policy.prompt_fingerprint(),
         "slice position": position,
         "technical plan": plan,
         "workflow definition": policy.flow.text,
@@ -381,8 +381,7 @@ fn check_templates(saved: &serde_json::Value, policy: &Policy) -> Result<(), Wor
     let expected = saved
         .get("prompt templates")
         .map_or(Some(ORIGINAL), serde_json::Value::as_str);
-    let document = &policy.document;
-    let current = document.prompts.fingerprint(document.uses_rewrite());
+    let current = policy.prompt_fingerprint();
     if expected != Some(current.as_str()) {
         return Err(WorkflowError::Resume(
             "prompt templates changed or unavailable".into(),
@@ -784,6 +783,7 @@ fn cached(
         if prior == format!("{slot}:{}", digest(&bytes)) {
             let record: GateRecord = serde_json::from_slice(&bytes)?;
             if record.name == gate.name()
+                && gate.matches_extension(&record)
                 && record.bound_to(&input.policy.digest)
                 && record.revision == *tested
                 && record.outcome == GateOutcome::Passed
@@ -944,8 +944,8 @@ impl Restart {
 }
 
 // A published review can bypass the normal verification loop. Keep its
-// original receipts intact and check mutable GitHub results before finishing.
-pub(super) fn refresh_ci(
+// original receipts intact and repeat external checks before finishing.
+pub(super) fn refresh_external_gates(
     store: &Store,
     input: &Inputs<'_>,
     checkout: &Path,
@@ -958,7 +958,9 @@ pub(super) fn refresh_ci(
         .gates
         .iter()
         .enumerate()
-        .filter(|(_, gate)| matches!(gate.operation, crate::gates::Operation::Ci(_)))
+        .filter(|(_, gate)| {
+            gate.is_extension() || matches!(gate.operation, crate::gates::Operation::Ci(_))
+        })
         .peekable();
     if gates.peek().is_none() {
         return Ok(());
@@ -976,9 +978,15 @@ pub(super) fn refresh_ci(
         )
         .map_err(StoreError::from)?;
     for (index, gate) in gates {
-        let path = input
-            .state_dir
-            .join(format!("artifacts/run-{}/ci-resume-{index}.json", id.get()));
+        let kind = if gate.is_extension() {
+            "extension"
+        } else {
+            "ci"
+        };
+        let path = input.state_dir.join(format!(
+            "artifacts/run-{}/{kind}-resume-{index}.json",
+            id.get()
+        ));
         let execute = || {
             store.gate_event(id, "gate_started", &gate.event_name(None))?;
             let result = gate.run_with_worker(

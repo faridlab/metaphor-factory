@@ -269,7 +269,7 @@ fn old_policy_keeps_its_gate_arguments_receipt_and_audit() -> Result<()> {
     fixture.run(1, &doc, false)??;
     let receipt = fixture.receipt(1, "gate-0")?;
     assert_eq!(receipt["command"], json!(["sh", "-ec", "true"]));
-    for key in ["skipped", "reused_from", "morse"] {
+    for key in ["skipped", "reused_from", "morse", "extension"] {
         assert!(receipt.get(key).is_none());
     }
     let audit = serde_json::to_value(fixture.store.audit(crate::run::RunId::new(1)?)?)?;

@@ -544,3 +544,16 @@ fn interrupted_folder_creation_only_allows_an_empty_owned_directory() -> Result<
     store.ensure_resources_released(run)?;
     Ok(())
 }
+
+#[test]
+fn local_model_permit_is_exclusive_across_runs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::open_for_write(&root.path().join("state.sqlite3"))?;
+    let first = register(&store, 1)?;
+    let second = register(&store, 2)?;
+    let permit = local_permit(&store, first)?;
+    assert!(local_permit(&store, second).is_err());
+    drop(permit);
+    local_permit(&store, second)?;
+    Ok(())
+}

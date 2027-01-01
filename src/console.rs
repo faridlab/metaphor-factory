@@ -225,6 +225,7 @@ fn agents(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
         let (label, limit) = match entry.adapter {
             Provider::Codex => ("Codex", "implementation with worktree writes"),
             Provider::Claude => ("Claude Code", "review with tools disabled"),
+            Provider::Generic => ("Generic CLI", "operator-defined roles"),
         };
         if config.providers.is_explicit() {
             writeln!(out, "{}  {label}", entry.id)?;
@@ -460,7 +461,8 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         }
         gate_receipts(&artifacts, out)?;
         if audit.review.is_some() {
-            resumed_ci_receipts(&artifacts, out)?;
+            resumed_receipts(&artifacts, "ci-resume-", "GitHub Actions", out)?;
+            resumed_receipts(&artifacts, "extension-resume-", "Extensions", out)?;
         }
         if artifacts.join("plan.json").try_exists()? {
             writeln!(out, "Execution plan  console plan {}", id.get())?;
@@ -694,14 +696,19 @@ fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn resumed_ci_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+fn resumed_receipts(
+    artifacts: &Path,
+    prefix: &str,
+    label: &str,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let mut indices = Vec::new();
     for entry in fs::read_dir(artifacts)? {
         let entry = entry?;
         if let Some(index) = entry
             .file_name()
             .to_str()
-            .and_then(|s| s.strip_prefix("ci-resume-"))
+            .and_then(|s| s.strip_prefix(prefix))
             .and_then(|s| s.strip_suffix(".json"))
             .and_then(|s| s.parse::<usize>().ok())
             && entry.file_type()?.is_file()
@@ -710,10 +717,10 @@ fn resumed_ci_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result
         }
     }
     if !indices.is_empty() {
-        writeln!(out, "GitHub Actions checked on resume")?;
+        writeln!(out, "{label} checked on resume")?;
         indices.sort_unstable();
         for index in indices {
-            show_gate(&artifacts.join(format!("ci-resume-{index}.json")), out)?;
+            show_gate(&artifacts.join(format!("{prefix}{index}.json")), out)?;
         }
     }
     Ok(())
@@ -747,6 +754,13 @@ fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     }
     if let Some(scope) = receipt.ci.as_ref().and_then(|ci| ci.scope()) {
         writeln!(out, "  {scope}")?;
+    }
+    if let Some(extension) = receipt.extension {
+        writeln!(
+            out,
+            "  Extension  {}",
+            printable(&serde_json::to_string(&extension)?)
+        )?;
     }
     if let Some(hidden) = receipt.hidden {
         writeln!(
