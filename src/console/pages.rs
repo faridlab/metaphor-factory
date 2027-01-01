@@ -147,8 +147,18 @@ fn factory(h: &mut Html, path: &Path, args: &str) {
 fn project_name(project: Option<&(String, String)>) -> String {
     project.map_or_else(
         || UNKNOWN.into(),
-        |(workspace, name)| format!("{workspace} / {name}"),
+        |(workspace, name)| {
+            if name == "." {
+                workspace.clone()
+            } else {
+                format!("{workspace} / {name}")
+            }
+        },
     )
+}
+
+fn label(name: &str) -> String {
+    name.replace('_', " ")
 }
 
 fn decisions(h: &mut Html, store: Option<&Store>) -> Result<BTreeSet<i64>> {
@@ -174,7 +184,7 @@ fn decisions(h: &mut Html, store: Option<&Store>) -> Result<BTreeSet<i64>> {
                 &run,
                 &[
                     &project_name(decision.project.as_ref()),
-                    reason,
+                    &label(reason),
                     decision.risk,
                     decision.waiting_since.as_deref().unwrap_or(UNKNOWN),
                 ],
@@ -269,7 +279,7 @@ fn run_table(h: &mut Html, title: &str, rows: &[(Run, RunEntry)], empty: &str) {
     }
     h.table(&["Run / DIT", "Project", "Status"]);
     for (run, entry) in rows {
-        let mut status = run.status.as_str().replace('_', " ");
+        let mut status = label(run.status.as_str());
         if let Some(hold) = &entry.hold_reason {
             status.push_str(" · ");
             status.push_str(hold);
@@ -340,7 +350,7 @@ fn projects(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> 
             h.table(&["Latest run / DIT", "Workspace", "Project", "Status"]);
             for ((workspace, project), id) in &latest {
                 let run = store.audit(*id)?.run;
-                h.run_row(&run, &[workspace, project, run.status.as_str()]);
+                h.run_row(&run, &[workspace, project, &label(run.status.as_str())]);
             }
             h.end_table();
         }
@@ -410,7 +420,7 @@ fn queue(h: &mut Html, config: &Config, path: &Path) -> Result<()> {
             h.run_row(
                 &item.run,
                 &[
-                    item.run.status.as_str(),
+                    &label(item.run.status.as_str()),
                     if item.dispatched { "yes" } else { "no" },
                     item.hold_reason.as_deref().unwrap_or("none recorded"),
                 ],
@@ -497,7 +507,7 @@ fn detail(
     let task = &audit.run.task;
     h.note(format_args!(
         "{} · DIT {} #{}",
-        audit.run.status.as_str(),
+        label(audit.run.status.as_str()),
         task.tracker(),
         task.issue()
     ));
