@@ -76,10 +76,16 @@ Have the gate fail on bind errors. Never stop the other program. Use one
 state directory for concurrent runners on a host. Independent stores do
 not share reservations or counts.
 
-Host slots require local execution. The offline unattended worker keeps its
-existing mount and environment restrictions and rejects host slots before
-claiming work. Named gate limits also work without a slot, including on
-isolated workers.
+Use `slot` only with local gates and no `unattended_worker`. Factory rejects
+a slot before claiming work if the policy sets `"gate_isolation": "container"`
+or a configured worker forces container gates, even with `"trusted_local"`.
+[Container gates](continuation.md#isolated-workers) have no network access
+and cannot see the slot's cache or temporary directory.
+
+For container builds, omit `slot` and keep the gate's `resources` list.
+Factory enforces shared counts such as `rust-build` on the host. The plan
+shows `gate_isolation`, any local `slot` and the named `gate_resources` for
+each gate that requests them.
 
 ## Operator limits
 

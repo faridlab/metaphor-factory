@@ -73,6 +73,9 @@ impl<'a> Prepared<'a> {
         cancel: &AtomicBool,
         queued_tracker: Option<&Tracker<'_>>,
     ) -> anyhow::Result<ReviewReady> {
+        if self.policy.requires_container() && self.config.unattended_worker.is_none() {
+            return Err(IsolationError::Required.into());
+        }
         let worker = self
             .config
             .unattended_worker
@@ -82,7 +85,7 @@ impl<'a> Prepared<'a> {
                 if self.spec.with_metaphor_brief {
                     return Err(IsolationError::HostCheck("Metaphor brief".to_owned()));
                 }
-                config.open()
+                config.open_with_cancel(cancel)
             })
             .transpose()?;
         let record = store.run(id)?;
@@ -128,7 +131,7 @@ impl<'a> Prepared<'a> {
         shared: &metaphor_factory::shared_dit::SharedTracker,
         cancel: &AtomicBool,
     ) -> anyhow::Result<Revision> {
-        if self.config.unattended_worker.is_some() {
+        if self.config.unattended_worker.is_some() || self.policy.requires_container() {
             self.policy.verify_worker()?;
         }
         Ok(workflow::resume_shared_review(
@@ -160,6 +163,25 @@ impl<'a> Prepared<'a> {
             worker,
         }
     }
+}
+
+pub(crate) fn check_providers(policy: &Policy, config: &std::path::Path) -> anyhow::Result<()> {
+    let cancel = cancellation(false)?;
+    let worker = if policy.requires_container() {
+        Config::load(config)?
+            .unattended_worker
+            .map(|cfg| cfg.open_with_cancel(&cancel))
+            .transpose()?
+    } else {
+        None
+    };
+    policy.check_providers_with_worker(
+        &mut Codex::default(),
+        &mut Claude::default(),
+        &cancel,
+        worker.as_ref(),
+    )?;
+    Ok(())
 }
 
 fn digest_hex(digest: &[u8]) -> String {

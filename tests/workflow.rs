@@ -520,6 +520,110 @@ fn repair_policy(limit: u8, program: &str, args: &[&str]) -> Result<Policy> {
 }
 
 #[test]
+fn gate_isolation_is_explicit_in_the_plan_and_never_defaults_on_typos() -> Result<()> {
+    let local = serde_json::to_value(policy("true")?.plan())?;
+    assert_eq!(local["gate_isolation"], "trusted_local");
+    assert!(
+        local["gate_guarantee"]
+            .as_str()
+            .is_some_and(|s| s.contains("host"))
+    );
+    let mut document = json!({
+        "version":1, "write_paths":["src"], "timeout_seconds":5, "attempts":1,
+        "gate_isolation":"container", "remediation":{"gate_attempts":1},
+        "gates":[{"name":"check","baseline":"observe","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let policy = Policy::decode(&serde_json::to_vec(&document)?)?;
+    let plan = serde_json::to_value(policy.plan())?;
+    assert_eq!(plan["gate_isolation"], "container");
+    let guarantee = plan["gate_guarantee"].as_str().unwrap_or_default();
+    for detail in ["non-root", "no network", "worktree", "memory"] {
+        assert!(guarantee.contains(detail));
+    }
+    for invalid in ["restricted_local", "containers"] {
+        document["gate_isolation"] = json!(invalid);
+        assert!(Policy::decode(&serde_json::to_vec(&document)?).is_err());
+    }
+    Ok(())
+}
+
+fn slot_policy() -> serde_json::Value {
+    json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
+        "slot":{"first_port":24000,"ports_per_slot":4,"count":2},
+        "gates":[{"name":"build","resources":["rust-build"],
+                  "operation":{"kind":"native","program":"true","args":[]}}]
+    })
+}
+
+#[test]
+fn explicit_container_policy_rejects_a_host_slot() -> Result<()> {
+    let mut document = slot_policy();
+    document["gate_isolation"] = json!("container");
+    let Err(error) = Policy::decode(&serde_json::to_vec(&document)?) else {
+        anyhow::bail!("container policy accepted a slot");
+    };
+    let message = error.to_string();
+    for reason in ["slot", "container", "network", "cache", "temporary"] {
+        assert!(message.contains(reason), "{message}");
+    }
+    Ok(())
+}
+
+#[test]
+fn worker_forced_container_refuses_a_local_slot_before_the_lease() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let policy = Policy::decode(&serde_json::to_vec(&slot_policy())?)?;
+    let plan = serde_json::to_value(policy.plan())?;
+    assert_eq!(plan["gate_isolation"], "trusted_local");
+    assert_eq!(plan["slot"]["first_port"], 24000);
+    assert_eq!(plan["gate_resources"]["build"], json!(["rust-build"]));
+    let worker = fixture_worker(root)?;
+    let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    let _lease = store.lock_workflow(run)?;
+    let error = workflow::execute(
+        &store,
+        &Tracker::Checkout(root),
+        &Inputs {
+            run,
+            source: root,
+            workspace_root: root,
+            expected_base: &Revision::try_from("a".repeat(40))?,
+            scope: Path::new("."),
+            state_dir: root,
+            environment: "fixture",
+            task: "fixture",
+            brief: None,
+            policy: &policy,
+            orcargo: None,
+            worker: Some(&worker),
+        },
+        &mut FixtureProvider {
+            script: CHANGE,
+            cancel_on_start: None,
+        },
+        &mut FixtureProvider {
+            script: REVIEW,
+            cancel_on_start: None,
+        },
+        &AtomicBool::new(false),
+    )
+    .err()
+    .ok_or_else(|| anyhow::anyhow!("worker accepted a slot"))?;
+    assert_eq!(
+        error.to_string(),
+        policy.verify_worker().unwrap_err().to_string()
+    );
+    assert!(error.to_string().contains("no network"));
+    assert!(store.attempts(run)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn repair_limit_is_optional_bounded_and_visible_in_the_plan() -> Result<()> {
     let plan = serde_json::to_value(repair_policy(5, "false", &[])?.plan())?;
     assert_eq!(plan["remediation"]["gate_attempts"], 5);
@@ -736,7 +840,7 @@ if test ! -e src/main.c; then
 else
     case "$(cat scenario)" in
     rust) sed 's/{ 2 }/{ 3 }/' src/value.rs > next && mv next src/value.rs ;;
-    renew) echo 'int main(void) { return 0; }' > src/main.c ;;
+    renew|container) echo 'int main(void) { return 0; }' > src/main.c ;;
     fixed)
         for text in 'Return zero' 'untrusted' 'broken' '[redacted]' 'src/main.c' 'existing tests'; do
             printf '%s' "$prompt" | grep -Fq "$text"
@@ -769,6 +873,15 @@ printf '%s\n' '{"event":"started_with_model","session":"implementation","model":
 "#;
 
 fn repair_cases() -> Result<()> {
+    let container = Policy::decode(&serde_json::to_vec(&json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
+        "gate_isolation":"container","remediation":{"gate_attempts":1},
+        "gates":[{"name":"offline","baseline":"observe","resources":["rust-build"],
+                  "operation":{"kind":"native","program":"fixture-only","args":[]}}]
+    }))?)?;
+    exercise_repair("no-worker", &container, &[])?;
+    exercise_repair("engine-lost", &container, &[])?;
+    exercise_repair("container", &container, &[1, 2, 2])?;
     let compile = repair_policy(
         2,
         "sh",
@@ -838,6 +951,42 @@ fn repair_cases() -> Result<()> {
     Ok(())
 }
 
+fn fixture_worker(root: &Path) -> Result<metaphor_factory::isolation::Worker> {
+    use std::os::unix::fs::PermissionsExt;
+    let runtime = root.join("engine");
+    fs::write(
+        &runtime,
+        r#"#!/bin/sh
+case "$5" in
+info) echo '{"OSType":"linux","SecurityOptions":["name=rootless"],"MemTotal":6442450944}' ;;
+image) for image do :; done; echo "$image" ;;
+run)
+    for flag in --memory=6144m --memory-swap=6144m --cpus=3 --pids-limit=768; do
+        case " $* " in *" $flag "*) ;; *) exit 125 ;; esac
+    done
+    while test "$1" != --entrypoint; do shift || exit 125; done
+    if test "$2" = /bin/sh; then
+        printf '6442450944\n0\n300000 100000\n768\n'
+        exit 0
+    fi
+    test "$2" = fixture-only || exit 125
+    log="$(dirname "$0")/calls"
+    echo gate >> "$log"
+    test "$(wc -l < "$log")" -ge 3 ;;
+inspect) test ! -f "$(dirname "$0")/offline" || exit 1; echo false ;;
+ps) exit 0 ;;
+*) exit 125 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
+    let config: metaphor_factory::isolation::WorkerConfig = serde_json::from_value(json!({
+        "runtime":runtime, "socket":root.join("engine.sock"), "image":format!("sha256:{}", "1".repeat(64)),
+        "limits":{"memory_mib":6144, "cpus":3, "processes":768}
+    }))?;
+    Ok(config.open()?)
+}
+
 fn exercise_repair(case: &str, policy: &Policy, expected: &[u8]) -> Result<()> {
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();
@@ -875,6 +1024,15 @@ fn exercise_repair(case: &str, policy: &Policy, expected: &[u8]) -> Result<()> {
     } else {
         policy
     };
+    if case == "engine-lost" {
+        fs::write(root.join("offline"), "")?;
+    }
+    if case == "container" {
+        trace_build_permits(root)?;
+    }
+    let worker = matches!(case, "container" | "engine-lost")
+        .then(|| fixture_worker(root))
+        .transpose()?;
     let cancel = AtomicBool::new(false);
     let result = workflow::execute(
         &store,
@@ -891,7 +1049,7 @@ fn exercise_repair(case: &str, policy: &Policy, expected: &[u8]) -> Result<()> {
             brief: None,
             policy,
             orcargo: None,
-            worker: None,
+            worker: worker.as_ref(),
         },
         &mut FixtureProvider {
             script: REPAIR,
@@ -903,7 +1061,91 @@ fn exercise_repair(case: &str, policy: &Policy, expected: &[u8]) -> Result<()> {
         },
         &cancel,
     );
+    if case == "engine-lost" {
+        assert!(
+            matches!(result, Err(WorkflowError::GateHeld(name)) if name == "offline (baseline worker unavailable)")
+        );
+        assert!(store.attempts(run)?.is_empty());
+        assert!(root.join("artifacts/run-1/baseline/gate-0.json").is_file());
+        return Ok(());
+    }
+    if case == "no-worker" {
+        assert!(matches!(
+            result,
+            Err(WorkflowError::Gate(
+                metaphor_factory::gates::GateError::Isolation(
+                    metaphor_factory::isolation::IsolationError::Required
+                )
+            ))
+        ));
+        assert!(store.attempts(run)?.is_empty());
+        assert!(!root.join("artifacts/run-1").exists());
+        return Ok(());
+    }
     check_repair_case(case, expected, &store, root, &base, result)
+}
+
+// Record permit changes and gate events in transaction order, including the
+// baseline that runs before the first provider attempt has an event stream.
+fn trace_build_permits(root: &Path) -> Result<()> {
+    rusqlite::Connection::open(root.join("factory.sqlite3"))?.execute_batch(
+        "CREATE TABLE build_trace (step TEXT);
+         CREATE TRIGGER reserve_build AFTER INSERT ON gate_resources
+           WHEN NEW.name='rust-build' BEGIN INSERT INTO build_trace VALUES ('take'); END;
+         CREATE TRIGGER release_build AFTER DELETE ON gate_resources
+           WHEN OLD.name='rust-build' BEGIN INSERT INTO build_trace VALUES ('release'); END;
+         CREATE TRIGGER gate_event AFTER INSERT ON attempt_events
+           WHEN NEW.name IN ('gate_started','gate_finished')
+           BEGIN INSERT INTO build_trace VALUES (NEW.name); END;",
+    )?;
+    Ok(())
+}
+
+fn check_container_rounds(root: &Path, artifacts: &Path) -> Result<()> {
+    assert_eq!(
+        fs::read_to_string(root.join("calls"))?,
+        "gate\ngate\ngate\n"
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&fs::read(artifacts.join("plan.json"))?)?;
+    assert_eq!(plan["gate_isolation"], "container");
+    assert_eq!(plan["gate_resources"]["offline"], json!(["rust-build"]));
+    let db = rusqlite::Connection::open(root.join("factory.sqlite3"))?;
+    let steps = db
+        .prepare("SELECT step FROM build_trace ORDER BY rowid")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(
+        steps,
+        [
+            "take",
+            "release",
+            "take",
+            "gate_started",
+            "gate_finished",
+            "release",
+            "take",
+            "gate_started",
+            "gate_finished",
+            "release"
+        ]
+    );
+    let guarantee = plan["gate_guarantee"].as_str().unwrap_or_default();
+    for detail in ["6144 MiB", "3 CPUs", "768 processes"] {
+        assert!(guarantee.contains(detail));
+    }
+    for phase in ["baseline", "round-1", "round-2"] {
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(artifacts.join(phase).join("gate-0.json"))?)?;
+        assert_eq!(
+            receipt["image_digest"],
+            format!("sha256:{}", "1".repeat(64))
+        );
+        assert_eq!(
+            receipt["limits"],
+            json!({"memory_mib":6144,"cpus":3,"processes":768})
+        );
+    }
+    Ok(())
 }
 
 fn check_repair_case(
@@ -935,6 +1177,10 @@ fn check_repair_case(
         result.as_ref().err()
     );
     match case {
+        "container" => {
+            result?;
+            check_container_rounds(root, &artifacts)?;
+        }
         "fixed" => {
             check_repaired_review(store, &artifacts, base, result?)?;
             check_repair_console(root)?;
