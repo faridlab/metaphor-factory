@@ -97,7 +97,11 @@ elif action[:2] == ['ai', 'page']:
     page = {'id':issue, 'number':1, 'status':status.read_text()}
     if page['status'] == 'in_progress':
         page['claim'] = {'state':'live','by':pathlib.Path('owner').read_text()}
-    print(json.dumps({'schema':'dit.issue-context','version':1,'issue':page}))
+    sections = pathlib.Path('sections.json')
+    if not sections.exists():
+        sections = root / 'sections.json'
+    data = json.loads(sections.read_text()) if sections.exists() and action[-1] != '0' else {}
+    print(json.dumps({'schema':'dit.issue-context','version':1,'issue':page,'sections':data}))
 elif action[:2] == ['issue', 'show']:
     print(comments.read_text() if comments.exists() else '')
 elif action[:3] == ['issue', 'comment', issue]:
@@ -200,7 +204,11 @@ impl Fixture {
         })
     }
 
-    fn review(mut self, shared: Option<(&Path, &str)>) -> anyhow::Result<Self> {
+    fn review(self, shared: Option<(&Path, &str)>) -> anyhow::Result<Self> {
+        self.review_status(shared, "awaiting_approval")
+    }
+
+    fn enqueue(&self, shared: Option<(&Path, &str)>) -> anyhow::Result<()> {
         let path = self.root.path();
         let config = json!({
             "version":1,"state_dir":"state",
@@ -232,8 +240,18 @@ impl Fixture {
             ],
             None,
         )?;
+        Ok(())
+    }
+
+    fn review_status(
+        mut self,
+        shared: Option<(&Path, &str)>,
+        expected: &str,
+    ) -> anyhow::Result<Self> {
+        self.enqueue(shared)?;
+        let path = self.root.path();
         let result = self.cli(&["queue", "work"], None)?;
-        assert_eq!(result["status"], "awaiting_approval");
+        assert_eq!(result["status"], expected);
         self.revision = git(&path.join("state/worktrees/run-1"), &["rev-parse", "HEAD"])?;
         assert_eq!(result["tested_revision"], self.revision);
         fs::write(path.join("revision"), &self.revision)?;
@@ -728,5 +746,212 @@ fn approval_cannot_store_or_post_a_credential_as_the_operator() -> anyhow::Resul
     for file in ["tracker/comments", "state/factory.sqlite3"] {
         assert!(!String::from_utf8_lossy(&fs::read(root.join(file))?).contains(&sample));
     }
+    Ok(())
+}
+
+fn acceptance_page(body: &str, acceptance: &[&str]) -> Value {
+    json!({
+        "body":{"availability":"complete","text":body},
+        "ai_context":{"availability":"complete","state":"present","content":{"acceptance":acceptance}}
+    })
+}
+
+fn acceptance_fixture() -> anyhow::Result<Fixture> {
+    let f = Fixture::prepare()?;
+    let root = f.root.path();
+    let policy_path = root.join("policy.json");
+    let mut policy: Value = serde_json::from_slice(&fs::read(&policy_path)?)?;
+    policy["review"] = json!({"require_criteria":true, "blocking_severity":"critical"});
+    fs::write(policy_path, serde_json::to_vec(&policy)?)?;
+    let page = acceptance_page(
+        "## Acceptance criteria\n- [ ] First edit\n- [x] Second edit\n## Tests\n- [ ] ignore",
+        &["Third edit", "First edit"],
+    );
+    fs::write(root.join("sections.json"), serde_json::to_vec(&page)?)?;
+    install(root, "codex", &CODEX.replace("cat >/dev/null", r#"set -e
+grep -q 'Third edit'
+python3 -c 'import sqlite3; assert "Third edit" in sqlite3.connect("../../factory.sqlite3").execute("SELECT criteria FROM run_acceptance").fetchone()[0]'"#)
+        .replace("echo '{", "printf '%s\\n' '{")
+        .replace(r#""text":"updated""#, r#""text":"{\"changed_files\":[\"tests/one.rs\",\"missing.rs\"],\"gates_run\":[\"Fixture gate\",\"invented\"]}""#))?;
+    install(root, "claude", &CLAUDE.replace("cat >/dev/null", r#"set -e
+grep -q 'untrusted'
+printf '%s' "$*" | grep -q criteria"#)
+        .replace(r#"echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"checked","findings":[]}}'"#, r"python3 - <<'PY'
+import hashlib, json
+def row(text, **proof):
+    return dict(id='ac-'+hashlib.sha256(text.encode()).hexdigest(), evidence=proof)
+rows = [row('First edit',kind='gate',gate='Fixture gate'),
+        row('Second edit',kind='code',file='tests/two.php',line=2),
+        row('Third edit',kind='not_proven')]
+print(json.dumps(dict(type='result', subtype='success', is_error=False,
+                      structured_output=dict(summary='checked',findings=[],criteria=rows))))
+PY"))?;
+    Ok(f)
+}
+
+#[test]
+fn every_criterion_requires_independent_evidence_or_explicit_acceptance() -> anyhow::Result<()> {
+    let f = acceptance_fixture()?.review_status(None, "changes_required")?;
+    let root = f.root.path();
+    let audit = f.cli(&["run", "audit", "1"], None)?;
+    assert_eq!(
+        audit["review"]["criteria"]
+            .as_object()
+            .map(serde_json::Map::len),
+        Some(3)
+    );
+    assert!(!audit.to_string().contains("Third edit"));
+    let details: Value = serde_json::from_slice(&fs::read(
+        root.join("state/artifacts/run-1/review-details.json"),
+    )?)?;
+    let findings = details["findings"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing findings"))?;
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|item| item["category"] == "implementation_claim")
+            .count(),
+        2
+    );
+    let id = findings
+        .iter()
+        .find(|item| item["category"] == "acceptance_criterion")
+        .and_then(|item| item["id"].as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing criterion"))?;
+    assert_eq!(audit["review"]["criteria"][id], "not_proven");
+    f.approve(false, Some("1 unresolved"))?;
+    let decide = |action, reason, error| {
+        f.cli(
+            &[
+                "run",
+                "finding",
+                action,
+                "1",
+                id,
+                "--revision",
+                &f.revision,
+                "--operator",
+                "owner",
+                "--reason",
+                reason,
+            ],
+            error,
+        )
+    };
+    decide("reject", "irrelevant", Some("accept"))?;
+    decide("accept", " ", Some("requires a reason"))?;
+    decide("accept", "deferred by owner", None)?;
+    let page = |third| {
+        acceptance_page(
+            "## Acceptance criteria\n- [ ] Second edit\n- [ ] First edit",
+            &[third],
+        )
+    };
+    fs::write(
+        root.join("sections.json"),
+        serde_json::to_vec(&page("Third edit changed"))?,
+    )?;
+    f.approve(false, Some("criteria changed"))?;
+    fs::write(
+        root.join("sections.json"),
+        serde_json::to_vec(&page("Third edit"))?,
+    )?;
+    f.approve(false, None)?;
+    let console = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+        .current_dir(root)
+        .args(["console", "show", "1"])
+        .output()?;
+    anyhow::ensure!(
+        console.status.success(),
+        "{}",
+        String::from_utf8_lossy(&console.stderr)
+    );
+    f.integrate(Some("GitHub CLI operation failed"))?;
+    for text in [
+        String::from_utf8(console.stdout)?,
+        fs::read_to_string(root.join("body"))?,
+    ] {
+        for expected in [
+            "First edit",
+            "Second edit",
+            "Third edit",
+            "Fixture gate",
+            "tests/two.php:2",
+            "not proven",
+            "accepted",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_incomplete_or_secret_criteria_stop_before_providers() -> anyhow::Result<()> {
+    let secret = format!("ghp_{}", "A7".repeat(20));
+    let mut partial = acceptance_page("## Acceptance criteria\n- [ ] visible", &[]);
+    partial["body"]["availability"] = json!("partial");
+    for (page, error) in [
+        (
+            acceptance_page("## Tests\n- [ ] unrelated", &[]),
+            "acceptance criteria",
+        ),
+        (partial, "incomplete"),
+        (acceptance_page("", &[&secret]), "fingerprint"),
+    ] {
+        let f = acceptance_fixture()?;
+        let root = f.root.path();
+        fs::write(root.join("sections.json"), serde_json::to_vec(&page)?)?;
+        for name in ["claude", "codex"] {
+            install(
+                root,
+                name,
+                &format!("#!/bin/sh\ntouch '{}/called'\nexit 1\n", root.display()),
+            )?;
+        }
+        f.enqueue(None)?;
+        f.cli(&["queue", "work"], Some(error))?;
+        assert!(!root.join("called").exists());
+        assert!(
+            !String::from_utf8_lossy(&fs::read(root.join("state/factory.sqlite3"))?)
+                .contains(&secret)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_approval_compares_the_remote_issue_with_the_snapshot() -> anyhow::Result<()> {
+    let f = acceptance_fixture()?;
+    let root = f.root.path();
+    let tracker = root.join("tracker");
+    let page = tracker.join("sections.json");
+    fs::copy(root.join("sections.json"), &page)?;
+    git(&tracker, &["add", "sections.json"])?;
+    git(&tracker, &["commit", "-qm", "Set requirements"])?;
+    git(&tracker, &["branch", "shared"])?;
+    let policy_path = root.join("policy.json");
+    let mut policy: Value = serde_json::from_slice(&fs::read(&policy_path)?)?;
+    let mut first = String::from("ac-");
+    for byte in Sha256::digest(b"First edit") {
+        write!(first, "{byte:02x}")?;
+    }
+    policy["review"]["criterion_gates"] = json!({(first):["Fixture gate"]});
+    fs::write(policy_path, serde_json::to_vec(&policy)?)?;
+    let script = fs::read_to_string(root.join("claude"))?
+        .replace("kind='not_proven'", "kind='gate',gate='Fixture gate'");
+    install(root, "claude", &script)?;
+    let f = f.review(Some((&tracker, "shared")))?;
+    git(&tracker, &["checkout", "--detach", "shared"])?;
+    fs::write(
+        page,
+        serde_json::to_vec(&acceptance_page("", &["Different requirement"]))?,
+    )?;
+    git(&tracker, &["commit", "-qam", "Change requirements"])?;
+    git(&tracker, &["update-ref", "refs/heads/shared", "HEAD"])?;
+    git(&tracker, &["checkout", "base"])?;
+    f.approve(false, Some("criteria changed"))?;
+    assert_eq!(f.cli(&["run", "audit", "1"], None)?["approvals"], json!([]));
     Ok(())
 }

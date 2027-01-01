@@ -21,6 +21,9 @@ pub const DEFAULT_BUDGET: usize = 64 * 1024;
 
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 pub(crate) const CONTEXT_LIMIT: usize = 256 * 1024;
+/// Ends the task text when the implementer must report its work. It says nothing about
+/// the task, so file selection ignores it.
+pub(crate) const REPORT_REQUEST: &str = "\n\nReturn only a JSON object with changed_files and gates_run arrays of strings. Report repository-relative files changed and named gates actually run for the final change. Use empty arrays when appropriate.";
 
 #[derive(Debug, Error)]
 pub enum ContextError {
@@ -258,7 +261,8 @@ fn assemble_at(
     };
     #[cfg(unix)]
     if result.snapshot.budget_bytes > 0 {
-        selection::fill(root, task, &mut result)?;
+        let subject = task.strip_suffix(REPORT_REQUEST).unwrap_or(task);
+        selection::fill(root, subject, &mut result)?;
     }
     result.hash()?;
     Ok(result)
@@ -368,9 +372,33 @@ fn append(target: &mut String, value: &str) -> Result<(), ContextError> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{CONTEXT_LIMIT, implementation};
+    use super::{CONTEXT_LIMIT, REPORT_REQUEST, implementation};
     use std::path::Path;
     use std::process::Command;
+
+    #[test]
+    fn report_request_does_not_change_the_selection() -> anyhow::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let task = "Limit waiting decisions in the queue";
+        let assemble =
+            |task: &str| implementation(root, Path::new("."), "HEAD", task, None, 32 * 1024);
+        let plain = assemble(task)?;
+        let request = assemble(&format!("{task}{REPORT_REQUEST}"))?;
+        assert!(request.prompt.contains(REPORT_REQUEST));
+        let paths = |context: &super::Context| {
+            let mut paths: Vec<_> = context
+                .snapshot
+                .selected
+                .iter()
+                .map(|file| file.path.clone())
+                .collect();
+            paths.extend(context.snapshot.listed.iter().map(|file| file.path.clone()));
+            paths
+        };
+        assert!(paths(&plain).len() > 1);
+        assert_eq!(paths(&plain), paths(&request));
+        Ok(())
+    }
 
     #[test]
     fn repair_keeps_required_text_and_drops_whole_files() -> anyhow::Result<()> {

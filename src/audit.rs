@@ -100,6 +100,8 @@ pub struct ReviewAudit {
     pub policy: String,
     pub findings: u32,
     pub blocking_findings: u32,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub criteria: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -379,6 +381,7 @@ fn read_review(
                 policy: row.get(3)?,
                 findings: row.get(4)?,
                 blocking_findings: row.get(5)?,
+                criteria: BTreeMap::new(),
             })
         },
     )
@@ -421,6 +424,20 @@ impl Store {
         }
         if version >= 3 {
             report.review = read_review(&db, id, version)?;
+            if version >= crate::store::ACCEPTANCE_VERSION
+                && let Some(review) = &mut report.review
+            {
+                review.criteria = db
+                    .prepare(
+                        "SELECT entry.key, json_extract(entry.value, '$.evidence.kind')
+                         FROM run_acceptance a, json_each(a.evidence) entry
+                         WHERE a.run_id=?1 AND a.attempt_id=?2",
+                    )?
+                    .query_map((id.get(), review.attempt), |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+            }
             let mut query = db.prepare(
                 "SELECT attempt_id, revision, policy, recorded_at
                  FROM approvals WHERE run_id = ?1 ORDER BY attempt_id",
