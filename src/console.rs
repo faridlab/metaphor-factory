@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,7 +35,7 @@ pub(super) enum View {
     },
     /// Display the validated execution plan recorded for a run.
     Plan { id: RunId },
-    /// Display the recorded patch of a tested revision.
+    /// Display the recorded patch for a run.
     Patch { id: RunId },
     /// Follow a local run from an event cursor.
     Follow {
@@ -443,7 +443,23 @@ fn show_gate_output(receipt: &Path, name: &Path, out: &mut impl Write) -> anyhow
 }
 
 fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()> {
-    let handoff = Handoff::decode(&read_input(&directory(config, id).join("handoff.json"))?)?;
+    let artifacts = directory(config, id);
+    let handoff = match read_input(&artifacts.join("handoff.json")) {
+        Ok(bytes) => Handoff::decode(&bytes)?,
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            let (round, path) = latest_round_patch(&artifacts)?
+                .ok_or_else(|| anyhow::anyhow!("No patch recorded for run {}.", id.get()))?;
+            let patch = fs::read(path)?;
+            writeln!(out, "Round {round} patch was not reviewed.")?;
+            writeln!(out, "{}", printable(&String::from_utf8_lossy(&patch)))?;
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     let details = handoff.details();
     anyhow::ensure!(
         details.run_id == id.get(),
@@ -454,11 +470,39 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
         .join("worktrees")
         .join(format!("run-{}", id.get()));
     // Repairs add commits, so show the whole change since the approved base.
-    let repaired = directory(config, id).join("round-1").try_exists()?;
+    let repaired = artifacts.join("round-1").try_exists()?;
     let base = repaired.then_some(&details.base);
     let patch = metaphor_factory::worktree::show_patch(&root, base, &details.tested)?;
     writeln!(out, "{}", printable(&String::from_utf8_lossy(&patch)))?;
     Ok(())
+}
+
+fn latest_round_patch(artifacts: &Path) -> io::Result<Option<(u8, PathBuf)>> {
+    let entries = match fs::read_dir(artifacts) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut latest = None;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(round) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("round-"))
+            .and_then(|number| number.parse::<u8>().ok())
+        else {
+            continue;
+        };
+        let path = entry.path().join("changes.patch");
+        if latest.as_ref().is_none_or(|(last, _)| round > *last)
+            && entry.file_type()?.is_dir()
+            && path.try_exists()?
+        {
+            latest = Some((round, path));
+        }
+    }
+    Ok(latest)
 }
 
 fn confirm(

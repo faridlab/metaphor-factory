@@ -97,14 +97,22 @@ def release_pass(state):
 
 
 def started_no_task(output):
-    """Report whether the queue output shows only imports and tasks that are not ready."""
+    """Recognize successful imports and queue holds that leave work deferred."""
+    no_task_statuses = (
+        "dit_not_ready", "dit_unavailable", "repository_busy", "inputs_changed",
+        "inputs_unavailable", "operator_paused", "dit_claim_lost",
+    )
     try:
         events = [json.loads(line) for line in output.splitlines()]
     except ValueError:
         return False
     return all(
         isinstance(event, dict)
-        and (event.get("source") == "intake" or event.get("status") == "dit_not_ready")
+        and "error" not in event
+        and (
+            (event.get("source") == "intake" and isinstance(event.get("enqueued"), bool))
+            or event.get("status") in no_task_statuses
+        )
         for event in events
     )
 
@@ -156,9 +164,9 @@ def queue_pass(args, factory, state, lease):
                 print("Factory did not return an idle queue status.", file=log)
                 return "failed"
             candidate.write_bytes(summary.stdout)
-        if started_no_task(output):
-            release_pass(state)
         candidate.replace(response)
+    if not output.strip() or started_no_task(output):
+        release_pass(state)
     return "completed"
 
 
