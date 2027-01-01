@@ -471,18 +471,78 @@ impl Store {
             body,
             "\nSee `metaphor-factory findings repeated` for the full group. Inspect each run with `metaphor-factory console show <run> --findings`."
         )?;
-        Scanner::default().check("DIT proposal title", &title)?;
-        Scanner::default().check("DIT proposal body", &body)?;
-        if !create {
-            return Ok(format!("{} · backlog\n{title}\n\n{body}", group.tracker));
+        self.proposal(&group.tracker, id, &title, &body, create)
+    }
+
+    /// Preview or explicitly create a backlog issue for each unstable test.
+    ///
+    /// # Errors
+    /// Returns an error for missing evidence or an unavailable tracker.
+    pub fn propose_unreliable(
+        &self,
+        run: crate::run::RunId,
+        create: bool,
+    ) -> anyhow::Result<String> {
+        use crate::workflow::digest;
+
+        let task = self.run(run)?.task;
+        let tracker = task.tracker();
+        let mut proposals = Vec::new();
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT gate, test.value FROM gate_decisions, json_each(tests) test
+             WHERE run_id=?1 AND tests IS NOT NULL ORDER BY gate,test.value",
+        )?;
+        let cases = query
+            .query_map([run.get()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        anyhow::ensure!(!cases.is_empty(), "no unreliable tests recorded");
+        for (gate, test) in cases {
+            let id = digest(&serde_json::to_vec(&("unreliable", tracker, &gate, &test))?);
+            let marker = format!("factoryfinding{id}");
+            let title = format!(
+                "Investigate unreliable gate {}",
+                gate.chars().take(100).collect::<String>()
+            );
+            let body = format!(
+                "{marker}\n\nGate {gate} gave different results on the same revision. Test {test}. Inspect both receipts with `metaphor-factory console show {}`.",
+                run.get()
+            );
+            proposals.push(self.proposal(tracker, &id, &title, &body, create)?);
         }
-        let issue = if let Some(issue) = group.proposal {
+        Ok(proposals.join("\n\n"))
+    }
+
+    fn proposal(
+        &self,
+        tracker: &str,
+        id: &str,
+        title: &str,
+        body: &str,
+        create: bool,
+    ) -> Result<String> {
+        use rusqlite::OptionalExtension;
+        Scanner::default().check("DIT proposal title", title)?;
+        Scanner::default().check("DIT proposal body", body)?;
+        if !create {
+            return Ok(format!("{tracker} · backlog\n{title}\n\n{body}"));
+        }
+        let saved: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT issue FROM finding_proposals WHERE group_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let issue = if let Some(issue) = saved {
             issue
         } else {
             let _scope = crate::safety::for_store(self)?;
             self.check_schedule()?;
-            let issue =
-                Tracker::Registered(&group.tracker).propose(self, &marker, &title, &body)?;
+            let marker = format!("factoryfinding{id}");
+            let issue = Tracker::Registered(tracker).propose(self, &marker, title, body)?;
             self.connection.execute(
                 "INSERT OR IGNORE INTO finding_proposals(group_id,issue) VALUES (?1,?2)",
                 params![id, issue],
@@ -490,6 +550,6 @@ impl Store {
             self.check_schedule()?;
             issue
         };
-        Ok(format!("Proposal {} {issue}", group.tracker))
+        Ok(format!("Proposal {tracker} {issue}"))
     }
 }

@@ -49,6 +49,7 @@ pub enum EvidenceSource {
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateOutcome {
+    Skipped,
     Passed,
     Failed,
     Unavailable,

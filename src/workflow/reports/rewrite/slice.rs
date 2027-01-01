@@ -11,7 +11,7 @@ use crate::{
     gates::Operation,
     git,
     handoff::Revision,
-    workflow::{Inputs, PolicyDocument, Round},
+    workflow::{Inputs, PolicyDocument, Round, affected::Mode},
 };
 
 #[derive(Deserialize)]
@@ -56,6 +56,12 @@ impl PolicyDocument {
             || !valid
         {
             return Err(WorkflowError::InvalidSlice("expected a rewrite report, hash, distinct IDs and a native old_gate, or remove alone".into()));
+        }
+        // Every receipt of a slice is evidence. None may be skipped or reused.
+        if self.selecting() && self.selection != Some(Mode::Full) {
+            return Err(WorkflowError::InvalidSlice(
+                "a rewrite slice runs every gate, set selection to full".into(),
+            ));
         }
         if !slice.remove {
             self.review.require_criteria = true;

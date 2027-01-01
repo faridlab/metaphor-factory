@@ -342,3 +342,15 @@ fn removal_needs_explicit_approval_for_one_separate_run() -> Result<()> {
     assert!(!ready.worktree.join("old").exists());
     Ok(())
 }
+
+#[test]
+fn a_slice_never_skips_or_reuses_a_gate() -> Result<()> {
+    let mut doc = json!({"version":1,"attempts":1,"timeout_seconds":5,"write_paths":["new"],
+        "rewrite_slice":{"report":1,"hash":"0".repeat(64),"ids":["normal"],"old_gate":"fallback"},
+        "gates":[{"name":"fallback","operation":{"kind":"native","program":"sh","args":["old"]}}],
+        "selection":"affected"});
+    assert!(Policy::decode(&serde_json::to_vec(&doc)?).is_err());
+    doc["selection"] = json!("full");
+    Policy::decode(&serde_json::to_vec(&doc)?)?;
+    Ok(())
+}

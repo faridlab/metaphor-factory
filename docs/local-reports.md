@@ -121,7 +121,7 @@ Omit flags for categories with no items. Even a keep-only list needs approval. U
 }
 ```
 
-The project controls the switch. Configure the mandatory native `old_gate` to select and exercise the old path. It must run afresh and pass on the tested revision. Factory blocks deletion or type changes of the inventoried files during a slice. Limit write paths to protect the fallback command itself.
+The project controls the switch. Configure the mandatory native `old_gate` to select and exercise the old path. It must run afresh and pass on the tested revision. A slice runs every gate. A policy that selects affected gates must set `selection` to `full`. Factory blocks deletion or type changes of the inventoried files during a slice. Limit write paths to protect the fallback command itself.
 
 The slice requires evidence for the selected keep and replacement statements alongside DIT criteria. Use the `criterion` hashes shown in the report for `review.criterion_gates`. The fallback check cannot prove replacement behaviour. The independent reviewer receives the original files, full list and patch and reports unlisted losses as `missing_behaviour` findings. Review findings never edit the inventory.
 

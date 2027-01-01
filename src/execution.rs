@@ -32,6 +32,9 @@ impl<'a> Prepared<'a> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
         let mut decoded = Policy::decode_with_workflows(&policy, &config.workflows)?;
+        if spec.full {
+            decoded.force_full();
+        }
         decoded.set_resource_limits(&config.resource_limits)?;
         decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
@@ -82,6 +85,9 @@ impl<'a> Prepared<'a> {
         let target = serde_json::to_vec(&self.selected)?;
         let mut digest = Sha256::new();
         digest.update(self.policy_digest);
+        if self.spec.full {
+            digest.update(b"full");
+        }
         if let Some(workflow) = self.policy.workflow_digest() {
             digest.update(workflow);
         }

@@ -29,6 +29,8 @@ pub struct Plan<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     parallel: Option<&'a crate::workflow::parallel::Settings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    selection: BTreeMap<&'static str, serde_json::Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     gate_resources: BTreeMap<&'a str, &'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<&'a crate::workflow::ContextPolicy>,
@@ -320,6 +322,7 @@ impl<'a> Plan<'a> {
             remediation: None,
             slot: None,
             parallel: None,
+            selection: BTreeMap::new(),
             gate_resources: BTreeMap::new(),
             context: None,
             questions: implementation.questions,
@@ -331,6 +334,14 @@ impl<'a> Plan<'a> {
             extensions: BTreeMap::new(),
             steps,
         }
+    }
+
+    pub(crate) fn with_selection(
+        mut self,
+        selection: BTreeMap<&'static str, serde_json::Value>,
+    ) -> Self {
+        self.selection = selection;
+        self
     }
 
     pub(crate) fn with_resources(

@@ -373,6 +373,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_health(health, out)?;
     }
     show_planning(&audit, out)?;
+    show_comparisons(&audit, out)?;
     for attempt in &audit.attempts {
         show_attempt(out, attempt)?;
         show_usage(out, attempt)?;
@@ -447,6 +448,25 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
             show_findings(&review, out)?;
         } else {
             writeln!(out, "Review text unavailable for this run.")?;
+        }
+    }
+    Ok(())
+}
+
+fn show_comparisons(
+    audit: &metaphor_factory::audit::RunAudit,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    for decision in &audit.gate_decisions {
+        if decision.outcome == "failed"
+            && let Some(reason) = &decision.reason
+        {
+            writeln!(
+                out,
+                "Gate  {}  failed  {}",
+                printable(&decision.gate),
+                printable(reason)
+            )?;
         }
     }
     Ok(())
@@ -623,6 +643,15 @@ fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
             break;
         }
         show_gate(&path, out)?;
+        for prefix in ["repeat", "base"] {
+            let stem = artifacts.join(format!("{prefix}-{index}"));
+            for extra in [stem.with_extension("json"), stem.join("gate-0.json")] {
+                if extra.try_exists()? {
+                    writeln!(out, "  Comparison  {prefix}")?;
+                    show_gate(&extra, out)?;
+                }
+            }
+        }
     }
     if artifacts.join("browser-skipped.json").try_exists()? {
         writeln!(out, "Browser  not needed (no interface paths changed)")?;
@@ -671,6 +700,17 @@ fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
             .as_ref()
             .map_or(outcome.trim_matches('"'), |ci| ci.state())
     )?;
+    if let Some(skipped) = receipt.skipped {
+        writeln!(
+            out,
+            "  {}  {}",
+            printable(&skipped.reason),
+            printable(&serde_json::to_string(&skipped.files)?)
+        )?;
+    }
+    if let Some(path) = receipt.reused_from {
+        writeln!(out, "  Reused  {}", printable(&path.to_string_lossy()))?;
+    }
     if let Some(url) = receipt.ci.as_ref().and_then(|ci| ci.job_url()) {
         writeln!(out, "  GitHub Actions  {url}")?;
     }

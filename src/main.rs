@@ -441,6 +441,10 @@ struct ExecutionSpec {
     #[arg(long)]
     #[serde(default)]
     with_metaphor_brief: bool,
+    /// Execute all gates without selection or reuse.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    full: bool,
 }
 
 #[cfg(unix)]

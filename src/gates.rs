@@ -65,6 +65,10 @@ impl Operation {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) inputs: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reuse: Vec<crate::workflow::affected::Probe>,
     name: String,
     pub(crate) operation: Operation,
     pub(crate) baseline: Option<Baseline>,
@@ -116,7 +120,17 @@ struct Service {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct Skipped {
+    pub reason: String,
+    pub files: Vec<PathBuf>,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct GateRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reused_from: Option<PathBuf>,
     pub name: String,
     pub revision: Revision,
     pub environment: String,
@@ -224,6 +238,8 @@ impl GateRecord {
         log: String,
     ) -> Self {
         Self {
+            skipped: None,
+            reused_from: None,
             name: name.into(),
             revision: revision.clone(),
             environment: environment.into(),
@@ -276,6 +292,8 @@ impl GateRecord {
             .and_then(std::process::ExitStatus::code);
         let (log, output_truncated) = check.diagnostics()?;
         Ok(Self {
+            skipped: None,
+            reused_from: None,
             name,
             revision,
             environment: environment.to_owned(),
@@ -437,11 +455,17 @@ pub(crate) struct PrivateResult {
 
 impl Gate {
     pub(crate) fn scenario(program: &str) -> Self {
+        Self::auxiliary("hidden", program, &[])
+    }
+
+    pub(crate) fn auxiliary(name: &str, program: &str, args: &[String]) -> Self {
         Self {
-            name: "hidden".into(),
+            inputs: Vec::new(),
+            reuse: Vec::new(),
+            name: name.into(),
             operation: Operation::Native {
                 program: program.to_owned(),
-                args: Vec::new(),
+                args: args.to_vec(),
             },
             baseline: None,
             reuse_on_resume: false,
@@ -460,12 +484,8 @@ impl Gate {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<PrivateResult, GateError> {
-        let PreparedGate {
-            mut command,
-            container,
-            ..
-        } = self.prepare(root, worker, None)?;
-        if container.is_none() {
+        let mut prepared = self.prepare(root, worker, None)?;
+        if prepared.container.is_none() {
             for key in [
                 "HOME",
                 "TMPDIR",
@@ -476,16 +496,36 @@ impl Gate {
                 "XDG_CONFIG_HOME",
                 "XDG_DATA_HOME",
             ] {
-                command.env(key, root);
+                prepared.command.env(key, root);
             }
         }
+        Self::capture_private(prepared, stdin.as_bytes().to_vec(), timeout, cancel)
+    }
+
+    pub(crate) fn run_probe(
+        &self,
+        root: &Path,
+        stdin: Vec<u8>,
+        worker: Option<&Worker>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<PrivateResult, GateError> {
+        Self::capture_private(self.prepare(root, worker, None)?, stdin, timeout, cancel)
+    }
+
+    fn capture_private(
+        prepared: PreparedGate<'_>,
+        stdin: Vec<u8>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<PrivateResult, GateError> {
+        let PreparedGate {
+            command, container, ..
+        } = prepared;
         let mut stdout = Output::private();
         let mut stderr = Output::private();
         let status = crate::supervisor::capture_gate(
-            crate::provider::Invocation {
-                command,
-                stdin: stdin.as_bytes().to_vec(),
-            },
+            crate::provider::Invocation { command, stdin },
             timeout,
             cancel,
             &Redactor::for_process(),
@@ -531,6 +571,14 @@ impl Gate {
         &self,
         result: Option<&Result<GateRecord, GateError>>,
     ) -> std::borrow::Cow<'_, str> {
+        if let Some(Ok(record)) = result {
+            if record.outcome == GateOutcome::Skipped {
+                return format!("{} (skipped)", self.name).into();
+            }
+            if record.reused_from.is_some() {
+                return format!("{} (reused)", self.name).into();
+            }
+        }
         if !matches!(self.operation, Operation::Ci(_)) {
             return self.name().into();
         }
@@ -543,18 +591,22 @@ impl Gate {
     }
 
     pub(crate) fn repairable(&self, record: &GateRecord, isolated: bool) -> bool {
+        self.failed_test(record, isolated) && self.verify_worker().is_ok()
+    }
+
+    pub(crate) fn failed_test(&self, record: &GateRecord, isolated: bool) -> bool {
         // Container engines reserve these exits for a failure to start the check.
         if isolated && matches!(record.exit_code, Some(125..=127)) {
             return false;
         }
-        record.outcome == GateOutcome::Failed
+        matches!(self.operation, Operation::Native { .. })
+            && record.outcome == GateOutcome::Failed
             && record.exit_code.is_some_and(|code| code != 0)
             && record
                 .diagnostics
                 .as_ref()
                 .and_then(|data| data.failure_reason)
                 == Some(GateFailure::ExitNonzero)
-            && self.verify_worker().is_ok()
     }
 
     pub(crate) fn definition_paths(&self) -> Vec<&Path> {
@@ -897,7 +949,9 @@ impl Gate {
                         GateOutcome::Unavailable if report.is_some() => {
                             Some(GateFailure::RequiredCheckMissing)
                         }
-                        GateOutcome::Unavailable => Some(GateFailure::InvalidReport),
+                        GateOutcome::Unavailable | GateOutcome::Skipped => {
+                            Some(GateFailure::InvalidReport)
+                        }
                     };
                     (outcome, report, failure)
                 }

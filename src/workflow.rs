@@ -36,6 +36,7 @@ use crate::{
     worktree::{Changes, RepositoryWriter, Worktree, WorktreeError},
 };
 
+pub(crate) mod affected;
 mod agents;
 mod browser;
 mod comparison;
@@ -139,6 +140,12 @@ struct PolicyDocument {
     #[serde(default)]
     gate_isolation: GateIsolation,
     gates: Vec<Gate>,
+    selection: Option<affected::Mode>,
+    graph: Option<affected::Probe>,
+    #[serde(default)]
+    gate_dependencies: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    repeat_failed: bool,
     #[serde(default)]
     parallel: parallel::Settings,
     dependency_review: Option<dependency_changes::Policy>,
@@ -363,6 +370,7 @@ impl Policy {
             pool.validate()?;
         }
         document.validate_gates()?;
+        document.validate_selection()?;
         Ok(document)
     }
 
@@ -755,6 +763,7 @@ impl Policy {
             &self.document.gates,
             &self.document.parallel,
         )
+        .with_selection(self.document.selection_plan())
         .with_isolation(self.document.gate_isolation, None)
         .with_remediation(
             self.document.remediation.gate_attempts,
@@ -1220,7 +1229,7 @@ fn finish_run(
         let failure = match (&result, status) {
             (Err(error), RunStatus::Failed) => Some(safety::failure_signature(error)),
             (Err(error @ WorkflowError::GateHeld(_)), RunStatus::GateHeld)
-                if !store.has_dependency_hold(id)? =>
+                if !store.has_dependency_hold(id)? && !store.gate_decision_pending(id)? =>
             {
                 Some(safety::failure_signature(error))
             }
@@ -2103,6 +2112,7 @@ struct Candidate {
     assessment: Option<migrations::Assessment>,
     dependencies: String,
     patch: String,
+    selection: affected::Selection,
     records: Vec<GateRecord>,
     evidence: Vec<Evidence>,
 }
@@ -2161,6 +2171,7 @@ impl Candidate {
 
         Ok(Self {
             directory,
+            selection: round.select_gates(&changes)?,
             changes,
             health: Some(health),
             assessment,
@@ -2177,6 +2188,7 @@ impl Candidate {
         step: &mut resume::Progress,
         failure: GateRecord,
     ) -> Result<(resume::Repair, Option<String>), WorkflowError> {
+        round.diagnose(&failure, self, step.gate_repairs)?;
         if step.gate_repairs == 0 {
             return Err(WorkflowError::GateHeld(failure.name));
         }
@@ -2708,15 +2720,15 @@ impl Round<'_> {
         current: &mut Candidate,
         operation: &definition::Operation,
     ) -> Result<Option<GateRecord>, WorkflowError> {
+        if let Some(failure) = self.verify_gates(operation, current)? {
+            return Ok(Some(failure));
+        }
         let migration = migrations::GateRun::new(self, &current.changes);
         let tested = &current.changes.tested;
         let input = self.input;
         let artifacts = &current.directory;
         let records = &mut current.records;
         let evidence = &mut current.evidence;
-        if let Some(failure) = self.verify_gates(operation, tested, artifacts, records, evidence)? {
-            return Ok(Some(failure));
-        }
         if !operation.remaining {
             return Ok(None);
         }
@@ -2733,7 +2745,9 @@ impl Round<'_> {
             if let Some(record) =
                 settings.verify(self, migration.changes, &input.state_dir.join(&artifact))?
             {
-                if record.outcome == GateOutcome::Failed && self.number.is_some() {
+                if record.outcome == GateOutcome::Failed
+                    && (self.number.is_some() || input.policy.document.repeat_failed)
+                {
                     return Ok(Some(record));
                 }
                 if record.outcome != GateOutcome::Passed {
@@ -2747,7 +2761,9 @@ impl Round<'_> {
             self.check_owner()?;
             let artifact = artifacts.join(format!("gate-{}.json", records.len()));
             let record = suite.verify(self, tested, &input.state_dir.join(&artifact))?;
-            if record.outcome == GateOutcome::Failed && self.number.is_some() {
+            if record.outcome == GateOutcome::Failed
+                && (self.number.is_some() || input.policy.document.repeat_failed)
+            {
                 return Ok(Some(record));
             }
             if record.outcome != GateOutcome::Passed {

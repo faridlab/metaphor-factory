@@ -645,6 +645,11 @@ impl Tracker<'_> {
                 evidence.push('.');
             }
         }
+        if !approval.skipped_gates.is_empty() {
+            evidence.push_str(" Skipped gates — ");
+            evidence.push_str(&approval.skipped_gates.join(", "));
+            evidence.push('.');
+        }
         if let Some(comment) = &approval.bugfix {
             evidence.push(' ');
             evidence.push_str(comment);

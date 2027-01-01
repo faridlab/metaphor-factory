@@ -652,6 +652,8 @@ fn pull_request_body(
     for gate in &handoff.evidence {
         if gate.outcome == crate::handoff::GateOutcome::Passed {
             lines.push(format!("- {} passed", safe_markdown(&gate.gate)));
+        } else if gate.outcome == crate::handoff::GateOutcome::Skipped {
+            lines.push(format!("- {} skipped", safe_markdown(&gate.gate)));
         }
     }
     if !criteria.is_empty() {
