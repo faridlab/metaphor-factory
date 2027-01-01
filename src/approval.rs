@@ -23,10 +23,11 @@ use crate::{
 
 pub use crate::review::Findings;
 
-#[derive(Default)]
-pub(crate) struct ReviewPasses<'a> {
-    pub groups: GroupEvidence,
-    pub decisions: Option<&'a [crate::context::Decision]>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewStage {
+    Only,
+    Intermediate,
+    Last,
 }
 
 pub struct ReviewInput<'a> {
@@ -106,6 +107,18 @@ pub enum ApprovalError {
     Database(#[from] rusqlite::Error),
 }
 
+impl Findings {
+    pub(crate) fn count_blocking(&mut self, threshold: Severity) -> Result<(), ApprovalError> {
+        let count = self
+            .structured()
+            .filter(|row| row.blocks(threshold))
+            .count();
+        self.blocking_findings =
+            Some(u32::try_from(count).map_err(|_| ApprovalError::FindingsCount)?);
+        Ok(())
+    }
+}
+
 impl Store {
     /// Record a review receipt from a successful review attempt and independently run gates.
     ///
@@ -122,40 +135,31 @@ impl Store {
             return Err(ApprovalError::Stale);
         }
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
-        self.record_review_with_checks(
-            run,
-            input,
-            checks,
-            false,
-            Scanner::default(),
-            ReviewPasses::default(),
-        )
-        .map(|(review, _)| review)
+        let scanner = Scanner::default();
+        let report = checked_review(scanner, input.result.output(), None)?;
+        if report.resolutions.is_some() {
+            return Err(ApprovalError::Evidence);
+        }
+        let review =
+            self.evaluate_review(run, input, checks, scanner, GroupEvidence::new(), report)?;
+        self.save_review(run, input, &review, false, ReviewStage::Only)?;
+        Ok(review)
     }
 
-    pub(crate) fn record_review_with_checks(
+    pub(crate) fn evaluate_review(
         &self,
         run: RunId,
         input: &ReviewInput<'_>,
         checks: Assessment,
-        requires_pull_request: bool,
         scanner: Scanner<'_>,
-        passes: ReviewPasses<'_>,
-    ) -> Result<(Findings, Vec<u8>), ApprovalError> {
+        groups: GroupEvidence,
+        report: ReviewOutput,
+    ) -> Result<Findings, ApprovalError> {
         let handoff = input.handoff.details();
         let actual = validate_handoff(run, input)?;
-        let checkout = input
-            .checkout
-            .canonicalize()
-            .map_err(ApprovalError::Worktree)?;
-        verify_checkout(&checkout, handoff.tested.as_str())?;
-        let checkout = checkout.to_str().ok_or(ApprovalError::Path)?;
-        let attempt = self.review_attempt(run, input.result)?;
-
-        let report = checked_review(scanner, input.result.output(), passes.decisions)?;
         let final_rows =
             self.check_evidence(run, input, report.criteria, &actual, scanner, None)?;
-        let criteria = combine_evidence(passes.groups, final_rows)?;
+        let criteria = combine_evidence(groups, final_rows)?;
         let mut identities = BTreeMap::new();
         let mut findings = Vec::new();
         for (id, criterion) in &criteria {
@@ -166,7 +170,6 @@ impl Store {
                 )));
             }
         }
-        let mut blocking = findings.len();
         for finding in checks.findings.into_iter().chain(report.findings) {
             let mut finding = RecordedFinding::from_report(finding, |file| {
                 handoff.changed_files.iter().any(|changed| changed == file)
@@ -176,70 +179,88 @@ impl Store {
                         .any(|document| document.path == file)
             });
             finding.distinguish(&mut identities);
-            if finding.details.severity >= input.blocking_severity {
-                blocking += 1;
-            }
             findings.push(Finding::Structured(finding));
         }
-        let count = u32::try_from(findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
-        let blocking = u32::try_from(blocking).map_err(|_| ApprovalError::FindingsCount)?;
-        let review = Findings {
+        let mut review = Findings {
+            same_adapter_review: crate::audit::same_adapter_review(
+                &self.connection,
+                input.result.id,
+            )?,
             criteria,
             summary: report.summary,
             findings,
-            blocking_findings: Some(blocking),
+            blocking_findings: None,
         };
+        review.count_blocking(input.blocking_severity)?;
+        Ok(review)
+    }
+
+    pub(crate) fn save_review(
+        &self,
+        run: RunId,
+        input: &ReviewInput<'_>,
+        review: &Findings,
+        requires_pull_request: bool,
+        stage: ReviewStage,
+    ) -> Result<Vec<u8>, ApprovalError> {
+        let handoff = input.handoff.details();
+        let checkout = input
+            .checkout
+            .canonicalize()
+            .map_err(ApprovalError::Worktree)?;
+        verify_checkout(&checkout, handoff.tested.as_str())?;
+        let checkout = checkout.to_str().ok_or(ApprovalError::Path)?;
+        let attempt = self.review_attempt(run, input.result)?;
+
+        let count =
+            u32::try_from(review.findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
+        let blocking = review.blocking_findings.ok_or(ApprovalError::Evidence)?;
         // Check the exact bytes both readers will see, including generated IDs and indentation.
-        let details = serde_json::to_vec_pretty(&review)?;
+        let details = serde_json::to_vec_pretty(review)?;
         if details.len() > crate::workflow::MAX_INPUT_BYTES {
             return Err(ApprovalError::FindingsSize);
         }
         let tx = self.connection.unchecked_transaction()?;
-        let changed = tx.execute(
-            "INSERT INTO reviews (run_id, attempt_id, revision, environment, policy, worktree, findings, blocking_findings)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(run_id) DO UPDATE SET attempt_id=excluded.attempt_id,
-                   revision=excluded.revision, environment=excluded.environment, policy=excluded.policy,
-                   worktree=excluded.worktree, findings=excluded.findings, blocking_findings=excluded.blocking_findings
-             WHERE excluded.attempt_id >= reviews.attempt_id
-                AND excluded.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
-            params![run.get(), attempt, handoff.tested.as_str(), handoff.environment, input.policy, checkout, count, blocking],
-        )?;
-        if changed == 0 {
-            return Err(ApprovalError::ReviewReplaced);
+        if stage != ReviewStage::Only {
+            let summary =
+                serde_json::json!({"revision":handoff.tested, "blocking":blocking}).to_string();
+            crate::store::append_event(&tx, attempt, "round_reviewed", Some(&summary))?;
         }
-        if !review.criteria.is_empty() {
-            tx.execute(
-                "UPDATE run_acceptance SET attempt_id=?2, evidence=?3 WHERE run_id=?1",
-                params![run.get(), attempt, serde_json::to_string(&review.criteria)?],
+        // Only the last complete review can be resumed, decided or approved.
+        if stage != ReviewStage::Intermediate {
+            let changed = tx.execute(
+                "INSERT INTO reviews (run_id, attempt_id, revision, environment, policy, worktree, findings, blocking_findings)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(run_id) DO UPDATE SET attempt_id=excluded.attempt_id,
+                       revision=excluded.revision, environment=excluded.environment, policy=excluded.policy,
+                       worktree=excluded.worktree, findings=excluded.findings, blocking_findings=excluded.blocking_findings
+                 WHERE excluded.attempt_id >= reviews.attempt_id
+                    AND excluded.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
+                params![run.get(), attempt, handoff.tested.as_str(), handoff.environment, input.policy, checkout, count, blocking],
             )?;
-        }
-        if requires_pull_request {
-            tx.execute(
-                "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
-                params![attempt, crate::integration::PULL_REQUEST_REQUIRED],
-            )?;
+            if changed == 0 {
+                return Err(ApprovalError::ReviewReplaced);
+            }
+            if !review.criteria.is_empty() {
+                tx.execute(
+                    "UPDATE run_acceptance SET attempt_id=?2, evidence=?3 WHERE run_id=?1",
+                    params![run.get(), attempt, serde_json::to_string(&review.criteria)?],
+                )?;
+            }
+            if requires_pull_request {
+                tx.execute(
+                    "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
+                    params![attempt, crate::integration::PULL_REQUEST_REQUIRED],
+                )?;
+            }
         }
         if count > 0 {
             let summary = format!("{count} findings, {blocking} blocking");
             crate::store::append_event(&tx, attempt, "review_finding", Some(&summary))?;
         }
-        for finding in &review.findings {
-            if let Finding::Structured(finding) = finding {
-                let details = &finding.details;
-                tx.execute(
-                    "INSERT INTO review_findings
-                     (attempt_id, id, severity, category, file, line, anchored, summary, failure_scenario, suggested_fix)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                     ON CONFLICT(attempt_id, id) DO NOTHING",
-                    params![attempt, finding.id, details.severity.as_str(), details.category,
-                        details.file.as_deref().and_then(Path::to_str), details.line, finding.anchored,
-                        details.summary, details.failure_scenario, details.suggested_fix],
-                )?;
-            }
-        }
+        record_findings(&tx, attempt, review)?;
         tx.commit()?;
-        Ok((review, details))
+        Ok(details)
     }
 
     fn review_attempt(&self, run: RunId, result: &RecordedAttempt) -> Result<i64, ApprovalError> {
@@ -256,6 +277,25 @@ impl Store {
             return Err(ApprovalError::ReviewAttempt);
         }
         Ok(attempt)
+    }
+
+    // The database receipt can be written before the workflow publishes its
+    // result. A crash in that window must leave no actionable review.
+    pub(crate) fn require_final_review(
+        &self,
+        run: RunId,
+        attempt: i64,
+    ) -> Result<(), ApprovalError> {
+        let pending: bool = self.connection.query_row(
+            "SELECT status NOT IN ('awaiting_approval','changes_required','approved')
+                AND EXISTS (SELECT 1 FROM attempt_events WHERE attempt_id=?2 AND name='round_reviewed')
+             FROM runs WHERE id=?1",
+            params![run.get(), attempt], |row| row.get(0)
+        )?;
+        if pending {
+            return Err(ApprovalError::MissingReview);
+        }
+        Ok(())
     }
 
     /// Record explicit human approval of the current reviewed revision.
@@ -292,6 +332,7 @@ impl Store {
         ).optional()?;
         let (attempt, revision, policy, checkout, findings) =
             review.ok_or(ApprovalError::MissingReview)?;
+        self.require_final_review(run, attempt)?;
         if revision != tested.as_str() {
             return Err(ApprovalError::Stale);
         }
@@ -412,6 +453,9 @@ pub(crate) fn checked_review(
     scanner.check("review-details.json", text)?;
     let mut report: ReviewOutput = serde_json::from_str(text)?;
     scanner.check("review-details.json", &report.summary)?;
+    for row in report.resolutions.iter().flatten() {
+        scanner.check("review-details.json", &row.id)?;
+    }
     for item in &mut report.findings {
         for field in [
             &item.category,
@@ -437,6 +481,28 @@ pub(crate) fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), App
     let revisions: Vec<_> = head.split_ascii_whitespace().collect();
     if revisions.first() != Some(&revision) || !git::is_clean(checkout, &revisions)? {
         return Err(ApprovalError::Stale);
+    }
+    Ok(())
+}
+
+pub(crate) fn record_findings(
+    tx: &rusqlite::Connection,
+    attempt: i64,
+    review: &Findings,
+) -> rusqlite::Result<()> {
+    for finding in &review.findings {
+        if let Finding::Structured(finding) = finding {
+            let details = &finding.details;
+            tx.execute(
+                "INSERT INTO review_findings
+                 (attempt_id, id, severity, category, file, line, anchored, summary, failure_scenario, suggested_fix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(attempt_id, id) DO NOTHING",
+                params![attempt, finding.id, details.severity.as_str(), details.category,
+                    details.file.as_deref().and_then(Path::to_str), details.line, finding.anchored,
+                    details.summary, details.failure_scenario, details.suggested_fix],
+            )?;
+        }
     }
     Ok(())
 }

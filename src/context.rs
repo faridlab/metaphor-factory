@@ -183,7 +183,7 @@ pub fn assemble(
         scope,
         base: "HEAD",
     };
-    build(&source, role, task, brief, DEFAULT_BUDGET, true).map(|(context, _)| context)
+    build(&source, role, task, None, brief, DEFAULT_BUDGET, true).map(|(context, _)| context)
 }
 
 /// Assemble an implementation prompt at the approved commit. Zero disables selection.
@@ -198,8 +198,30 @@ pub fn implementation(
     brief: Option<&str>,
     budget: usize,
 ) -> Result<Context, ContextError> {
+    implementation_with_feedback(root, scope, base, task, None, brief, budget)
+}
+
+// Charge the full prompt to the budget, but rank files using only the original task.
+pub(crate) fn implementation_with_feedback(
+    root: &Path,
+    scope: &Path,
+    base: &str,
+    task: &str,
+    expanded_task: Option<&str>,
+    brief: Option<&str>,
+    budget: usize,
+) -> Result<Context, ContextError> {
     let source = Source { root, scope, base };
-    build(&source, Role::Implement, task, brief, budget, true).map(|(context, _)| context)
+    build(
+        &source,
+        Role::Implement,
+        task,
+        expanded_task,
+        brief,
+        budget,
+        true,
+    )
+    .map(|(context, _)| context)
 }
 
 // Keep the patch between the handoff and scoped guidance for existing policies.
@@ -216,7 +238,7 @@ pub(crate) fn review_prompt(
         scope,
         base: "HEAD",
     };
-    build(&source, Role::Review, body, None, 0, !with_files)
+    build(&source, Role::Review, body, None, None, 0, !with_files)
 }
 
 struct Source<'a> {
@@ -228,11 +250,13 @@ struct Source<'a> {
 fn build(
     source: &Source<'_>,
     role: Role,
-    task: &str,
+    subject: &str,
+    expanded_task: Option<&str>,
     brief: Option<&str>,
     budget: usize,
     guidance: bool,
 ) -> Result<(Context, usize), ContextError> {
+    let task = expanded_task.unwrap_or(subject);
     let Source { root, scope, base } = *source;
     if scope.as_os_str().is_empty()
         || scope
@@ -327,7 +351,7 @@ fn build(
     };
     #[cfg(unix)]
     if result.snapshot.budget_bytes > 0 {
-        let subject = task.strip_suffix(REPORT_REQUEST).unwrap_or(task);
+        let subject = subject.strip_suffix(REPORT_REQUEST).unwrap_or(subject);
         selection::fill(root, subject, &mut result, &[])?;
     }
     result.hash()?;
@@ -481,6 +505,18 @@ mod tests {
         };
         assert!(paths(&plain).len() > 1);
         assert_eq!(paths(&plain), paths(&request));
+        let expanded = format!("{task}\n\nRefused dependency in src/store.rs{REPORT_REQUEST}");
+        let feedback = super::implementation_with_feedback(
+            root,
+            Path::new("."),
+            "HEAD",
+            task,
+            Some(&expanded),
+            None,
+            32 * 1024,
+        )?;
+        assert!(feedback.prompt.contains(&expanded));
+        assert_eq!(paths(&plain), paths(&feedback));
         Ok(())
     }
 

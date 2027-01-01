@@ -103,12 +103,16 @@ Set the top-level policy field `"gate_isolation": "container"` to require the [o
 
 Omitting the field or choosing `"trusted_local"` permits gates to run with the operator's file and network access. A configured `unattended_worker` still enforces container gates for every policy. Container gates default to 4096 MiB of memory, 4 CPUs and 1024 processes. For a larger Rust link step, set `"limits": {"memory_mib": 8192}` inside `unattended_worker` in `factory.json`. See the [worker example and ranges](docs/continuation.md#gate-limits). A preview without a worker configuration labels the container limits as defaults.
 
+Enable [dependency review](docs/dependency-review.md) to hold new or changed packages before gates run on the implementation.
+
 Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
 Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
 
-To allow up to two repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 keeps the original single round. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
+To allow up to two gate repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 disables gate repairs. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
 
-Only a mandatory native check that ran and exited unsuccessfully can trigger a repair. Host-dependent checks, unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
+Only a mandatory native check that ran and exited unsuccessfully can trigger a gate repair. Host-dependent checks, unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
+
+To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
 
 Use `run audit` for attempt numbers and rounds, and `console show` for the revisions and gate receipts. See [repair evidence and stopping rules](docs/local-audit.md#gate-repairs).
 
@@ -298,10 +302,41 @@ Use `console execute` with the same arguments as `run execute` to display redact
 
 ### Select provider versions
 
-The optional policy field `providers.current` contains `implement` and `review` profiles. Each profile names `provider` (`codex` for implementation and `claude` for review), `model`, `accepted_tool_version`, and optional `effort`. Prefer a provider's versioned model ID where available. A provider can still change a moving alias.
+Without a registry, Factory uses the built-in IDs `codex` for implementation and `claude` for review. To give the installed tools other IDs, replace the built-in list with a `providers` array in the operator's `factory.json`. For example, these entries use an absolute executable for the writer and look up the reviewer on `PATH`.
+
+```json
+{
+  "version": 1,
+  "state_dir": "state",
+  "providers": [
+    {"id": "writer", "adapter": "codex", "executable": "/opt/bin/codex",
+     "roles": ["implement"], "limits": {"day": {"attempts": 30}}},
+    {"id": "reader", "adapter": "claude", "roles": ["review"], "model": "review-model"}
+  ]
+}
+```
+
+Use unique IDs of up to 128 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. The names `codex` and `claude` identify their respective adapters. Keep credentials in the CLI sign-in. Factory rejects unknown registry fields and values flagged by its secret scanner. Optional [limits](docs/local-audit.md#provider-limits) count only that ID's attempts and apply alongside the global limits. IDs on one adapter share its account's rate-limit pause.
+
+The existing execution policy selects IDs in `providers.current`. In this example, replace the sample versions and model names with values accepted for the installed tools.
+
+```json
+{
+  "providers": {
+    "current": {
+      "implement": {"provider": "writer", "model": "write-model", "accepted_tool_version": "1.2.3"},
+      "review": {"provider": "reader", "accepted_tool_version": "4.5.6"}
+    }
+  }
+}
+```
+
+Each role still requires an accepted tool version and may specify `effort`. An explicit policy model wins. An omitted model uses that entry's preference, here `review-model`. Both paths use the same compatibility check and attempt history. Prefer versioned model IDs because moving aliases can change. Without policy profiles, Factory uses the built-in IDs and leaves model selection to the CLIs. Queued runs also check the selected registry entries for changes.
+
+The two IDs must differ. The adapters must also differ unless the policy sets `providers.allow_same_adapter` to `true` and selects different models. Such reviews identify both IDs and models in the review, audit, console and pull request. This exception grants no permissions. Today only Codex has an implementation profile and only Claude has a review profile. Factory refuses unsupported role assignments before claiming the issue. `console agents` reports each installation's allowed roles and adapter features. Handoffs use version 1 for built-in IDs and version 2 for custom IDs. Factory validates both versions.
 
 Test a candidate on the synthetic fixture with `metaphor-factory check-providers --policy candidate.json` before approving the policy. The check makes a provider call for each model. Explicit profiles also get an isolated compatibility check before implementation, and tool version drift holds the run. Keep the previous accepted pair in `providers.previous`. `metaphor-factory rollback-providers --policy policy.json` prints the policy with that pair active for operator review and reapproval.
 
 Set `providers.compatibility_timeout_seconds` to allow 1 to 3600 seconds per synthetic call. The default is 120 seconds. Runs probe the installed tools each time and reuse successful checks for 15 minutes in the same state database. Changing a provider, executable, accepted tool version, model or effort requires a new check for that profile. Factory records new checks only after both profiles pass. The standalone `check-providers` command always runs both checks on a successful validation.
 
-`run attempts` shows the provider, tool version, requested and reported model, effort, and prompt version, with `unknown` for unavailable values. A mismatch is flagged when both identifiers are available and differ.
+`run audit` and `run attempts` show the provider ID, adapter, permission profile, tool version and requested and reported model. `run attempts` also shows effort and prompt version, with `unknown` for unavailable values. A mismatch is flagged when both identifiers are available and differ.

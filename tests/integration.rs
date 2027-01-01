@@ -83,6 +83,9 @@ action = sys.argv[1:]
 if action == ['-W', 'fixture', 'workspace', 'current']:
     print('fixture ' + str(root / 'tracker'))
     sys.exit()
+if action[:2] == ['-W', 'fixture']:
+    os.chdir(root / 'tracker')
+    action = action[2:]
 actor = action.pop(0)[5:] if action[0].startswith('--me=') else 'fixture'
 issue = 'A' * 26
 status = pathlib.Path('status')
@@ -953,5 +956,136 @@ fn shared_approval_compares_the_remote_issue_with_the_snapshot() -> anyhow::Resu
     git(&tracker, &["checkout", "base"])?;
     f.approve(false, Some("criteria changed"))?;
     assert_eq!(f.cli(&["run", "audit", "1"], None)?["approvals"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn registry_resolves_before_claim_and_audits_the_effective_profiles() -> anyhow::Result<()> {
+    let f = Fixture::prepare()?;
+    let root = f.root.path();
+    install(
+        root,
+        "writer",
+        &CODEX.replace(
+            "cat >/dev/null",
+            r#"
+case " $* " in *" --model policy-model "*) ;; *) exit 7;; esac
+cat >/dev/null
+case " $* " in *" --sandbox read-only "*)
+ echo '{"type":"thread.started","thread_id":"fixture"}'
+ echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+ echo '{"type":"turn.completed"}'
+ exit 0;;
+esac
+"#,
+        ),
+    )?;
+    install(
+        root,
+        "reader",
+        &CLAUDE.replace(
+            "cat >/dev/null",
+            r#"
+case " $* " in *" --model preferred "*) ;; *) exit 7;; esac
+cat >/dev/null
+"#,
+        ),
+    )?;
+    let config = json!({
+        "version":1,"state_dir":"state",
+        "workspaces":{"sample":{"root":"source","source":"git","environments":{"local":{}}}},
+        "providers":[
+            {"id":"west","adapter":"codex","roles":["implement","review"],"model":"fallback",
+             "executable":root.join("writer"), "limits":{"run":{"attempts":2}}},
+            {"id":"east","adapter":"claude","roles":["implement","review"],"model":"preferred",
+             "executable":root.join("reader"), "limits":{"run":{"attempts":2}}}
+        ]
+    });
+    fs::write(root.join("factory.json"), serde_json::to_vec(&config)?)?;
+    f.cli(
+        &["run", "register", "--tracker", "fixture", "--issue", "1"],
+        None,
+    )?;
+    let args = [
+        "run",
+        "execute",
+        "1",
+        "--workspace",
+        "sample",
+        "--project",
+        ".",
+        "--environment",
+        "local",
+        "--base",
+        &f.base,
+        "--task",
+        "task.md",
+        "--policy",
+        "policy.json",
+    ];
+    let path = root.join("policy.json");
+    let mut policy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    policy["providers"] = json!({"current":{
+        "implement":{"provider":"east","model":"policy-model","accepted_tool_version":"0.0.1"},
+        "review":{"provider":"west","accepted_tool_version":"0.0.1"}
+    }});
+    fs::write(&path, serde_json::to_vec(&policy)?)?;
+    f.cli(&args, Some("role"))?;
+    assert!(!root.join("tracker/owner").exists());
+    assert_eq!(fs::read_to_string(root.join("tracker/status"))?, "todo");
+    policy["providers"]["current"]["implement"]["provider"] = json!("west");
+    policy["providers"]["current"]["review"]["provider"] = json!("east");
+    fs::write(&path, serde_json::to_vec(&policy)?)?;
+    f.cli(&args, None)?;
+    let audit = f.cli(&["run", "audit", "1"], None)?;
+    let attempts = &audit["attempts"];
+    assert_eq!(attempts[0]["permission_profile"], "read-only");
+    assert_eq!(attempts[2]["provider"], "west");
+    assert_eq!(attempts[2]["adapter"], "codex");
+    assert_eq!(attempts[2]["requested_model"], "policy-model");
+    assert_eq!(attempts[2]["permission_profile"], "workspace-write");
+    assert_eq!(attempts[3]["provider"], "east");
+    assert_eq!(attempts[3]["tool_version"], "0.0.1");
+    assert_eq!(attempts[3]["requested_model"], "preferred");
+    assert_eq!(attempts[3]["permission_profile"], "tools-disabled");
+    let handoff: Value =
+        serde_json::from_slice(&fs::read(root.join("state/artifacts/run-1/handoff.json"))?)?;
+    assert_eq!(handoff["version"], 2);
+    assert_eq!(handoff["source"], "west");
+    assert_eq!(handoff["reviewer"], "east");
+    Ok(())
+}
+
+#[test]
+fn same_adapter_receipt_survives_approval_and_delivery() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let root = f.root.path();
+    let handoff: Value =
+        serde_json::from_slice(&fs::read(root.join("state/artifacts/run-1/handoff.json"))?)?;
+    assert_eq!(handoff["version"], 1);
+    assert_eq!(handoff["source"], "codex");
+    assert_eq!(handoff["reviewer"], "claude");
+    assert!(
+        f.cli(&["run", "audit", "1"], None)?["review"]
+            .get("same_adapter_review")
+            .is_none()
+    );
+    // Simulate a receipt from a dual-role adapter without granting either CLI new permissions.
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    db.execute_batch(
+        "UPDATE attempt_profiles SET adapter='codex';
+        UPDATE attempt_models SET provider='writer', requested_model='alpha' WHERE attempt_id=1;
+        UPDATE attempt_models SET provider='reader', requested_model='beta' WHERE attempt_id=2;",
+    )?;
+    let audit = f.cli(&["run", "audit", "1"], None)?;
+    let notice = audit["review"]["same_adapter_review"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing review disclosure"))?;
+    for field in ["codex", "writer", "reader", "alpha", "beta"] {
+        assert!(notice.contains(field));
+    }
+    f.approve(false, None)?;
+    f.integrate(Some("GitHub CLI operation failed"))?;
+    assert!(fs::read_to_string(root.join("body"))?.contains(notice));
     Ok(())
 }

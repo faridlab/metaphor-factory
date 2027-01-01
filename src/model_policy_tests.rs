@@ -28,6 +28,7 @@ impl Adapter for Fixture {
 
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         Ok(Capabilities {
+            features: crate::provider::Features::default(),
             version: self.version.to_owned(),
             roles: vec![match self.provider {
                 Provider::Codex => Role::Implement,
@@ -89,7 +90,7 @@ impl Adapter for Fixture {
 
 fn selection(provider: Provider, model: &str) -> ModelSelection {
     ModelSelection {
-        provider,
+        provider: provider.as_str().to_owned(),
         model: model.to_owned(),
         effort: Some("low".to_owned()),
         accepted_tool_version: "1.2.3".to_owned(),
@@ -395,5 +396,37 @@ fn compatibility_reports_only_safe_causes_and_bounds_the_timeout() -> Result<()>
         assert!(message.contains(expected), "{message}");
         assert!(!message.contains("private-detail"));
     }
+    Ok(())
+}
+
+#[test]
+fn shared_adapter_requires_opt_in_and_distinct_resolved_models() -> Result<()> {
+    use crate::registry::Registry;
+    use crate::workflow::WorkflowError;
+    let registry: Registry = serde_json::from_value(json!([
+        {"id":"first","adapter":"codex","model":"a","roles":["implement"]},
+        {"id":"second","adapter":"codex","model":"b","roles":["review"]}
+    ]))?;
+    let mut policy: super::ProviderPolicy = serde_json::from_value(json!({"current":{
+        "implement":{"provider":"first","accepted_tool_version":"1"},
+        "review":{"provider":"second","accepted_tool_version":"1"}
+    }}))?;
+    assert!(matches!(
+        registry.resolve(Some(&mut policy)),
+        Err(WorkflowError::ReviewIndependence)
+    ));
+    policy.allow_same_adapter = true;
+    // The policy exception cannot grant a review permission profile.
+    assert!(matches!(
+        registry.resolve(Some(&mut policy)),
+        Err(WorkflowError::ProviderRole(_, Role::Review))
+    ));
+    policy.current.review.model = "a".into();
+    assert!(matches!(
+        registry.resolve(Some(&mut policy)),
+        Err(WorkflowError::ReviewIndependence)
+    ));
+    policy.current.review.provider = "first".into();
+    assert!(!policy.valid());
     Ok(())
 }

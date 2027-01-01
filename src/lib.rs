@@ -16,6 +16,8 @@ mod completion;
 pub mod context;
 #[cfg(unix)]
 pub mod coordination;
+#[cfg(unix)]
+mod dependency_changes;
 pub mod dit;
 #[cfg(unix)]
 pub mod finding_decisions;
@@ -41,6 +43,8 @@ pub mod plan;
 pub mod provider;
 #[cfg(unix)]
 pub mod queue;
+#[cfg(unix)]
+pub mod registry;
 pub mod review;
 pub mod run;
 #[cfg(unix)]

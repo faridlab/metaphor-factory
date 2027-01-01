@@ -15,6 +15,9 @@ pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
     #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) providers: metaphor_factory::registry::Registry,
+    #[cfg(unix)]
     #[serde(default, alias = "limits")]
     pub(crate) provider_limits: metaphor_factory::limits::Limits,
     #[cfg(unix)]

@@ -19,6 +19,7 @@ impl Adapter for FakeProvider {
             });
         }
         Ok(Capabilities {
+            features: metaphor_factory::provider::Features::default(),
             version: "1".to_owned(),
             roles: vec![Role::Implement],
             authentication: self.authentication,
@@ -27,7 +28,7 @@ impl Adapter for FakeProvider {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        let mut command = Command::new("fake");
+        let mut command = Command::new(request.checkout.join("scripted cli"));
         command.current_dir(request.checkout);
         Ok(Invocation {
             command,
@@ -119,5 +120,174 @@ fn invocation_respects_availability_and_capabilities() -> anyhow::Result<()> {
     let invocation = adapter.prepare(&request)?;
     assert_eq!(invocation.command.get_current_dir(), Some(request.checkout));
     assert_eq!(invocation.stdin, request.prompt.as_bytes());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn every_adapter_obeys_the_scripted_contract() -> anyhow::Result<()> {
+    use metaphor_factory::registry::Registry;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn exercise(adapter: &mut dyn Adapter, role: Role, root: &Path) -> anyhow::Result<()> {
+        let caps = adapter.probe()?;
+        assert_eq!(caps.roles, [role]);
+        assert_eq!(caps.version, "1");
+        assert_eq!(caps.authentication, AuthStatus::ReportedAvailable);
+        let report = serde_json::to_value(&caps)?;
+        for feature in ["structured_output", "resume", "usage", "model_selection"] {
+            assert!(matches!(
+                report[feature].as_str(),
+                Some("supported" | "unsupported" | "unknown")
+            ));
+        }
+        assert!(adapter.decode("invalid").is_err());
+        let mut request = Request {
+            role: if role == Role::Review {
+                Role::Implement
+            } else {
+                Role::Review
+            },
+            checkout: root,
+            prompt: "fixture",
+        };
+        assert!(matches!(
+            adapter.prepare(&request),
+            Err(ProviderError::UnsupportedRole(_))
+        ));
+        request.role = role;
+        let invocation = adapter.prepare(&request)?;
+        assert_eq!(invocation.command.get_current_dir(), Some(root));
+        assert_eq!(invocation.stdin, b"fixture");
+        let result = metaphor_factory::supervisor::execute(
+            adapter,
+            invocation,
+            std::time::Duration::from_secs(5),
+            &std::sync::atomic::AtomicBool::new(false),
+            |_, _| Ok(()),
+        )?;
+        assert_eq!(result.session, "script");
+        assert!(result.output.contains("done"));
+        Ok(())
+    }
+    let root = tempfile::tempdir()?;
+    let executable = root.path().join("scripted cli");
+    std::fs::write(
+        &executable,
+        r#"#!/bin/sh
+case "$1" in
+ --version) case "$0" in *codex) echo 'codex-cli 1';; *) echo '1 (Claude Code)';; esac; exit;;
+ --help) echo '--restricted --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json'; exit;;
+ auth) echo '{"loggedIn":true}'; exit;;
+ login) exit 0;;
+esac
+test "$(cat)" = fixture || exit 1
+case "$1" in
+ --ask-for-approval)
+ echo '{"type":"thread.started","thread_id":"script"}'
+ echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+ echo '{"type":"turn.completed"}';;
+ --print)
+ echo '{"type":"system","subtype":"init","session_id":"script"}'
+ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"done","findings":[]}}';;
+ *)
+ echo '{"event":"started","session":"script"}'
+ echo '{"event":"completed","output":"done"}';;
+esac
+"#,
+    )?;
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))?;
+    let codex = root.path().join("test-codex");
+    std::fs::copy(&executable, &codex)?;
+    let registry: Registry = serde_json::from_value(json!([
+        {"id":"writer","adapter":"codex","executable":codex,"roles":["implement"]},
+        {"id":"reader","adapter":"claude","executable":executable,"roles":["review"]}
+    ]))?;
+    assert_eq!(
+        registry.entries().len(),
+        Registry::default().entries().len()
+    );
+    for (entry, role) in registry
+        .entries()
+        .iter()
+        .zip([Role::Implement, Role::Review])
+    {
+        exercise(&mut entry.install(), role, root.path())?;
+    }
+    exercise(
+        &mut FakeProvider {
+            available: true,
+            authentication: AuthStatus::ReportedAvailable,
+        },
+        Role::Implement,
+        root.path(),
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn registry_rejects_credentials_invalid_paths_and_ambiguous_ids() {
+    use metaphor_factory::registry::Registry;
+    use serde_json::json;
+    let good = json!({"id":"west","adapter":"codex","roles":["implement"]});
+    let token = format!("ghp_{}", "A7".repeat(16));
+    for (key, value) in [
+        ("token", json!("hidden")),
+        ("adapter", json!("other")),
+        ("id", json!(token)),
+        ("model", json!(token)),
+        ("executable", json!(format!("/bin/{token}"))),
+        ("executable", json!("./script")),
+        ("roles", json!(["owner"])),
+        ("limits", json!({"run":{"key":"bad"}})),
+    ] {
+        let mut entry = good.clone();
+        entry[key] = value;
+        assert!(
+            serde_json::from_value::<Registry>(json!([entry])).is_err(),
+            "{key}"
+        );
+    }
+    assert!(serde_json::from_value::<Registry>(json!([good, good])).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn registered_context_reviewer_forwards_both_schema_switches() -> anyhow::Result<()> {
+    use metaphor_factory::registry::Registry;
+    use serde_json::{Value, json};
+
+    let registry: Registry = serde_json::from_value(json!([{
+        "id":"reader", "adapter":"claude", "executable":"/fixture/claude",
+        "roles":["review"], "limits":{"run":{"attempts":1}}
+    }]))?;
+    let mut reviewer = registry.entries()[0].install();
+    for enabled in [true, false] {
+        reviewer.require_criteria(true);
+        reviewer.require_resolutions(enabled);
+        let context = reviewer.context_reviewer()?;
+        assert_eq!(context.provider_id(), "reader");
+        assert_eq!(context.adapter_name(), "claude");
+        assert_eq!(context.permission_profile(false), "filtered-read-only");
+        assert!(context.extra_limits().is_some());
+        let call = context.prepare_probed(
+            &Request {
+                role: Role::Review,
+                checkout: Path::new("."),
+                prompt: "fixture",
+            },
+            None,
+            false,
+        )?;
+        assert_eq!(call.command.get_program(), "/fixture/claude");
+        let mut args = call.command.get_args();
+        args.find(|arg| *arg == "--json-schema").unwrap();
+        let schema: Value = serde_json::from_str(args.next().unwrap().to_str().unwrap())?;
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.iter().any(|key| key == "criteria"));
+        assert_eq!(required.iter().any(|key| key == "resolutions"), enabled);
+    }
     Ok(())
 }

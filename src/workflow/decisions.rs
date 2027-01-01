@@ -89,36 +89,67 @@ impl Policy {
         task: &str,
         brief: Option<&str>,
     ) -> Result<Context, ContextError> {
-        let Some(settings) = self.decisions() else {
-            return context::implementation(root, scope, base, task, brief, self.context_budget());
+        self.implementation_with_feedback(root, scope, base, task, None, brief)
+    }
+
+    pub(super) fn implementation_with_feedback(
+        &self,
+        root: &Path,
+        scope: &Path,
+        base: &str,
+        task: &str,
+        expanded_task: Option<&str>,
+        brief: Option<&str>,
+    ) -> Result<Context, ContextError> {
+        let settings = self.decisions();
+        // When decisions are enabled, reserve their bytes before selecting files.
+        let budget = if settings.is_some() {
+            0
+        } else {
+            self.context_budget()
         };
-        let mut result = context::implementation(root, scope, base, task, brief, 0)?;
+        let mut result = context::implementation_with_feedback(
+            root,
+            scope,
+            base,
+            task,
+            expanded_task,
+            brief,
+            budget,
+        )?;
+        let Some(settings) = settings else {
+            return Ok(result);
+        };
         let revision = result.snapshot.revision.clone();
         result.add_decisions(root, &revision, task, &self.document.write_paths, settings)?;
         Ok(result)
     }
 }
 
-pub(super) fn owner_note(
+// Keep owner drafts out of the implementation claims sent to follow-up reviewers.
+pub(super) fn split_owner_note(
     input: &super::Inputs<'_>,
     output: &str,
-) -> Result<Option<String>, WorkflowError> {
-    #[derive(Deserialize)]
-    struct Report {
-        new_decision: String,
-    }
+) -> Result<Option<(String, String)>, WorkflowError> {
     if input.policy.decisions().is_none() {
         return Ok(None);
     }
-    let Ok(report) = serde_json::from_str::<Report>(output) else {
+    let Ok(mut report) = serde_json::from_str::<serde_json::Value>(output) else {
         return Ok(None);
     };
-    let note = report.new_decision.trim();
+    let Some(serde_json::Value::String(note)) = report
+        .as_object_mut()
+        .and_then(|fields| fields.remove("new_decision"))
+    else {
+        return Ok(None);
+    };
+    let note = note.trim();
     if note.is_empty() {
         return Ok(None);
     }
     input.scanner().check("draft decision", note)?;
-    Ok(Some(format!(
-        "Draft decision for owner review (untrusted implementer report): {note}"
+    Ok(Some((
+        format!("Draft decision for owner review (untrusted implementer report): {note}"),
+        report.to_string(),
     )))
 }

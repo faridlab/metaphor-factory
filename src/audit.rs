@@ -30,6 +30,8 @@ pub struct RunAudit {
     pub limit_raises: Vec<crate::limits::Raise>,
     pub attempts: Vec<AttemptAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<RoundAudit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline: Vec<BaselineAudit>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
@@ -100,6 +102,11 @@ pub enum PublicationStatus {
 pub struct AttemptAudit {
     pub project: Option<String>,
     pub provider: Option<String>,
+    pub adapter: Option<String>,
+    pub tool_version: Option<String>,
+    pub requested_model: Option<String>,
+    pub reported_model: Option<String>,
+    pub permission_profile: Option<String>,
     pub usage: Option<UsageReport>,
     pub id: i64,
     pub role: Option<String>,
@@ -113,7 +120,96 @@ pub struct AttemptAudit {
 }
 
 #[derive(Serialize)]
+pub struct RoundAudit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_adapter_review: Option<String>,
+    pub number: u8,
+    pub attempts: Vec<i64>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub duration_seconds: Option<i64>,
+    pub revision: Option<String>,
+    pub blocking_findings: Option<u32>,
+    pub findings: BTreeMap<String, String>,
+}
+
+// A released provider hold can start another round 1. Use attempt boundaries,
+// not the display number, to keep the two sets of receipts separate.
+fn read_rounds(
+    db: &Connection,
+    id: RunId,
+    version: u32,
+    attempts: &[AttemptAudit],
+) -> rusqlite::Result<Vec<RoundAudit>> {
+    if version < TELEMETRY_VERSION || attempts.iter().all(|a| a.round.is_none()) {
+        return Ok(Vec::new());
+    }
+    let mut query = db.prepare(
+        "WITH starts AS (
+            SELECT a.id AS first, lead(a.id) OVER (ORDER BY a.id) AS next, a.started_at
+            FROM attempts a JOIN attempt_events e ON e.attempt_id=a.id
+            WHERE a.run_id=?1 AND e.name='round_started'
+         ), receipts AS (
+            SELECT s.first, s.next, s.started_at,
+                   CASE WHEN count(a.finished_at)=count(*) THEN
+                     max(max(a.finished_at),max(e.observed_at)) END AS finished,
+                   max(CASE WHEN e.name='round_revision' THEN d.summary END) AS revision,
+                   max(CASE WHEN e.name='round_reviewed' THEN d.summary END) AS review,
+                   max(CASE WHEN e.name='round_reviewed' THEN a.id END) AS reviewed_by
+            FROM starts s JOIN attempts a
+              ON a.run_id=?1 AND a.id>=s.first AND (s.next IS NULL OR a.id<s.next)
+            JOIN attempt_events e ON e.attempt_id=a.id
+            LEFT JOIN event_details d ON d.event_id=e.id
+            WHERE e.name IN ('round_revision','round_reviewed') OR e.name GLOB 'round_[1-9]'
+               OR (e.name='gate_finished' AND a.role='implement')
+            GROUP BY s.first
+         )
+         SELECT first, next, started_at, finished,
+                max(0,unixepoch(finished)-unixepoch(started_at)),
+                coalesce(json_extract(review,'$.revision'),revision),
+                json_extract(review,'$.blocking'), reviewed_by
+         FROM receipts ORDER BY first",
+    )?;
+    let mut findings = db.prepare("SELECT id,severity FROM review_findings WHERE attempt_id=?1")?;
+    let mut rounds = Vec::new();
+    let mut rows = query.query([id.get()])?;
+    while let Some(row) = rows.next()? {
+        let first: i64 = row.get(0)?;
+        let next: Option<i64> = row.get(1)?;
+        let mut members = attempts
+            .iter()
+            .filter(|a| a.id >= first && next.is_none_or(|end| a.id < end) && a.round.is_some())
+            .peekable();
+        let Some(number) = members.peek().and_then(|a| a.round) else {
+            continue;
+        };
+        let review: Option<i64> = row.get(7)?;
+        rounds.push(RoundAudit {
+            same_adapter_review: match review {
+                Some(attempt) if version >= crate::store::PROFILES_VERSION => {
+                    same_adapter_review(db, attempt)?
+                }
+                _ => None,
+            },
+            number,
+            attempts: members.map(|a| a.id).collect(),
+            started_at: row.get(2)?,
+            finished_at: row.get(3)?,
+            duration_seconds: row.get(4)?,
+            revision: row.get(5)?,
+            blocking_findings: row.get(6)?,
+            findings: findings
+                .query_map([review], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?,
+        });
+    }
+    Ok(rounds)
+}
+
+#[derive(Serialize)]
 pub struct ReviewAudit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_adapter_review: Option<String>,
     pub attempt: i64,
     pub revision: String,
     pub environment: String,
@@ -422,11 +518,7 @@ impl RunAudit {
 
 fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<Vec<AttemptAudit>> {
     let role = if version >= 3 { "a.role" } else { "NULL" };
-    let provider = if version >= 8 {
-        "(SELECT provider FROM attempt_models WHERE attempt_id = a.id)"
-    } else {
-        "NULL"
-    };
+    let (metadata, joins) = crate::store::attempt_metadata(version);
     let (project, usage, join) = if version >= TELEMETRY_VERSION {
         (
             "u.project",
@@ -444,17 +536,22 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
                 (SELECT COUNT(*) FROM attempt_events e WHERE e.attempt_id = a.id
                  AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested')),
                 (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
-                 WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-6]' ORDER BY e.id LIMIT 1),
-                {provider}, {project}, {usage}
-         FROM attempts a {join} WHERE a.run_id = ?1 ORDER BY a.id"
+                 WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-9]' ORDER BY e.id LIMIT 1),
+                {metadata}, {project}, {usage}
+         FROM attempts a {joins} {join} WHERE a.run_id = ?1 ORDER BY a.id"
     ))?;
     query
         .query_map([id.get()], |row| {
             Ok(AttemptAudit {
                 id: row.get(0)?,
                 provider: row.get(8)?,
-                project: row.get(9)?,
-                usage: read_usage(row, 10)?,
+                tool_version: row.get(9)?,
+                requested_model: row.get(10)?,
+                reported_model: row.get(11)?,
+                adapter: row.get(14)?,
+                permission_profile: row.get(15)?,
+                project: row.get(16)?,
+                usage: read_usage(row, 17)?,
                 role: row.get(1)?,
                 status: row.get(2)?,
                 started_at: row.get(3)?,
@@ -465,6 +562,29 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
             })
         })?
         .collect()
+}
+
+// Derive the disclosure from the recorded calls, even if the registry has since changed.
+pub(crate) fn same_adapter_review(
+    db: &Connection,
+    attempt: i64,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT r.adapter, writer.provider, writer.requested_model, reader.provider, reader.requested_model
+         FROM attempts a JOIN attempt_profiles r ON r.attempt_id = a.id
+         JOIN attempt_models reader ON reader.attempt_id = a.id
+         JOIN attempt_profiles w ON w.attempt_id = (
+             SELECT MAX(id) FROM attempts
+             WHERE run_id = a.run_id AND role = 'implement' AND status = 'completed' AND id < a.id)
+         JOIN attempt_models writer ON writer.attempt_id = w.attempt_id
+         WHERE a.id = ?1 AND a.role = 'review' AND r.adapter = w.adapter AND r.adapter != 'unknown'",
+        [attempt],
+        |row| {
+            let value = |index| row.get::<_, String>(index);
+            Ok(format!("Same adapter review using {}. Implementation by {} ({}), review by {} ({}).",
+                value(0)?, value(1)?, value(2)?, value(3)?, value(4)?))
+        },
+    ).optional()
 }
 
 fn read_review(
@@ -484,8 +604,14 @@ fn read_review(
         ),
         [id.get()],
         |row| {
+            let attempt = row.get(0)?;
             Ok(ReviewAudit {
-                attempt: row.get(0)?,
+                same_adapter_review: if version >= crate::store::PROFILES_VERSION {
+                    same_adapter_review(db, attempt)?
+                } else {
+                    None
+                },
+                attempt,
                 revision: row.get(1)?,
                 environment: row.get(2)?,
                 policy: row.get(3)?,
@@ -527,6 +653,7 @@ impl Store {
             #[cfg(unix)]
             limit_raises: Vec::new(),
             attempts: Vec::new(),
+            rounds: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
             review: None,
             approvals: Vec::new(),
@@ -541,6 +668,7 @@ impl Store {
         if version >= 2 {
             report.read_usage(&db, version)?;
         }
+        report.rounds = read_rounds(&db, id, version, &report.attempts)?;
         if version >= 3 {
             report.review = read_review(&db, id, version)?;
             if version >= crate::store::ACCEPTANCE_VERSION

@@ -70,7 +70,7 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
             writeln!(out, "{}", printable(&details))?;
             Ok(())
         }
-        Some(View::Agents) => agents(&mut out),
+        Some(View::Agents) => agents(config, &mut out),
         Some(View::Settings) => settings(config, &mut out),
         Some(View::Usage) => {
             let store = Store::open_for_read(&config.database_path())?;
@@ -133,21 +133,19 @@ fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn agents(out: &mut impl Write) -> anyhow::Result<()> {
-    for (label, limit, capabilities) in [
-        (
-            "Codex",
-            "implementation with worktree writes",
-            metaphor_factory::codex::Codex::default().probe(),
-        ),
-        (
-            "Claude Code",
-            "review with tools disabled",
-            metaphor_factory::claude::Claude::default().probe(),
-        ),
-    ] {
-        writeln!(out, "{label}  {limit}")?;
-        match capabilities {
+fn agents(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
+    use metaphor_factory::model_policy::Provider;
+    for entry in config.providers.entries() {
+        let (label, limit) = match entry.adapter {
+            Provider::Codex => ("Codex", "implementation with worktree writes"),
+            Provider::Claude => ("Claude Code", "review with tools disabled"),
+        };
+        if config.providers.is_explicit() {
+            writeln!(out, "{}  {label}", entry.id)?;
+        } else {
+            writeln!(out, "{label}  {limit}")?;
+        }
+        match entry.install().probe() {
             Ok(capabilities) => super::write_json(&mut *out, &capabilities)?,
             Err(_) => writeln!(out, "Capability probe unavailable")?,
         }
@@ -232,24 +230,13 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
     }
     show_limits(&audit, out)?;
     for attempt in &audit.attempts {
-        let duration = attempt
-            .duration_seconds
-            .map_or_else(|| "in progress".to_owned(), |seconds| format!("{seconds}s"));
-        if let Some(round) = attempt.round {
-            write!(out, "Round {round}  ")?;
-        }
-        writeln!(
-            out,
-            "Attempt {}  {}  {}  {}  {} events",
-            attempt.id,
-            printable(attempt.role.as_deref().unwrap_or("unavailable")),
-            printable(&attempt.status),
-            duration,
-            attempt.event_count
-        )?;
+        show_attempt(out, attempt)?;
         show_usage(out, attempt)?;
     }
     if let Some(review) = &audit.review {
+        if let Some(notice) = &review.same_adapter_review {
+            writeln!(out, "{}", printable(notice))?;
+        }
         writeln!(out, "Tested revision  {}", printable(&review.revision))?;
         writeln!(out, "Environment  {}", printable(&review.environment))?;
         writeln!(out, "Policy  {}", printable(&review.policy))?;
@@ -314,6 +301,39 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         } else {
             writeln!(out, "Review text unavailable for this run.")?;
         }
+    }
+    Ok(())
+}
+
+fn show_attempt(
+    out: &mut impl Write,
+    attempt: &metaphor_factory::audit::AttemptAudit,
+) -> io::Result<()> {
+    let duration = attempt
+        .duration_seconds
+        .map_or_else(|| "in progress".to_owned(), |seconds| format!("{seconds}s"));
+    if let Some(round) = attempt.round {
+        write!(out, "Round {round}  ")?;
+    }
+    writeln!(
+        out,
+        "Attempt {}  {}  {}  {}  {} events",
+        attempt.id,
+        printable(attempt.role.as_deref().unwrap_or("unavailable")),
+        printable(&attempt.status),
+        duration,
+        attempt.event_count
+    )?;
+    if let Some(provider) = &attempt.provider {
+        writeln!(
+            out,
+            "  {}  version {}  requested {}  reported {}  permissions {}",
+            printable(provider),
+            printable(attempt.tool_version.as_deref().unwrap_or("unknown")),
+            printable(attempt.requested_model.as_deref().unwrap_or("unknown")),
+            printable(attempt.reported_model.as_deref().unwrap_or("unknown")),
+            printable(attempt.permission_profile.as_deref().unwrap_or("unknown"))
+        )?;
     }
     Ok(())
 }
