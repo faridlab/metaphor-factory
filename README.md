@@ -272,10 +272,41 @@ Use `console execute` with the same arguments as `run execute` to display redact
 
 ### Select provider versions
 
-The optional policy field `providers.current` contains `implement` and `review` profiles. Each profile names `provider` (`codex` for implementation and `claude` for review), `model`, `accepted_tool_version`, and optional `effort`. Prefer a provider's versioned model ID where available. A provider can still change a moving alias.
+Without a registry, Factory uses the built-in IDs `codex` for implementation and `claude` for review. To give the installed tools other IDs, replace the built-in list with a `providers` array in the operator's `factory.json`. For example, these entries use an absolute executable for the writer and look up the reviewer on `PATH`.
+
+```json
+{
+  "version": 1,
+  "state_dir": "state",
+  "providers": [
+    {"id": "writer", "adapter": "codex", "executable": "/opt/bin/codex",
+     "roles": ["implement"], "limits": {"day": {"attempts": 30}}},
+    {"id": "reader", "adapter": "claude", "roles": ["review"], "model": "review-model"}
+  ]
+}
+```
+
+Use unique IDs of up to 128 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. The names `codex` and `claude` identify their respective adapters. Keep credentials in the CLI sign-in. Factory rejects unknown registry fields and values flagged by its secret scanner. Optional [limits](docs/local-audit.md#provider-limits) count only that ID's attempts and apply alongside the global limits. IDs on one adapter share its account's rate-limit pause.
+
+The existing execution policy selects IDs in `providers.current`. In this example, replace the sample versions and model names with values accepted for the installed tools.
+
+```json
+{
+  "providers": {
+    "current": {
+      "implement": {"provider": "writer", "model": "write-model", "accepted_tool_version": "1.2.3"},
+      "review": {"provider": "reader", "accepted_tool_version": "4.5.6"}
+    }
+  }
+}
+```
+
+Each role still requires an accepted tool version and may specify `effort`. An explicit policy model wins. An omitted model uses that entry's preference, here `review-model`. Both paths use the same compatibility check and attempt history. Prefer versioned model IDs because moving aliases can change. Without policy profiles, Factory uses the built-in IDs and leaves model selection to the CLIs. Queued runs also check the selected registry entries for changes.
+
+The two IDs must differ. The adapters must also differ unless the policy sets `providers.allow_same_adapter` to `true` and selects different models. Such reviews identify both IDs and models in the review, audit, console and pull request. This exception grants no permissions. Today only Codex has an implementation profile and only Claude has a review profile. Factory refuses unsupported role assignments before claiming the issue. `console agents` reports each installation's allowed roles and adapter features. Handoffs use version 1 for built-in IDs and version 2 for custom IDs. Factory validates both versions.
 
 Test a candidate on the synthetic fixture with `metaphor-factory check-providers --policy candidate.json` before approving the policy. The check makes a provider call for each model. Explicit profiles also get an isolated compatibility check before implementation, and tool version drift holds the run. Keep the previous accepted pair in `providers.previous`. `metaphor-factory rollback-providers --policy policy.json` prints the policy with that pair active for operator review and reapproval.
 
 Set `providers.compatibility_timeout_seconds` to allow 1 to 3600 seconds per synthetic call. The default is 120 seconds. Runs probe the installed tools each time and reuse successful checks for 15 minutes in the same state database. Changing a provider, executable, accepted tool version, model or effort requires a new check for that profile. Factory records new checks only after both profiles pass. The standalone `check-providers` command always runs both checks on a successful validation.
 
-`run attempts` shows the provider, tool version, requested and reported model, effort, and prompt version, with `unknown` for unavailable values. A mismatch is flagged when both identifiers are available and differ.
+`run audit` and `run attempts` show the provider ID, adapter, permission profile, tool version and requested and reported model. `run attempts` also shows effort and prompt version, with `unknown` for unavailable values. A mismatch is flagged when both identifiers are available and differ.

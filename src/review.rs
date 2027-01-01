@@ -195,6 +195,8 @@ pub enum Finding {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Findings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_adapter_review: Option<String>,
     pub summary: String,
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::provider::{
-    Activity, Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError,
-    ProviderExecution, Request, Role, Usage, provider_process,
+    Activity, Adapter, AuthStatus, Capabilities, Event, Features, Invocation, ProviderError,
+    ProviderExecution, Request, Role, Support, Usage, provider_process,
 };
 
 use crate::model_policy::{ModelSelection, Provider};
@@ -23,6 +23,7 @@ const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"]
 /// Construct a fresh adapter for each provider run.
 #[derive(Default)]
 pub struct Codex {
+    executable: Option<String>,
     last_message: Option<String>,
     execution: ProviderExecution,
     verified: Option<VerifiedHost>,
@@ -57,7 +58,9 @@ impl Codex {
         let executable = self
             .verified
             .as_ref()
-            .map_or(EXECUTABLE, |host| host.executable.as_str());
+            .map(|host| host.executable.as_str())
+            .or(self.executable.as_deref())
+            .unwrap_or(EXECUTABLE);
         provider_process(executable, PROVIDER_ENV)
     }
 }
@@ -73,7 +76,26 @@ impl Codex {
     }
 }
 
+impl Codex {
+    #[cfg(unix)]
+    pub(crate) fn new(executable: Option<String>) -> Self {
+        Self {
+            executable,
+            ..Self::default()
+        }
+    }
+}
+
 impl Adapter for Codex {
+    fn permission_profile(&self, preflight: bool) -> &'static str {
+        match (self.verified.is_some(), preflight) {
+            (true, true) => "factory-read-only",
+            (true, false) => "factory-workspace-write",
+            (false, true) => "read-only",
+            (false, false) => "workspace-write",
+        }
+    }
+
     #[cfg(unix)]
     fn verify_worker_host(
         &mut self,
@@ -82,7 +104,7 @@ impl Adapter for Codex {
         cancel: &AtomicBool,
     ) -> Result<(), crate::isolation::IsolationError> {
         if matches!(self.execution, ProviderExecution::Host) {
-            *self = Self::verified_host(state, tracker, cancel)?;
+            self.verify_executable(state, tracker, cancel)?;
         }
         Ok(())
     }
@@ -121,8 +143,14 @@ impl Adapter for Codex {
         };
         Ok(Capabilities {
             version: version.to_owned(),
-            roles: vec![Role::Implement],
+            roles: Provider::Codex.roles().to_vec(),
             authentication,
+            features: Features {
+                structured_output: Support::Unsupported,
+                resume: Support::Unsupported,
+                usage: Support::Supported,
+                model_selection: Support::Supported,
+            },
         })
     }
 
@@ -222,6 +250,9 @@ fn invocation(
     selection: Option<&ModelSelection>,
     preflight: bool,
 ) -> Result<Invocation, ProviderError> {
+    if request.role != Role::Implement {
+        return Err(ProviderError::UnsupportedRole(request.role));
+    }
     let mut command = adapter.command();
     command.current_dir(request.checkout);
     command.args(["--ask-for-approval", "never", "exec"]);

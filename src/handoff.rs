@@ -5,7 +5,6 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const VERSION: u32 = 1;
 pub const MAX_HANDOFF_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -34,11 +33,10 @@ impl Revision {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderName {
-    Codex,
-    Claude,
+pub(crate) fn builtin_pair(source: &str, reviewer: &str) -> bool {
+    [source, reviewer]
+        .into_iter()
+        .all(|id| matches!(id, "codex" | "claude"))
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -72,8 +70,8 @@ pub struct Evidence {
 pub struct Draft {
     pub version: u32,
     pub run_id: i64,
-    pub source: ProviderName,
-    pub reviewer: ProviderName,
+    pub source: String,
+    pub reviewer: String,
     pub base: Revision,
     pub tested: Revision,
     pub environment: String,
@@ -94,7 +92,7 @@ pub enum HandoffError {
     Decode(#[from] serde_json::Error),
     #[error("unsupported handoff version {0}")]
     Version(u32),
-    #[error("handoff needs a positive run ID and a named environment")]
+    #[error("handoff needs valid provider IDs, a positive run ID and a named environment")]
     Identity,
     #[error("expected a full lowercase Git object ID")]
     Revision,
@@ -130,10 +128,15 @@ impl TryFrom<Draft> for Handoff {
     type Error = HandoffError;
 
     fn try_from(draft: Draft) -> Result<Self, Self::Error> {
-        if draft.version != VERSION {
+        if !matches!(draft.version, 1 | 2) {
             return Err(HandoffError::Version(draft.version));
         }
-        if draft.run_id <= 0 || draft.environment.trim().is_empty() {
+        if (draft.version == 1 && !builtin_pair(&draft.source, &draft.reviewer))
+            || !crate::model_policy::valid_id(&draft.source)
+            || !crate::model_policy::valid_id(&draft.reviewer)
+            || draft.run_id <= 0
+            || draft.environment.trim().is_empty()
+        {
             return Err(HandoffError::Identity);
         }
         if draft.source == draft.reviewer {

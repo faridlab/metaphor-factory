@@ -59,3 +59,18 @@ fn round_trips_reviewer_references_and_rejects_invalid_evidence() -> anyhow::Res
     ));
     Ok(())
 }
+
+#[test]
+fn custom_provider_ids_require_v2_and_remain_distinct() -> anyhow::Result<()> {
+    let mut draft = example();
+    draft["source"] = json!("writer-east");
+    assert!(Handoff::decode(&serde_json::to_vec(&draft)?).is_err());
+    draft["version"] = json!(2);
+    let decoded = Handoff::decode(&serde_json::to_vec(&draft)?)?;
+    assert_eq!(serde_json::to_value(decoded)?, draft);
+    for invalid in ["writer-east", "", "with spaces", "../file"] {
+        draft["reviewer"] = json!(invalid);
+        assert!(Handoff::decode(&serde_json::to_vec(&draft)?).is_err());
+    }
+    Ok(())
+}

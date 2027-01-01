@@ -178,6 +178,7 @@ impl Store {
         let count = u32::try_from(findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
         let blocking = u32::try_from(blocking).map_err(|_| ApprovalError::FindingsCount)?;
         let review = Findings {
+            same_adapter_review: crate::audit::same_adapter_review(&self.connection, attempt)?,
             criteria,
             summary: report.summary,
             findings,

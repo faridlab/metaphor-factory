@@ -217,6 +217,7 @@ impl Adapter for OfflineReviewer {
 
     fn probe(&self) -> Result<crate::provider::Capabilities, ProviderError> {
         Ok(crate::provider::Capabilities {
+            features: crate::provider::Features::default(),
             version: "fixture".into(),
             roles: vec![Role::Review],
             authentication: crate::provider::AuthStatus::Unknown,
@@ -402,7 +403,11 @@ fn existing_policies_keep_their_digest_and_single_patch_prompt() -> anyhow::Resu
         &mut crate::codex::Codex::default(),
         &AtomicBool::new(false),
     );
-    assert!(matches!(error, Err(WorkflowError::ReviewHeld(_))));
+    // Codex has no read-only review mode, so the role is refused before any probe.
+    assert!(matches!(
+        error,
+        Err(WorkflowError::ProviderRole(_, Role::Review))
+    ));
     Ok(())
 }
 

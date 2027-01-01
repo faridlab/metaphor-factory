@@ -30,6 +30,7 @@ struct FixtureProvider<'a> {
 impl Adapter for FixtureProvider<'_> {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         Ok(Capabilities {
+            features: metaphor_factory::provider::Features::default(),
             version: "fixture".to_owned(),
             roles: vec![Role::Implement, Role::Review],
             authentication: AuthStatus::Unknown,

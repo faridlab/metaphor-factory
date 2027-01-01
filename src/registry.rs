@@ -1,0 +1,295 @@
+//! Operator-owned provider identities. Policy files can name an entry but cannot supply a command.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::claude::Claude;
+use crate::codex::Codex;
+use crate::limits::Limits;
+use crate::model_policy::{ModelSelection, Provider, ProviderPolicy, safe_identifier, valid_id};
+use crate::provider::{Adapter, Capabilities, Event, Invocation, ProviderError, Request, Role};
+use crate::secret_scan::Scanner;
+use crate::workflow::WorkflowError;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub id: String,
+    pub adapter: Provider,
+    executable: Option<String>,
+    model: Option<String>,
+    roles: Vec<Role>,
+    #[serde(default)]
+    limits: Limits,
+}
+
+impl Entry {
+    fn builtin(adapter: Provider) -> Self {
+        Self {
+            id: adapter.as_str().to_owned(),
+            adapter,
+            executable: None,
+            model: None,
+            roles: adapter.roles().to_vec(),
+            limits: Limits::new(),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        valid_id(&self.id)
+            && (!matches!(self.id.as_str(), "codex" | "claude") || self.id == self.adapter.as_str())
+            && self.executable.as_deref().is_none_or(|path| {
+                Path::new(path).is_absolute()
+                    && !path.chars().any(char::is_control)
+                    && Scanner::default()
+                        .check("provider executable", path)
+                        .is_ok()
+            })
+            && self
+                .model
+                .as_deref()
+                .is_none_or(|model| model != "unknown" && safe_identifier(model).is_some())
+    }
+
+    fn resolve_model(&self, selection: &mut ModelSelection) -> Result<(), WorkflowError> {
+        if selection.model.is_empty() {
+            selection.model = self.model.clone().ok_or(WorkflowError::ProviderPolicy)?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn install(&self) -> Registered<'_> {
+        let inner = match self.adapter {
+            Provider::Codex => Installed::Codex(Codex::new(self.executable.clone())),
+            Provider::Claude => Installed::Claude(Claude::new(self.executable.clone())),
+        };
+        Registered { entry: self, inner }
+    }
+}
+
+pub struct Registry {
+    entries: Vec<Entry>,
+    explicit: bool,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            entries: vec![
+                Entry::builtin(Provider::Codex),
+                Entry::builtin(Provider::Claude),
+            ],
+            explicit: false,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Registry {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        // Deserializer diagnostics can include untrusted values, even for a failed credential check.
+        let invalid = || <D::Error as serde::de::Error>::custom("invalid provider registry");
+        let entries = Vec::<Entry>::deserialize(input).map_err(|_| invalid())?;
+        let mut ids = BTreeSet::new();
+        if entries.is_empty()
+            || entries
+                .iter()
+                .any(|entry| !entry.valid() || !ids.insert(&entry.id))
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            entries,
+            explicit: true,
+        })
+    }
+}
+
+impl Registry {
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    #[must_use]
+    pub fn is_explicit(&self) -> bool {
+        self.explicit
+    }
+
+    /// Resolve the built-in role assignments when a policy omits provider profiles.
+    ///
+    /// # Errors
+    /// Returns an error if an entry is absent or cannot perform its default role.
+    pub fn default_pair(&self) -> Result<[&Entry; 2], WorkflowError> {
+        self.resolve(None)
+    }
+
+    fn lookup(&self, id: &str) -> Result<&Entry, WorkflowError> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| WorkflowError::UnknownProvider(id.to_owned()))
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        policy: Option<&mut ProviderPolicy>,
+    ) -> Result<[&Entry; 2], WorkflowError> {
+        let entries = if let Some(policy) = policy {
+            let current = &mut policy.current;
+            let implement = self.lookup(&current.implement.provider)?;
+            let review = self.lookup(&current.review.provider)?;
+            implement.resolve_model(&mut current.implement)?;
+            review.resolve_model(&mut current.review)?;
+            policy.check_independence(implement.adapter, review.adapter)?;
+            [implement, review]
+        } else {
+            [self.lookup("codex")?, self.lookup("claude")?]
+        };
+        for (entry, role) in entries.into_iter().zip([Role::Implement, Role::Review]) {
+            if !entry.allows(role) {
+                return Err(WorkflowError::ProviderRole(entry.id.clone(), role));
+            }
+        }
+        Ok(entries)
+    }
+}
+
+impl Entry {
+    fn allows(&self, role: Role) -> bool {
+        self.roles.contains(&role) && self.adapter.roles().contains(&role)
+    }
+}
+
+enum Installed {
+    Codex(Codex),
+    Claude(Claude),
+}
+
+pub struct Registered<'a> {
+    entry: &'a Entry,
+    inner: Installed,
+}
+
+impl Registered<'_> {
+    fn adapter(&self) -> &dyn Adapter {
+        match &self.inner {
+            Installed::Codex(adapter) => adapter,
+            Installed::Claude(adapter) => adapter,
+        }
+    }
+
+    fn adapter_mut(&mut self) -> &mut dyn Adapter {
+        match &mut self.inner {
+            Installed::Codex(adapter) => adapter,
+            Installed::Claude(adapter) => adapter,
+        }
+    }
+
+    fn require(&self, role: Role) -> Result<(), ProviderError> {
+        if self.entry.allows(role) {
+            Ok(())
+        } else {
+            Err(ProviderError::UnsupportedRole(role))
+        }
+    }
+}
+
+impl Adapter for Registered<'_> {
+    fn provider(&self) -> Option<Provider> {
+        Some(self.entry.adapter)
+    }
+
+    fn supports_role(&self, role: Role) -> bool {
+        self.entry.allows(role)
+    }
+
+    fn provider_id(&self) -> &str {
+        &self.entry.id
+    }
+
+    fn permission_profile(&self, preflight: bool) -> &'static str {
+        self.adapter().permission_profile(preflight)
+    }
+
+    fn extra_limits(&self) -> Option<&Limits> {
+        (!self.entry.limits.is_empty()).then_some(&self.entry.limits)
+    }
+
+    fn context_reviewer(&self) -> Result<Self, ProviderError> {
+        self.require(Role::Review)?;
+        let inner = match &self.inner {
+            Installed::Codex(adapter) => Installed::Codex(adapter.context_reviewer()?),
+            Installed::Claude(adapter) => Installed::Claude(adapter.context_reviewer()?),
+        };
+        Ok(Self {
+            entry: self.entry,
+            inner,
+        })
+    }
+
+    fn take_review_reads(&mut self) -> Vec<String> {
+        self.adapter_mut().take_review_reads()
+    }
+
+    fn require_criteria(&mut self, enabled: bool) {
+        self.adapter_mut().require_criteria(enabled);
+    }
+
+    fn verify_worker_host(
+        &mut self,
+        state: &Path,
+        tracker: &crate::dit::Tracker<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<(), crate::isolation::IsolationError> {
+        self.adapter_mut()
+            .verify_worker_host(state, tracker, cancel)
+    }
+
+    fn probe(&self) -> Result<Capabilities, ProviderError> {
+        self.probe_with_limits(Duration::from_secs(30), &AtomicBool::new(false))
+    }
+
+    fn probe_with_limits(
+        &self,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Capabilities, ProviderError> {
+        let mut caps = self.adapter().probe_with_limits(timeout, cancel)?;
+        caps.roles.retain(|role| self.entry.roles.contains(role));
+        Ok(caps)
+    }
+
+    fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
+        self.require(request.role)?;
+        self.adapter().prepare(request)
+    }
+
+    fn prepare_model(
+        &self,
+        request: &Request<'_>,
+        selection: &ModelSelection,
+        preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        self.require(request.role)?;
+        self.adapter().prepare_model(request, selection, preflight)
+    }
+
+    fn prepare_probed(
+        &self,
+        request: &Request<'_>,
+        selection: Option<&ModelSelection>,
+        preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        self.require(request.role)?;
+        self.adapter().prepare_probed(request, selection, preflight)
+    }
+
+    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        self.adapter_mut().decode(line)
+    }
+}
