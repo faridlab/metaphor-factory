@@ -47,6 +47,29 @@ impl Policy {
 }
 
 impl Store {
+    // A plan decision, postponed tracker update or integration can reopen a
+    // run without going through the interrupted-provider checks below.
+    pub(crate) fn check_workflow(&self, run: RunId, policy: &Policy) -> Result<(), WorkflowError> {
+        let saved: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT inputs FROM run_checkpoints WHERE run_id=?1",
+                [run.get()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)?;
+        if let Some(saved) = saved {
+            let inputs: serde_json::Value = serde_json::from_str(&saved)?;
+            if inputs["workflow definition"] != policy.flow.text
+                || inputs["workflow sha256"] != policy.flow.sha256
+            {
+                return Err(WorkflowError::Resume("workflow definition changed".into()));
+            }
+        }
+        Ok(())
+    }
+
     /// Read the original direct command's paths without exposing them in the audit.
     ///
     /// # Errors
@@ -78,6 +101,8 @@ fn bindings(input: &Inputs<'_>) -> Result<serde_json::Value, WorkflowError> {
         .transpose()?;
     Ok(serde_json::json!({
         "policy digest": policy.digest,
+        "workflow definition": policy.flow.text,
+        "workflow sha256": policy.flow.sha256,
         "base revision": input.expected_base,
         "source worktree": input.source.canonicalize()?,
         "workspace": input.workspace_root.canonicalize()?,

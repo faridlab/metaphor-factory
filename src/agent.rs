@@ -152,7 +152,7 @@ pub struct Import {
     capability: Option<Role>,
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, AgentError> {
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>, AgentError> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NONBLOCK)

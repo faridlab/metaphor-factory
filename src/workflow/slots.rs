@@ -717,7 +717,7 @@ impl Slot {
             let policy = if let Some(policy) = policy {
                 policy
             } else {
-                restored = recovery_policy(path)?;
+                restored = recovery_policy(path, store, run)?;
                 &restored
             };
             if policy.digest != self.policy {
@@ -746,7 +746,11 @@ impl Slot {
     }
 }
 
-pub(super) fn recovery_policy(path: &Path) -> Result<Policy, WorkflowError> {
+pub(super) fn recovery_policy(
+    path: &Path,
+    store: &Store,
+    run: RunId,
+) -> Result<Policy, WorkflowError> {
     let mut bytes = Vec::new();
     let file = OpenOptions::new()
         .read(true)
@@ -757,7 +761,7 @@ pub(super) fn recovery_policy(path: &Path) -> Result<Policy, WorkflowError> {
     }
     file.take((MAX_INPUT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
-    Policy::decode(&bytes)
+    Policy::for_cleanup(&bytes, store, run)
 }
 
 #[cfg(test)]

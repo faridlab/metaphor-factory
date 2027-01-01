@@ -1,4 +1,4 @@
-//! The sequential MVP workflow for an explicitly scoped task.
+//! Sequential execution of the operator workflow for an explicitly scoped task.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -38,6 +38,8 @@ use crate::{
 mod agents;
 mod browser;
 mod decisions;
+pub mod definition;
+use definition::Kind;
 mod hidden;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
@@ -91,6 +93,7 @@ fn default_context_budget() -> usize {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyDocument {
+    workflow: Option<String>,
     version: u32,
     write_paths: Vec<PathBuf>,
     commit_subject: Option<String>,
@@ -183,6 +186,7 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 }
 
 pub struct Policy {
+    flow: definition::Program,
     document: PolicyDocument,
     agents: std::collections::BTreeMap<&'static str, crate::agent::Agent>,
     digest: String,
@@ -212,6 +216,23 @@ impl Policy {
     /// # Errors
     /// Returns an error if the policy cannot bound paths, runtime, attempts, and mandatory checks.
     pub fn decode(bytes: &[u8]) -> Result<Self, WorkflowError> {
+        Self::decode_with_workflows(bytes, &[])
+    }
+
+    /// Resolve an operator-selected workflow once before dispatch.
+    ///
+    /// # Errors
+    /// Rejects invalid policies, workflow definitions and pins.
+    pub fn decode_with_workflows(
+        bytes: &[u8],
+        imports: &[definition::Import],
+    ) -> Result<Self, WorkflowError> {
+        let mut document = Self::parse_policy(bytes)?;
+        let flow = definition::Program::resolve(&mut document, imports)?;
+        Ok(Self::bound(bytes, document, flow))
+    }
+
+    fn parse_policy(bytes: &[u8]) -> Result<PolicyDocument, WorkflowError> {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(WorkflowError::Policy);
         }
@@ -297,7 +318,12 @@ impl Policy {
             pool.validate()?;
         }
         document.validate_gates()?;
-        Ok(Self {
+        Ok(document)
+    }
+
+    fn bound(bytes: &[u8], document: PolicyDocument, flow: definition::Program) -> Self {
+        Self {
+            flow,
             document,
             agents: std::collections::BTreeMap::new(),
             digest: digest(bytes),
@@ -306,7 +332,7 @@ impl Policy {
             hidden: None,
             resource_limits: ResourceLimits::default(),
             execution: None,
-        })
+        }
     }
 
     /// Protect a policy stored inside the project from implementation changes.
@@ -314,6 +340,7 @@ impl Policy {
     /// # Errors
     /// Returns an error when the source or policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
+        self.flow.outside(source)?;
         if self
             .document
             .slot
@@ -368,6 +395,12 @@ impl Policy {
         self.document
             .integration
             .as_ref()
+            .filter(|_| {
+                self.flow
+                    .steps
+                    .iter()
+                    .any(|step| step.kind == Kind::Integrate)
+            })
             .map(|policy| (policy, self.digest.as_str()))
     }
 
@@ -597,7 +630,7 @@ impl Policy {
     /// # Errors
     /// Returns an error when the document is invalid or has no previous provider set.
     pub fn rollback_providers(bytes: &[u8]) -> Result<serde_json::Value, WorkflowError> {
-        Self::decode(bytes)?;
+        Self::parse_policy(bytes)?;
         let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
         let providers = document
             .get_mut("providers")
@@ -631,11 +664,12 @@ impl Policy {
 
     #[must_use]
     pub fn plan_with_environment(&self, check_shell: bool) -> Plan<'_> {
-        Plan::sequential(
+        Plan::from_workflow(
             &self.digest,
             &self.document.write_paths,
             self.document.timeout_seconds,
             crate::plan::Implementation {
+                flow: &self.flow,
                 attempts: self.document.attempts,
                 planning: self.document.planning.as_ref(),
                 dependency_review: self.document.dependency_review.is_some(),
@@ -686,6 +720,7 @@ impl Inputs<'_> {
         if cancel.load(Ordering::Relaxed) {
             return Err(WorkflowError::Cancelled);
         }
+        self.policy.flow.outside(self.source)?;
         self.policy.validate_worker(self.worker)?;
         if self.policy.document.hidden_scenarios.is_some() {
             self.policy
@@ -715,6 +750,12 @@ pub struct ReviewReady {
 
 #[derive(Debug, Error)]
 pub enum WorkflowError {
+    #[error("invalid workflow: {0}")]
+    Definition(String, Box<serde_json::Value>),
+    #[error("workflow must be a regular UTF-8 file of at most 64 KiB")]
+    WorkflowFile,
+    #[error("{0}")]
+    Catalogue(&'static str),
     #[error(transparent)]
     Agent(#[from] crate::agent::AgentError),
     #[error(transparent)]
@@ -909,8 +950,11 @@ fn execute_with_dispatch(
     let item = store.run(input.run)?;
     store.ensure_current(input.run)?;
     let resuming = matches!(dispatch, Dispatch::Resume(_));
-    if !resuming && item.status != RunStatus::Registered {
-        return Err(WorkflowError::AlreadyStarted);
+    if !resuming {
+        if item.status != RunStatus::Registered {
+            return Err(WorkflowError::AlreadyStarted);
+        }
+        store.check_workflow(input.run, input.policy)?;
     }
     let writer = RepositoryWriter::acquire(input.source)?;
     let (claim, progress, archive) = match dispatch {
@@ -1396,6 +1440,7 @@ pub fn resume_review(
         }
         restart.take_over(store, input, tracker)?;
     }
+    store.check_workflow(input.run, input.policy)?;
     resume_review_locked(store, tracker, input, cancel)
 }
 
@@ -1822,23 +1867,29 @@ fn implement_round(
     Ok((directory, changes))
 }
 
-fn run_rounds(
-    mut round: Round<'_>,
-    implementation: &mut impl Adapter,
-    reviewer: &mut impl Adapter,
-    mut step: resume::Progress,
-) -> Result<ReviewReady, WorkflowError> {
-    let (input, checkout, store) = (round.input, round.checkout, round.store);
-    round.proposal = round.plan(reviewer)?;
-    let project = round.implementation_context()?;
-    loop {
-        let (directory, changes) =
-            implement_round(&mut round, &mut step, &project, implementation)?;
+struct Candidate {
+    directory: PathBuf,
+    changes: Changes,
+    assessment: Option<migrations::Assessment>,
+    dependencies: String,
+    patch: String,
+    records: Vec<GateRecord>,
+    evidence: Vec<Evidence>,
+}
+
+impl Candidate {
+    fn prepare(
+        round: &Round<'_>,
+        step: &mut resume::Progress,
+        directory: PathBuf,
+        changes: Changes,
+    ) -> Result<Self, WorkflowError> {
+        let (input, checkout) = (round.input, round.checkout);
         let report = step
             .implementation
             .as_ref()
             .ok_or(WorkflowError::ReviewMismatch)?;
-        let migration = migrations::GateRun::new(&round, &changes);
+        let migration = migrations::GateRun::new(round, &changes);
         let assessment = migration.check(&input.state_dir.join(&directory))?;
         let dependencies = round.check_dependencies(&changes, &directory, report.attempt)?;
         let patch = checkout.patch(&changes.tested)?;
@@ -1874,49 +1925,129 @@ fn run_rounds(
                 path.display()
             )));
         }
+
+        Ok(Self {
+            directory,
+            changes,
+            assessment,
+            dependencies,
+            patch,
+            records: Vec::new(),
+            evidence: Vec::new(),
+        })
+    }
+
+    fn gate_repair(
+        &self,
+        round: &Round<'_>,
+        step: &mut resume::Progress,
+        failure: GateRecord,
+    ) -> Result<(resume::Repair, Option<String>), WorkflowError> {
+        if step.gate_repairs == 0 {
+            return Err(WorkflowError::GateHeld(failure.name));
+        }
+        step.gate_repairs -= 1;
+        let signature = repair::signature(&failure, &self.patch);
+        if step.previous.as_ref() == Some(&signature) {
+            return Err(WorkflowError::GateHeld(format!(
+                "{} (repeated failure and unchanged diff)",
+                failure.name
+            )));
+        }
+        step.previous = Some(signature);
+        let suffix = resume::Repair::Gate(repair::feedback(&failure)?);
+        let checks = assess_checks(
+            round.store,
+            round.input,
+            round.checkout,
+            &self.changes,
+            &self.directory,
+            None,
+        )?;
+        let advice = review_repair::advice(&checks.reuse);
+
+        Ok((suffix, advice))
+    }
+}
+
+fn run_rounds(
+    mut round: Round<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+    mut step: resume::Progress,
+) -> Result<ReviewReady, WorkflowError> {
+    let input = round.input;
+    let mut project = None;
+    loop {
+        let mut candidate = None;
+        let mut outcome = None;
+        let mut repair = None;
+        for operation in &input.policy.flow.steps {
+            match operation.kind {
+                Kind::Plan => {
+                    if project.is_none() {
+                        round.proposal = round.plan(reviewer)?;
+                    }
+                }
+                Kind::Implement => {
+                    if project.is_none() {
+                        project = Some(round.implementation_context()?);
+                    }
+                    let (directory, changes) = implement_round(
+                        &mut round,
+                        &mut step,
+                        project.as_ref().ok_or(WorkflowError::Policy)?,
+                        implementation,
+                    )?;
+                    candidate = Some(Candidate::prepare(&round, &mut step, directory, changes)?);
+                }
+                Kind::Gates => {
+                    let current = candidate.as_mut().ok_or(WorkflowError::Policy)?;
+                    if let Some(failure) = round.verify(current, operation)? {
+                        repair = Some(current.gate_repair(&round, &mut step, failure)?);
+                        break;
+                    }
+                }
+                Kind::Review => {
+                    let current = candidate.as_mut().ok_or(WorkflowError::Policy)?;
+                    let report = step
+                        .implementation
+                        .as_ref()
+                        .ok_or(WorkflowError::ReviewMismatch)?;
+                    let (ready, more) = round.review(
+                        (
+                            &current.changes,
+                            &current.dependencies,
+                            current.assessment.take(),
+                        ),
+                        reviewer,
+                        &current.records,
+                        std::mem::take(&mut current.evidence),
+                        &current.patch,
+                        &report.claims,
+                    )?;
+                    if more {
+                        let advice = review_repair::review_advice(&ready.review);
+                        round.history.begin(ready.review);
+                        repair = Some((resume::Repair::Review, advice));
+                        break;
+                    }
+                    outcome = Some(ready);
+                }
+                // Return to the dispatcher for publication after releasing the slot.
+                // Approval and integration each require a separate operator command.
+                Kind::Tracker => return outcome.ok_or(WorkflowError::ReviewMismatch),
+                Kind::Approval | Kind::Integrate => return Err(WorkflowError::Policy),
+            }
+        }
+        let changes = candidate.ok_or(WorkflowError::Policy)?.changes;
         let next = round.number.unwrap_or(1) + 1;
-        let (suffix, advice) = match round.verify(&migration, assessment.as_ref(), &directory)? {
-            Verification::Passed(records, evidence) => {
-                let (ready, more) = round.review(
-                    (&changes, &dependencies, assessment),
-                    reviewer,
-                    &records,
-                    evidence,
-                    &patch,
-                    &report.claims,
-                )?;
-                if !more {
-                    return Ok(ready);
-                }
-                let advice = review_repair::review_advice(&ready.review);
-                round.history.begin(ready.review);
-                (resume::Repair::Review, advice)
-            }
-            Verification::Failed(failure) => {
-                if step.gate_repairs == 0 {
-                    return Err(WorkflowError::GateHeld(failure.name));
-                }
-                step.gate_repairs -= 1;
-                let signature = repair::signature(&failure, &patch);
-                if step.previous.as_ref() == Some(&signature) {
-                    return Err(WorkflowError::GateHeld(format!(
-                        "{} (repeated failure and unchanged diff)",
-                        failure.name
-                    )));
-                }
-                step.previous = Some(signature);
-                let suffix = resume::Repair::Gate(repair::feedback(&failure)?);
-                let checks = assess_checks(store, input, checkout, &changes, &directory, None)?;
-                let advice = review_repair::advice(&checks.reuse);
-                (suffix, advice)
-            }
-        };
         step.parent = changes.tested;
         round.number = Some(next);
         step.number = round.number;
         step.resuming = false;
         step.implementation = None;
-        step.repair = Some((suffix, advice));
+        step.repair = Some(repair.ok_or(WorkflowError::Policy)?);
         step.save(&round)?;
     }
 }
@@ -1932,11 +2063,6 @@ struct Round<'a> {
     number: Option<u8>,
     history: review_repair::History,
     artifacts: &'a Path,
-}
-
-enum Verification {
-    Passed(Vec<GateRecord>, Vec<Evidence>),
-    Failed(Box<GateRecord>),
 }
 
 impl Round<'_> {
@@ -2298,17 +2424,19 @@ impl Round<'_> {
 
     fn verify(
         &self,
-        migration: &migrations::GateRun<'_>,
-        plan: Option<&migrations::Assessment>,
-        artifacts: &Path,
-    ) -> Result<Verification, WorkflowError> {
-        let tested = &migration.changes.tested;
+        current: &mut Candidate,
+        operation: &definition::Operation,
+    ) -> Result<Option<GateRecord>, WorkflowError> {
+        let migration = migrations::GateRun::new(self, &current.changes);
+        let tested = &current.changes.tested;
         let Self {
             input, checkout, ..
         } = *self;
-        let mut records = Vec::new();
-        let mut evidence = Vec::new();
-        for (index, gate) in input.policy.document.gates.iter().enumerate() {
+        let artifacts = &current.directory;
+        let records = &mut current.records;
+        let evidence = &mut current.evidence;
+        for &index in &operation.gates {
+            let gate = &input.policy.document.gates[index];
             safety::check()?;
             if self.number.is_some() {
                 gate.verify_target(checkout.path(), input.orcargo)?;
@@ -2320,14 +2448,17 @@ impl Round<'_> {
             }
             if record.outcome != GateOutcome::Passed {
                 if self.number.is_some() && gate.repairable(&record, input.worker.is_some()) {
-                    return Ok(Verification::Failed(Box::new(record)));
+                    return Ok(Some(record));
                 }
                 return Err(WorkflowError::GateHeld(record.name));
             }
             evidence.push(record.evidence(artifact));
             records.push(record);
         }
-        if let Some(plan) = plan {
+        if !operation.remaining {
+            return Ok(None);
+        }
+        if let Some(plan) = &current.assessment {
             self.check_owner()?;
             let artifact = artifacts.join(format!("gate-{}.json", records.len()));
             let record = migration.verify(plan, &input.state_dir.join(&artifact))?;
@@ -2341,7 +2472,7 @@ impl Round<'_> {
                 settings.verify(self, migration.changes, &input.state_dir.join(&artifact))?
             {
                 if record.outcome == GateOutcome::Failed && self.number.is_some() {
-                    return Ok(Verification::Failed(Box::new(record)));
+                    return Ok(Some(record));
                 }
                 if record.outcome != GateOutcome::Passed {
                     return Err(WorkflowError::GateHeld(record.name));
@@ -2355,7 +2486,7 @@ impl Round<'_> {
             let artifact = artifacts.join(format!("gate-{}.json", records.len()));
             let record = suite.verify(self, tested, &input.state_dir.join(&artifact))?;
             if record.outcome == GateOutcome::Failed && self.number.is_some() {
-                return Ok(Verification::Failed(Box::new(record)));
+                return Ok(Some(record));
             }
             if record.outcome != GateOutcome::Passed {
                 return Err(WorkflowError::GateHeld(record.name));
@@ -2363,7 +2494,7 @@ impl Round<'_> {
             evidence.push(record.evidence(artifact));
             records.push(record);
         }
-        Ok(Verification::Passed(records, evidence))
+        Ok(None)
     }
 
     fn review(

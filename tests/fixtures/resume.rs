@@ -390,3 +390,105 @@ fn recovery_closes_the_interruption_without_running_another_gate() -> Result<()>
     assert_eq!(fs::read_to_string(f.root.path().join("calls"))?, "one\n");
     Ok(())
 }
+
+const QUICK: &str = include_str!("quick.v1.json");
+
+fn pin(f: &Fixture, text: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let root = f.root.path();
+    fs::write(root.join("quick.json"), text)?;
+    let mut hash = String::new();
+    for byte in Sha256::digest(text.as_bytes()) {
+        write!(hash, "{byte:02x}")?;
+    }
+    let config = json!({
+        "version":1, "state_dir":"state",
+        "workflows":[{"path":"quick.json","version":"1","sha256":hash}],
+        "workspaces":{"sample":{"root":"source","source":"git","environments":{"local":{}}}}
+    });
+    fs::write(root.join("factory.json"), serde_json::to_vec(&config)?)?;
+    Ok(())
+}
+
+fn quick(stop: &str, replace: bool) -> Result<Fixture> {
+    let f = fixture(stop, true)?;
+    let root = f.root.path();
+    pin(&f, QUICK)?;
+    let path = root.join("policy.json");
+    let mut policy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    policy["workflow"] = json!("quick.v1");
+    if replace {
+        let script = policy["gates"][1]["operation"]["args"][1].as_str().unwrap();
+        let changed = format!("echo changed > '{}/quick.json'\n{script}", root.display());
+        policy["gates"][1]["operation"]["args"][1] = json!(changed);
+    }
+    fs::write(path, serde_json::to_vec(&policy)?)?;
+    f.cli(
+        &["run", "register", "--tracker", "fixture", "--issue", "1"],
+        None,
+    )?;
+    f.cli(
+        &[
+            "queue",
+            "enqueue",
+            "1",
+            "--workspace",
+            "sample",
+            "--project",
+            ".",
+            "--environment",
+            "local",
+            "--base",
+            &f.base,
+            "--task",
+            "task.md",
+            "--policy",
+            "policy.json",
+        ],
+        None,
+    )?;
+    Ok(f)
+}
+
+#[test]
+fn workflow_order_and_bytes_are_frozen_before_the_first_gate() -> Result<()> {
+    let f = quick("", true)?;
+    let root = f.root.path();
+    let plan = f.cli(&["plan", "--policy", "policy.json"], None)?;
+    assert_eq!(plan["steps"][1]["name"], "two");
+    assert_eq!(plan["timeout_seconds"], 15);
+    f.cli(&["queue", "work"], None)?;
+    assert_eq!(fs::read_to_string(root.join("quick.json"))?, "changed\n");
+    assert_eq!(
+        fs::read_to_string(root.join("calls"))?,
+        "two\none\nthree\ndone\n"
+    );
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    let inputs: String = db.query_row(
+        "SELECT inputs FROM run_checkpoints WHERE run_id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let saved: Value = serde_json::from_str(&inputs)?;
+    assert_eq!(saved["workflow definition"], QUICK);
+    assert_eq!(saved["workflow sha256"], plan["workflow"]["sha256"]);
+    f.cli(&["plan", "--policy", "policy.json"], Some("SHA-256"))?;
+    Ok(())
+}
+
+#[test]
+fn resume_refuses_a_repinned_workflow_even_if_only_whitespace_changed() -> Result<()> {
+    let f = quick("one", false)?;
+    interrupt(&f, "one")?;
+    let args = ["run", "resume", "1", "--confirmed-stopped"];
+    pin(&f, &format!("{QUICK}\n"))?;
+    f.cli(&args, Some("workflow definition changed"))?;
+    pin(&f, QUICK)?;
+    f.cli(&args, None)?;
+    assert_eq!(
+        fs::read_to_string(f.root.path().join("calls"))?,
+        "two\none\nthree\ndone\n"
+    );
+    Ok(())
+}

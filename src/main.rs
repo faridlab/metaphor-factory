@@ -13,6 +13,8 @@ mod findings_cli;
 mod intake;
 #[cfg(unix)]
 mod queue_cli;
+#[cfg(unix)]
+mod workflow_cli;
 mod workspace;
 
 use std::fs::File;
@@ -67,6 +69,12 @@ enum Command {
         #[command(subcommand)]
         action: agent_cli::Action,
     },
+    /// List, inspect or validate workflows.
+    #[cfg(unix)]
+    Workflow {
+        #[command(subcommand)]
+        action: workflow_cli::Action,
+    },
     /// Validate the configuration file.
     CheckConfig,
     /// Report gate and provider access. Supply a tracker to test the Codex sandbox.
@@ -89,13 +97,7 @@ enum Command {
     },
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
-    Plan {
-        #[arg(long)]
-        policy: PathBuf,
-        /// Show variable names filtered from the current shell for each check.
-        #[arg(long)]
-        check_environment: bool,
-    },
+    Plan(workflow_cli::Preview),
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
@@ -416,18 +418,16 @@ fn main() -> anyhow::Result<()> {
         }
         #[cfg(unix)]
         Command::Agent { action } => agent_cli::run(action, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
         #[cfg(unix)]
-        Command::Plan {
-            policy,
-            check_environment,
-        } => preview_plan(&policy, &cli.config, check_environment, stdout),
+        Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
         #[cfg(unix)]
         Command::CheckProviders { policy } => {
-            let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            execution::check_providers(&mut policy, &cli.config)?;
+            execution::check_providers(&read_input(&policy)?, &cli.config)?;
             write_json(stdout, &json!({"provider_check": "passed"}))
         }
         #[cfg(unix)]
@@ -508,9 +508,27 @@ fn explain_context(
 ) -> anyhow::Result<context::Snapshot> {
     let mut monitor = None;
     let mut prepared = if let Some(path) = policy {
-        let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+        let bytes = read_input(path)?;
+        let mut config_data = None;
+        let mut policy = match metaphor_factory::workflow::Policy::decode(&bytes) {
+            Err(metaphor_factory::workflow::WorkflowError::Catalogue(_))
+                if config.try_exists()? =>
+            {
+                let loaded = Config::load(config)?;
+                let policy = metaphor_factory::workflow::Policy::decode_with_workflows(
+                    &bytes,
+                    &loaded.workflows,
+                )?;
+                config_data = Some(loaded);
+                policy
+            }
+            result => result?,
+        };
         if !policy.decision_sources().is_empty() || (policy.uses_agents() && config.try_exists()?) {
-            let config = Config::load(config)?;
+            let config = match config_data {
+                Some(cfg) => cfg,
+                None => Config::load(config)?,
+            };
             monitor = Some(config.monitor());
             policy.bind_decision_sources(&config.decision_sources)?;
             if policy.uses_agents() {
@@ -576,33 +594,6 @@ fn mark_visible(
 }
 
 #[cfg(unix)]
-fn preview_plan(
-    path: &std::path::Path,
-    config: &std::path::Path,
-    check_environment: bool,
-    stdout: impl Write,
-) -> anyhow::Result<()> {
-    let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
-    let config = config
-        .try_exists()?
-        .then(|| Config::load(config))
-        .transpose()?;
-    if let Some(cfg) = &config {
-        policy.resolve_with_agents(&cfg.providers, &cfg.agents)?;
-    } else {
-        policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
-    }
-    let mut plan = policy.plan_with_environment(check_environment);
-    if let Some(worker) = config.and_then(|cfg| cfg.unattended_worker) {
-        if policy.uses_slot() {
-            policy.verify_worker()?;
-        }
-        plan = plan.with_worker_limits(worker.limits());
-    }
-    write_json(stdout, &plan)
-}
-
-#[cfg(unix)]
 fn access_check(
     config: &Config,
     policy: Option<&std::path::Path>,
@@ -614,7 +605,10 @@ fn access_check(
                 "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
             ))?;
     let (context, implementation) = if let Some(path) = policy {
-        let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+        let mut policy = metaphor_factory::workflow::Policy::decode_with_workflows(
+            &read_input(path)?,
+            &config.workflows,
+        )?;
         policy.verify_worker()?;
         let [entry, _] = policy.resolve_with_agents(&config.providers, &config.agents)?;
         (policy.review_with_files(), entry)
@@ -986,7 +980,7 @@ fn integrate(
 ) -> anyhow::Result<()> {
     use metaphor_factory::{dit::Tracker, integration::PullRequestState, workflow::Policy};
 
-    let document = Policy::decode(&read_input(path)?)?;
+    let document = Policy::decode_with_workflows(&read_input(path)?, &config.workflows)?;
     let (policy, _) = document
         .integration()
         .ok_or_else(|| anyhow::anyhow!("policy does not authorize integration"))?;

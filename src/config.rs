@@ -27,6 +27,9 @@ pub(crate) struct Config {
     #[serde(default)]
     pub(crate) agents: Vec<metaphor_factory::agent::Import>,
     #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) workflows: Vec<metaphor_factory::workflow::definition::Import>,
+    #[cfg(unix)]
     #[serde(default, alias = "limits")]
     pub(crate) provider_limits: metaphor_factory::limits::Limits,
     #[cfg(unix)]
@@ -95,6 +98,10 @@ impl Config {
         }
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
+        #[cfg(unix)]
+        for workflow in &mut config.workflows {
+            workflow.path = parent.join(&workflow.path);
+        }
         #[cfg(unix)]
         for agent in &mut config.agents {
             agent.path = parent.join(&agent.path);
