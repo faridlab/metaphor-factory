@@ -535,12 +535,136 @@ fn repair_limit_is_optional_bounded_and_visible_in_the_plan() -> Result<()> {
     Ok(())
 }
 
-// Run the fixture in a child so the scripted tracker is visible only to this test.
+#[test]
+fn oversized_recorded_findings_are_refused_before_publication() -> Result<()> {
+    with_fixture_tracker(
+        "oversized_recorded_findings_are_refused_before_publication",
+        || {
+            let finding = json!({
+                "severity":"minor", "category":"test", "file":null, "line":null,
+                "summary":"check", "failure_scenario":"failure", "suggested_fix":"change"
+            });
+            let report = json!({"summary":"checked", "findings":vec![finding; 1200]});
+            let event = json!({"event":"completed", "output":report.to_string()});
+            assert!(event.to_string().len() < 256 * 1024);
+            review_fixture(&event, None, |store, run, result| {
+                assert!(matches!(
+                    result,
+                    Err(WorkflowError::Approval(
+                        metaphor_factory::approval::ApprovalError::FindingsSize
+                    ))
+                ));
+                assert!(store.audit(run)?.review.is_none());
+                Ok(())
+            })
+        },
+    )
+}
+
+#[test]
+fn discarded_error_approval_depends_on_threshold() -> Result<()> {
+    with_fixture_tracker("discarded_error_approval_depends_on_threshold", || {
+        let event = json!({"event":"completed", "output":r#"{"summary":"checked","findings":[]}"#});
+        for threshold in [None, Some("nit")] {
+            review_fixture(&event, threshold, |store, run, result| {
+                let ready = result?;
+                assert!(
+                    matches!(ready.review.findings.as_slice(), [Finding::Structured(finding)]
+                    if finding.details.summary == "An error may now be discarded")
+                );
+                let approval = store.approve(run, ready.tested, "fixture");
+                if threshold.is_none() {
+                    approval?;
+                } else {
+                    assert!(matches!(
+                        approval,
+                        Err(metaphor_factory::approval::ApprovalError::Unresolved(1))
+                    ));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn review_fixture(
+    event: &serde_json::Value,
+    threshold: Option<&str>,
+    check: impl FnOnce(
+        &Store,
+        metaphor_factory::run::RunId,
+        Result<workflow::ReviewReady, WorkflowError>,
+    ) -> Result<()>,
+) -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let source = root.join("source");
+    initialize_source(&source)?;
+    fs::create_dir(source.join(".dit"))?;
+    fs::write(source.join(".dit/config.yaml"), "")?;
+    fs::write(source.join("scenario"), "review")?;
+    fs::write(source.join("lib.rs"), "fn read() {}\n")?;
+    command(&source, "git", &["add", "lib.rs"])?;
+    command(&source, "git", &["commit", "-qm", "Create source"])?;
+    let base = command(&source, "git", &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?;
+    fs::write(root.join("review-event"), format!("{event}\n"))?;
+    let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+    let run = store
+        .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+        .id;
+    let mut policy = json!({
+        "version":1, "write_paths":["lib.rs"], "timeout_seconds":10, "attempts":1,
+        "gates":[{"name":"fixture", "operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    if let Some(severity) = threshold {
+        policy["review"] = json!({"blocking_severity":severity});
+    }
+    let result = workflow::execute(
+        &store,
+        &Tracker::Checkout(&source),
+        &Inputs {
+            run,
+            source: &source,
+            workspace_root: root,
+            expected_base: &base,
+            scope: Path::new("."),
+            state_dir: root,
+            environment: "fixture",
+            task: "Update the reader",
+            brief: None,
+            policy: &Policy::decode(&serde_json::to_vec(&policy)?)?,
+            orcargo: None,
+            worker: None,
+        },
+        &mut FixtureProvider {
+            script: r#"cat >/dev/null
+echo 'fn read() { let first = lines.next().unwrap_or_default(); }' > lib.rs
+printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"updated"}'"#,
+            cancel_on_start: None,
+        },
+        &mut FixtureProvider {
+            script: r#"cat >/dev/null; echo '{"event":"started","session":"review"}'; cat ../../review-event"#,
+            cancel_on_start: None,
+        },
+        &AtomicBool::new(false),
+    );
+    check(&store, run, result)
+}
+
 #[test]
 fn mandatory_gate_repairs() -> Result<()> {
+    with_fixture_tracker("mandatory_gate_repairs", repair_cases)
+}
+
+// Run the fixture in a child so the scripted tracker is visible only to this test.
+fn with_fixture_tracker(test: &str, cases: fn() -> Result<()>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("FACTORY_REPAIR_CHILD").is_some() {
-        return repair_cases();
+        return cases();
     }
     let bin = tempfile::tempdir()?;
     let dit = bin.path().join("dit");
@@ -585,7 +709,7 @@ esac
     )?;
     fs::set_permissions(&dit, fs::Permissions::from_mode(0o700))?;
     let output = Command::new(std::env::current_exe()?)
-        .args(["--exact", "mandatory_gate_repairs", "--nocapture"])
+        .args(["--exact", test, "--nocapture"])
         .env("FACTORY_REPAIR_CHILD", "1")
         .env(
             "PATH",

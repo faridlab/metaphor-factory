@@ -1,6 +1,8 @@
 //! Claude Code tool-free review adapter.
 
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -62,22 +64,26 @@ struct LoginStatus {
 
 impl Adapter for Claude {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
-        let output = self
-            .execution
-            .probes(command(), &["--version"], Role::Review)?
-            .output()
-            .map_err(unavailable)?;
+        self.probe_with_limits(Duration::from_secs(30), &AtomicBool::new(false))
+    }
+
+    fn probe_with_limits(
+        &self,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Capabilities, ProviderError> {
+        let probe = |args: &[&str]| {
+            self.execution
+                .probe(command(), args, Role::Review, EXECUTABLE, timeout, cancel)
+        };
+        let output = probe(&["--version"])?;
         let label = String::from_utf8_lossy(&output.stdout);
         let version = label
             .trim()
             .strip_suffix(" (Claude Code)")
             .filter(|label| output.status.success() && !label.is_empty())
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
-        let output = self
-            .execution
-            .probes(command(), &["--help"], Role::Review)?
-            .output()
-            .map_err(unavailable)?;
+        let output = probe(&["--help"])?;
         if !output.status.success() {
             return Err(ProviderError::ProbeFailed(EXECUTABLE));
         }
@@ -93,11 +99,7 @@ impl Adapter for Claude {
         ]
         .iter()
         .all(|flag| help.contains(flag));
-        let status = self
-            .execution
-            .probes(command(), &["auth", "status", "--json"], Role::Review)?
-            .output()
-            .map_err(unavailable)?;
+        let status = probe(&["auth", "status", "--json"])?;
         let authentication = match (
             status.status.code(),
             serde_json::from_slice::<LoginStatus>(&status.stdout),
@@ -137,6 +139,15 @@ impl Adapter for Claude {
         capabilities.require(request.role)?;
         selection.check_version(&capabilities.version)?;
         self.invocation(request, Some(selection))
+    }
+
+    fn prepare_probed(
+        &self,
+        request: &Request<'_>,
+        selection: Option<&ModelSelection>,
+        _preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        self.invocation(request, selection)
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
@@ -231,13 +242,6 @@ fn command() -> Command {
             "ANTHROPIC_AUTH_TOKEN",
         ],
     )
-}
-
-fn unavailable(source: std::io::Error) -> ProviderError {
-    ProviderError::Unavailable {
-        name: EXECUTABLE,
-        source,
-    }
 }
 
 #[cfg(test)]

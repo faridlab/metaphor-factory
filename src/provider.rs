@@ -2,6 +2,13 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+#[cfg(unix)]
+use crate::supervisor::{self, Capture, ExecutionError};
+#[cfg(not(unix))]
+use std::process::Output as Capture;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -82,14 +89,34 @@ impl ProviderExecution {
         }
     }
 
-    pub(crate) fn probes(
+    pub(crate) fn probe(
         &self,
         mut command: Command,
         args: &[&str],
         role: Role,
-    ) -> Result<Command, ProviderError> {
+        name: &'static str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Capture, ProviderError> {
         command.args(args);
-        self.command(command, role)
+        let command = self.command(command, role)?;
+        #[cfg(unix)]
+        {
+            supervisor::capture(command, timeout.min(Duration::from_secs(30)), cancel).map_err(
+                |error| match error {
+                    ExecutionError::Io(source) => ProviderError::Unavailable { name, source },
+                    other => ProviderError::ProbeExecution(Box::new(other)),
+                },
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (timeout, cancel);
+            let mut command = command;
+            command
+                .output()
+                .map_err(|source| ProviderError::Unavailable { name, source })
+        }
     }
 }
 
@@ -172,6 +199,9 @@ pub enum ProviderError {
         #[source]
         source: std::io::Error,
     },
+    #[cfg(unix)]
+    #[error(transparent)]
+    ProbeExecution(Box<ExecutionError>),
     #[error("could not identify the installed {0} provider")]
     ProbeFailed(&'static str),
     #[error("provider does not support role {0:?}")]
@@ -212,6 +242,18 @@ pub trait Adapter {
     /// Returns an error if the provider is unavailable or its probe cannot be read.
     fn probe(&self) -> Result<Capabilities, ProviderError>;
 
+    /// Probe the installation under the current workflow's limits.
+    ///
+    /// # Errors
+    /// Returns an error if the probe fails or is stopped.
+    fn probe_with_limits(
+        &self,
+        _timeout: Duration,
+        _cancel: &AtomicBool,
+    ) -> Result<Capabilities, ProviderError> {
+        self.probe()
+    }
+
     /// Build an invocation confined to the capabilities and requested role.
     ///
     /// # Errors
@@ -235,11 +277,41 @@ pub trait Adapter {
         Err(ProviderError::ModelSelection)
     }
 
+    /// Build an invocation after the runner validated the role and tool version.
+    ///
+    /// # Errors
+    /// Returns an error when the adapter cannot prepare the invocation.
+    fn prepare_probed(
+        &self,
+        request: &Request<'_>,
+        selection: Option<&ModelSelection>,
+        preflight: bool,
+    ) -> Result<Invocation, ProviderError> {
+        match selection {
+            Some(selection) => self.prepare_model(request, selection, preflight),
+            None => self.prepare(request),
+        }
+    }
+
     /// Normalize a provider event. Unknown event types can be returned as `None`.
     ///
     /// # Errors
     /// Returns an error for malformed events or invalid required event fields.
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError>;
+}
+
+#[cfg(unix)]
+pub(crate) fn probe_for_run(
+    adapter: &dyn Adapter,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Capabilities, ExecutionError> {
+    adapter
+        .probe_with_limits(timeout, cancel)
+        .map_err(|error| match error {
+            ProviderError::ProbeExecution(error) => *error,
+            other => other.into(),
+        })
 }
 
 #[derive(Debug, Default)]
