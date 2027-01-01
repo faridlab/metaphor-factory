@@ -120,6 +120,22 @@ If a review leaves blocking findings, return the DIT issue to the ready queue an
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
 
+### Acceptance criteria
+
+Set `review.require_criteria` to `true` to require independent evidence for every DIT requirement. Omit the setting to keep the original review schema and policy digest. The task file still describes the work. Factory reads checkbox items under an **Acceptance criteria** heading in the issue body and the strings in its AI context's `acceptance` list. It refuses empty or incomplete input before starting either provider.
+
+Factory saves the requirements in the local database. Each ID is `ac-` plus the lowercase SHA-256 of the trimmed text. Reordering items and changing checkbox marks preserve IDs. Identical text counts once. To suggest gates, add `review.criterion_gates`, a JSON object mapping IDs to arrays of configured gate names. Factory checks these links before implementation.
+
+The implementer returns JSON with `changed_files` and `gates_run` arrays. Factory reports each claim missing from the final handoff as a major finding. The reviewer supplies one evidence row per ID. A gate needs a passing runner receipt on the tested revision. A code reference needs a reviewed file and a one-based line. Use `not_proven` when neither applies.
+
+`console show` and the pull request display the evidence table. `run audit` exports IDs and evidence kinds without the requirement text. An unproven row blocks approval at every severity threshold. To accept that risk, use the criterion ID in the existing finding command.
+
+```sh
+metaphor-factory run finding accept "$RUN" "$CRITERION_ID" --revision "$TESTED_COMMIT" --operator "$OPERATOR" --reason "$REASON"
+```
+
+Acceptance leaves the row marked as unproven. The approval command reads the issue again. Added, removed or edited criteria require a new review.
+
 ## Local decision queue
 
 After registering each DIT task, enqueue its reviewed execution inputs. The queue stores their fingerprints and target identifiers in the same SQLite database as the run history.

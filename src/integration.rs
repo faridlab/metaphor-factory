@@ -245,7 +245,13 @@ impl Store {
             scan_delivery(&approved, rounds, scanner, artifacts)?;
         }
         let body = if policy.mode == Mode::PullRequest {
-            let body = pull_request_body(artifacts, run, &approved, digest)?;
+            let body = pull_request_body(
+                artifacts,
+                run,
+                &approved,
+                digest,
+                &self.review_criteria(run)?,
+            )?;
             scanner.check("pull request", &body)?;
             Some(body)
         } else {
@@ -573,6 +579,7 @@ fn pull_request_body(
     run: RunId,
     approved: &ApprovedRun,
     digest: &str,
+    criteria: &std::collections::BTreeMap<String, crate::review::Criterion>,
 ) -> Result<String, IntegrationError> {
     let handoff: Draft = serde_json::from_slice(&fs::read(artifacts.join("handoff.json"))?)?;
     if handoff.run_id != run.get() || handoff.tested != approved.revision {
@@ -594,6 +601,28 @@ fn pull_request_body(
             lines.push(format!("- {} passed", safe_markdown(&gate.gate)));
         }
     }
+    if !criteria.is_empty() {
+        let mut table = vec![
+            String::from("| Criterion ID | Acceptance criterion | Evidence |"),
+            String::from("| --- | --- | --- |"),
+        ];
+        for (id, criterion) in criteria {
+            // Delivery requires approval, so every unproven row has an owner decision.
+            let suffix = if matches!(criterion.evidence, crate::review::Proof::NotProven {}) {
+                " (accepted)"
+            } else {
+                ""
+            };
+            table.push(format!(
+                "| {} | {} | {}{suffix} |",
+                safe_markdown(id),
+                safe_markdown(&criterion.text),
+                safe_markdown(&criterion.evidence.to_string())
+            ));
+        }
+        lines.push(String::from("## Acceptance criteria"));
+        lines.push(table.join("\n"));
+    }
     lines.push(String::from("## Changed existing tests"));
     if assessment.changed_existing_tests.is_empty() {
         lines.push(String::from("None recorded by the check assessment."));
@@ -609,7 +638,10 @@ fn safe_markdown(text: &str) -> String {
         .flat_map(|ch| {
             if ch.is_control() {
                 [Some(' '), None]
-            } else if matches!(ch, '<' | '>' | '@' | '[' | ']' | '\\' | '`' | '*' | '_') {
+            } else if matches!(
+                ch,
+                '<' | '>' | '@' | '[' | ']' | '\\' | '`' | '*' | '_' | '|'
+            ) {
                 [Some('\\'), Some(ch)]
             } else {
                 [Some(ch), None]

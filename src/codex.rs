@@ -74,6 +74,19 @@ impl Codex {
 }
 
 impl Adapter for Codex {
+    #[cfg(unix)]
+    fn verify_worker_host(
+        &mut self,
+        state: &std::path::Path,
+        tracker: &crate::dit::Tracker<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<(), crate::isolation::IsolationError> {
+        if matches!(self.execution, ProviderExecution::Host) {
+            *self = Self::verified_host(state, tracker, cancel)?;
+        }
+        Ok(())
+    }
+
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         self.probe_with_limits(Duration::from_secs(30), &AtomicBool::new(false))
     }

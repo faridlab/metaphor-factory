@@ -35,6 +35,10 @@ impl Severity {
 pub(crate) struct ReviewPolicy {
     #[serde(default)]
     pub(crate) blocking_severity: Severity,
+    #[serde(default)]
+    pub(crate) require_criteria: bool,
+    #[serde(default)]
+    pub(crate) criterion_gates: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -42,6 +46,51 @@ pub(crate) struct ReviewPolicy {
 pub(crate) struct ReviewOutput {
     pub(crate) summary: String,
     pub(crate) findings: Vec<ReportedFinding>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "decode_rows"
+    )]
+    pub(crate) criteria: Option<Vec<CriterionRow>>,
+}
+
+// Omission selects the original schema. Explicit null is invalid in both schemas.
+fn decode_rows<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<Vec<CriterionRow>>, D::Error> {
+    Vec::deserialize(decoder).map(Some)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CriterionRow {
+    pub(crate) id: String,
+    pub(crate) evidence: Proof,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Proof {
+    Gate { gate: String },
+    Code { file: String, line: u32 },
+    NotProven {},
+}
+
+impl std::fmt::Display for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gate { gate } => write!(f, "gate {gate}"),
+            Self::Code { file, line } => write!(f, "{file}:{line}"),
+            Self::NotProven {} => f.write_str("not proven"),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Criterion {
+    pub text: String,
+    pub evidence: Proof,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -138,6 +187,8 @@ pub struct Findings {
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_findings: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub criteria: BTreeMap<String, Criterion>,
 }
 
 impl Findings {
