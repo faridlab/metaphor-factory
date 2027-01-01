@@ -66,6 +66,9 @@ pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refactor: Option<serde_json::Value>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<serde_json::Value>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -507,7 +510,34 @@ impl RunAudit {
         Ok(())
     }
 
+    fn read_coordination(&mut self, db: &Connection, version: u32) -> Result<(), StoreError> {
+        if version >= 4
+            && let Some((predecessor, has_key, published)) = db
+                .query_row(
+                    "SELECT predecessor, publication_key IS NOT NULL, published_at IS NOT NULL
+                 FROM run_coordination WHERE run_id = ?1",
+                    [self.run.id.get()],
+                    |row| Ok((row.get(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
+                )
+                .optional()?
+        {
+            self.predecessor_run = predecessor;
+            if has_key {
+                self.dit_publication = Some(if published {
+                    PublicationStatus::Published
+                } else {
+                    PublicationStatus::Pending
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
+        #[cfg(unix)]
+        if version >= crate::store::REPORTS_VERSION && self.run.status == RunStatus::ReportReady {
+            self.report = store.report_summary(self.run.id)?;
+        }
         #[cfg(unix)]
         if version >= crate::store::CHECKPOINT_VERSION {
             self.bugfix = store.bugfix_audit(self.run.id)?;
@@ -600,6 +630,10 @@ impl RunAudit {
     }
 
     fn status(&self) -> RunStatus {
+        // A failed or interrupted re-check leaves the original report available.
+        if self.run.status == RunStatus::ReportReady {
+            return RunStatus::ReportReady;
+        }
         let Some(attempt) = self.attempts.last() else {
             return self.run.status;
         };
@@ -839,6 +873,8 @@ impl Store {
             bugfix: None,
             #[cfg(unix)]
             refactor: None,
+            #[cfg(unix)]
+            report: None,
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]
@@ -871,25 +907,7 @@ impl Store {
             }
             report.approvals = read_approvals(&db, id)?;
         }
-        if version >= 4
-            && let Some((predecessor, has_key, published)) = db
-                .query_row(
-                    "SELECT predecessor, publication_key IS NOT NULL, published_at IS NOT NULL
-                 FROM run_coordination WHERE run_id = ?1",
-                    [id.get()],
-                    |row| Ok((row.get(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
-                )
-                .optional()?
-        {
-            report.predecessor_run = predecessor;
-            if has_key {
-                report.dit_publication = Some(if published {
-                    PublicationStatus::Published
-                } else {
-                    PublicationStatus::Pending
-                });
-            }
-        }
+        report.read_coordination(&db, version)?;
         #[cfg(unix)]
         if version >= 9 {
             if let Some(review) = &mut report.review {

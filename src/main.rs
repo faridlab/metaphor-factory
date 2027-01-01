@@ -24,6 +24,8 @@ mod policy_cli;
 #[cfg(unix)]
 mod queue_cli;
 #[cfg(unix)]
+mod report_cli;
+#[cfg(unix)]
 mod workflow_cli;
 mod workspace;
 
@@ -234,6 +236,12 @@ impl Target {
 
 #[derive(Subcommand)]
 enum RunCommand {
+    /// View a private report, decide, create follow-ups or re-check a fix.
+    #[cfg(unix)]
+    Report {
+        #[command(subcommand)]
+        action: report_cli::Action,
+    },
     /// Register a run for an existing DIT reference.
     Register {
         #[arg(long)]
@@ -822,6 +830,8 @@ fn register(
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match command {
         #[cfg(unix)]
+        RunCommand::Report { action } => report_cli::run(action, config, stdout),
+        #[cfg(unix)]
         RunCommand::Execute(args) => execute_workflow(&args, config, stdout, false),
         #[cfg(unix)]
         RunCommand::Resume {
@@ -1009,6 +1019,15 @@ fn execute_workflow(
         &args.spec.target.project,
     )?;
     match prepared.execute(&store, args.id, &cancel, None, None) {
+        Ok(result)
+            if store.run(args.id)?.status == metaphor_factory::run::RunStatus::ReportReady =>
+        {
+            write_json(
+                stdout,
+                &json!({"run_id":args.id,"status":"report_ready","revision":result.tested,
+                "report":store.audit(args.id)?.report}),
+            )
+        }
         Ok(result) => write_json(stdout, &result),
         Err(error)
             if matches!(

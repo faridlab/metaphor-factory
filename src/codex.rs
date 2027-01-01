@@ -25,6 +25,7 @@ const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"]
 pub struct Codex {
     executable: Option<String>,
     last_message: Option<String>,
+    report: bool,
     execution: ProviderExecution,
     verified: Option<VerifiedHost>,
 }
@@ -88,6 +89,9 @@ impl Codex {
 
 impl Adapter for Codex {
     fn permission_profile(&self, preflight: bool) -> &'static str {
+        if self.report {
+            return "tools-disabled";
+        }
         match (self.verified.is_some(), preflight) {
             (true, true) => "factory-read-only",
             (true, false) => "factory-workspace-write",
@@ -121,6 +125,10 @@ impl Adapter for Codex {
             self.verify_executable(state, tracker, cancel, Some(file))?;
         }
         Ok(())
+    }
+
+    fn require_report(&mut self, enabled: bool) {
+        self.report = enabled;
     }
 
     fn probe(&self) -> Result<Capabilities, ProviderError> {
@@ -200,6 +208,20 @@ impl Adapter for Codex {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
+        if self.report
+            && matches!(
+                event["item"]["type"].as_str(),
+                Some(
+                    "command_execution"
+                        | "file_change"
+                        | "tool_call"
+                        | "mcp_tool_call"
+                        | "web_search"
+                )
+            )
+        {
+            return Err(ProviderError::ReviewOperation);
+        }
         let normalized = match field(&event, "type")? {
             "thread.started" => {
                 let session = field(&event, "thread_id")?.to_owned();
@@ -267,7 +289,16 @@ fn invocation(
     if request.role != Role::Implement {
         return Err(ProviderError::UnsupportedRole(request.role));
     }
+    let preflight = preflight || adapter.report;
     let mut command = adapter.command();
+    if adapter.report {
+        command.args([
+            "-c",
+            "features.shell_tool=false",
+            "-c",
+            "features.unified_exec=false",
+        ]);
+    }
     command.current_dir(request.checkout);
     command.args(["--ask-for-approval", "never", "exec"]);
     if let Some(host) = &adapter.verified {

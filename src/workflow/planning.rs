@@ -247,7 +247,7 @@ impl Round<'_> {
         self.check_owner()?;
         let mut options = self.attempt_options(Role::Review, false);
         options.round = None;
-        options.planning = true;
+        options.kind = crate::store::AttemptKind::Plan;
         // The tools-disabled planning call has its own instructions.
         options.agent = None;
         // Supply only the scanned, committed context. No checkout or local rules

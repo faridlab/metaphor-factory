@@ -115,17 +115,13 @@ impl Document {
         if !identifier(&self.version) {
             errors.push(Problem::new("workflow", "invalid version"));
         }
-        let mut outputs = BTreeSet::new();
-        if self.outputs.is_empty()
-            || self.outputs.iter().any(|o| {
-                !matches!(o.as_str(), "handoff" | "review" | "revision") || !outputs.insert(o)
-            })
+        if self.steps.iter().any(|s| s.kind.report_step())
+            || matches!(self.id.as_str(), "architecture.v1" | "security.v1")
+            || policy.is_some_and(PolicyDocument::is_report)
         {
-            errors.push(Problem::new(
-                "workflow",
-                "expected distinct handoff, review or revision outputs",
-            ));
+            return self.validate_report(policy);
         }
+        self.validate_outputs(&mut errors);
         self.limits.validate(policy, &mut errors);
         if !(1..=64).contains(&self.steps.len()) {
             errors.push(Problem::new("workflow", "expected 1 to 64 steps"));
@@ -204,6 +200,20 @@ impl Document {
         self.validate_comparison(&kinds, &named, policy, &mut errors);
         self.paths(&ids, &mut errors);
         errors
+    }
+
+    fn validate_outputs(&self, errors: &mut Vec<Problem>) {
+        let mut outputs = BTreeSet::new();
+        if self.outputs.is_empty()
+            || self.outputs.iter().any(|o| {
+                !matches!(o.as_str(), "handoff" | "review" | "revision") || !outputs.insert(o)
+            })
+        {
+            errors.push(Problem::new(
+                "workflow",
+                "expected distinct handoff, review or revision outputs",
+            ));
+        }
     }
 
     fn validate_comparison(
@@ -351,7 +361,14 @@ impl Step {
             Review, Tracker,
         };
         match next.kind {
-            Plan | Reproduce => false,
+            Kind::Collect
+            | Kind::Proposal
+            | Kind::Critique
+            | Kind::Audit
+            | Kind::Disprove
+            | Kind::Report
+            | Plan
+            | Reproduce => false,
             Describe => self.kind == Plan,
             Implement => matches!(self.kind, Plan | Reproduce | Describe),
             Prove | Compare => self.kind == Implement,
@@ -368,8 +385,26 @@ impl Step {
 }
 
 impl Kind {
+    fn report_step(self) -> bool {
+        matches!(
+            self,
+            Self::Collect
+                | Self::Proposal
+                | Self::Critique
+                | Self::Audit
+                | Self::Disprove
+                | Self::Report
+        )
+    }
+
     fn name(self) -> &'static str {
         match self {
+            Self::Collect => "collect",
+            Self::Proposal => "proposal",
+            Self::Critique => "critique",
+            Self::Audit => "audit",
+            Self::Disprove => "disprove",
+            Self::Report => "report",
             Self::Plan => "plan",
             Self::Describe => "describe",
             Self::Compare => "compare",
@@ -382,5 +417,53 @@ impl Kind {
             Self::Approval => "approval",
             Self::Integrate => "integrate",
         }
+    }
+}
+
+impl Document {
+    // A report program is a closed sequence. Imports cannot add writes,
+    // replace an agent or bypass the independent pass.
+    fn validate_report(&self, policy: Option<&PolicyDocument>) -> Vec<Problem> {
+        use Kind::{Audit, Collect, Critique, Disprove, Gates, Proposal, Report};
+        let expected: &[Kind] = match self.id.as_str() {
+            "architecture.v1" => &[Collect, Proposal, Critique, Report],
+            "security.v1" => &[Collect, Gates, Audit, Disprove, Report],
+            _ => return vec![Problem::new("workflow", "unknown report workflow")],
+        };
+        let mut errors = Vec::new();
+        self.limits.validate(policy, &mut errors);
+        if self.version != "1"
+            || self.inputs.task != "text"
+            || self.inputs.base != "revision"
+            || self.outputs != ["report"]
+            || !self
+                .steps
+                .iter()
+                .map(|s| s.kind)
+                .eq(expected.iter().copied())
+            || self.steps.iter().enumerate().any(|(i, s)| {
+                s.id != s.kind.name()
+                    || s.agent.is_some()
+                    || s.gate.is_some()
+                    || !matches!(s.when, When::Always)
+                    || !s
+                        .after
+                        .iter()
+                        .map(String::as_str)
+                        .eq(i.checked_sub(1).map(|j| self.steps[j].id.as_str()))
+            })
+        {
+            errors.push(Problem::new(
+                "report",
+                "expected the complete read-only report sequence",
+            ));
+        }
+        if policy.is_some_and(|p| !p.valid_report(&self.id)) {
+            errors.push(Problem::new(
+                "report",
+                "expected a matching scope, empty write_paths and only the allowed checks",
+            ));
+        }
+        errors
     }
 }

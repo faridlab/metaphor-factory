@@ -613,10 +613,9 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
                 selection: None,
                 agent: None,
                 round: None,
-                planning: false,
+                kind: crate::store::AttemptKind::Role,
                 review_pass: None,
                 version: "fixture",
-                compatibility: false,
                 invocation: Ok(Invocation {
                     command,
                     stdin: Vec::new(),
@@ -767,9 +766,34 @@ fn instruction_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
     drop(db);
     let before = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
     let db = Store::open_for_write(&path)?;
-    assert_eq!(schema_version(&db.connection)?, 36);
+    assert_eq!(schema_version(&db.connection)?, SCHEMA_VERSION);
     assert_eq!(before, serde_json::to_value(db.audit(run)?)?);
     db.connection
         .prepare("SELECT conflict FROM instruction_decisions")?;
+    Ok(())
+}
+
+#[test]
+fn local_report_upgrade_preserves_an_ordinary_run() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE local_reports;")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", INSTRUCTIONS_VERSION)?;
+    drop(store);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(id)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(id)?)?);
+    upgraded
+        .connection
+        .prepare("SELECT document FROM local_reports")?;
     Ok(())
 }

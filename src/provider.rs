@@ -478,6 +478,9 @@ pub trait Adapter {
         ))
     }
 
+    /// Select a tools-disabled local report with its own output contract.
+    fn require_report(&mut self, _enabled: bool) {}
+
     /// Select technical plan output on the tools-disabled review profile.
     fn require_plan(&mut self, _enabled: bool) {}
 

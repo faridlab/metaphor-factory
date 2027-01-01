@@ -30,6 +30,7 @@ impl Adapter for Script<'_> {
             (action.to_owned(), json!({}))
         } else {
             match script {
+                data if data.starts_with('{') => (String::new(), json!({})),
                 "review" => (String::new(), json!({"summary":"checked","findings":[]})),
                 "cannot" => (
                     "echo discarded >answer".into(),
@@ -58,7 +59,13 @@ impl Adapter for Script<'_> {
         let body = format!(
             "cat >/dev/null\n{action}\nprintf '%s\\n' '{{\"event\":\"started\",\"session\":\"fixture\"}}' \"$1\""
         );
-        let reply = json!({"event":"completed","output":report.to_string()});
+        // Pass raw replies through so the workflow also sees malformed JSON.
+        let output = if script.starts_with('{') {
+            script.to_owned()
+        } else {
+            report.to_string()
+        };
+        let reply = json!({"event":"completed","output":output});
         command
             .current_dir(request.checkout)
             .args(["-c", &body, "fixture", &reply.to_string()]);

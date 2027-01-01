@@ -396,18 +396,17 @@ impl SharedTracker {
         })
     }
 
-    fn update(
+    pub(crate) fn update<T>(
         &self,
-        operation: impl Fn(&Tracker<'_>) -> Result<(), DitError>,
-    ) -> Result<(), DitError> {
+        operation: impl Fn(&Tracker<'_>) -> Result<T, DitError>,
+    ) -> Result<T, DitError> {
         for _ in 0..3 {
             let previous = self.refresh()?;
-            operation(&Tracker::Checkout(self.path()))?;
-            if self.git("read revision", &["rev-parse", "HEAD"])?.stdout == previous {
-                return Ok(());
-            }
-            if self.push().is_ok() {
-                return Ok(());
+            let result = operation(&Tracker::Checkout(self.path()))?;
+            if self.git("read revision", &["rev-parse", "HEAD"])?.stdout == previous
+                || self.push().is_ok()
+            {
+                return Ok(result);
             }
         }
         Err(DitError::SharedGit("publish"))

@@ -218,6 +218,7 @@ fn section(status: RunStatus, entry: &RunEntry) -> Section {
         RunStatus::Registered if entry.hold_reason.is_some() => Section::Blocked,
         RunStatus::Registered
         | RunStatus::AwaitingApproval
+        | RunStatus::ReportReady
         | RunStatus::Approved
         | RunStatus::Cancelled
         | RunStatus::Recovered => Section::Recent,
@@ -592,6 +593,11 @@ fn local_commands(h: &mut Html, config: &Config, path: &Path, store: &Store, aud
     ));
     h.command(format_args!("dit -W {} ui", task.tracker()));
 
+    if audit.run.status == RunStatus::ReportReady {
+        h.heading("Local report ready");
+        factory(h, path, &format!("run report show {number}"));
+        return;
+    }
     // Validate the revision and plan digest before putting them in a command.
     let target = match audit.run.status {
         RunStatus::GateHeld => audit

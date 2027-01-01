@@ -240,6 +240,10 @@ impl Adapter for Registered<'_> {
         self.adapter_mut().take_review_reads()
     }
 
+    fn require_report(&mut self, enabled: bool) {
+        self.adapter_mut().require_report(enabled);
+    }
+
     fn require_plan(&mut self, enabled: bool) {
         self.adapter_mut().require_plan(enabled);
     }

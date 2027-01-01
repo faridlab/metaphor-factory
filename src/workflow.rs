@@ -59,6 +59,7 @@ pub mod proposal;
 pub mod questions;
 mod refactor;
 mod repair;
+mod reports;
 mod resume;
 pub use resume::resume;
 mod review_copy;
@@ -110,6 +111,8 @@ fn default_context_budget() -> usize {
 #[serde(deny_unknown_fields)]
 struct PolicyDocument {
     workflow: Option<String>,
+    architecture: Option<reports::Architecture>,
+    security: Option<reports::Security>,
     bugfix: Option<bugfix::Settings>,
     refactor: Option<refactor::Settings>,
     version: u32,
@@ -303,8 +306,8 @@ impl Policy {
                 .is_some_and(|policy| !policy.valid())
             || !(1..=3600).contains(&document.timeout_seconds)
             || !(1..=3).contains(&document.attempts)
-            || document.gates.is_empty()
-            || document.write_paths.is_empty()
+            || (!document.is_report()
+                && (document.gates.is_empty() || document.write_paths.is_empty()))
             || document.write_paths.iter().any(|path| {
                 path.as_os_str().is_empty()
                     || path
@@ -694,7 +697,11 @@ impl Policy {
             self.document.timeout_seconds,
             crate::plan::Implementation {
                 flow: &self.flow,
-                attempts: self.document.attempts,
+                attempts: if self.document.is_report() {
+                    0
+                } else {
+                    self.document.attempts
+                },
                 planning: self.document.planning.as_ref(),
                 questions: self.document.questions.as_ref(),
                 explanation: self.document.explanation.as_ref(),
@@ -740,6 +747,22 @@ pub struct Inputs<'a> {
 }
 
 impl Inputs<'_> {
+    fn dispatch_run(
+        &self,
+        store: &Store,
+        resuming: bool,
+    ) -> Result<crate::run::Run, WorkflowError> {
+        let item = store.run(self.run)?;
+        store.ensure_current(self.run)?;
+        if !resuming {
+            if item.status != RunStatus::Registered {
+                return Err(WorkflowError::AlreadyStarted);
+            }
+            store.check_workflow(self.run, self.policy)?;
+        }
+        Ok(item)
+    }
+
     fn validate_start(&self, cancel: &AtomicBool) -> Result<(), WorkflowError> {
         if self.task.trim().is_empty() || self.task.len() > MAX_INPUT_BYTES {
             return Err(WorkflowError::Input);
@@ -871,6 +894,8 @@ pub enum WorkflowError {
     Explanation,
     #[error("invalid implementation question or assumptions")]
     InvalidQuestion,
+    #[error("invalid local report, scope or evidence")]
+    InvalidReport,
     #[error("invalid technical plan or planning rules")]
     InvalidPlan,
     #[error("invalid technical plan, {0}")]
@@ -992,14 +1017,11 @@ fn execute_with_dispatch(
     input.policy.check_assignment(implementation, reviewer)?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
-    let item = store.run(input.run)?;
-    store.ensure_current(input.run)?;
     let resuming = matches!(dispatch, Dispatch::Resume(_));
-    if !resuming {
-        if item.status != RunStatus::Registered {
-            return Err(WorkflowError::AlreadyStarted);
-        }
-        store.check_workflow(input.run, input.policy)?;
+    let item = input.dispatch_run(store, resuming)?;
+    if input.policy.is_report() {
+        let adapters = (implementation, reviewer);
+        return reports::dispatch(store, tracker, input, adapters, cancel, dispatch);
     }
     let writer = RepositoryWriter::acquire(input.source)?;
     let (claim, progress, archive) = match dispatch {
@@ -2131,9 +2153,7 @@ impl Candidate {
         step.previous = Some(signature);
         let suffix = resume::Repair::Gate(repair::feedback(&failure)?);
         let checks = assess_checks(
-            round.store,
-            round.input,
-            round.checkout,
+            round,
             &self.changes,
             &self.directory,
             None,
@@ -2228,13 +2248,7 @@ fn run_rounds(
                 // Return to the dispatcher for publication after releasing the slot.
                 // Approval and integration each require a separate operator command.
                 Kind::Tracker => return outcome.ok_or(WorkflowError::ReviewMismatch),
-                Kind::Plan
-                | Kind::Reproduce
-                | Kind::Describe
-                | Kind::Approval
-                | Kind::Integrate => {
-                    return Err(WorkflowError::Policy);
-                }
+                _ => return Err(WorkflowError::Policy),
             }
         }
         let changes = candidate.ok_or(WorkflowError::Policy)?.changes;
@@ -2418,7 +2432,7 @@ impl Round<'_> {
                 number,
                 start: first && self.input.policy.document.remediation.review_rounds > 0,
             }),
-            planning: false,
+            kind: crate::store::AttemptKind::Role,
             review_pass: None,
             verify_claim: self.verify_claim,
         }

@@ -11,6 +11,7 @@ use crate::store::{Store, StoreError};
 // The queue's manual "question" hold has no agent question attached to it.
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
+    Report,
     Approval,
     Plan,
     Question,
@@ -24,6 +25,7 @@ pub(super) enum Kind {
 impl Kind {
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::Report => "report_ready",
             Self::Approval => "approval",
             Self::Plan => "plan_approval",
             Self::Question => "question",
@@ -37,6 +39,7 @@ impl Kind {
 
     fn sentence(self) -> &'static str {
         match self {
+            Self::Report => "Local report ready.",
             Self::Approval => "Approval needed.",
             Self::Plan => "Plan approval needed.",
             Self::Question => "Answer needed.",
@@ -158,7 +161,7 @@ impl Store {
              LEFT JOIN limit_holds l ON l.run_id=r.id AND l.released=0
              LEFT JOIN operation_failures i ON i.run_id=r.id AND i.operation='integration'
              LEFT JOIN operation_failures f ON f.run_id=r.id AND f.operation='queue'
-             WHERE r.status IN ('awaiting_approval','changes_required','gate_held','tracker_held','interrupted','not_reproduced','needs_input')
+             WHERE r.status IN ('awaiting_approval','changes_required','gate_held','tracker_held','interrupted','not_reproduced','needs_input','report_ready')
                 OR (r.status='registered' AND (q.hold_reason IS NOT NULL OR v.attempt_id IS NOT NULL))
                 OR c.conflict_at IS NOT NULL OR i.id IS NOT NULL OR f.id IS NOT NULL")?;
         let mut rows = query.query([])?;
@@ -168,7 +171,13 @@ impl Store {
                 Err(StoreError::Superseded(_)) => continue,
                 result => result?,
             }
-            add_run(&mut facts, row, id.get())?;
+            if row.get_ref(2)?.as_str().ok() == Some("report_ready") {
+                if let Some(summary) = self.report_summary(id)? {
+                    report_fact(&mut facts, id.get(), &summary);
+                }
+            } else {
+                add_run(&mut facts, row, id.get())?;
+            }
         }
         let intake: Option<i64> = db.query_row(
             "SELECT max(id) FROM operation_failures WHERE operation='queue' AND run_id=0",
@@ -180,6 +189,32 @@ impl Store {
         }
         Ok(facts)
     }
+}
+
+fn report_fact(facts: &mut Facts, run: i64, summary: &serde_json::Value) {
+    let text = if summary["kind"] == "security" {
+        let count = summary["open_high"].as_u64().unwrap_or_default();
+        if count == 0 {
+            return;
+        }
+        let noun = if count == 1 { "finding" } else { "findings" };
+        format!("{count} high-severity {noun} pending.")
+    } else if summary["decision"].is_null() {
+        format!(
+            "{} metaphor-factory run report show {run}",
+            Kind::Report.sentence()
+        )
+    } else {
+        return;
+    };
+    facts.insert(
+        format!("report_ready:{run}"),
+        Fact {
+            kind: Kind::Report,
+            run,
+            text,
+        },
+    );
 }
 
 fn global(facts: &mut Facts, kind: Kind, generation: &str) {
@@ -240,7 +275,7 @@ fn add_run(facts: &mut Facts, row: &rusqlite::Row<'_>, run: i64) -> rusqlite::Re
     if let Some(id) = row.get::<_, Option<i64>>(11)?
         && !matches!(
             status.as_str(),
-            "approved" | "cancelled" | "recovered" | "awaiting_approval"
+            "approved" | "cancelled" | "recovered" | "awaiting_approval" | "report_ready"
         )
     {
         add(Kind::Queue, id.to_string());

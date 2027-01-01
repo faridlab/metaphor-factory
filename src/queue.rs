@@ -113,7 +113,7 @@ fn decision_query(version: u32) -> String {
          LEFT JOIN {controls} x ON x.run_id = r.id
          LEFT JOIN approvals approved ON approved.run_id = r.id AND approved.attempt_id = v.attempt_id
          WHERE (approved.attempt_id IS NULL AND
-            (r.status IN ('awaiting_approval', 'changes_required')
+            (r.status IN ('awaiting_approval', 'changes_required', 'report_ready')
               OR v.held_revision IS NOT NULL
               OR (r.status = 'registered' AND v.attempt_id IS NOT NULL)))
             OR (c.publication_key IS NOT NULL AND c.published_at IS NULL)
@@ -215,6 +215,13 @@ impl Store {
                     (_, RunStatus::GateHeld) if audit.limit_hold.is_some() => "limit",
                     (Some("question"), _) => "question",
                     (Some("exception"), _) => "exception",
+                    (_, RunStatus::ReportReady)
+                        if audit.report.as_ref().is_some_and(|r| {
+                            r["kind"] == "architecture" && r["decision"].is_null()
+                        }) =>
+                    {
+                        "architecture_decision"
+                    }
                     (_, RunStatus::AwaitingApproval) => "approval",
                     (_, RunStatus::ChangesRequired) => "changes_required",
                     _ => continue,

@@ -224,7 +224,7 @@ impl Tracker<'_> {
         self.begin_as(issue, expected_id, None)
     }
 
-    pub(crate) fn begin_as(
+    pub(crate) fn ready_issue(
         &self,
         issue: NonZeroU32,
         expected_id: Option<&str>,
@@ -256,10 +256,19 @@ impl Tracker<'_> {
         if expected_id.is_some_and(|expected| expected != issue_id) {
             return Err(DitError::IssueIdentity);
         }
-        let claim = Claim {
+        Ok(Claim {
             issue_id,
             actor: readiness.actor,
-        };
+        })
+    }
+
+    pub(crate) fn begin_as(
+        &self,
+        issue: NonZeroU32,
+        expected_id: Option<&str>,
+        actor: Option<&str>,
+    ) -> Result<Claim, DitError> {
+        let claim = self.ready_issue(issue, expected_id, actor)?;
         self.invoke(Some(&claim.actor), "claim", &[&claim.issue_id])?;
         if let Err(start) = self.status(&claim, "in_progress") {
             #[cfg(unix)]
