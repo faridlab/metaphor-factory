@@ -62,6 +62,8 @@ pub enum ApprovalError {
     FindingConfirmation,
     #[error("the finding already has a different recorded decision")]
     FindingDecided,
+    #[error("the recorded review exceeds the 256 KiB limit for review details")]
+    FindingsSize,
     #[error("too many review findings to record")]
     FindingsCount,
     #[error(transparent)]
@@ -103,6 +105,7 @@ impl Store {
         }
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
         self.record_review_with_checks(run, input, checks, false)
+            .map(|(review, _)| review)
     }
 
     pub(crate) fn record_review_with_checks(
@@ -111,7 +114,7 @@ impl Store {
         input: &ReviewInput<'_>,
         checks: Assessment,
         requires_pull_request: bool,
-    ) -> Result<Findings, ApprovalError> {
+    ) -> Result<(Findings, Vec<u8>), ApprovalError> {
         let handoff = input.handoff.details();
         if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
             return Err(ApprovalError::Evidence);
@@ -165,6 +168,16 @@ impl Store {
         }
         let count = u32::try_from(findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
         let blocking = u32::try_from(blocking).map_err(|_| ApprovalError::FindingsCount)?;
+        let review = Findings {
+            summary: report.summary,
+            findings,
+            blocking_findings: Some(blocking),
+        };
+        // Check the exact bytes both readers will see, including generated IDs and indentation.
+        let details = serde_json::to_vec_pretty(&review)?;
+        if details.len() > crate::workflow::MAX_INPUT_BYTES {
+            return Err(ApprovalError::FindingsSize);
+        }
         let tx = self.connection.unchecked_transaction()?;
         let changed = tx.execute(
             "INSERT INTO reviews (run_id, attempt_id, revision, environment, policy, worktree, findings, blocking_findings)
@@ -185,7 +198,7 @@ impl Store {
                 params![attempt, crate::integration::PULL_REQUEST_REQUIRED],
             )?;
         }
-        for finding in &findings {
+        for finding in &review.findings {
             if let Finding::Structured(finding) = finding {
                 let details = &finding.details;
                 tx.execute(
@@ -200,11 +213,7 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok(Findings {
-            summary: report.summary,
-            findings,
-            blocking_findings: Some(blocking),
-        })
+        Ok((review, details))
     }
 
     fn review_attempt(&self, run: RunId, result: &RecordedAttempt) -> Result<i64, ApprovalError> {

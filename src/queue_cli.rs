@@ -16,6 +16,7 @@ use metaphor_factory::{
     audit::PublicationStatus,
     dit::{DitError, Tracker},
     gates::GateError,
+    handoff::Revision,
     isolation::IsolationError,
     queue::{QueueHold, QueueItem, QueueRequest},
     run::{RunId, RunStatus},
@@ -98,8 +99,13 @@ impl SharedRequest {
             .transpose()
     }
 
-    fn open(&self, name: &str) -> Result<SharedTracker, DitError> {
-        SharedTracker::open(self.config.clone(), name.to_owned(), self.actor.clone())
+    fn open(&self, name: &str, run: RunId) -> Result<SharedTracker, DitError> {
+        SharedTracker::open(
+            self.config.clone(),
+            name.to_owned(),
+            self.actor.clone(),
+            run,
+        )
     }
 }
 
@@ -452,6 +458,20 @@ fn dispatch(
         return hold(store, entry, QueueHold::InputsChanged);
     }
     let record = store.run(id)?;
+    let shared = request
+        .shared
+        .as_ref()
+        .map(|request| request.open(record.task.tracker(), id))
+        .transpose()?;
+    if entry.resume_publication && store.pending_failure(id)? {
+        let shared = shared
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing shared DIT request"))?;
+        let result = metaphor_factory::workflow::resume_shared_failure(store, shared, id, cancel)
+            .map(|()| None)
+            .map_err(anyhow::Error::from);
+        return publication_result(store, entry, result);
+    }
     let tracker = Tracker::Registered(record.task.tracker());
     let current_path = tracker
         .workspace_location()
@@ -468,16 +488,12 @@ fn dispatch(
         (Ok(_), Some(_)) => return hold(store, entry, QueueHold::InputsChanged),
         _ => return hold(store, entry, QueueHold::InputsUnavailable),
     };
-    let shared = request
-        .shared
-        .as_ref()
-        .map(|request| request.open(record.task.tracker()))
-        .transpose()?;
-    if entry.resume_review {
+    if entry.resume_publication {
         let shared = shared
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("missing shared DIT request"))?;
-        return resume_review(store, entry, &prepared, shared, cancel);
+        let result = prepared.resume_review(store, id, shared, cancel).map(Some);
+        return publication_result(store, entry, result);
     }
     let tracker = shared
         .as_ref()
@@ -530,23 +546,25 @@ fn dispatch(
     }
 }
 
-fn resume_review(
+fn publication_result(
     store: &Store,
     entry: &QueueRequest,
-    prepared: &Prepared<'_>,
-    shared: &SharedTracker,
-    cancel: &AtomicBool,
+    result: anyhow::Result<Option<Revision>>,
 ) -> anyhow::Result<serde_json::Value> {
     let id = entry.run;
-    match prepared.resume_review(store, id, shared, cancel) {
+    match result {
         Ok(tested) => {
             store.record_review_hold(id, None)?;
-            Ok(json!({
-                "run_id": id,
-                "status": store.run(id)?.status,
-                "tested_revision": tested,
-                "resumed_review": true,
-            }))
+            let status = store.run(id)?.status;
+            Ok(match tested {
+                Some(revision) => json!({
+                    "run_id": id,
+                    "status": status,
+                    "tested_revision": revision,
+                    "resumed_review": true,
+                }),
+                None => json!({"run_id": id, "status": status, "published_failure": true}),
+            })
         }
         Err(error) => match error.downcast_ref::<WorkflowError>() {
             Some(WorkflowError::Dit(DitError::StaleClaim)) => {
@@ -568,7 +586,7 @@ fn hold(
     entry: &QueueRequest,
     reason: QueueHold,
 ) -> anyhow::Result<serde_json::Value> {
-    if entry.resume_review {
+    if entry.resume_publication {
         store.record_review_hold(entry.run, Some(reason))?;
     } else {
         store.hold_queued(entry.run, reason)?;
@@ -601,7 +619,7 @@ pub(crate) fn approval_target(store: &Store, id: RunId) -> anyhow::Result<Option
         "the registered DIT workspace differs from the queued checkout"
     );
     let target = match request.shared {
-        Some(shared) => ApprovalTarget::Shared(shared.open(record.task.tracker())?),
+        Some(shared) => ApprovalTarget::Shared(shared.open(record.task.tracker(), id)?),
         None => ApprovalTarget::Local(request.tracker_path),
     };
     Ok(Some(target))
