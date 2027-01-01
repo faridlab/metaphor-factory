@@ -27,7 +27,8 @@ pub(crate) const ACCEPTANCE_VERSION: u32 = 14;
 pub(crate) const LIMITS_VERSION: u32 = 15;
 pub(crate) const SLOT_VERSION: u32 = 16;
 pub(crate) const FINDINGS_VERSION: u32 = 17;
-const SCHEMA_VERSION: u32 = FINDINGS_VERSION;
+pub(crate) const DEPENDENCY_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = DEPENDENCY_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -234,7 +235,17 @@ CREATE TABLE IF NOT EXISTS finding_proposals (
     issue TEXT NOT NULL
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 12] = [
+// A pre-gate finding has no passing review or approval receipt. Store only its
+// binding here. The decision itself lives in finding_decisions as usual.
+const DEPENDENCY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS dependency_holds (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    revision TEXT NOT NULL,
+    policy TEXT NOT NULL,
+    worktree TEXT NOT NULL,
+    proposal BLOB CHECK(length(proposal) = 32)
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 13] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -247,6 +258,7 @@ const ADDED_TABLES: [(u32, &str); 12] = [
     (LIMITS_VERSION, LIMITS_SCHEMA),
     (SLOT_VERSION, SLOT_SCHEMA),
     (FINDINGS_VERSION, FINDINGS_SCHEMA),
+    (DEPENDENCY_VERSION, DEPENDENCY_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -735,8 +747,8 @@ impl Store {
             )?;
         }
         for (introduced, schema) in ADDED_TABLES {
-            // Early slot stores also used version 15. Replaying the provider
-            // tables on upgrade is safe for both layouts.
+            // Early slot and dependency stores also used version 15.
+            // Replay the provider tables without replacing existing data.
             if version < introduced || (version == LIMITS_VERSION && introduced == version) {
                 migration.execute_batch(schema)?;
             }

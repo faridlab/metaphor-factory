@@ -945,6 +945,7 @@ else
     case "$(cat scenario)" in
     rust) sed 's/{ 2 }/{ 3 }/' src/value.rs > next && mv next src/value.rs ;;
     renew|container) echo 'int main(void) { return 0; }' > src/main.c ;;
+    container-dependency) echo '{"dependencies":{"lib":"1"}}' > src/package.json ;;
     fixed)
         for text in 'Return zero' 'untrusted' 'broken' '[redacted]' 'src/main.c' 'existing tests'; do
             printf '%s' "$prompt" | grep -Fq "$text"
@@ -977,15 +978,19 @@ printf '%s\n' '{"event":"started_with_model","session":"implementation","model":
 "#;
 
 fn repair_cases() -> Result<()> {
-    let container = Policy::decode(&serde_json::to_vec(&json!({
+    let mut document = json!({
         "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
         "gate_isolation":"container","remediation":{"gate_attempts":1},
         "gates":[{"name":"offline","baseline":"observe","resources":["rust-build"],
                   "operation":{"kind":"native","program":"fixture-only","args":[]}}]
-    }))?)?;
+    });
+    let container = Policy::decode(&serde_json::to_vec(&document)?)?;
     exercise_repair("no-worker", &container, &[])?;
     exercise_repair("engine-lost", &container, &[])?;
     exercise_repair("container", &container, &[1, 2, 2])?;
+    document["dependency_review"] = json!({});
+    let guarded = Policy::decode(&serde_json::to_vec(&document)?)?;
+    exercise_repair("container-dependency", &guarded, &[1, 2])?;
     let compile = repair_policy(
         2,
         "sh",
@@ -1134,7 +1139,7 @@ fn exercise_repair(case: &str, policy: &Policy, expected: &[u8]) -> Result<()> {
     if case == "container" {
         trace_build_permits(root)?;
     }
-    let worker = matches!(case, "container" | "engine-lost")
+    let worker = matches!(case, "container" | "container-dependency" | "engine-lost")
         .then(|| fixture_worker(root))
         .transpose()?;
     let cancel = AtomicBool::new(false);
@@ -1284,6 +1289,14 @@ fn check_repair_case(
         "container" => {
             result?;
             check_container_rounds(root, &artifacts)?;
+        }
+        "container-dependency" => {
+            assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+            assert_eq!(fs::read_to_string(root.join("calls"))?, "gate\ngate\n");
+            let repair = artifacts.join("round-2");
+            assert!(repair.join("dependency-assessment.json").is_file());
+            assert!(!repair.join("gate-0.json").exists());
+            assert_eq!(store.queue_decisions()?[0].reason, "dependency_review");
         }
         "fixed" => {
             check_repaired_review(store, &artifacts, base, result?)?;
@@ -1538,6 +1551,256 @@ fn reopening_between_rounds_requires_recovery_and_never_replays() -> Result<()> 
             assert_eq!(store.confirm_stopped(run)?, 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn dependency_hold_precedes_the_first_gate() -> Result<()> {
+    with_fixture_tracker("dependency_hold_precedes_the_first_gate", || {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        let source = root.join("source");
+        let base = initialize_source(&source)?;
+        fs::create_dir(source.join(".dit"))?;
+        fs::write(source.join(".dit/config.yaml"), "")?;
+        fs::write(source.join("scenario"), "review")?;
+        let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+        let run = store
+            .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+            .id;
+        let policy = Policy::decode(&serde_json::to_vec(&json!({
+            "version":1, "write_paths":["package.json","package-lock.json"], "timeout_seconds":10,
+            "attempts":1, "dependency_review":{},
+            "slot":{"first_port":32000,"ports_per_slot":1,"count":64,
+                "prepare":{"program":"/bin/sh","args":["-c",r#": > "$1""#,"prepare",root.join("prepared")],
+                    "environment_variables":["FACTORY_DB_PREFIX"]}},
+            "gates":[{"name":"install", "resources":["rust-build"], "operation":{"kind":"native","program":"touch","args":["../../gate-ran"]}}]
+        }))?)?;
+        let plan = serde_json::to_value(policy.plan())?;
+        assert_eq!(plan["steps"][1]["kind"], "dependency_review");
+        assert_eq!(plan["steps"][2]["depends_on"], "dependency-review");
+        let result = workflow::execute(
+            &store,
+            &Tracker::Checkout(&source),
+            &Inputs {
+                run,
+                source: &source,
+                workspace_root: root,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: root,
+                environment: "fixture",
+                task: "Add a package",
+                brief: None,
+                policy: &policy,
+                orcargo: None,
+                worker: None,
+            },
+            &mut FixtureProvider {
+                script: r#"cat >/dev/null
+test -f ../../prepared || exit 1
+echo '{"dependencies":{"lib":"1"}}' > package.json
+echo '{"lockfileVersion":3,"packages":{"node_modules/lib":{"version":"1","hasInstallScript":true}}}' > package-lock.json
+printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"updated"}'"#,
+                cancel_on_start: None,
+            },
+            &mut FixtureProvider {
+                script: REVIEW,
+                cancel_on_start: None,
+            },
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+        assert!(!root.join("gate-ran").exists());
+        let audit = store.audit(run)?;
+        assert!(audit.slot.is_none() && audit.held_resources.is_empty());
+        assert_eq!(store.attempts(run)?.len(), 1);
+        let text = fs::read_to_string(root.join("artifacts/run-1/dependency-assessment.json"))?;
+        assert!(text.contains("new direct") && text.contains("hasInstallScript"));
+        let details: metaphor_factory::review::Findings =
+            serde_json::from_slice(&fs::read(root.join("artifacts/run-1/review-details.json"))?)?;
+        assert!(details.blocks_approval());
+        assert!(
+            matches!(details.findings.as_slice(), [Finding::Structured(finding)]
+            if finding.details.category == "dependency-change")
+        );
+        let assessment: serde_json::Value = serde_json::from_str(&text)?;
+        let revision: Revision = serde_json::from_value(assessment["revision"].clone())?;
+        assert!(store.approve(run, revision, "fixture").is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn dependency_review_is_opt_in_and_rejects_incomplete_allow_rules() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut doc = json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":10,"attempts":1,
+        "gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let original = serde_json::to_vec(&doc)?;
+    let plan = serde_json::to_value(Policy::decode(&original)?.plan())?;
+    let mut digest = String::new();
+    for byte in Sha256::digest(&original) {
+        use std::fmt::Write as _;
+        write!(digest, "{byte:02x}")?;
+    }
+    assert_eq!(plan["policy"], digest);
+    assert_eq!(plan["steps"][1]["kind"], "native_gate");
+    for rule in [
+        json!({"ecosystem":"npm","name":"lib"}),
+        json!({"ecosystem":"other","name":"lib","version":"1"}),
+        json!({"ecosystem":"cargo","name":"","version":"1"}),
+        json!({"ecosystem":"composer","name":"lib","version":" "}),
+    ] {
+        doc["dependency_review"] = json!({"allow":[rule]});
+        assert!(Policy::decode(&serde_json::to_vec(&doc)?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_same_dependency_proposal_on_the_same_issue_inherits_acceptance() -> Result<()> {
+    with_fixture_tracker(
+        "only_the_same_dependency_proposal_on_the_same_issue_inherits_acceptance",
+        || {
+            let fixture = tempfile::tempdir()?;
+            let root = fixture.path();
+            let source = root.join("source");
+            let base = initialize_source(&source)?;
+            fs::create_dir(source.join(".dit"))?;
+            fs::write(source.join(".dit/config.yaml"), "")?;
+            fs::write(source.join("scenario"), "review")?;
+            let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+            let policy = Policy::decode(&serde_json::to_vec(&json!({
+                "version":1,"write_paths":["package.json","package-lock.json"],"timeout_seconds":10,
+                "attempts":1,"dependency_review":{},
+                "gates":[{"name":"install","operation":{"kind":"native","program":"true","args":[]}}]
+            }))?)?;
+            let propose = |tracker: &str,
+                           version: &str,
+                           checksum: &str,
+                           host: &str,
+                           pass: bool|
+             -> Result<_> {
+                let run = store
+                    .register(TaskRef::new(tracker.to_owned(), 1.try_into()?)?)?
+                    .id;
+                fs::write(
+                    root.join("manifest"),
+                    json!({"dependencies":{"lib":version}}).to_string(),
+                )?;
+                fs::write(root.join("lock"), json!({"lockfileVersion":3,"packages":{"node_modules/lib":{
+                "version":version,"integrity":checksum,"resolved":format!("https://{host}/lib.tgz")
+            }}}).to_string())?;
+                let result = workflow::execute(
+                    &store,
+                    &Tracker::Checkout(&source),
+                    &Inputs {
+                        run,
+                        source: &source,
+                        workspace_root: root,
+                        expected_base: &base,
+                        scope: Path::new("."),
+                        state_dir: root,
+                        environment: "fixture",
+                        task: "Add lib",
+                        brief: None,
+                        policy: &policy,
+                        orcargo: None,
+                        worker: None,
+                    },
+                    &mut FixtureProvider {
+                        script: r#"cat > ../../last-prompt
+cp ../../manifest package.json
+cp ../../lock package-lock.json
+printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","output":"accepted"}'"#,
+                        cancel_on_start: None,
+                    },
+                    &mut FixtureProvider {
+                        script: REVIEW,
+                        cancel_on_start: None,
+                    },
+                    &AtomicBool::new(false),
+                );
+                let dir = root.join(format!("artifacts/run-{}", run.get()));
+                let assessment: serde_json::Value =
+                    serde_json::from_slice(&fs::read(dir.join("dependency-assessment.json"))?)?;
+                if pass {
+                    result?;
+                    assert!(dir.join("gate-0.json").exists());
+                    assert_eq!(assessment["allowed_by"]["run"], 1);
+                    assert!(assessment["allowed_by"]["finding"].is_string());
+                } else {
+                    assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+                    assert!(!dir.join("gate-0.json").exists());
+                    assert!(assessment["allowed_by"].is_null());
+                }
+                Ok((
+                    run,
+                    dir,
+                    serde_json::from_value::<Revision>(assessment["revision"].clone())?,
+                ))
+            };
+            let first = propose("fixture", "1", "sha512-a", "one", false)?;
+            decide_dependency(&store, &first, FindingDisposition::Accept)?;
+            assert!(store.approve(first.0, first.2.clone(), "owner").is_err());
+            propose("fixture", "1", "sha512-a", "one", true)?;
+            propose("other-tracker", "1", "sha512-a", "one", false)?;
+            propose("fixture", "1", "sha512-b", "one", false)?;
+            propose("fixture", "1", "sha512-a", "two", false)?;
+            let refused = propose("fixture", "2", "sha512-a", "one", false)?;
+            decide_dependency(&store, &refused, FindingDisposition::Reject)?;
+            propose("fixture", "2", "sha512-a", "one", false)?;
+            let prompt = fs::read_to_string(root.join("last-prompt"))?;
+            assert!(prompt.contains("owner refused lib") && prompt.contains("lib"));
+            Ok(())
+        },
+    )
+}
+
+fn decide_dependency(
+    store: &Store,
+    (run, dir, revision): &(metaphor_factory::run::RunId, std::path::PathBuf, Revision),
+    disposition: FindingDisposition,
+) -> Result<()> {
+    let details: metaphor_factory::review::Findings =
+        serde_json::from_slice(&fs::read(dir.join("review-details.json"))?)?;
+    let [Finding::Structured(finding)] = details.findings.as_slice() else {
+        anyhow::bail!("missing dependency finding")
+    };
+    let pending = store.queue_decisions()?;
+    assert!(
+        pending
+            .iter()
+            .any(|item| item.item.run.id.get() == run.get()
+                && item.reason == "dependency_review"
+                && item.item.tested_revision.as_deref() == Some(revision.as_str()))
+    );
+    let mut input = DecisionInput {
+        finding: &finding.id,
+        revision,
+        operator: "owner",
+        reason: match disposition {
+            FindingDisposition::Accept => "checked lib",
+            FindingDisposition::Reject => "owner refused lib",
+        },
+        disposition,
+        confirmation: None,
+    };
+    assert!(matches!(
+        store.decide_finding(*run, &input),
+        Err(metaphor_factory::approval::ApprovalError::FindingConfirmation)
+    ));
+    input.confirmation = Some(&finding.details.summary);
+    store.decide_finding(*run, &input)?;
+    assert!(
+        store
+            .queue_decisions()?
+            .iter()
+            .all(|item| item.item.run.id.get() != run.get())
+    );
+    assert!(store.audit(*run)?.review.is_none());
     Ok(())
 }
 

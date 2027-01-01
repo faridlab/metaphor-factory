@@ -66,7 +66,7 @@ fn paths_are_relative_bounded_and_redacted() -> anyhow::Result<()> {
 
 #[test]
 fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
-    for version in [14, 15] {
+    for version in 14..=17 {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("state.sqlite3");
         let store = Store::open_for_write(&path)?;
@@ -74,10 +74,17 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        db.execute_batch(
-            "DROP TABLE slot_store; DROP TABLE run_slots;
-             DROP TABLE gate_resources; DROP TABLE initial_waits;",
-        )?;
+        assert_eq!(schema_version(db)?, 18);
+        db.execute_batch("DROP TABLE dependency_holds;")?;
+        if version < 17 {
+            db.execute_batch("DROP TABLE finding_rules; DROP TABLE finding_proposals;")?;
+        }
+        if version < 16 {
+            db.execute_batch(
+                "DROP TABLE slot_store; DROP TABLE run_slots;
+                 DROP TABLE gate_resources; DROP TABLE initial_waits;",
+            )?;
+        }
         if version == 14 {
             db.execute_batch(
                 "DROP TABLE limit_holds; DROP TABLE limit_notices; DROP TABLE limit_raises;
@@ -91,6 +98,7 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
         let before = Store::open_for_read(&path)?.audit(id)?;
         let upgraded = Store::open_for_write(&path)?;
         assert_eq!(schema_version(&upgraded.connection)?, super::SCHEMA_VERSION);
+        assert!(!upgraded.has_dependency_hold(id)?);
         let after = upgraded.audit(id)?;
         assert_eq!(after.limit_hold, before.limit_hold);
         assert!(after.slot.is_none() && after.held_resources.is_empty());

@@ -328,7 +328,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
             ..Default::default()
         };
         let result = round.review(
-            &changes,
+            (&changes, "new direct dependency example@1.0.0"),
             &mut reviewer,
             &[gate],
             vec![evidence],
@@ -440,6 +440,7 @@ fn verify_groups(
     let summary = serde_json::to_string(omitted)?;
     assert_eq!(evidence["attempts"].as_array().unwrap().len(), 4);
     for prompt in prompts.iter() {
+        assert!(prompt.contains("new direct dependency example@1.0.0"));
         assert!(prompt.contains("exists but was withheld"));
         assert!(prompt.contains(&summary));
     }
@@ -597,7 +598,7 @@ fn criteria_review_with_suffix(
     let mut patch = checkout.patch(&changes.tested)?;
     patch.push_str(suffix);
     let result = round.review(
-        &changes,
+        (&changes, "new direct dependency example@1.0.0"),
         &mut reviewer,
         &[gate],
         vec![evidence],
@@ -608,6 +609,7 @@ fn criteria_review_with_suffix(
         assert_eq!(reviewer.prompts.borrow().len(), 1);
     }
     for prompt in reviewer.prompts.borrow().iter() {
+        assert!(prompt.contains("new direct dependency example@1.0.0"));
         assert!(prompt.contains("Return one criteria row"));
         assert!(prompt.contains("ac-one"));
         if file_count > 1 {
