@@ -145,6 +145,11 @@ impl Store {
         for group in profiles.values_mut() {
             group.too_small = group.runs < MINIMUM;
         }
-        Ok(json!({"month":month,"minimum_runs":MINIMUM,"profiles":profiles}))
+        let mut report = json!({"month":month,"minimum_runs":MINIMUM,"profiles":profiles});
+        let problems = self.problems_after_approval(month)?;
+        if !problems.is_empty() {
+            report["problems_after_approval"] = json!(problems);
+        }
+        Ok(report)
     }
 }

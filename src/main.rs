@@ -10,6 +10,8 @@ mod execution;
 #[cfg(unix)]
 mod explain_cli;
 #[cfg(unix)]
+mod fault_cli;
+#[cfg(unix)]
 mod findings_cli;
 #[cfg(unix)]
 mod health_cli;
@@ -172,6 +174,9 @@ enum Command {
         #[command(subcommand)]
         view: health_cli::View,
     },
+    /// Import approved fault data locally and preview backlog issues.
+    #[cfg(unix)]
+    Faults(fault_cli::Args),
     /// Inspect repeated review findings and propose prevention.
     #[cfg(unix)]
     Findings {
@@ -538,6 +543,8 @@ fn main() -> anyhow::Result<()> {
         Command::Console { view } => console::safely(config(), stdout, |config, out| {
             console::run(view, config, out)
         }),
+        #[cfg(unix)]
+        Command::Faults(args) => args.run(&config()?, stdout),
         #[cfg(unix)]
         Command::Health { view } => health_cli::run(view, config, stdout),
         #[cfg(unix)]
@@ -1203,6 +1210,9 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
                 &approval,
                 complete_issue,
             )?;
+            if complete_issue {
+                store.record_fault_fix(id)?;
+            }
             store.record_publication(id, &publication.key)?;
         }
         approval
@@ -1283,13 +1293,13 @@ fn publish_integration(
             None => Tracker::Registered(task.tracker()),
         };
         metaphor_factory::safety::check()?;
-        tracker.publish_integration(
-            task.issue(),
-            &receipt,
-            policy.complete_on_merge
-                && matches!(pr.state, PullRequestState::Merged)
-                && !store.more_slices(id)?,
-        )?;
+        let complete = policy.complete_on_merge
+            && matches!(pr.state, PullRequestState::Merged)
+            && !store.more_slices(id)?;
+        tracker.publish_integration(task.issue(), &receipt, complete)?;
+        if complete {
+            store.record_fault_fix(id)?;
+        }
     }
     Ok(receipt)
 }

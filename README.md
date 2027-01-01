@@ -173,6 +173,10 @@ With `--complete-issue`, Factory records the local approval and a pending DIT pu
 
 Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. The [health guide](docs/health.md) covers versioned measurements, weekly trends, repair proposals and optional per-project queue limits.
 
+### Production faults
+
+Use [fault imports](docs/faults.md) to preview sanitized error groups and likely changes. Only `faults SOURCE --create` publishes backlog bugs. The owner decides which bugs enter the queue.
+
 ### Repeated review findings
 
 ```sh

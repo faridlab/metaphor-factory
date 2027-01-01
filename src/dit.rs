@@ -955,7 +955,7 @@ impl Tracker<'_> {
     }
 
     #[cfg(unix)]
-    fn lock_mutation(&self) -> Result<crate::store::LocalLease, DitError> {
+    pub(crate) fn lock_mutation(&self) -> Result<crate::store::LocalLease, DitError> {
         let path = match self {
             Self::Checkout(path) => (*path).to_owned(),
             Self::Registered(_) | Self::Shared(_) => self.workspace_location()?.1,
@@ -1056,7 +1056,7 @@ pub(crate) fn short_reference(id: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn proposal_handle(line: &str) -> Result<String, DitError> {
+pub(crate) fn proposal_handle(line: &str) -> Result<String, DitError> {
     let handle = line.split_whitespace().next().ok_or(DitError::Proposal)?;
     let numbered = handle
         .strip_prefix('#')

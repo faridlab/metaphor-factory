@@ -35,6 +35,8 @@ pub struct Group {
 
 #[derive(Serialize)]
 pub struct Evidence {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<String>,
     pub issue: u32,
     pub issue_ref: Option<String>,
     pub run: i64,
@@ -46,6 +48,9 @@ pub struct Evidence {
 impl std::fmt::Display for Evidence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "#{}", self.issue)?;
+        for fingerprint in &self.faults {
+            write!(f, " · fault {fingerprint}")?;
+        }
         if let Some(reference) = &self.issue_ref {
             write!(f, " [[{reference}]]")?;
         }
@@ -287,6 +292,10 @@ fn history(db: &Connection, version: u32, attempt: Option<i64>) -> Result<Histor
         let first_identity = identity.is_none_or(|id| matches.identities.insert(id));
         if first_number && first_identity {
             matches.evidence.push(Evidence {
+                faults: crate::faults::run_links(db, version, run)?
+                    .into_iter()
+                    .map(|link| link.fingerprint)
+                    .collect(),
                 issue: issue.get(),
                 issue_ref,
                 run,
