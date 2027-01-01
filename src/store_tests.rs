@@ -89,7 +89,7 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
             .pragma_update(None, "user_version", version)?;
         drop(store);
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 25);
+        assert_eq!(schema_version(&upgraded.connection)?, 30);
         upgraded
             .connection
             .prepare("SELECT report FROM overlap_estimates")?;
@@ -117,7 +117,7 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 25);
+        assert_eq!(schema_version(db)?, 30);
         db.execute_batch("DROP TABLE technical_plans;")?;
         db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE criterion_gates; DROP TABLE local_reviews;")?;
         if version < 21 {
@@ -677,5 +677,27 @@ fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Resu
     }
     let store = Store::open_for_write(&path)?;
     assert_eq!(schema_version(&store.connection)?, SCHEMA_VERSION);
+    Ok(())
+}
+
+#[test]
+fn health_upgrade_preserves_version_25_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let db = Store::open_for_write(&path)?;
+    let run = db
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    db.connection.execute_batch(
+        "DROP TABLE health_runs; DROP TABLE health_weeks; DROP TABLE health_samples; PRAGMA user_version=25;",
+    )?;
+    drop(db);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, 30);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded
+        .connection
+        .prepare("SELECT revision FROM health_samples")?;
     Ok(())
 }

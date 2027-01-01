@@ -297,6 +297,18 @@ fn show_limits(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) 
     Ok(())
 }
 
+fn show_health(health: &serde_json::Value, out: &mut impl Write) -> io::Result<()> {
+    if let Some(reason) = health["reason"].as_str() {
+        writeln!(out, "Health comparison skipped  {}", printable(reason))
+    } else {
+        writeln!(
+            out,
+            "Advisory health additions  {}",
+            printable(&health["added"].to_string())
+        )
+    }
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
@@ -313,6 +325,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_slot(slot, out)?;
     }
     show_limits(&audit, out)?;
+    if let Some(health) = &audit.health {
+        show_health(health, out)?;
+    }
     if let Some(plan) = &audit.technical_plan {
         show_plan(plan, out)?;
     }

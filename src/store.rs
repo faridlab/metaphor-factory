@@ -34,7 +34,8 @@ pub(crate) const MIGRATIONS_VERSION: u32 = 21;
 pub(crate) const RECEIPTS_VERSION: u32 = 22;
 pub(crate) const OVERLAP_VERSION: u32 = 23;
 pub(crate) const PLANNING_VERSION: u32 = 25;
-const SCHEMA_VERSION: u32 = PLANNING_VERSION;
+pub(crate) const HEALTH_VERSION: u32 = 30;
+const SCHEMA_VERSION: u32 = HEALTH_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -316,7 +317,34 @@ const PLANNING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS technical_plans (
     approved_binding TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 19] = [
+const HEALTH_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS health_samples (
+    id INTEGER PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    project TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    revision TEXT NOT NULL,
+    measured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    report TEXT NOT NULL CHECK(json_valid(report)),
+    UNIQUE(workspace,project,version,revision)
+) STRICT;
+CREATE TABLE IF NOT EXISTS health_weeks (
+    workspace TEXT NOT NULL,
+    project TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    week TEXT NOT NULL,
+    sample_id INTEGER NOT NULL REFERENCES health_samples(id),
+    PRIMARY KEY(workspace,project,version,week)
+) STRICT;
+CREATE TABLE IF NOT EXISTS health_runs (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    sample_id INTEGER REFERENCES health_samples(id),
+    revision TEXT NOT NULL,
+    touched TEXT NOT NULL CHECK(json_valid(touched)),
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    note TEXT CHECK(note IS NULL OR json_valid(note))
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 20] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -336,6 +364,7 @@ const ADDED_TABLES: [(u32, &str); 19] = [
     (RECEIPTS_VERSION, RECEIPTS_SCHEMA),
     (OVERLAP_VERSION, OVERLAP_SCHEMA),
     (PLANNING_VERSION, PLANNING_SCHEMA),
+    (HEALTH_VERSION, HEALTH_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

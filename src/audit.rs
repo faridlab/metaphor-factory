@@ -35,6 +35,8 @@ pub struct RunAudit {
     pub baseline: Vec<BaselineAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub technical_plan: Option<PlanAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<serde_json::Value>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -461,6 +463,19 @@ impl RunAudit {
     }
 
     fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
+        if version >= crate::store::HEALTH_VERSION
+            && let Some(review) = &self.review
+        {
+            self.health = store
+                .connection
+                .query_row(
+                    "SELECT note FROM health_runs WHERE run_id=?1 AND revision=?2 AND note IS NOT NULL",
+                    (self.run.id.get(), &review.revision),
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str(&raw).ok());
+        }
         if version >= crate::store::LIMITS_VERSION {
             self.read_limits(store)?;
         }
@@ -736,6 +751,7 @@ impl Store {
             rounds: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
             technical_plan: self.technical_plan(id)?,
+            health: None,
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]

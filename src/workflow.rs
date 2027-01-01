@@ -707,6 +707,10 @@ pub struct ReviewReady {
     pub review: Findings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_decision_for_owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<serde_json::Value>,
+    #[serde(skip)]
+    measurement: Option<(crate::health::Comparison, Vec<PathBuf>)>,
 }
 
 #[derive(Debug, Error)]
@@ -997,7 +1001,7 @@ fn finish_run(
     id: RunId,
     claim: &crate::dit::Claim,
     status: RunStatus,
-    result: Result<ReviewReady, WorkflowError>,
+    mut result: Result<ReviewReady, WorkflowError>,
 ) -> Result<ReviewReady, WorkflowError> {
     if status != RunStatus::Interrupted && safety::check().is_err() {
         let reviewed = store
@@ -1037,6 +1041,13 @@ fn finish_run(
             .map_err(StoreError::from)?
         {
             safety::trip(message)?;
+        }
+    }
+    if let Ok(ready) = &mut result {
+        if let Some((comparison, files)) = ready.measurement.take() {
+            let _ = store.record_run_health(id, &comparison, &files);
+        } else if let Some(note) = &ready.health {
+            let _ = store.record_skip(id, ready.tested.as_str(), note);
         }
     }
     result
@@ -1371,6 +1382,7 @@ pub fn resume_review(
     let tested: Revision = revision.try_into()?;
     let checkout = Path::new(&checkout);
     verify_revision(checkout, &tested)?;
+    let health = publication_health(input, checkout, &tested);
     let identity = store
         .issue_binding(input.run)?
         .ok_or(StoreError::IssueBinding)?;
@@ -1418,7 +1430,67 @@ pub fn resume_review(
         RunStatus::ChangesRequired
     };
     store.finish_result(input.run, status)?;
+    record_publication_health(store, input, &tested, health);
     Ok(tested)
+}
+
+fn record_publication_health(
+    store: &Store,
+    input: &Inputs<'_>,
+    tested: &Revision,
+    health: Option<(crate::health::Job, Vec<PathBuf>)>,
+) {
+    let base = input.expected_base.as_str();
+    let revision = tested.as_str();
+    let note = if let Some((job, files)) = health {
+        let (report, note) = job.finish(job.for_review(), base, revision);
+        if let Some(report) = report {
+            let _ = store.record_run_health(input.run, &report, &files);
+            return;
+        }
+        note
+    } else {
+        Some(crate::health::Job::skipped(
+            base,
+            revision,
+            "verified handoff unavailable",
+        ))
+    };
+    if let Some(note) = note {
+        let _ = store.record_skip(input.run, revision, &note);
+    }
+}
+
+// A deferred publication has no in-memory scan. Use only its verified handoff.
+fn publication_health(
+    input: &Inputs<'_>,
+    checkout: &Path,
+    tested: &Revision,
+) -> Option<(crate::health::Job, Vec<PathBuf>)> {
+    let path = input
+        .state_dir
+        .join(format!("artifacts/run-{}/handoff.json", input.run.get()));
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(crate::handoff::MAX_HANDOFF_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let handoff = Handoff::decode(&bytes).ok()?;
+    let data = handoff.details();
+    if data.run_id != input.run.get() || &data.tested != tested || &data.base != input.expected_base
+    {
+        return None;
+    }
+    let changes = Changes {
+        base: data.base.clone(),
+        tested: tested.clone(),
+        files: data.changed_files.clone(),
+    };
+    Some((crate::health::Job::start(checkout, &changes), changes.files))
 }
 
 fn check_completion(
@@ -1682,6 +1754,7 @@ fn run_rounds(
         if input.policy.document.remediation.review_rounds > 0 {
             store.gate_event(input.run, "round_revision", changes.tested.as_str())?;
         }
+        let health = crate::health::Job::start(checkout.path(), &changes);
         let migration = migrations::GateRun::new(&round, &changes);
         let assessment = migration.check(&input.state_dir.join(&directory))?;
         let dependencies = round.check_dependencies(&changes, &directory, report.id)?;
@@ -1718,7 +1791,7 @@ fn run_rounds(
         let (suffix, advice) = match round.verify(&migration, assessment.as_ref(), &directory)? {
             Verification::Passed(records, evidence) => {
                 let (ready, more) = round.review(
-                    (&changes, &dependencies, assessment),
+                    (&changes, &dependencies, assessment, health),
                     reviewer,
                     &records,
                     evidence,
@@ -1755,11 +1828,8 @@ fn run_rounds(
         };
         parent = changes.tested;
         round.number = Some(next);
-        repaired = Some(
-            round
-                .history
-                .repair_context(&project, &suffix, advice.as_deref())?,
-        );
+        let history = &mut round.history;
+        repaired = Some(history.repair_context(&project, &suffix, advice.as_deref())?);
         store.set_status(input.run, RunStatus::Implementing)?;
     }
 }
@@ -2194,7 +2264,12 @@ impl Round<'_> {
 
     fn review(
         &self,
-        (changes, dependencies, migrations): (&Changes, &str, Option<migrations::Assessment>),
+        (changes, dependencies, migrations, health): (
+            &Changes,
+            &str,
+            Option<migrations::Assessment>,
+            crate::health::Job,
+        ),
         reviewer: &mut impl Adapter,
         records: &[GateRecord],
         evidence: Vec<Evidence>,
@@ -2244,7 +2319,10 @@ impl Round<'_> {
         store.set_status(input.run, RunStatus::Reviewing)?;
         reviewer.require_criteria(input.policy.requires_criteria());
         reviewer.require_resolutions(self.history.following_up());
+        let measurement = health.for_review();
+        let note = crate::health::Job::review_note(measurement.as_ref());
         let plan = review_passes::Plan {
+            health: note.as_ref(),
             handoff: &handoff,
             gates: records,
             patch,
@@ -2274,7 +2352,15 @@ impl Round<'_> {
         if let Err(ApprovalError::Secret(error)) = &evaluated {
             error.incident(&directory, changes.tested.as_str())?;
         }
-        self.finish_review(&receipt, evaluated?, &reports.open, &directory)
+        let (mut ready, more) =
+            self.finish_review(&receipt, evaluated?, &reports.open, &directory)?;
+        if !more {
+            let (measurement, note) =
+                health.finish(measurement, changes.base.as_str(), changes.tested.as_str());
+            ready.health = note;
+            ready.measurement = measurement.map(|scan| (scan, changes.files.clone()));
+        }
+        Ok((ready, more))
     }
 
     fn finish_review(
@@ -2342,6 +2428,8 @@ impl Round<'_> {
                 handoff: root.join("handoff.json"),
                 review,
                 draft_decision_for_owner: self.history.owner_note(),
+                health: None,
+                measurement: None,
             },
             more,
         ))

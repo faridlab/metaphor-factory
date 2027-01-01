@@ -34,6 +34,8 @@ pub mod gates;
 mod git;
 pub mod handoff;
 #[cfg(unix)]
+pub mod health;
+#[cfg(unix)]
 pub mod integration;
 #[cfg(unix)]
 pub mod isolation;

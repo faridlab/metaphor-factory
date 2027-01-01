@@ -229,42 +229,49 @@ pub(crate) fn capture(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Capture, ExecutionError> {
+    let mut stdout = Vec::new();
+    let status = stream(command, Vec::new(), timeout, cancel, |chunk| {
+        if stdout.len() + chunk.len() > LINE_LIMIT {
+            return Err(ExecutionError::OutputLimit);
+        }
+        stdout.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(Capture { status, stdout })
+}
+
+// Feed input while draining output. The consumer owns the retention limit.
+pub(crate) fn stream(
+    command: Command,
+    stdin: Vec<u8>,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    mut consume: impl FnMut(&[u8]) -> Result<(), ExecutionError>,
+) -> Result<ExitStatus, ExecutionError> {
     manage(
-        Invocation {
-            command,
-            stdin: Vec::new(),
-        },
+        Invocation { command, stdin },
         cancel,
         false,
         |child, pipe, _| {
             let started = Instant::now();
-            let mut stdout = Vec::new();
+            let mut buffer = [0; 8192];
             loop {
                 check_limit(started, timeout, cancel)?;
                 pipe.send()?;
-                let mut buffer = [0; 8192];
                 match pipe.output.read(&mut buffer) {
                     Ok(0) => {
                         if let Some(status) = group_exit(child, cancel)? {
-                            return Ok(Capture { status, stdout });
+                            return Ok(status);
                         }
+                        thread::sleep(Duration::from_millis(1));
                     }
-                    Ok(size) => {
-                        if stdout.len() + size > LINE_LIMIT {
-                            return Err(ExecutionError::OutputLimit);
-                        }
-                        stdout.extend_from_slice(
-                            buffer.get(..size).ok_or(ExecutionError::OutputLimit)?,
-                        );
+                    Ok(size) => consume(&buffer[..size])?,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        wait_for_gate_output(Some(&pipe.output), None)?;
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(error) => return Err(error.into()),
                 }
-                thread::sleep(POLL_INTERVAL);
             }
         },
     )
