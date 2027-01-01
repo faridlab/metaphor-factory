@@ -46,3 +46,40 @@ The repair guard checks both sides of renames, existing tests and snapshots, rec
 For Rust source files outside test paths, a repair may change production code above a single line containing exactly `#[cfg(test)]` at column zero. Everything from that line to the end of the file, including any directly attached attributes and comments above it, must remain byte-identical. The guard compares the repair with both the previous commit and the approved base. Any earlier test marker, ambiguous layout or new weakening signal stops the repair. The guard also holds changes to lines containing block comment delimiters, `macro_rules`, `#![`, `cfg`, raw string starts or an odd number of unescaped double quotes. It ignores the character literal `'"'`. Blank lines do not detach attributes. If the last nonblank line above the protected section changes, both the old and new lines, when present, must end in `}` or `;`. Review receipts still list changes to files containing unit tests.
 
 The implementer receives at most the first and last 4 KiB of redacted gate output, marked as untrusted. The entire prompt must fit the existing 256 KiB limit. A repair with no edits gets an empty commit so the gates can run again. The runner holds if consecutive failures have the same gate name, exit code, normalized redacted log and byte-identical cumulative patch. It ignores receipt timestamps and elapsed time. In the log it masks integer `duration_ms=N` fields and durations in seconds or milliseconds after `failed in`, `finished in` or `completed in`. Line numbers, expected values, other numbers and the patch stay unchanged.
+
+## Secret checks
+
+Factory checks the full Git patch before saving a repair patch or sending it for review. That includes removed lines and nearby unchanged lines. It checks provider prompts, reviewer text, gate commands and output, DIT comments and pull request text. Before a push it checks each commit from the run, including changes a repair later undid. A match stops the operation. A failed workflow can still post its standard failure notice to DIT.
+
+The built-in check needs no external program. It looks for provider tokens, private key headers, bearer credentials, literal credential assignments and product tokens. Product patterns cover Metaphor, Reelay, Etalase, Serpa and the generic product prefix with a live, test, PAT, token or key label. This check can miss unfamiliar formats, encoded data and secrets split across lines. Gate output still goes through the existing redactor. Overlong diagnostic lines are discarded.
+
+A finding gives the file or stream, line, rule and fingerprint. Factory uses HMAC-SHA-256 with a random private key in the state directory so someone with only a fingerprint cannot check guesses for a short secret. Keep `secret-scan.key` private and outside the repository. Losing it invalidates previous exceptions.
+
+For a **reviewed, public test value**, put the reported fingerprint in the top-level policy field below and start a new run with that policy. Replace the example fingerprint and date. Never put the value in the reason.
+
+```json
+{
+  "secret_exceptions": [{
+    "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+    "reason": "Public example used in the client tutorial",
+    "expires": "2027-03-31"
+  }]
+}
+```
+
+Each fingerprint must be unique. The exception lasts through the end of the given UTC date. After that, the same value stops the run again. A private key header cannot identify a single key, so it always stops the run. Commands without the execution policy, including DIT publication, grant no exceptions.
+
+If the runner already has a maintained scanner, add it as an ordinary native gate in the policy's `gates` array. For example, a runner with Gitleaks can use the following entry. The command must return a failure status for findings and keep values out of its output. Factory does not install it.
+
+```json
+{
+  "name": "Check the checkout for secrets",
+  "operation": {
+    "kind": "native",
+    "program": "gitleaks",
+    "args": ["dir", "--redact", "--no-banner", "."]
+  }
+}
+```
+
+A match in a reviewer response or during the pre-push commit check may mean a provider already saw the value. Factory saves a private `secret-incident.json` in the run's artifact directory. Revoke the old credential, check its use, issue a replacement and update affected services. Request removal of exposed copies, including provider records. The local worktree and Git history can still contain the original value. Remove it from all affected commits, verify revocation and start a clean run.

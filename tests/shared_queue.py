@@ -1250,6 +1250,71 @@ check_calls(50, ["codex", "claude"])
 print("Compatibility checks expired, followed each executable and model profile, and skipped failed pairs.")
 
 env["PATH"] = clean_path
+# A normal source change must stop before any repair evidence or reviewer request.
+remote_issue(31)
+guarded_issue = int(re.search(r"#(\d+)", run([real_dit, "issue", "new", "Check credential handling"], cwd=tracker).stdout)[1])
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+guarded = member("secret-check")
+isolate(guarded)
+sample = "gh" + "p_" + "A7" * 18
+original_provider = installed_codex.read_text()
+guard_policy = root / "guard-policy.json"
+guard_policy.write_text(json.dumps({
+    **json.loads(policy.read_text()), "write_paths": ["answer.txt", "main.rs"],
+    "remediation": {"gate_attempts": 1},
+}))
+try:
+    installed_codex.write_text(original_provider + f"printf '%s\\n' '// example' '// {sample}' > main.rs\n")
+    guard_id = enqueue(guarded, guarded_issue, execution_policy=guard_policy)
+    before = provider_calls.read_text()
+    blocked = output(guarded, "queue", "work", expected=1)
+finally:
+    installed_codex.write_text(original_provider)
+assert "main.rs:2" in blocked.stderr and "fingerprint" in blocked.stderr
+assert "claude" not in provider_calls.read_text()[len(before):]
+assert len(obj(guarded, "run", "attempts", guard_id)) == 1
+assert status(guarded, guard_id) == "gate_held"
+assert remote_issue(guarded_issue)["status"] == "todo"
+assert sample not in blocked.stdout + blocked.stderr + (root / "dit-debug").read_text()
+protected_state = guarded[0] / "state"
+for path in [*protected_state.glob("factory.sqlite3*"), *(protected_state / "artifacts").rglob("*")]:
+    if path.is_file():
+        assert sample.encode() not in path.read_bytes()
+print("The secret check held a source change before review and kept it out of evidence and DIT.")
+
+# The provider response is checked before either SQLite or the JSON review artifact.
+reviewer_script = bin_dir / "claude"
+original_reviewer = reviewer_script.read_text()
+try:
+    reviewer_script.write_text(original_reviewer.replace("fixture review", sample))
+    response_id = enqueue(guarded, guarded_issue)
+    refused_review = output(guarded, "queue", "work", expected=1)
+finally:
+    reviewer_script.write_text(original_reviewer)
+assert "review-details.json" in refused_review.stderr and "fingerprint" in refused_review.stderr
+assert sample not in refused_review.stderr + refused_review.stdout + (root / "dit-debug").read_text()
+assert status(guarded, response_id) == "gate_held"
+assert not (protected_state / "artifacts" / f"run-{response_id}" / "review-details.json").exists()
+assert sample.encode() not in (protected_state / "factory.sqlite3").read_bytes()
+assert remote_issue(guarded_issue)["status"] == "todo"
+
+# Only the reviewed fixture gets through on a fresh run with the same local key.
+finding_line = next(line for line in blocked.stderr.splitlines() if "main.rs:2" in line)
+fingerprint = json.loads(finding_line)["error"].split()[-1]
+guard_policy.write_text(json.dumps({
+    **json.loads(guard_policy.read_text()),
+    "secret_exceptions": [{"fingerprint": fingerprint, "reason": "Published test value", "expires": "2099-01-01"}],
+}))
+try:
+    installed_codex.write_text(original_provider + f"printf '%s\\n' '// example' '// {sample}' > main.rs\n")
+    allowed_id = enqueue(guarded, guarded_issue, execution_policy=guard_policy)
+    output(guarded, "queue", "work")
+finally:
+    installed_codex.write_text(original_provider)
+assert status(guarded, allowed_id) == "awaiting_approval"
+assert remote_issue(guarded_issue)["status"] == "review"
+print("Review text was checked before storage and the documented fixture passed in a fresh run.")
+
 remote_issue(30)
 retention_issue = int(re.search(r"#(\d+)", run([real_dit, "issue", "new", "Retention fixture"], cwd=tracker).stdout)[1])
 run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)

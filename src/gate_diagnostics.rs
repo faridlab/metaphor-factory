@@ -1,5 +1,6 @@
 //! Bounded diagnostics for gates. Raw bytes are held in memory only.
 
+use crate::secret_scan::{ScanError, Scanner};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -26,7 +27,10 @@ struct ReportBuffer {
 }
 
 #[derive(Default)]
-pub(crate) struct Output {
+pub(crate) struct Output<'a> {
+    scan: Option<(Scanner<'a>, &'static str)>,
+    finding: Option<ScanError>,
+    lines: usize,
     report: Option<ReportBuffer>,
     log: Excerpt,
     pending: Vec<u8>,
@@ -34,7 +38,7 @@ pub(crate) struct Output {
     state: RedactionState,
 }
 
-impl Output {
+impl Output<'_> {
     pub(crate) fn read(
         &mut self,
         input: &mut impl Read,
@@ -86,13 +90,19 @@ impl Output {
     }
 
     fn append_line(&mut self, redactor: &Redactor) {
+        self.lines += 1;
         if self.overlong {
             self.log.push("[overlong line omitted]\n".to_owned());
             self.log.truncated = true;
             self.state.keys.begin = None;
         } else {
-            self.log
-                .push(redactor.line(&String::from_utf8_lossy(&self.pending), &mut self.state));
+            let line = String::from_utf8_lossy(&self.pending);
+            if let Some((scanner, file)) = self.scan
+                && self.finding.is_none()
+            {
+                self.finding = scanner.line(file, self.lines, &line).err();
+            }
+            self.log.push(redactor.line(&line, &mut self.state));
         }
         self.overlong = false;
         self.pending.clear();
@@ -249,7 +259,7 @@ impl Redactor {
         } else {
             body.into_owned()
         };
-        if key || provider_token(&lower) {
+        if key || provider_token(&lower) || lower.contains("bearer ") {
             "[redacted]".clone_into(&mut line);
         }
         if input.ends_with('\n') {
@@ -514,32 +524,37 @@ fn sensitive(text: &str) -> bool {
     .any(|word| lower.contains(word))
 }
 
+pub(crate) fn provider_prefix(word: &str) -> Option<&'static str> {
+    ["sk-", "ghp_", "github_pat_", "xoxb-", "akia", "asia"]
+        .into_iter()
+        .find(|prefix| word.starts_with(*prefix))
+}
+
 fn provider_token(text: &str) -> bool {
     text.split(|ch| !name_char(ch)).any(|word| {
         let word = word.trim_start_matches(['-', '_']);
-        ["sk-", "ghp_", "github_pat_", "xoxb-", "akia", "asia"]
-            .iter()
-            .any(|prefix| word.starts_with(prefix))
+        provider_prefix(word).is_some() || crate::secret_scan::product_token(word)
     })
 }
 
-pub(crate) struct GateCheck {
+pub(crate) struct GateCheck<'a> {
     pub(crate) command: Vec<String>,
     pub(crate) started_at: u64,
     pub(crate) finished_at: u64,
     pub(crate) duration_ms: u64,
-    pub(crate) stdout: Output,
-    stderr: Output,
+    pub(crate) stdout: Output<'a>,
+    stderr: Output<'a>,
     redactor: Redactor,
     pub(crate) status: Result<std::process::ExitStatus, crate::supervisor::ExecutionError>,
 }
 
-impl GateCheck {
+impl<'a> GateCheck<'a> {
     pub(crate) fn run(
         command: std::process::Command,
         stdout_kind: StdoutKind,
         timeout: std::time::Duration,
         cancel: &std::sync::atomic::AtomicBool,
+        scanner: Scanner<'a>,
     ) -> Self {
         use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -559,10 +574,14 @@ impl GateCheck {
             StdoutKind::OrcargoReport => Some(ReportBuffer::default()),
         };
         let mut stdout = Output {
+            scan: Some((scanner, "stdout")),
             report,
             ..Output::default()
         };
-        let mut stderr = Output::default();
+        let mut stderr = Output {
+            scan: Some((scanner, "stderr")),
+            ..Output::default()
+        };
         let status = crate::supervisor::capture_gate(
             command,
             timeout,
@@ -583,14 +602,22 @@ impl GateCheck {
         }
     }
 
-    pub(crate) fn diagnostics(&mut self) -> (String, bool) {
+    pub(crate) fn diagnostics(&mut self) -> Result<(String, bool), ScanError> {
+        for output in [&mut self.stdout, &mut self.stderr] {
+            if !output.pending.is_empty() || output.overlong {
+                output.append_line(&self.redactor);
+            }
+            if let Some(error) = output.finding.take() {
+                return Err(error);
+            }
+        }
         let report_cut = self.stdout.exceeds_limit();
         let (stdout, stdout_truncated) = std::mem::take(&mut self.stdout).excerpt(&self.redactor);
         let (stderr, stderr_truncated) = std::mem::take(&mut self.stderr).excerpt(&self.redactor);
-        (
+        Ok((
             format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
             report_cut || stdout_truncated || stderr_truncated,
-        )
+        ))
     }
 }
 
@@ -835,6 +862,7 @@ mod tests {
             StdoutKind::OrcargoReport,
             Duration::from_secs(10),
             &AtomicBool::new(false),
+            super::Scanner::default(),
         );
         assert!(matches!(check.status, Err(ExecutionError::OutputLimit)));
     }
