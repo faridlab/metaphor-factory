@@ -35,7 +35,8 @@ pub(crate) const RECEIPTS_VERSION: u32 = 22;
 pub(crate) const OVERLAP_VERSION: u32 = 23;
 pub(crate) const PLANNING_VERSION: u32 = 25;
 const CHECKPOINT_VERSION: u32 = 28;
-const SCHEMA_VERSION: u32 = CHECKPOINT_VERSION;
+pub(crate) const NOTICE_VERSION: u32 = 32;
+const SCHEMA_VERSION: u32 = NOTICE_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -328,7 +329,30 @@ const CHECKPOINT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_checkpoints (
     receipts TEXT NOT NULL DEFAULT '{}'
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 20] = [
+// A zero run ID denotes the whole queue or Factory state directory.
+const NOTICE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS operation_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    operation TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    UNIQUE(operation, run_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY,
+    fact TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    run_id INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'waiting',
+    created_at INTEGER NOT NULL,
+    sent_at INTEGER,
+    reminded_at INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER,
+    closed_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS open_notice ON notices(fact) WHERE closed_at IS NULL;";
+
+const ADDED_TABLES: [(u32, &str); 21] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -349,6 +373,7 @@ const ADDED_TABLES: [(u32, &str); 20] = [
     (OVERLAP_VERSION, OVERLAP_SCHEMA),
     (PLANNING_VERSION, PLANNING_SCHEMA),
     (CHECKPOINT_VERSION, CHECKPOINT_SCHEMA),
+    (NOTICE_VERSION, NOTICE_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

@@ -89,7 +89,7 @@ fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::
             .pragma_update(None, "user_version", version)?;
         drop(store);
         let upgraded = Store::open_for_write(&path)?;
-        assert_eq!(schema_version(&upgraded.connection)?, 28);
+        assert_eq!(schema_version(&upgraded.connection)?, 32);
         upgraded
             .connection
             .prepare("SELECT report FROM overlap_estimates")?;
@@ -117,7 +117,7 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 28);
+        assert_eq!(schema_version(db)?, 32);
         db.execute_batch("DROP TABLE run_checkpoints; DROP TABLE technical_plans;")?;
         db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE criterion_gates; DROP TABLE local_reviews;")?;
         if version < 21 {
