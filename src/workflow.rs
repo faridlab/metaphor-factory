@@ -27,6 +27,7 @@ use crate::{
     provider::{Adapter, ProviderError, Request, Role},
     review::ReviewPolicy,
     run::{RunId, RunStatus},
+    secret_scan::{Exception, ScanError, Scanner},
     store::{RecordedAttempt, Store, StoreError},
     supervisor::ExecutionError,
     worktree::{Changes, RepositoryWriter, Worktree, WorktreeError},
@@ -55,6 +56,8 @@ struct PolicyDocument {
     remediation: Remediation,
     gates: Vec<Gate>,
     #[serde(default)]
+    secret_exceptions: Vec<Exception>,
+    #[serde(default)]
     metaphor_done: bool,
     providers: Option<ProviderPolicy>,
     integration: Option<crate::integration::IntegrationPolicy>,
@@ -80,6 +83,14 @@ impl Policy {
             return Err(WorkflowError::Policy);
         }
         let document: PolicyDocument = serde_json::from_slice(bytes)?;
+        let mut fingerprints = BTreeSet::new();
+        if document
+            .secret_exceptions
+            .iter()
+            .any(|item| !item.valid() || !fingerprints.insert(&item.fingerprint))
+        {
+            return Err(WorkflowError::SecretExceptions);
+        }
         if document.remediation.gate_attempts > 5 {
             return Err(WorkflowError::RepairLimit);
         }
@@ -157,6 +168,10 @@ impl Policy {
             .integration
             .as_ref()
             .map(|policy| (policy, self.digest.as_str()))
+    }
+
+    pub(crate) fn scanner<'a>(&'a self, state: &'a Path) -> Scanner<'a> {
+        Scanner::new(state, &self.document.secret_exceptions)
     }
 
     fn requires_pull_request(&self) -> bool {
@@ -264,6 +279,12 @@ pub struct Inputs<'a> {
     pub worker: Option<&'a Worker>,
 }
 
+impl Inputs<'_> {
+    fn scanner(&self) -> Scanner<'_> {
+        self.policy.scanner(self.state_dir)
+    }
+}
+
 #[derive(Serialize)]
 pub struct ReviewReady {
     pub run: RunId,
@@ -275,6 +296,12 @@ pub struct ReviewReady {
 
 #[derive(Debug, Error)]
 pub enum WorkflowError {
+    #[error(transparent)]
+    Secret(#[from] ScanError),
+    #[error(
+        "secret_exceptions require unique lowercase fingerprints, a reason and an expiry date (YYYY-MM-DD)"
+    )]
+    SecretExceptions,
     #[error(
         "workflow policy requires approved write paths, gates, a timeout and one to three attempts"
     )]
@@ -532,7 +559,15 @@ fn final_status(
             ),
             Ok(()),
         ) => RunStatus::Cancelled,
-        (Err(WorkflowError::GateHeld(_)), Ok(())) => RunStatus::GateHeld,
+        (
+            Err(
+                WorkflowError::GateHeld(_)
+                | WorkflowError::Secret(_)
+                | WorkflowError::Gate(GateError::Secret(_))
+                | WorkflowError::Approval(ApprovalError::Secret(_)),
+            ),
+            Ok(()),
+        ) => RunStatus::GateHeld,
         (Err(_), Ok(())) => RunStatus::Failed,
     }
 }
@@ -627,7 +662,10 @@ pub fn resume_shared_review(
             (checkout, &tested),
             cancel,
         ) {
-            if matches!(error, WorkflowError::GateHeld(_)) {
+            if matches!(
+                error,
+                WorkflowError::GateHeld(_) | WorkflowError::Gate(GateError::Secret(_))
+            ) {
                 store.set_status(input.run, RunStatus::GateHeld)?;
             }
             return Err(error);
@@ -663,6 +701,7 @@ fn check_completion(
         (
             Duration::from_secs(input.policy.document.timeout_seconds),
             cancel,
+            input.scanner(),
         ),
     )?;
     let artifact = input
@@ -736,7 +775,11 @@ fn stages(
     fs::create_dir_all(input.state_dir.join("artifacts"))?;
     fs::create_dir(&artifact_dir)?;
     let pending_plan = artifact_dir.join("plan.pending");
-    write_record(&pending_plan, &input.policy.plan())?;
+    let plan = input.policy.plan();
+    input
+        .scanner()
+        .check("plan.json", &serde_json::to_string(&plan)?)?;
+    write_record(&pending_plan, &plan)?;
     fs::rename(pending_plan, artifact_dir.join("plan.json"))?;
     if input.policy.requires_pull_request() {
         write_record(
@@ -776,7 +819,9 @@ fn stages(
         }
         let changes = round.implement(implementation, &prompt, &parent)?;
         store.set_status(input.run, RunStatus::Checking)?;
-        let patch = if round.number.is_some() {
+        let patch = checkout.patch(&changes.tested)?;
+        input.scanner().patch(&patch)?;
+        if round.number.is_some() {
             repair::record(
                 input,
                 &checkout,
@@ -784,13 +829,12 @@ fn stages(
                 &parent,
                 &changes,
                 &mut protected,
-            )?
-        } else {
-            String::new()
-        };
+                &patch,
+            )?;
+        }
         match round.verify(&changes.tested, &directory)? {
             Verification::Passed(records, evidence) => {
-                return round.review(&changes, reviewer, &records, evidence);
+                return round.review(&changes, reviewer, &records, evidence, &patch);
             }
             Verification::Failed(failure) => {
                 let Some(number) = round.number.filter(|number| *number <= limit) else {
@@ -857,12 +901,16 @@ impl Round<'_> {
         parent: &Revision,
     ) -> Result<Changes, WorkflowError> {
         let policy = &self.input.policy.document;
+        self.input
+            .scanner()
+            .check("implementation prompt", prompt)?;
         self.invoke(adapter, prompt, parent)?;
         self.check_owner()?;
         let subject = policy
             .commit_subject
             .as_deref()
             .unwrap_or("Apply scoped Factory task");
+        self.input.scanner().check("commit subject", subject)?;
         Ok(self
             .checkout
             .commit_with_subject(&policy.write_paths, subject, parent)?)
@@ -947,7 +995,7 @@ impl Round<'_> {
                 input.environment,
                 timeout,
                 cancel,
-                input.worker,
+                (input.worker, input.scanner()),
             )?;
             record.bind_policy(&input.policy.digest);
             record.persist(&input.state_dir.join(&artifact))?;
@@ -972,6 +1020,7 @@ impl Round<'_> {
         reviewer: &mut impl Adapter,
         records: &[GateRecord],
         evidence: Vec<Evidence>,
+        patch: &str,
     ) -> Result<ReviewReady, WorkflowError> {
         let Self {
             store,
@@ -999,7 +1048,6 @@ impl Round<'_> {
         })?;
         let handoff_path = input.state_dir.join(artifacts).join("handoff.json");
         write_record(&handoff_path, &handoff)?;
-        let patch = checkout.patch(&changes.tested)?;
         let checks = assess_checks(input, checkout, changes, artifacts)?;
         let body = format!(
             "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n{patch}",
@@ -1011,6 +1059,7 @@ impl Round<'_> {
             return Err(WorkflowError::Input);
         }
         let review = context::assemble(checkout.path(), input.scope, Role::Review, &body, None)?;
+        input.scanner().check("review prompt", &review.prompt)?;
         write_record(
             &input.state_dir.join(artifacts).join("review-context.json"),
             &review.snapshot,
@@ -1044,7 +1093,12 @@ impl Round<'_> {
             },
             checks,
             input.policy.requires_pull_request(),
-        )?;
+            input.scanner(),
+        );
+        if let Err(ApprovalError::Secret(error)) = &review {
+            error.incident(&input.state_dir.join(artifacts), changes.tested.as_str())?;
+        }
+        let review = review?;
         write_record(
             &input.state_dir.join(artifacts).join("review-status.json"),
             &serde_json::json!({"findings": review.findings.len()}),

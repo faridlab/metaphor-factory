@@ -66,6 +66,9 @@ impl Store {
         if reason.is_empty() || reason.chars().any(char::is_control) {
             return Err(ApprovalError::MissingReason);
         }
+        let scanner = crate::secret_scan::Scanner::new(self.state_dir()?, &[]);
+        scanner.check("decision operator", operator)?;
+        scanner.check("decision reason", reason)?;
         let tx = self.connection.unchecked_transaction()?;
         let (attempt, policy, checkout, severity, summary) = tx.query_row(
             "SELECT r.attempt_id, r.policy, r.worktree, f.severity, f.summary

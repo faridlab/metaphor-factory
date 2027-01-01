@@ -33,6 +33,9 @@ pub enum Disposition {
 
 #[derive(Debug, Error)]
 pub enum DitError {
+    #[cfg(unix)]
+    #[error(transparent)]
+    Secret(#[from] crate::secret_scan::ScanError),
     #[error("could not start the DIT CLI: {0}")]
     Execute(#[from] std::io::Error),
     #[error("DIT {command} failed: {status}")]
@@ -535,6 +538,12 @@ impl Tracker<'_> {
         command: &'static str,
         args: &[&str],
     ) -> Result<Vec<u8>, DitError> {
+        #[cfg(unix)]
+        if command == "issue"
+            && let ["comment", _, body] = args
+        {
+            crate::secret_scan::Scanner::default().check("DIT comment", body)?;
+        }
         let mut child = Command::new("dit");
         child
             .env_remove("DIT_WORKSPACE")

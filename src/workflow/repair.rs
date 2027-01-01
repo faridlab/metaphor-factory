@@ -46,10 +46,10 @@ pub(super) fn record(
     parent: &Revision,
     changes: &Changes,
     protected: &mut BTreeSet<PathBuf>,
-) -> Result<String, WorkflowError> {
+    patch: &str,
+) -> Result<(), WorkflowError> {
     let dir = input.state_dir.join(directory);
     write_record(&dir.join("changes.json"), changes)?;
-    let patch = checkout.patch(&changes.tested)?;
     write_private(&dir.join("changes.patch"), patch.as_bytes())?;
     let assess = |from| {
         check_changes::assess(checkout.path(), from, &changes.tested).map_err(ApprovalError::from)
@@ -87,7 +87,7 @@ pub(super) fn record(
             "repair reverted the entire task".to_owned(),
         ));
     }
-    Ok(patch)
+    Ok(())
 }
 
 pub(super) fn prompt(

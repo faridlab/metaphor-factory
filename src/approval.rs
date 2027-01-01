@@ -16,6 +16,7 @@ use crate::{
     handoff::{EvidenceSource, GateOutcome, Handoff, Revision},
     review::{Finding, RecordedFinding, ReviewOutput, Severity},
     run::RunId,
+    secret_scan::{ScanError, Scanner},
     store::{RecordedAttempt, Store, StoreError},
 };
 
@@ -44,6 +45,8 @@ pub struct Approval {
 
 #[derive(Debug, Error)]
 pub enum ApprovalError {
+    #[error(transparent)]
+    Secret(#[from] ScanError),
     #[error("the revision or clean worktree no longer matches the review")]
     Stale,
     #[error("the review policy, handoff, or mandatory gate evidence does not match this run")]
@@ -102,7 +105,7 @@ impl Store {
             return Err(ApprovalError::Stale);
         }
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
-        self.record_review_with_checks(run, input, checks, false)
+        self.record_review_with_checks(run, input, checks, false, Scanner::default())
     }
 
     pub(crate) fn record_review_with_checks(
@@ -111,6 +114,7 @@ impl Store {
         input: &ReviewInput<'_>,
         checks: Assessment,
         requires_pull_request: bool,
+        scanner: Scanner<'_>,
     ) -> Result<Findings, ApprovalError> {
         let handoff = input.handoff.details();
         if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
@@ -145,7 +149,7 @@ impl Store {
         let checkout = checkout.to_str().ok_or(ApprovalError::Path)?;
         let attempt = self.review_attempt(run, input.result)?;
 
-        let report: ReviewOutput = serde_json::from_str(input.result.output())?;
+        let report = checked_review(scanner, input.result.output())?;
         let mut identities = BTreeMap::new();
         let mut findings = Vec::new();
         let mut blocking = 0;
@@ -235,6 +239,7 @@ impl Store {
     ) -> Result<Approval, ApprovalError> {
         self.ensure_current(run)?;
         let operator = operator.trim();
+        Scanner::new(self.state_dir()?, &[]).check("approval operator", operator)?;
         if operator.is_empty() || operator.chars().any(char::is_control) {
             return Err(ApprovalError::MissingOperator);
         }
@@ -303,6 +308,27 @@ impl Store {
         tx.commit()?;
         Ok((approval, publication))
     }
+}
+
+fn checked_review(scanner: Scanner<'_>, text: &str) -> Result<ReviewOutput, ApprovalError> {
+    // Check decoded strings too. JSON escapes can split a credential in the wire format.
+    scanner.check("review-details.json", text)?;
+    let report: ReviewOutput = serde_json::from_str(text)?;
+    scanner.check("review-details.json", &report.summary)?;
+    for item in &report.findings {
+        for field in [
+            &item.category,
+            &item.summary,
+            &item.failure_scenario,
+            &item.suggested_fix,
+        ] {
+            scanner.check("review-details.json", field)?;
+        }
+        if let Some(file) = &item.file {
+            scanner.check("review-details.json", &file.to_string_lossy())?;
+        }
+    }
+    Ok(report)
 }
 
 pub(crate) fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), ApprovalError> {

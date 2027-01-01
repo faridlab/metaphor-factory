@@ -35,6 +35,8 @@ pub mod provider;
 pub mod queue;
 pub mod review;
 pub mod run;
+#[cfg(unix)]
+mod secret_scan;
 pub mod store;
 #[cfg(unix)]
 pub mod supervisor;

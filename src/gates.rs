@@ -15,6 +15,7 @@ use crate::{
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
     isolation::{IsolationError, MountAccess, Worker},
+    secret_scan::{ScanError, Scanner},
     supervisor::ExecutionError,
 };
 
@@ -152,15 +153,15 @@ impl GateRecord {
         outcome: GateOutcome,
         orcargo: Option<OrcargoOutcome>,
         failure_reason: Option<GateFailure>,
-        mut check: GateCheck,
-    ) -> Self {
+        mut check: GateCheck<'_>,
+    ) -> Result<Self, GateError> {
         let exit_code = check
             .status
             .as_ref()
             .ok()
             .and_then(std::process::ExitStatus::code);
-        let (log, output_truncated) = check.diagnostics();
-        Self {
+        let (log, output_truncated) = check.diagnostics()?;
+        Ok(Self {
             name,
             revision,
             environment: environment.to_owned(),
@@ -180,7 +181,7 @@ impl GateRecord {
                 policy: None,
             }),
             log,
-        }
+        })
     }
 
     pub(crate) fn with_environment_variables(mut self, names: Vec<String>) -> Self {
@@ -252,6 +253,8 @@ impl GateRecord {
 
 #[derive(Debug, Error)]
 pub enum GateError {
+    #[error(transparent)]
+    Secret(#[from] ScanError),
     #[error(transparent)]
     Isolation(#[from] IsolationError),
     #[error("gate, executable, and environment must be explicitly named")]
@@ -404,7 +407,14 @@ impl Gate {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<GateRecord, GateError> {
-        self.run_with_worker(root, revision, environment, timeout, cancel, None)
+        self.run_with_worker(
+            root,
+            revision,
+            environment,
+            timeout,
+            cancel,
+            (None, Scanner::default()),
+        )
     }
 
     pub(crate) fn verify_worker(&self) -> Result<(), IsolationError> {
@@ -442,11 +452,13 @@ impl Gate {
         environment: &str,
         timeout: Duration,
         cancel: &AtomicBool,
-        worker: Option<&Worker>,
+        (worker, scanner): (Option<&Worker>, Scanner<'_>),
     ) -> Result<GateRecord, GateError> {
         if self.name.trim().is_empty() || environment.trim().is_empty() {
             return Err(GateError::MissingName);
         }
+        scanner.check("gate name", &self.name)?;
+        scanner.check("gate environment", environment)?;
         verify_revision(root, revision)?;
         let mut command = self.command(root)?;
         let environment_variables = if let Some(worker) = worker {
@@ -460,7 +472,11 @@ impl Gate {
             Operation::Native { .. } => StdoutKind::Diagnostic,
             Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
         };
-        let check = GateCheck::run(command, stdout, timeout, cancel);
+        scanner.check("gate command", &command.get_program().to_string_lossy())?;
+        for argument in command.get_args() {
+            scanner.check("gate command", &argument.to_string_lossy())?;
+        }
+        let check = GateCheck::run(command, stdout, timeout, cancel, scanner);
         let (mut outcome, orcargo, mut failure) = match &check.status {
             Err(error) => (
                 GateOutcome::Unavailable,
@@ -514,7 +530,7 @@ impl Gate {
             orcargo,
             failure,
             check,
-        )
+        )?
         .with_environment_variables(environment_variables))
     }
 
