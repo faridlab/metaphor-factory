@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
@@ -80,9 +81,15 @@ fn stop_group(path: &Path) -> anyhow::Result<()> {
     else {
         return Ok(());
     };
-    if identity(pid)?.as_deref() == Some(record.as_str()) {
+    let started = Instant::now();
+    while identity(pid)?.as_deref() == Some(record.as_str()) {
         match killpg(Pid::from_raw(pid), Signal::SIGKILL) {
-            Ok(()) | Err(Errno::ESRCH) => (),
+            Ok(()) | Err(Errno::ESRCH) => return Ok(()),
+            // macOS refuses the signal while an exited group waits for its own
+            // supervisor to collect it. Report only a refusal that lasts.
+            Err(Errno::EPERM) if started.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
             Err(error) => return Err(error.into()),
         }
     }

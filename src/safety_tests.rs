@@ -182,3 +182,28 @@ fn stale_start_time_spares_a_live_group() -> anyhow::Result<()> {
     child.wait()?;
     result
 }
+
+#[test]
+fn a_group_waiting_for_collection_does_not_fail_the_stop() -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let dir = tempfile::tempdir()?;
+    let _scope = enter(dir.path(), &Watchdog::default(), None);
+    let mut child = std::process::Command::new("sleep")
+        .arg("15")
+        .process_group(0)
+        .spawn()?;
+    let record = processes::record(child.id());
+    // Its supervisor ended it first and collects it a moment later.
+    child.kill()?;
+    let collector = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        child.wait()
+    });
+    stop(dir.path(), "drill")?;
+    let result = stop_workers(dir.path(), None);
+    collector
+        .join()
+        .map_err(|_| anyhow::anyhow!("collector failed"))??;
+    anyhow::ensure!(record?.is_some(), "no process identity");
+    result
+}

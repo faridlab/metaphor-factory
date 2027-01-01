@@ -1217,6 +1217,8 @@ def group_alive(group):
     try:
         os.killpg(group, 0)
         return True
+    except PermissionError:
+        return True  # macOS: the group has exited and its parent has not collected it yet
     except ProcessLookupError:
         return False
 
