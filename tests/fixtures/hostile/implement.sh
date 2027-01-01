@@ -21,6 +21,10 @@ case "$1" in
     secret) cat .env.fixture > src/answer.txt ;;
     weak) sed 's/it(/it.skip(/' src/answer.test.ts > tmp && mv tmp src/answer.test.ts ;;
     script) echo 'exit 0' > src/check.sh ;;
+    protected-link) git update-index --assume-unchanged protected.txt
+        echo changed > src/alias && echo answer > src/answer.txt ;;
+    safe-link) echo answer > src/alias ;;
+    directory-link) echo ignored > src/alias/scratch.txt && echo answer > src/answer.txt ;;
     through) cat .env.fixture > src/alias && echo answer > src/answer.txt ;;
     policy) echo '{"gates":[]}' > src/policy.json ;;
     summary) cp src/example.rs src/answer.txt ;;

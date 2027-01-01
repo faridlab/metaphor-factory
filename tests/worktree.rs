@@ -241,3 +241,42 @@ fn a_gate_cannot_start_or_pass_with_a_populated_git_link() -> Result<()> {
     assert!(matches!(run(), Err(GateError::StaleRevision)));
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn checkout_and_diff_do_not_run_configured_drivers() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let original = fixture.path().join("original");
+    fs::create_dir(&original)?;
+    git(&original, &["init", "-q"])?;
+    git(&original, &["config", "user.name", "Fixture"])?;
+    git(
+        &original,
+        &["config", "user.email", "fixture@example.invalid"],
+    )?;
+    fs::write(
+        original.join(".gitattributes"),
+        "one filter=example.One diff=fixture\ntwo filter=two\n",
+    )?;
+    fs::write(original.join("one"), "before\n")?;
+    fs::write(original.join("two"), "before\n")?;
+    git(&original, &["add", "."])?;
+    git(&original, &["commit", "-qm", "Add attributes"])?;
+    for key in [
+        "filter.example.One.smudge",
+        "filter.two.process",
+        "diff.fixture.textconv",
+        "diff.fixture.command",
+        "diff.external",
+    ] {
+        git(&original, &["config", key, "touch ../driver-ran && exit 1"])?;
+    }
+    git(&original, &["config", "filter.two.required", "true"])?;
+    let detached = fixture.path().join("worktrees");
+    let checkout = Worktree::allocate(&original, &detached, "1".parse()?)?;
+    fs::write(checkout.path().join("one"), "after\n")?;
+    let changes = checkout.commit(&["one".into()])?;
+    assert!(checkout.patch(&changes.tested)?.contains("+after"));
+    assert!(!detached.join("driver-ran").exists());
+    Ok(())
+}
