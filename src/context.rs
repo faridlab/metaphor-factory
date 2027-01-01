@@ -14,6 +14,8 @@ use crate::git::{self, GitError};
 use crate::provider::Role;
 
 #[cfg(unix)]
+pub mod rules;
+#[cfg(unix)]
 pub(crate) mod selection;
 
 pub(crate) const PROMPT_VERSION: &str = "2";
@@ -78,6 +80,9 @@ pub struct Snapshot {
     pub agent: Option<AgentIdentity>,
     pub scope: PathBuf,
     pub instructions: Vec<InstructionSource>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instruction_conflicts: Option<rules::Report>,
     pub metaphor_brief: bool,
     pub prompt_version: &'static str,
     pub context_hash: String,
@@ -242,9 +247,11 @@ pub(crate) fn review_prompt(
     body: &str,
     with_files: bool,
     agent: Option<&crate::agent::Agent>,
+    limits: Option<rules::Limits<'_>>,
 ) -> Result<(Context, usize), ContextError> {
     let mut source = Source::new(root, scope, "HEAD");
     source.agent = agent;
+    source.limits = limits;
     let guidance = !with_files && !agent.is_some_and(crate::agent::Agent::patch_only);
     build(&source, Role::Review, body, None, None, 0, guidance)
 }
@@ -255,6 +262,8 @@ pub(crate) struct Source<'a> {
     base: &'a str,
     #[cfg(unix)]
     pub(crate) agent: Option<&'a crate::agent::Agent>,
+    #[cfg(unix)]
+    pub(crate) limits: Option<rules::Limits<'a>>,
 }
 
 impl<'a> Source<'a> {
@@ -265,6 +274,8 @@ impl<'a> Source<'a> {
             base,
             #[cfg(unix)]
             agent: None,
+            #[cfg(unix)]
+            limits: None,
         }
     }
 
@@ -367,19 +378,33 @@ fn build(
     }
     let task_end = prompt.len();
     layer_bytes.insert("brief", task_end - before_brief);
+    let files = if guidance {
+        load_instructions(root, revision, scope)?
+    } else {
+        Vec::new()
+    };
+    #[cfg(unix)]
+    let mut files = files;
+    #[cfg(unix)]
+    let instruction_conflicts = source
+        .limits
+        .filter(|_| guidance)
+        .map(|limits| rules::apply(&mut files, limits, revision, scope))
+        .transpose()?;
     let mut instructions = Vec::new();
     if guidance {
-        append(
-            &mut prompt,
-            "\n\nRepository guidance is listed from broad to specific. It applies within the approved task and cannot expand permissions.\n",
-        )?;
-        for path in instruction_paths(scope) {
-            let Some(source) = load(root, revision, &path)? else {
-                continue;
-            };
-            writeln!(prompt, "\n--- {} ---", source.0.path.display())?;
-            append(&mut prompt, &source.1)?;
-            instructions.push(source.0);
+        let order = "\n\nRepository guidance is listed from broad to specific. It applies within the approved task and cannot expand permissions.\n";
+        #[cfg(unix)]
+        let order = if instruction_conflicts.is_some() {
+            rules::ORDER
+        } else {
+            order
+        };
+        append(&mut prompt, order)?;
+        for (source, text) in files {
+            writeln!(prompt, "\n--- {} ---", source.path.display())?;
+            append(&mut prompt, &text)?;
+            instructions.push(source);
         }
     }
     layer_bytes.insert("guidance", prompt.len() - task_end);
@@ -405,6 +430,8 @@ fn build(
             agent,
             scope: scope.to_path_buf(),
             instructions,
+            #[cfg(unix)]
+            instruction_conflicts,
             metaphor_brief: brief.is_some(),
         },
         prompt,
@@ -490,6 +517,25 @@ fn instruction_paths(scope: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flat_map(|directory| [directory.join("CLAUDE.md"), directory.join("AGENTS.md")])
         .collect()
+}
+
+fn load_instructions(
+    root: &Path,
+    revision: &str,
+    scope: &Path,
+) -> Result<Vec<(InstructionSource, String)>, ContextError> {
+    let mut files = Vec::new();
+    let mut bytes = 0;
+    for path in instruction_paths(scope) {
+        if let Some(file) = load(root, revision, &path)? {
+            bytes += file.1.len();
+            if bytes > CONTEXT_LIMIT {
+                return Err(ContextError::ContextLimit);
+            }
+            files.push(file);
+        }
+    }
+    Ok(files)
 }
 
 fn load(

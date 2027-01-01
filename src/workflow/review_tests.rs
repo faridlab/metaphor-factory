@@ -409,6 +409,7 @@ fn existing_policies_keep_their_digest_and_single_patch_prompt() -> anyhow::Resu
         "handoff",
         policy.review_with_files(),
         None,
+        None,
     )?;
     prompt.prompt.insert_str(offset, "patch");
     let previous = context::assemble(

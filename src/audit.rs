@@ -50,6 +50,9 @@ pub struct RunAudit {
     pub questions: Vec<crate::workflow::questions::Wait>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub instruction_conflicts: Option<crate::context::rules::Report>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub change_size: Option<crate::workflow::change_size::Report>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -813,6 +816,8 @@ impl Store {
             health: None,
             #[cfg(unix)]
             questions: self.question_waits(id)?,
+            #[cfg(unix)]
+            instruction_conflicts: self.instruction_conflicts(id)?,
             #[cfg(unix)]
             change_size: self.change_size(id)?,
             #[cfg(unix)]

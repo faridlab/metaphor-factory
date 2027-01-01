@@ -45,6 +45,7 @@ mod decisions;
 pub mod definition;
 use definition::Kind;
 mod hidden;
+mod instructions;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
 mod migrations;
@@ -89,6 +90,8 @@ pub(crate) struct ContextPolicy {
     pub(crate) decision_paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) decision_sources: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instruction_conflicts: Option<instructions::Settings>,
     #[serde(skip)]
     pub(crate) bound: std::collections::BTreeMap<String, DecisionSource>,
 }
@@ -1024,9 +1027,6 @@ fn execute_with_dispatch(
             resume::start(store, input, &claim, archive)?;
         }
         safety::check()?;
-        if resuming && input.worker.is_some() && !input.policy.requires_criteria() {
-            implementation.verify_worker_host(input.state_dir, tracker, cancel)?;
-        }
         let task = prepare_criteria(
             store,
             tracker,
@@ -1034,6 +1034,7 @@ fn execute_with_dispatch(
             &revision_input,
             implementation,
             cancel,
+            resuming,
         )?;
         let revision_input = Inputs {
             task: task.as_deref().unwrap_or(revision_input.task),
@@ -1169,9 +1170,14 @@ fn prepare_criteria(
     input: &Inputs<'_>,
     implementation: &mut impl Adapter,
     cancel: &AtomicBool,
+    resuming: bool,
 ) -> Result<Option<String>, WorkflowError> {
+    instructions::preflight(store, input)?;
     let review = &input.policy.document.review;
     if !review.require_criteria {
+        if (resuming || input.policy.checks_instructions()) && input.worker.is_some() {
+            implementation.verify_worker_host(input.state_dir, tracker, cancel)?;
+        }
         return Ok(None);
     }
     let task = store.snapshot_criteria(tracker, reference, input, review)?;
@@ -1369,7 +1375,10 @@ impl Store {
         tested: Option<&Revision>,
     ) -> Result<(), WorkflowError> {
         safety::check()?;
-        let question = self.pending_question(run)?.map(|q| q.comment());
+        let question = self
+            .pending_question(run)?
+            .map(|q| q.comment())
+            .or(self.instruction_question(run)?);
         if let Tracker::Shared(shared) = tracker {
             let disposition = if tested.is_some() {
                 Disposition::ReadyForReview
@@ -1444,6 +1453,9 @@ pub fn resume_failure(
         RunStatus::Cancelled
     } else if let Some(record) = store.pending_question(run)? {
         store.hold_question(run, record.status())?;
+        return Ok(());
+    } else if store.instruction_question(run)?.is_some() {
+        store.hold_question(run, RunStatus::NeedsInput)?;
         return Ok(());
     } else if store.not_reproduced(run).map_err(StoreError::from)? {
         RunStatus::NotReproduced
@@ -2140,7 +2152,7 @@ fn run_rounds(
         input: &scoped,
         ..round
     };
-    let project = round.implementation_context()?;
+    let project = round.implementation_context(reviewer)?;
     if operations
         .first()
         .is_some_and(|op| op.kind == Kind::Reproduce)
@@ -2232,7 +2244,10 @@ struct Round<'a> {
 }
 
 impl Round<'_> {
-    fn implementation_context(&self) -> Result<context::Context, WorkflowError> {
+    fn implementation_context(
+        &self,
+        reviewer: &mut impl Adapter,
+    ) -> Result<context::Context, WorkflowError> {
         let input = self.input;
         let checkout = self.checkout;
         let mut implementation_task = implementation_task(self.store, input)?;
@@ -2240,7 +2255,7 @@ impl Round<'_> {
             plan.append_to(implementation_task.get_or_insert_with(|| input.task.to_owned()))?;
         }
         questions::prompt(self.store, input, &mut implementation_task)?;
-        let project = input.policy.implementation_with_feedback(
+        let mut project = input.policy.implementation_with_feedback(
             checkout.path(),
             input.scope,
             checkout.base().as_str(),
@@ -2248,6 +2263,7 @@ impl Round<'_> {
             implementation_task.as_deref(),
             input.brief,
         )?;
+        self.instruction_report(&mut project.snapshot, reviewer)?;
         write_record(
             &input
                 .state_dir

@@ -12,6 +12,8 @@ mod findings_cli;
 #[cfg(unix)]
 mod health_cli;
 #[cfg(unix)]
+mod instruction_cli;
+#[cfg(unix)]
 mod intake;
 #[cfg(unix)]
 mod notify_cli;
@@ -249,6 +251,9 @@ enum RunCommand {
     /// Show local questions, their digests, revisions and operator decisions.
     #[cfg(unix)]
     Questions { id: RunId },
+    /// Acknowledge which instruction applies or ignore a request that exceeds policy.
+    #[cfg(unix)]
+    DecideInstruction(instruction_cli::Decision),
     /// Answer the exact batch shown by run questions.
     #[cfg(unix)]
     Answer(AnswerArgs),
@@ -619,7 +624,15 @@ fn explain_context(
         } else if policy.uses_agents() {
             policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
         }
-        policy.implementation_context(root, scope, base, task, None)?
+        let mut preview = policy.implementation_context(root, scope, base, task, None)?;
+        if policy.checks_instructions() && config.try_exists()? {
+            let database = Config::load(config)?.database_path();
+            if database.try_exists()? {
+                Store::open_for_read(&database)?
+                    .apply_instruction_decisions(root, &mut preview.snapshot)?;
+            }
+        }
+        preview
     } else {
         context::implementation(root, scope, base, task, None, context::DEFAULT_BUDGET)?
     };
@@ -638,7 +651,8 @@ fn describe_context(
     stdout: impl Write,
 ) -> anyhow::Result<()> {
     let selected = target.resolve(config)?;
-    let record = Store::open_for_read(&config.database_path())?.run(run)?;
+    let store = Store::open_for_read(&config.database_path())?;
+    let record = store.run(run)?;
     let description = format!(
         "DIT {} issue #{}",
         record.task.tracker(),
@@ -661,7 +675,13 @@ fn describe_context(
         &description,
         brief.as_deref(),
     )?;
-    write_json(stdout, &prepared.snapshot)
+    let snapshot = prepared.snapshot;
+    #[cfg(unix)]
+    let snapshot = context::Snapshot {
+        instruction_conflicts: store.instruction_conflicts(run)?,
+        ..snapshot
+    };
+    write_json(stdout, &snapshot)
 }
 
 #[cfg(unix)]
@@ -827,10 +847,9 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             write_json(stdout, &store.audit(id)?)
         }
         #[cfg(unix)]
-        RunCommand::Questions { id } => {
-            let store = Store::open_for_read(&config.database_path())?;
-            write_json(stdout, &store.questions(id)?)
-        }
+        RunCommand::Questions { id } => instruction_cli::questions(id, config, stdout),
+        #[cfg(unix)]
+        RunCommand::DecideInstruction(args) => instruction_cli::decide(&args, config, stdout),
         #[cfg(unix)]
         RunCommand::Answer(args) => answer(args, config, stdout),
         #[cfg(unix)]
@@ -999,6 +1018,14 @@ fn execute_workflow(
 #[cfg(unix)]
 fn question_hold(store: &Store, id: RunId) -> anyhow::Result<serde_json::Value> {
     let audit = store.audit(id)?;
+    if let Some(report) = audit
+        .instruction_conflicts
+        .filter(context::rules::Report::pending)
+    {
+        return Ok(
+            json!({"run_id":id,"status":audit.run.status,"hold_reason":"question","instruction_conflicts":report}),
+        );
+    }
     if let Some(wait) = audit.questions.last().filter(|q| q.answered_at.is_none()) {
         return Ok(
             json!({"run_id":id,"status":audit.run.status,"hold_reason":"question","question":wait}),

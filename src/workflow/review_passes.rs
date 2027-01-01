@@ -83,6 +83,7 @@ impl Round<'_> {
             body,
             input.policy.allows_review_files(),
             input.policy.bound_agent(Role::Review)?,
+            input.policy.instruction_limits(),
         )
         .map_err(|error| match error {
             ContextError::ContextLimit => WorkflowError::ReviewHeld(
@@ -93,6 +94,8 @@ impl Round<'_> {
         if review.snapshot.revision != changes.tested.as_str() {
             return Err(WorkflowError::ReviewMismatch);
         }
+        self.store
+            .apply_instruction_decisions(input.source, &mut review.snapshot)?;
         if let Some(settings) = input.policy.decisions() {
             review.add_decisions(
                 checkout.path(),

@@ -39,7 +39,8 @@ pub(crate) const SIZE_VERSION: u32 = 29;
 pub(crate) const HEALTH_VERSION: u32 = 30;
 pub(crate) const NOTICE_VERSION: u32 = 32;
 pub(crate) const QUESTIONS_VERSION: u32 = 34;
-const SCHEMA_VERSION: u32 = QUESTIONS_VERSION;
+pub(crate) const INSTRUCTIONS_VERSION: u32 = 36;
+const SCHEMA_VERSION: u32 = INSTRUCTIONS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -420,7 +421,7 @@ const QUESTIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_questions (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS questions_by_run ON run_questions(run_id, attempt_id);";
 
-const ADDED_TABLES: [(u32, &str); 24] = [
+const ADDED_TABLES: [(u32, &str); 25] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -445,6 +446,7 @@ const ADDED_TABLES: [(u32, &str); 24] = [
     (HEALTH_VERSION, HEALTH_SCHEMA),
     (NOTICE_VERSION, NOTICE_SCHEMA),
     (QUESTIONS_VERSION, QUESTIONS_SCHEMA),
+    (INSTRUCTIONS_VERSION, include_str!("instructions.sql")),
 ];
 
 #[derive(Debug, Error)]

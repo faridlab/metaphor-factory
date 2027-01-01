@@ -1,0 +1,36 @@
+use std::io::Write;
+
+use anyhow::Result;
+use clap::Args;
+use metaphor_factory::{run::RunId, store::Store};
+
+use crate::{Config, write_json};
+
+#[derive(Args)]
+pub(crate) struct Decision {
+    id: RunId,
+    /// Exact conflict ID from run audit.
+    #[arg(long)]
+    conflict: String,
+    #[arg(long)]
+    operator: String,
+    #[arg(long)]
+    reason: String,
+}
+
+pub(crate) fn decide(args: &Decision, config: &Config, stdout: impl Write) -> Result<()> {
+    let store = Store::open_for_write(&config.database_path())?;
+    store.decide_instruction(args.id, &args.conflict, &args.operator, &args.reason)?;
+    write_json(stdout, &store.audit(args.id)?.instruction_conflicts)
+}
+
+pub(crate) fn questions(id: RunId, config: &Config, stdout: impl Write) -> Result<()> {
+    let store = Store::open_for_read(&config.database_path())?;
+    if let Some(report) = store
+        .instruction_conflicts(id)?
+        .filter(metaphor_factory::context::rules::Report::pending)
+    {
+        return write_json(stdout, &report);
+    }
+    write_json(stdout, &store.questions(id)?)
+}

@@ -345,13 +345,18 @@ impl Tracker<'_> {
             "UPDATE run_questions SET posted=1 WHERE run_id=?1 AND answer IS NULL",
             [run.get()],
         )?;
+        store.connection.execute(
+            "UPDATE instruction_reports SET posted=1 WHERE run_id=?1 AND question IS NOT NULL",
+            [run.get()],
+        )?;
         Ok(())
     }
 
     #[cfg(unix)]
     fn question_posted(&self, store: &Store, claim: &Claim, run: RunId) -> Result<bool, DitError> {
         let (posted, key): (bool, String) = store.connection.query_row(
-            "SELECT posted,digest FROM run_questions WHERE run_id=?1 AND answer IS NULL",
+            "SELECT posted,digest FROM run_questions WHERE run_id=?1 AND answer IS NULL
+             UNION ALL SELECT posted,question FROM instruction_reports WHERE run_id=?1 AND question IS NOT NULL",
             [run.get()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
