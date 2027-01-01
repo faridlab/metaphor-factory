@@ -122,6 +122,20 @@ impl Suite<'_> {
         let mut failed_checks = Vec::new();
         let mut green = true;
         for (index, &name) in order.iter().enumerate() {
+            let good = job
+                .history
+                .join(format!("good-{}.json", digest(name.as_bytes())));
+            if job.resume_release && good.try_exists()? {
+                let saved: Value = serde_json::from_slice(&fs::read(&good)?)?;
+                ensure!(
+                    saved["name"] == name
+                        && saved["policy"] == job.policy.digest
+                        && proof(&saved).as_ref() == Some(&job.revision),
+                    "changed release gate receipt"
+                );
+                gates.push(saved);
+                continue;
+            }
             let dir = job.directory.join(format!("gate-{index}"));
             let check = self.check(name, &job.revision, &dir, cancel);
             let record = match check {
@@ -142,9 +156,6 @@ impl Suite<'_> {
             let receipt = dir.join("receipt.json");
             let evidence = json!({"name":name,"outcome":record.outcome,"receipt":receipt,
             "sha256":digest(&fs::read(&receipt)?),"revision":record.revision,"policy":job.policy.digest});
-            let good = job
-                .history
-                .join(format!("good-{}.json", digest(name.as_bytes())));
             if record.outcome == GateOutcome::Passed {
                 save(&good, &evidence)?;
             } else {

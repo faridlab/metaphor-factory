@@ -64,6 +64,9 @@ pub(crate) struct Config {
     #[cfg(unix)]
     pub(crate) weekly: Option<metaphor_factory::workflow::weekly::Settings>,
     #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) releases: BTreeMap<String, metaphor_factory::workflow::weekly::release::Settings>,
+    #[cfg(unix)]
     pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,
     #[cfg(unix)]
     pub(crate) unattended_worker: Option<metaphor_factory::isolation::WorkerConfig>,

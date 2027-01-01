@@ -56,6 +56,8 @@ use metaphor_factory::{
     handoff::{Handoff, MAX_HANDOFF_BYTES},
     provider::Role,
 };
+#[cfg(unix)]
+use weekly_cli::release;
 use workspace::WorkspaceError;
 
 #[derive(Parser)]
@@ -224,6 +226,12 @@ enum Command {
     Weekly {
         #[command(subcommand)]
         action: Option<metaphor_factory::workflow::weekly::Action>,
+    },
+    /// Prepare a local release, review it or verify published files.
+    #[cfg(unix)]
+    Release {
+        #[command(subcommand)]
+        action: metaphor_factory::workflow::weekly::release::Action,
     },
     /// Preview retention cleanup of finished Factory runs.
     #[cfg(unix)]
@@ -616,9 +624,9 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Queue { view } => queue(view, &cli.config, &config()?, stdout),
         #[cfg(unix)]
-        Command::Weekly { action } => {
-            weekly_cli::run(action.unwrap_or_default(), &config()?, &cli.config, stdout)
-        }
+        Command::Weekly { action } => weekly_cli::run(action, &config()?, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Release { action } => release(&action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
