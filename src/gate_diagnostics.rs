@@ -1,5 +1,6 @@
 //! Bounded diagnostics for gates. Raw bytes are held in memory only.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{self, Read};
 
@@ -30,7 +31,7 @@ pub(crate) struct Output {
     log: Excerpt,
     pending: Vec<u8>,
     overlong: bool,
-    inside_key: bool,
+    state: RedactionState,
 }
 
 impl Output {
@@ -73,15 +74,13 @@ impl Output {
     }
 
     fn append_bytes(&mut self, part: &[u8]) {
-        const KEY_HEADER: &[u8] = b"-----BEGIN ";
+        let scanned = if self.overlong { self.pending.len() } else { 0 };
         self.pending.extend_from_slice(part);
         if self.overlong || self.pending.len() > EDGE {
             self.overlong = true;
-            // A possible PEM header keeps following lines masked until an end marker.
-            self.inside_key |= self.pending.windows(KEY_HEADER.len()).any(|window| {
-                window.first() == Some(&b'-') && window.eq_ignore_ascii_case(KEY_HEADER)
-            });
-            let discard = self.pending.len().saturating_sub(KEY_HEADER.len() - 1);
+            self.state.keys.scan(&self.pending, scanned);
+            // Retain enough bytes to recognize a marker split between reads.
+            let discard = self.pending.len().saturating_sub(KEY_SUFFIX.len() - 1);
             self.pending.drain(..discard);
         }
     }
@@ -90,11 +89,10 @@ impl Output {
         if self.overlong {
             self.log.push("[overlong line omitted]\n".to_owned());
             self.log.truncated = true;
+            self.state.keys.begin = None;
         } else {
-            self.log.push(redactor.line(
-                &String::from_utf8_lossy(&self.pending),
-                &mut self.inside_key,
-            ));
+            self.log
+                .push(redactor.line(&String::from_utf8_lossy(&self.pending), &mut self.state));
         }
         self.overlong = false;
         self.pending.clear();
@@ -153,6 +151,49 @@ impl Excerpt {
     }
 }
 
+const KEY_SUFFIX: &[u8] = b"PRIVATE KEY-----";
+
+#[derive(Default)]
+struct KeyBlock {
+    inside: bool,
+    begin: Option<bool>,
+}
+
+impl KeyBlock {
+    // Check markers in order, including a complete block on one line.
+    fn scan(&mut self, bytes: &[u8], scanned: usize) -> bool {
+        let mut mask = self.inside;
+        for (index, byte) in bytes.iter().enumerate().skip(scanned) {
+            if !matches!(byte, b' ' | b'-') {
+                continue;
+            }
+            let prefix = &bytes[..=index];
+            let ends = |marker: &[u8]| {
+                prefix[prefix.len().saturating_sub(marker.len())..].eq_ignore_ascii_case(marker)
+            };
+            if ends(b"-----BEGIN ") {
+                self.begin = Some(true);
+            } else if ends(b"-----END ") {
+                self.begin = Some(false);
+            } else if prefix.ends_with(b"-----")
+                && let Some(begin) = self.begin.take()
+                && ends(KEY_SUFFIX)
+            {
+                self.inside = begin;
+                mask = true;
+            }
+        }
+        mask
+    }
+}
+
+#[derive(Default)]
+struct RedactionState {
+    keys: KeyBlock,
+    value: Option<Value>,
+    folded: bool,
+}
+
 pub(crate) struct Redactor {
     values: Vec<String>,
 }
@@ -168,37 +209,294 @@ impl Redactor {
         Self { values }
     }
 
-    pub(crate) fn text(&self, input: &str) -> String {
-        let mut inside_key = false;
+    fn command(&self, command: &std::process::Command) -> Vec<String> {
+        let mut args = vec![self.text(&command.get_program().to_string_lossy())];
+        let mut hide_next = false;
+        for item in command.get_args() {
+            let arg = item.to_string_lossy();
+            let hide = hide_next;
+            hide_next = arg.starts_with('-') && !arg.contains('=') && sensitive(&arg);
+            // One argument can contain arbitrary spaces, newlines or a shell script.
+            args.push(if hide || sensitive(&arg) {
+                "[redacted]".to_owned()
+            } else {
+                self.text(&arg)
+            });
+        }
+        args
+    }
+
+    fn text(&self, input: &str) -> String {
+        let mut state = RedactionState::default();
         input
             .split_inclusive('\n')
-            .map(|line| self.line(line, &mut inside_key))
+            .map(|line| self.line(line, &mut state))
             .collect()
     }
 
-    fn line(&self, input: &str, inside_key: &mut bool) -> String {
-        let lower = input.to_ascii_lowercase();
-        let begins_key = lower.contains("-----begin ") && lower.contains("private key-----");
-        let ends_key = lower.contains("-----end ") && lower.contains("private key-----");
-        *inside_key |= begins_key;
-        let redact = *inside_key || sensitive(&lower) || provider_token(&lower);
-        *inside_key &= !ends_key;
-        if redact {
-            return if input.ends_with('\n') {
-                "[redacted]\n"
-            } else {
-                "[redacted]"
-            }
-            .to_owned();
+    fn line(&self, input: &str, state: &mut RedactionState) -> String {
+        let key = state.keys.scan(input.as_bytes(), 0);
+        state.keys.begin = None;
+        // Hide known values first. Masking a field could leave only a part of one to match.
+        let mut known = input.trim_end_matches('\n').to_owned();
+        for value in &self.values {
+            known = known.replace(value, "[redacted]");
         }
-        self.values.iter().fold(input.to_owned(), |line, value| {
-            line.replace(value, "[redacted]")
+        let body = mask_url_user_info(&known);
+        let lower = body.to_ascii_lowercase();
+        let mut line = if state.value.is_some() || sensitive(&lower) || state.folded {
+            mask_fields(&body, state)
+        } else {
+            body.into_owned()
+        };
+        if key || provider_token(&lower) {
+            "[redacted]".clone_into(&mut line);
+        }
+        if input.ends_with('\n') {
+            line.push('\n');
+        }
+        line
+    }
+}
+
+fn mask_url_user_info(text: &str) -> Cow<'_, str> {
+    let mut output = String::new();
+    let mut copied = 0;
+    for (index, _) in text.match_indices("://") {
+        let scheme = text[..index]
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
+            .next()
+            .unwrap_or_default();
+        if !scheme.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let start = index + 3;
+        let authority = text[start..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"'))
+            .next()
+            .unwrap_or_default();
+        if let Some(at) = authority.rfind('@') {
+            output.push_str(&text[copied..start]);
+            output.push_str("[redacted]");
+            copied = start + at;
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    output.push_str(&text[copied..]);
+    Cow::Owned(output)
+}
+
+fn name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-')
+}
+
+fn file_extension(rest: &str) -> bool {
+    let Some(extension) = rest.strip_prefix('.') else {
+        return false;
+    };
+    // A dotted field such as secret.value=... still carries a value.
+    let suffix = extension
+        .trim_start_matches(|ch| name_char(ch) || ch == '.')
+        .trim_start();
+    extension.starts_with(char::is_alphanumeric)
+        && !suffix.starts_with('=')
+        && suffix
+            .strip_prefix(':')
+            .is_none_or(|location| location.starts_with(|ch: char| ch.is_ascii_digit()))
+}
+
+fn starts_duration(text: &str) -> bool {
+    let duration = if let Some(rest) = text.strip_prefix('(') {
+        let Some((time, _)) = rest.split_once(')') else {
+            return false;
+        };
+        time
+    } else {
+        text.split_whitespace().next().unwrap_or_default()
+    };
+    ["ms", "s", "µs", "us", "ns"].iter().any(|unit| {
+        duration.strip_suffix(unit).is_some_and(|number| {
+            number.starts_with(|c: char| c.is_ascii_digit())
+                && number.trim_end().parse::<f64>().is_ok()
         })
+    })
+}
+
+#[derive(Clone, Copy)]
+enum ValueKind {
+    Assignment,
+    Field,
+    Word,
+}
+
+// Return the text starting at the value. Leave qualified test names alone.
+fn next_value(mut text: &str) -> Option<(&str, ValueKind)> {
+    while let Some(start) = text.find(name_char) {
+        let word = &text[start..];
+        let end = word.find(|ch| !name_char(ch)).unwrap_or(word.len());
+        let (name, rest) = word.split_at(end);
+        if !sensitive(name) || rest.starts_with("::") {
+            text = rest;
+            continue;
+        }
+        let tail = rest.strip_prefix(['\'', '"']).unwrap_or(rest).trim_start();
+        if let Some(value) = tail.strip_prefix(['=', ':']) {
+            let kind =
+                if tail.starts_with('=') && !name.to_ascii_lowercase().contains("authorization") {
+                    ValueKind::Assignment
+                } else {
+                    ValueKind::Field
+                };
+            return Some((value.trim_start(), kind));
+        }
+        // A quoted field name can include dots or spaces.
+        if text[..start].ends_with('"')
+            && let Some((_, suffix)) = rest.split_once('"')
+            && let Some(value) = suffix.trim_start().strip_prefix(':')
+        {
+            return Some((value.trim_start(), ValueKind::Field));
+        }
+        // The sensitive word may itself be part of another field's value.
+        let prefix = text[..start].trim_end_matches(['\'', '"']).trim_end();
+        if prefix.ends_with('=') || prefix.ends_with("\":") {
+            return Some((text[prefix.len()..].trim_start(), ValueKind::Field));
+        }
+        text = rest;
+        if name.starts_with('-') {
+            return Some((rest.trim_start(), ValueKind::Field));
+        }
+        if tail.is_empty()
+            || tail.starts_with("...")
+            || tail.starts_with("panicked at ")
+            || rest.starts_with(", ")
+            || file_extension(rest)
+            || starts_duration(tail)
+        {
+            continue;
+        }
+        if rest.starts_with(char::is_whitespace) {
+            // Let a following field or option consume its own value.
+            let end = tail.find(|ch| !name_char(ch)).unwrap_or(tail.len());
+            let (next, suffix) = tail.split_at(end);
+            if sensitive(next)
+                && (next.starts_with('-') || suffix.trim_start().starts_with(['=', ':']))
+            {
+                continue;
+            }
+            return Some((tail, ValueKind::Word));
+        }
+        return Some((rest, ValueKind::Field));
+    }
+    None
+}
+
+fn mask_fields(mut text: &str, state: &mut RedactionState) -> String {
+    let mut output = String::new();
+    // An indented line can continue a header or a block value.
+    let folded = state.folded && text.starts_with([' ', '\t']);
+    state.folded = false;
+    loop {
+        let mut kind = ValueKind::Field;
+        if state.value.is_none() {
+            let Some((value, form)) = next_value(text) else {
+                output.push_str(text);
+                break;
+            };
+            let prefix = &text[..text.len() - value.len()];
+            kind = form;
+            output.push_str(prefix);
+            text = value;
+        }
+        state.folded |= !matches!(kind, ValueKind::Word);
+        output.push_str("[redacted]");
+        let Some(end) = state.value.get_or_insert_default().end(text, kind) else {
+            break;
+        };
+        state.value = None;
+        text = &text[end..];
+    }
+    if folded {
+        state.folded = true;
+        return "[redacted]".to_owned();
+    }
+    output
+}
+
+// A quoted string or a JSON container can span several lines of output.
+#[derive(Default)]
+struct Value {
+    quote: Option<char>,
+    depth: usize,
+}
+
+impl Value {
+    fn end(&mut self, text: &str, kind: ValueKind) -> Option<usize> {
+        if self.quote.is_none() && self.depth == 0 {
+            let start = text.trim_start();
+            if start.is_empty() {
+                return None;
+            }
+            if !start.starts_with(['"', '\'', '[', '{']) {
+                if matches!(kind, ValueKind::Word)
+                    && let Some(end) = text.find(char::is_whitespace)
+                {
+                    return Some(end);
+                }
+                // Spaces may be part of a credential. Only resume at another
+                // assignment, never inside a header or a padded token.
+                if matches!(kind, ValueKind::Assignment)
+                    && let Some(end) = start.find(char::is_whitespace)
+                {
+                    let next = start[end..].trim_start();
+                    if let Some((name, value)) = next.split_once('=')
+                        && !name.is_empty()
+                        && name.chars().all(name_char)
+                        && !value.is_empty()
+                        && !value.starts_with('=')
+                        && !start[..end].ends_with('\\')
+                    {
+                        return Some(text.len() - start.len() + end);
+                    }
+                }
+                return (!start.trim_end().ends_with('\\')).then_some(text.len());
+            }
+        }
+        let mut chars = text.char_indices();
+        while let Some((index, ch)) = chars.next() {
+            if let Some(quote) = self.quote {
+                if ch == '\\' {
+                    chars.next();
+                } else if ch == quote {
+                    self.quote = None;
+                }
+            } else {
+                match ch {
+                    '"' | '\'' => self.quote = Some(ch),
+                    '[' | '{' => self.depth += 1,
+                    ']' | '}' => self.depth -= 1,
+                    _ => continue,
+                }
+            }
+            if self.quote.is_none() && self.depth == 0 {
+                let end = index + ch.len_utf8();
+                let rest = &text[end..];
+                return Some(
+                    if rest.starts_with(char::is_whitespace) || rest.starts_with([',', '}', ']']) {
+                        end
+                    } else {
+                        text.len()
+                    },
+                );
+            }
+        }
+        None
     }
 }
 
 fn sensitive(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    let lower = text.to_ascii_lowercase().replace('-', "_");
     [
         "token",
         "secret",
@@ -217,14 +515,12 @@ fn sensitive(text: &str) -> bool {
 }
 
 fn provider_token(text: &str) -> bool {
-    ["sk-", "ghp_", "github_pat_", "xoxb-", "akia", "asia"]
-        .iter()
-        .any(|prefix| {
-            text.split_whitespace().any(|word| {
-                word.trim_start_matches(|c: char| !c.is_alphanumeric())
-                    .starts_with(prefix)
-            })
-        })
+    text.split(|ch| !name_char(ch)).any(|word| {
+        let word = word.trim_start_matches(['-', '_']);
+        ["sk-", "ghp_", "github_pat_", "xoxb-", "akia", "asia"]
+            .iter()
+            .any(|prefix| word.starts_with(prefix))
+    })
 }
 
 pub(crate) struct GateCheck {
@@ -255,10 +551,7 @@ impl GateCheck {
                 })
         };
         let redactor = Redactor::for_process();
-        let argv = std::iter::once(command.get_program())
-            .chain(command.get_args())
-            .map(|item| redactor.text(&item.to_string_lossy()))
-            .collect();
+        let argv = redactor.command(&command);
         let started_at = timestamp();
         let start = Instant::now();
         let report = match stdout_kind {
@@ -304,6 +597,192 @@ impl GateCheck {
 #[cfg(test)]
 mod tests {
     use super::{EDGE, Output, ReadState, Redactor};
+
+    #[test]
+    fn preserves_failure_names_locations_and_timings() {
+        let redactor = Redactor { values: Vec::new() };
+        for failure in [
+            "test auth::rejects_expired_token ... FAILED\nthread 'auth::rejects_expired_token' panicked at src/token.rs:42:5",
+            " FAIL  tests/password.test.ts > rejects expired token 12ms\n  ❯ tests/password.test.ts:28:7",
+            "1) Tests\\AuthTest::testRejectsInvalidPassword\nFailed asserting that false is true.\n/app/tests/PasswordTest.php:37",
+            "  1) [chromium] › tests/secret.spec.ts:18:3 › rejects missing secret (3 ms)",
+            "  × rejects old password 0.02s at tests/password.test.ts:12:9",
+            "expected struct Token, found String",
+            "@app/web:test: FAIL src/login.test.ts",
+            "vitest@3.0.0: failed",
+            "@scope/pkg: build failed",
+        ] {
+            assert_eq!(redactor.text(failure), failure);
+        }
+    }
+
+    #[test]
+    fn masks_url_user_info_without_losing_the_host_or_context() {
+        let redactor = Redactor { values: Vec::new() };
+        assert_eq!(
+            redactor.text(
+                "failed https://token:canary@host:443/path and git+ssh://user@repo/src retry=2"
+            ),
+            "failed https://[redacted]@host:443/path and git+ssh://[redacted]@repo/src retry=2",
+        );
+        assert_eq!(
+            redactor.text("GET https://host/@scope/pkg?owner=a@b failed"),
+            "GET https://host/@scope/pkg?owner=a@b failed",
+        );
+        assert_eq!(
+            redactor.text("GET https://user:canary@host/path?token=canary"),
+            "GET https://[redacted]@host/path?token=[redacted]",
+        );
+    }
+
+    #[test]
+    fn masks_one_word_after_a_bare_name_only() {
+        let redactor = Redactor { values: Vec::new() };
+        assert_eq!(
+            redactor.text("token canary rejected at src/token.rs:42:5"),
+            "token [redacted] rejected at src/token.rs:42:5",
+        );
+        assert_eq!(
+            redactor.text("password 12ms-canary failed"),
+            "password [redacted] failed",
+        );
+        for line in [
+            "password=12ms canary",
+            "token: 0.02s canary",
+            "--secret first canary",
+            "password 'first canary' failed",
+            "password 12ms TOKEN=canary",
+            "token --password canary",
+            "token PASSWORD: canary",
+            "token SECRET=\"first canary\"",
+            "secret.value=canary",
+            r#"{"secret.value": "canary"}"#,
+            r#"{"secret phrase": "canary"}"#,
+            "https://user:it's-canary@host/path",
+        ] {
+            assert!(!redactor.text(line).contains("canary"), "{line}");
+        }
+    }
+
+    #[test]
+    fn keeps_test_names_and_context_around_masked_fields() {
+        let redactor = Redactor { values: Vec::new() };
+        for line in [
+            "test rejects_expired_token ... FAILED\n",
+            "test auth::password_reset::rejects_bad_secret ... FAILED",
+            "thread 'tests::validates_credentials' panicked at src/lib.rs:42",
+        ] {
+            assert_eq!(redactor.text(line), line);
+        }
+        for line in [
+            "failed TOKEN=canary retry=2",
+            "failed PaSsWoRd : 'two canary words' retry=2",
+            r#"failed {"password": "escaped \"canary\"", "retry": 2}"#,
+            "failed --password=canary --retry=2",
+            "failed --Api-Key 'a canary' --retry=2",
+            "failed SECRET=canary TOKEN=canary retry=2",
+        ] {
+            let log = redactor.text(line);
+            assert!(log.contains("failed") && log.contains("retry"), "{log}");
+            assert!(
+                log.contains("[redacted]") && !log.contains("canary"),
+                "{log}"
+            );
+        }
+    }
+
+    #[test]
+    fn masks_credentials_even_in_ambiguous_diagnostics() {
+        let redactor = Redactor {
+            values: vec!["env-canary".to_owned()],
+        };
+        for line in [
+            "PASSWORD=first canary last",
+            "PASSWORD=\"first\"canary",
+            "value=canary-secret",
+            r#"{"field":"canary-token"}"#,
+            "password canary",
+            "API_KEY canary",
+            "client_secret canary",
+            "X-Api-Key: canary",
+            "Authorization: Bearer canary",
+            "proxy-authorization: Basic canary==",
+            "Authorization: Digest username=\"canary\", response=\"canary\"",
+            "AUTHORIZATION=Digest username=\"canary\", response=\"canary\"",
+            "Authorization: Bearer\n  canary",
+            "TOKEN=Bearer canary==",
+            "curl -H 'Authorization: Bearer canary' url",
+            "https://token:canary@host/path",
+            "https://user:canary@host/path?token=other",
+            "DATABASE_URL=postgres://user:canary@host/db",
+            "GET /?access_token=canary&limit=5",
+            r#"{"client_secret":{"value":"canary"}}"#,
+            r#"{"secret":["canary", "more-canary"]}"#,
+            "echo 'TOKEN=canary' >&2",
+            "test rejects_token ... FAILED ghp_canary",
+            "test rejects_token ... FAILED id=ghp_canary",
+            "test rejects_token ... FAILED env-canary",
+            "ToKeN=\"first\ncanary\nlast\"",
+            "ToKeN=first\\\ncanary",
+            "{\"password\": [\n  \"canary\",\n  {\"part\": \"canary\"}\n]}",
+            "password:\n  canary",
+            "--password canary",
+        ] {
+            let log = redactor.text(line);
+            assert!(!log.contains("canary"), "{log}");
+        }
+    }
+
+    #[test]
+    fn hides_a_known_value_that_contains_a_sensitive_word() {
+        let redactor = Redactor {
+            values: vec!["canary token phrase canary".to_owned()],
+        };
+        let log = redactor.text("login failed: canary token phrase canary (retry 2)");
+        assert_eq!(log, "login failed: [redacted] (retry 2)");
+    }
+
+    #[test]
+    fn masks_whole_argument_values_in_receipts() {
+        let redactor = Redactor { values: Vec::new() };
+        let mut command = std::process::Command::new("runner");
+        command.args([
+            "--PaSsWoRd",
+            "first canary\nsecond canary",
+            "--token=first canary",
+            "--api-key",
+            "-canary",
+            "--verbose",
+        ]);
+        let args = redactor.command(&command);
+        assert_eq!(args.len(), 7);
+        assert_eq!(args.first().map(String::as_str), Some("runner"));
+        assert_eq!(args.last().map(String::as_str), Some("--verbose"));
+        assert!(!args.join(" ").contains("canary"));
+    }
+
+    #[test]
+    fn tracks_private_keys_and_quoted_values_across_reads() -> std::io::Result<()> {
+        let redactor = Redactor { values: Vec::new() };
+        let padding = "x".repeat(EDGE + 8192 - 8);
+        for fixture in [
+            format!("{padding}-----BEGIN CERTIFICATE-----\n"),
+            format!("{padding}-----BEGIN RSA PRIVATE KEY----- -----END RSA PRIVATE KEY-----\n"),
+            format!(
+                "{padding}-----BEGIN EC PRIVATE KEY-----\ncanary\n{padding}-----END EC PRIVATE KEY-----\n"
+            ),
+            "secret='start\ncanary\nend'\n".to_owned(),
+        ] {
+            let mut output = Output::default();
+            let fixture = format!("{fixture}test rejects_token ... FAILED\n");
+            let mut input = fixture.as_bytes();
+            while !matches!(output.read(&mut input, &redactor)?, ReadState::End) {}
+            let (log, _) = output.excerpt(&redactor);
+            assert!(!log.contains("canary"), "{log}");
+            assert!(log.contains("test rejects_token ... FAILED"), "{log}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn retains_the_failure_tail_after_an_overlong_line() -> std::io::Result<()> {
