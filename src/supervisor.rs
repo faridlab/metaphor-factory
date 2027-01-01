@@ -656,7 +656,8 @@ fn supervise(
                 Err(error) => return Err(error.into()),
             }
         }
-        if received? && let Some(exit) = group_exit(child, cancel, false)? {
+        let ended = received?;
+        if ended && let Some(exit) = group_exit(child, cancel, false)? {
             if pipe.input.is_some() {
                 return Err(ExecutionError::IncompleteInput);
             }
@@ -669,7 +670,13 @@ fn supervise(
             }
             return Ok(stream.finish(exit.success())?);
         }
-        thread::sleep(POLL_INTERVAL);
+        if ended {
+            thread::sleep(POLL_INTERVAL);
+        } else {
+            // Read on at once while output is waiting. A pause after every
+            // block would let large output run into the time limit.
+            wait_for_gate_output(Some(&pipe.output), None)?;
+        }
     }
 }
 
