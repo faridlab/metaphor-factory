@@ -11,6 +11,8 @@ pub struct RunAudit {
     pub version: u32,
     pub run: Run,
     pub attempts: Vec<AttemptAudit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub baseline: Vec<BaselineAudit>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -21,6 +23,44 @@ pub struct RunAudit {
     pub token_usage: Option<u64>,
     pub cost: Option<u64>,
     pub remaining_quota: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub struct BaselineAudit {
+    pub name: String,
+    pub revision: String,
+    pub outcome: String,
+    pub tested: Option<String>,
+    pub after_change: Option<String>,
+    pub fixed: bool,
+}
+
+fn read_baseline(
+    db: &rusqlite::Connection,
+    id: RunId,
+    version: u32,
+) -> rusqlite::Result<Vec<BaselineAudit>> {
+    if version < crate::store::CHECKS_VERSION {
+        return Ok(Vec::new());
+    }
+    let mut query = db.prepare(
+        "SELECT name, revision, outcome, tested, after_change
+         FROM gate_baselines WHERE run_id = ?1 ORDER BY rowid",
+    )?;
+    query
+        .query_map([id.get()], |row| {
+            let outcome: String = row.get(2)?;
+            let after_change: Option<String> = row.get(4)?;
+            Ok(BaselineAudit {
+                name: row.get(0)?,
+                revision: row.get(1)?,
+                fixed: outcome == "failed" && after_change.as_deref() == Some("passed"),
+                outcome,
+                tested: row.get(3)?,
+                after_change,
+            })
+        })?
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -149,6 +189,7 @@ impl Store {
             version: 1,
             run: self.run(id)?,
             attempts: Vec::new(),
+            baseline: read_baseline(&db, id, version)?,
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]

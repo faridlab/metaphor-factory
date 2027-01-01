@@ -20,7 +20,8 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
+pub(crate) const CHECKS_VERSION: u32 = 10;
 const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
     attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
     provider TEXT NOT NULL,
@@ -69,11 +70,26 @@ const FINDING_DECISIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS finding_decis
     FOREIGN KEY (attempt_id, finding_id) REFERENCES review_findings(attempt_id, id)
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 4] = [
+const CHECKS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gate_baselines (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    name TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('passed','failed','unavailable')),
+    tested TEXT,
+    after_change TEXT CHECK(after_change IN ('passed','failed','unavailable')),
+    PRIMARY KEY (run_id, name)
+) STRICT;
+CREATE TABLE IF NOT EXISTS provider_checks (
+    profile BLOB PRIMARY KEY,
+    checked_at INTEGER NOT NULL
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 5] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
     (9, FINDING_DECISIONS_SCHEMA),
+    (CHECKS_VERSION, CHECKS_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

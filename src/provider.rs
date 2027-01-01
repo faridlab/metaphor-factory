@@ -226,10 +226,16 @@ pub enum ProviderError {
         accepted: String,
         current: String,
     },
-    #[error("the {provider} model {model} failed the compatibility check")]
+    #[error("{provider} reported an unknown model: {model}")]
     ModelUnavailable {
         provider: &'static str,
         model: String,
+    },
+    #[error("{provider} model {model}: {reason}")]
+    Compatibility {
+        provider: &'static str,
+        model: String,
+        reason: &'static str,
     },
     #[error("this adapter does not support explicit model selection")]
     ModelSelection,

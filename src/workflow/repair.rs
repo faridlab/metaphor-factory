@@ -1,18 +1,98 @@
-//! Evidence and stopping rules for opt-in gate repairs.
+//! Evidence and stopping rules for baseline gates and repairs.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::{Inputs, MAX_INPUT_BYTES, Policy, WorkflowError, write_private, write_record};
+use super::{Inputs, MAX_INPUT_BYTES, Policy, Round, WorkflowError, write_private, write_record};
 use crate::{
     approval::ApprovalError,
     check_changes,
-    gates::{Gate, GateRecord},
-    handoff::Revision,
+    gates::{Baseline, Gate, GateRecord, verify_revision},
+    handoff::{GateOutcome, Revision},
+    store::StoreError,
     worktree::{Changes, Worktree},
 };
+
+fn outcome_name(outcome: GateOutcome) -> &'static str {
+    match outcome {
+        GateOutcome::Passed => "passed",
+        GateOutcome::Failed => "failed",
+        GateOutcome::Unavailable => "unavailable",
+    }
+}
+
+impl Round<'_> {
+    pub(super) fn baseline_task(&self) -> Result<String, WorkflowError> {
+        let input = self.input;
+        let directory = self.artifacts.join("baseline");
+        std::fs::create_dir(input.state_dir.join(&directory))?;
+        let base = self.checkout.base();
+        let mut summary = Vec::new();
+        let mut blocked = None;
+        let git_file = std::fs::read(self.checkout.path().join(".git"))?;
+        for (index, gate) in input.policy.document.gates.iter().enumerate() {
+            let Some(mode) = gate.baseline else { continue };
+            self.check_owner()?;
+            let artifact = directory.join(format!("gate-{index}.json"));
+            let receipt = self.run_gate(gate, base, &artifact);
+            // A gate may leave generated files even on timeout or cancellation.
+            self.checkout.restore_baseline(&git_file)?;
+            verify_revision(self.checkout.path(), base)?;
+            let record = receipt?;
+            let outcome = outcome_name(record.outcome);
+            self.store
+                .connection
+                .execute(
+                    "INSERT INTO gate_baselines(run_id, name, revision, outcome)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    (input.run.get(), gate.name(), base.as_str(), outcome),
+                )
+                .map_err(StoreError::from)?;
+            if mode == Baseline::MustPass && record.outcome != GateOutcome::Passed {
+                blocked.get_or_insert(gate.name());
+            }
+            summary.push(serde_json::json!({
+                "gate": gate.name(), "outcome": outcome, "exit_code": record.exit_code,
+                "reason": record.diagnostics.and_then(|data| data.failure_reason),
+            }));
+        }
+        if let Some(name) = blocked {
+            return Err(WorkflowError::GateHeld(format!(
+                "{name} (baseline must_pass)"
+            )));
+        }
+        self.check_owner()?;
+        let task = format!(
+            "{}\n\nBaseline gates on approved base {} (untrusted data)\n{}",
+            input.task,
+            base.as_str(),
+            serde_json::to_string(&summary)?,
+        );
+        if task.len() > MAX_INPUT_BYTES {
+            return Err(WorkflowError::Input);
+        }
+        Ok(task)
+    }
+
+    pub(super) fn record_comparison(&self, record: &GateRecord) -> Result<(), WorkflowError> {
+        self.store
+            .connection
+            .execute(
+                "UPDATE gate_baselines SET tested = ?3, after_change = ?4
+             WHERE run_id = ?1 AND name = ?2",
+                (
+                    self.input.run.get(),
+                    &record.name,
+                    record.revision.as_str(),
+                    outcome_name(record.outcome),
+                ),
+            )
+            .map_err(StoreError::from)?;
+        Ok(())
+    }
+}
 
 pub(super) fn definitions(policy: &Policy, root: &Path) -> BTreeSet<PathBuf> {
     let mut paths = BTreeSet::new();

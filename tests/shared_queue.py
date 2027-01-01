@@ -1115,3 +1115,128 @@ for issue, review, legacy in ((38, False, False), (39, True, False),
         assert run(["git", "rev-parse", "refs/heads/main"], cwd=remote).stdout == claimed
     assert status(recovery, later) == "awaiting_approval"
 print("Earlier failures and reviews left a newer run's claim intact even when the actor matched.")
+
+# Baseline gates and provider compatibility checks share the same dispatch boundary.
+remote_issue(41)
+for title in ("Broken build", "Fix the test", "Dirty check", "Reuse checks", "Changed effort",
+              "New CLI", "Replaced executable", "Expired checks", "Retry failed check"):
+    run([real_dit, "issue", "new", title], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+checks = member("checks")
+mode.write_text("normal")
+profile = root / "checks.json"
+settings = json.loads(model_policy.read_text())
+settings["remediation"] = {"gate_attempts": 1}
+gate = settings["gates"][0]
+gate["baseline"] = "must_pass"
+profile.write_text(json.dumps(settings))
+before_calls = provider_calls.read_text()
+blocked = enqueue(checks, 42, execution_policy=profile)
+assert "baseline" in output(checks, "queue", "work", expected=1).stderr
+assert status(checks, blocked) == "gate_held"
+assert obj(checks, "run", "attempts", blocked) == []
+assert provider_calls.read_text() == before_calls
+assert obj(checks, "run", "audit", blocked)["baseline"][0]["outcome"] == "failed"
+
+gate["baseline"] = "observe"
+settings["gates"].append({"name": "Readable fixture", "baseline": "must_pass",
+    "operation": {"kind": "native", "program": "test", "args": ["-r", "answer.txt"]}})
+settings["gates"].append({"name": "After implementation only",
+    "operation": {"kind": "native", "program": "true", "args": []}})
+profile.write_text(json.dumps(settings))
+paid.write_text("")
+for tool in ("codex", "claude"):
+    script(spies / tool, f'''mode=$(cat {shlex.quote(str(mode))})
+case "$mode:{tool}:$1" in
+    upgraded:codex:--version) echo "codex-cli 0.0.2"; exit 0;;
+    signed-out:claude:auth) echo '{{"loggedIn":false}}'; exit 1;;
+esac
+case "$1" in
+    --version|--help|login|auth) ;;
+    *) echo {tool} >> {shlex.quote(str(paid))}
+       cat > {shlex.quote(str(root / (tool + '-prompt')))}
+       if test "$mode" = reject && test {tool} = claude; then
+           echo 'unknown model private-detail' >&2
+           exit 1
+       fi;;
+esac
+exec {shlex.quote(str(bin_dir / tool))} "$@"
+''')
+fixed = enqueue(checks, 43, execution_policy=profile)
+assert obj(checks, "queue", "work")["status"] == "awaiting_approval"
+assert paid.read_text().splitlines() == ["codex", "claude", "codex", "claude"]
+artifacts = checks[0] / "state" / "artifacts" / f"run-{fixed}"
+base_receipt = json.loads((artifacts / "baseline/gate-0.json").read_text())
+assert base_receipt["revision"] == checks[1] and base_receipt["outcome"] == "failed"
+assert base_receipt["policy"] == hashlib.sha256(profile.read_bytes()).hexdigest()
+assert json.loads((artifacts / "baseline/gate-1.json").read_text())["outcome"] == "passed"
+assert not (artifacts / "baseline/gate-2.json").exists()
+assert json.loads((artifacts / "round-1/gate-0.json").read_text())["outcome"] == "passed"
+assert "baseline" not in (artifacts / "handoff.json").read_text()
+for tool in ("codex", "claude"):
+    prompt = (root / (tool + "-prompt")).read_text()
+    assert "baseline" in prompt.lower() and "Check the fixture" in prompt and "failed" in prompt
+audit = obj(checks, "run", "audit", fixed)
+assert audit["baseline"][0]["fixed"] and audit["baseline"][0]["tested"] == audit["review"]["revision"]
+assert "failed (fixed)" in output(checks, "console", "show", fixed).stdout
+
+gate["baseline"] = "must_pass"
+gate["operation"] = {"kind": "native", "program": "sh", "args": ["-c",
+    "echo dirty > answer.txt; touch leftover; exit 1"]}
+profile.write_text(json.dumps(settings))
+dirty = enqueue(checks, 44, execution_policy=profile)
+before_calls = provider_calls.read_text()
+output(checks, "queue", "work", expected=1)
+assert status(checks, dirty) == "gate_held" and provider_calls.read_text() == before_calls
+checkout = checks[0] / "state" / "worktrees" / f"run-{dirty}"
+assert run(["git", "status", "--porcelain"], cwd=checkout).stdout == ""
+assert (checkout / "answer.txt").read_text() == "original\n"
+assert (checks[0] / "source/answer.txt").read_text() == "original\n"
+print("Baseline holds preceded all provider calls and the audit distinguished fixed tests.")
+
+settings = json.loads(model_policy.read_text())
+current = settings["providers"]["current"]
+
+def check_calls(issue, extra):
+    profile.write_text(json.dumps(settings))
+    paid.write_text("")
+    enqueue(checks, issue, execution_policy=profile)
+    assert obj(checks, "queue", "work")["status"] == "awaiting_approval"
+    assert paid.read_text().splitlines() == extra + ["codex", "claude"]
+
+mode.write_text("signed-out")
+paid.write_text("")
+signed_out = enqueue(checks, 45, execution_policy=model_policy)
+error = output(checks, "queue", "work", expected=1).stderr
+assert "sign-in" in error and paid.read_text() == ""
+assert obj(checks, "run", "attempts", signed_out) == []
+mode.write_text("normal")
+check_calls(45, [])
+current["implement"]["effort"] = "low"
+check_calls(46, ["codex"])
+mode.write_text("upgraded")
+current["implement"]["accepted_tool_version"] = "0.0.2"
+check_calls(47, ["codex"])
+replacement = root / "replacement"
+replacement.mkdir()
+shutil.copy2(spies / "claude", replacement / "claude")
+env["PATH"] = f"{replacement}:{env['PATH']}"
+check_calls(48, ["claude"])
+with sqlite3.connect(checks[0] / "state" / "factory.sqlite3") as db:
+    db.execute("UPDATE provider_checks SET checked_at = 0")
+check_calls(49, ["codex", "claude"])
+current["implement"]["accepted_tool_version"] = "0.0.1"
+current["implement"]["model"] = "new-model"
+current["review"]["model"] = "new-reviewer"
+profile.write_text(json.dumps(settings))
+mode.write_text("reject")
+paid.write_text("")
+enqueue(checks, 50, execution_policy=profile)
+error = output(checks, "queue", "work", expected=1).stderr
+assert "unknown model" in error and "private-detail" not in error
+assert paid.read_text().splitlines() == ["codex", "claude"]
+with sqlite3.connect(checks[0] / "state" / "factory.sqlite3") as db:
+    assert db.execute("SELECT COUNT(*) FROM provider_checks").fetchone() == (2,)
+mode.write_text("normal")
+check_calls(50, ["codex", "claude"])
+print("Compatibility checks expired, followed each executable and model profile, and skipped failed pairs.")

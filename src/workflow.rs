@@ -97,12 +97,13 @@ impl Policy {
         {
             return Err(WorkflowError::Policy);
         }
-        if document
-            .providers
-            .as_ref()
-            .is_some_and(|policy| !policy.valid())
-        {
-            return Err(WorkflowError::ProviderPolicy);
+        if let Some(providers) = &document.providers {
+            if !providers.valid() {
+                return Err(WorkflowError::ProviderPolicy);
+            }
+            if !(1..=3600).contains(&providers.compatibility_timeout_seconds) {
+                return Err(WorkflowError::CompatibilityTimeout);
+            }
         }
         if document.commit_subject.as_deref().is_some_and(|subject| {
             subject.is_empty() || subject.trim() != subject || subject.chars().any(char::is_control)
@@ -197,7 +198,7 @@ impl Policy {
         reviewer: &mut impl Adapter,
         cancel: &AtomicBool,
     ) -> Result<(), WorkflowError> {
-        self.check_providers_before_run(implementation, reviewer, cancel, &|| Ok(()))
+        self.check_providers_before_run(implementation, reviewer, cancel, &|| Ok(()), None)
     }
 
     fn check_providers_before_run(
@@ -206,6 +207,7 @@ impl Policy {
         reviewer: &mut impl Adapter,
         cancel: &AtomicBool,
         verify_claim: &dyn Fn() -> Result<(), DitError>,
+        store: Option<&Store>,
     ) -> Result<(), WorkflowError> {
         if let Some(policy) = &self.document.providers {
             policy.validate_models(
@@ -214,6 +216,7 @@ impl Policy {
                 Duration::from_secs(self.document.timeout_seconds),
                 cancel,
                 verify_claim,
+                store,
             )?;
         }
         Ok(())
@@ -300,6 +303,8 @@ pub enum WorkflowError {
         "each model selection must use a valid identifier and the provider assigned to its role"
     )]
     ProviderPolicy,
+    #[error("providers.compatibility_timeout_seconds must be between 1 and 3600")]
+    CompatibilityTimeout,
     #[error("the integration policy cannot be used: {0}")]
     Integration(String),
     #[error("the policy has no previous accepted provider set")]
@@ -458,12 +463,6 @@ fn execute_with_dispatch(
                     Err(DitError::SharedGit("fetch")) if !repairs => Ok(()),
                     result => result,
                 };
-                input.policy.check_providers_before_run(
-                    implementation,
-                    reviewer,
-                    cancel,
-                    &verify_claim,
-                )?;
                 stages(
                     store,
                     &revision_input,
@@ -781,6 +780,24 @@ fn stages(
     cancel: &AtomicBool,
     verify_claim: &dyn Fn() -> Result<(), DitError>,
 ) -> Result<ReviewReady, WorkflowError> {
+    let baseline = input
+        .policy
+        .document
+        .gates
+        .iter()
+        .any(|gate| gate.baseline.is_some());
+    let mut check_providers = || {
+        input.policy.check_providers_before_run(
+            implementation,
+            reviewer,
+            cancel,
+            verify_claim,
+            Some(store),
+        )
+    };
+    if !baseline {
+        check_providers()?;
+    }
     let checkout =
         Worktree::allocate_with_writer(writer, &input.state_dir.join("worktrees"), input.run)?;
     if checkout.base() != input.expected_base {
@@ -803,6 +820,48 @@ fn stages(
             &input.policy.digest,
         )?;
     }
+    let limit = input.policy.document.remediation.gate_attempts;
+    let round = Round {
+        store,
+        input,
+        checkout: &checkout,
+        cancel,
+        verify_claim,
+        number: (limit > 0).then_some(1),
+        artifacts: &artifacts,
+    };
+    if baseline {
+        let task = round.baseline_task()?;
+        check_providers()?;
+        let scoped = Inputs {
+            task: &task,
+            ..*input
+        };
+        return run_rounds(
+            Round {
+                input: &scoped,
+                ..round
+            },
+            implementation,
+            reviewer,
+        );
+    }
+    run_rounds(round, implementation, reviewer)
+}
+
+fn run_rounds(
+    mut round: Round<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+) -> Result<ReviewReady, WorkflowError> {
+    let Round {
+        input,
+        checkout,
+        store,
+        ..
+    } = round;
+    let artifact_dir = input.state_dir.join(round.artifacts);
+    let limit = input.policy.document.remediation.gate_attempts;
     let project = context::assemble(
         checkout.path(),
         input.scope,
@@ -814,16 +873,6 @@ fn stages(
         &artifact_dir.join("implementation-context.json"),
         &project.snapshot,
     )?;
-    let limit = input.policy.document.remediation.gate_attempts;
-    let mut round = Round {
-        store,
-        input,
-        checkout: &checkout,
-        cancel,
-        verify_claim,
-        number: (limit > 0).then_some(1),
-        artifacts: &artifacts,
-    };
     let mut parent = checkout.base().clone();
     let mut prompt = project.prompt.clone();
     let mut previous = None;
@@ -838,7 +887,7 @@ fn stages(
         let patch = if round.number.is_some() {
             repair::record(
                 input,
-                &checkout,
+                checkout,
                 &directory,
                 &parent,
                 &changes,
@@ -991,14 +1040,33 @@ impl Round<'_> {
         Err(WorkflowError::Policy)
     }
 
+    fn run_gate(
+        &self,
+        gate: &Gate,
+        revision: &Revision,
+        artifact: &Path,
+    ) -> Result<GateRecord, WorkflowError> {
+        let input = self.input;
+        let mut record = gate.run_with_worker(
+            self.checkout.path(),
+            revision,
+            input.environment,
+            Duration::from_secs(input.policy.document.timeout_seconds),
+            self.cancel,
+            input.worker,
+        )?;
+        record.bind_policy(&input.policy.digest);
+        record.persist(&input.state_dir.join(artifact))?;
+        if record.cancelled() {
+            return Err(WorkflowError::Cancelled);
+        }
+        Ok(record)
+    }
+
     fn verify(&self, tested: &Revision, artifacts: &Path) -> Result<Verification, WorkflowError> {
         let Self {
-            input,
-            checkout,
-            cancel,
-            ..
+            input, checkout, ..
         } = *self;
-        let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
         let mut records = Vec::new();
         let mut evidence = Vec::new();
         for (index, gate) in input.policy.document.gates.iter().enumerate() {
@@ -1006,18 +1074,9 @@ impl Round<'_> {
                 gate.verify_target(checkout.path(), input.orcargo)?;
             }
             let artifact = artifacts.join(format!("gate-{index}.json"));
-            let mut record = gate.run_with_worker(
-                checkout.path(),
-                tested,
-                input.environment,
-                timeout,
-                cancel,
-                input.worker,
-            )?;
-            record.bind_policy(&input.policy.digest);
-            record.persist(&input.state_dir.join(&artifact))?;
-            if record.cancelled() {
-                return Err(WorkflowError::Cancelled);
+            let record = self.run_gate(gate, tested, &artifact)?;
+            if gate.baseline.is_some() {
+                self.record_comparison(&record)?;
             }
             if record.outcome != GateOutcome::Passed {
                 if self.number.is_some() && gate.repairable(&record, input.worker.is_some()) {
