@@ -41,6 +41,9 @@ pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<crate::workflow::slices::Slice>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bugfix: Option<serde_json::Value>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -779,6 +782,12 @@ impl Store {
             change_size: self.change_size(id)?,
             #[cfg(unix)]
             slice: self.slice(id)?,
+            #[cfg(unix)]
+            bugfix: if version >= crate::store::CHECKPOINT_VERSION {
+                self.bugfix_audit(id)?
+            } else {
+                None
+            },
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]

@@ -1,0 +1,17 @@
+{
+  "id": "bugfix.v1",
+  "version": "1",
+  "inputs": {"task": "text", "base": "revision"},
+  "steps": [
+    {"id": "reproduce", "kind": "reproduce", "after": []},
+    {"id": "fix", "kind": "implement", "after": ["reproduce"]},
+    {"id": "prove", "kind": "prove", "after": ["fix"]},
+    {"id": "gates", "kind": "gates", "after": ["prove"]},
+    {"id": "review", "kind": "review", "after": ["gates"]},
+    {"id": "tracker", "kind": "tracker", "after": ["review"]},
+    {"id": "approve", "kind": "approval", "after": ["tracker"]},
+    {"id": "integrate", "kind": "integrate", "when": "integration", "after": ["approve"]}
+  ],
+  "limits": {"attempts": 1},
+  "outputs": ["handoff", "review"]
+}

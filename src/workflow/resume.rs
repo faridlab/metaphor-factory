@@ -220,6 +220,8 @@ pub(super) struct Progress {
     pub number: Option<u8>,
     pub parent: Revision,
     pub implementation: Option<Implementation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bugfix: Option<super::bugfix::Report>,
     pub gate_repairs: u8,
     pub previous: Option<(String, Option<i32>, String, [u8; 32])>,
     pub protected: BTreeSet<PathBuf>,
@@ -487,6 +489,20 @@ impl Restart {
             if !gate.reusable() {
                 return Ok(true);
             }
+            if policy
+                .bugfix
+                .as_ref()
+                .is_some_and(|settings| settings.gate == gate.name())
+            {
+                if step
+                    .bugfix
+                    .as_ref()
+                    .is_none_or(|report| !report.cached_pair(input, gate, step.revision()))
+                {
+                    return Ok(true);
+                }
+                continue;
+            }
             let path = folder.join(format!("gate-{index}.json"));
             if cached(
                 store,
@@ -697,6 +713,7 @@ impl Progress {
             gate_repairs: round.input.policy.document.remediation.gate_attempts,
             repair: None,
             implementation: None,
+            bugfix: None,
             previous: None,
             patches: BTreeSet::new(),
         };

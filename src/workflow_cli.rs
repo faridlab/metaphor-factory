@@ -37,14 +37,10 @@ pub(crate) fn run(action: Action, config: &Path, stdout: impl Write) -> anyhow::
             let registry = config.as_ref().map_or(&defaults, |c| &c.providers);
             let agents = config.as_ref().map_or(&[][..], |c| c.agents.as_slice());
             let policy = policy.as_deref().map(read_input).transpose()?;
-            let check = |file: &File| file.check(policy.as_deref(), registry, agents);
             let checked = if let Some(path) = path {
-                vec![check(&File::candidate(&path)?)?]
+                vec![File::candidate(&path)?.check(policy.as_deref(), registry, agents)?]
             } else {
-                catalogue
-                    .files()
-                    .map(check)
-                    .collect::<Result<Vec<_>, _>>()?
+                catalogue.check(policy.as_deref(), registry, agents)?
             };
             write_json(stdout, &serde_json::json!({"checked":checked}))
         }

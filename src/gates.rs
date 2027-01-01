@@ -55,7 +55,7 @@ pub enum Operation {
 #[serde(deny_unknown_fields)]
 pub struct Gate {
     name: String,
-    operation: Operation,
+    pub(crate) operation: Operation,
     pub(crate) baseline: Option<Baseline>,
     #[serde(default)]
     reuse_on_resume: bool,

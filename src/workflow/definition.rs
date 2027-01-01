@@ -13,7 +13,10 @@ mod validate;
 
 const DEFAULT: &str = "feature.v1";
 const PIN_ERROR: &str = "workflow version or SHA-256 does not match the operator configuration";
-const SHIPPED: &[&str] = &[include_str!("../../workflows/feature.v1.json")];
+const SHIPPED: &[&str] = &[
+    include_str!("../../workflows/feature.v1.json"),
+    include_str!("../../workflows/bugfix.v1.json"),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,7 +70,9 @@ struct Step {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
     Plan,
+    Reproduce,
     Implement,
+    Prove,
     Gates,
     Review,
     Tracker,
@@ -231,6 +236,32 @@ impl Catalogue {
         self.0.values()
     }
 
+    /// Check all definitions. Only the selected built-in workflow needs to
+    /// accept the policy. As before, validate operator imports against it too.
+    ///
+    /// # Errors
+    /// Returns the first invalid definition, policy or provider assignment.
+    pub fn check(
+        &self,
+        policy: Option<&[u8]>,
+        registry: &crate::registry::Registry,
+        agents: &[crate::agent::Import],
+    ) -> Result<Vec<Value>, WorkflowError> {
+        let document = policy.map(Policy::parse_policy).transpose()?;
+        let selected = document
+            .as_ref()
+            .and_then(|p| p.workflow.as_deref())
+            .unwrap_or(DEFAULT);
+        self.get(selected)?;
+        self.0
+            .iter()
+            .map(|(id, file)| {
+                let applicable = policy.filter(|_| id == selected || file.path.is_some());
+                file.check(applicable, registry, agents)
+            })
+            .collect()
+    }
+
     /// # Errors
     /// Returns an error if the operator has no such workflow.
     pub fn get(&self, id: &str) -> Result<&File, WorkflowError> {
@@ -331,7 +362,11 @@ impl Program {
         }
         let limits = doc.limits;
         policy.timeout_seconds = limits.timeout_seconds.unwrap_or(policy.timeout_seconds);
-        policy.attempts = limits.attempts.unwrap_or(policy.attempts);
+        policy.attempts = if policy.bugfix.is_some() {
+            1
+        } else {
+            limits.attempts.unwrap_or(policy.attempts)
+        };
         let repair = &mut policy.remediation;
         repair.gate_attempts = limits.gate_attempts.unwrap_or(repair.gate_attempts);
         repair.review_rounds = limits.review_rounds.unwrap_or(repair.review_rounds);
@@ -344,7 +379,12 @@ impl Program {
                 _ => {}
             }
             let mut gates = Vec::new();
-            if step.kind == Kind::Gates {
+            if step.kind == Kind::Prove {
+                let settings = policy.bugfix.as_ref().ok_or(WorkflowError::Policy)?;
+                let index = settings.index(policy).ok_or(WorkflowError::Policy)?;
+                claimed.insert(index);
+                gates.push(index);
+            } else if step.kind == Kind::Gates {
                 for (index, gate) in policy.gates.iter().enumerate() {
                     if step.gate.as_deref().is_none_or(|name| name == gate.name())
                         && claimed.insert(index)

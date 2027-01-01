@@ -451,6 +451,40 @@ Use `console execute` with the same arguments as `run execute` to display redact
 
 Factory orders the steps of a software change. It provides no workflow library for applications. Policies default to [`feature.v1`](workflows/feature.v1.json). To select another workflow, set its ID in the policy’s `workflow` field. Pin imports outside Git checkouts by `path`, `version` and `sha256` in the operator configuration’s `workflows` array. Use `workflow list`, `workflow show feature.v1` and `workflow check` to inspect them. Preview a candidate with `plan --policy policy.json --workflow candidate.json`. Resuming requires the exact original bytes.
 
+### Prove a bug fix
+
+Select [`bugfix.v1`](workflows/bugfix.v1.json) and name one native gate without a baseline. Include the test paths in the allowed write scope. The following policy runs one Rust integration test.
+
+```json
+{
+  "version": 1,
+  "workflow": "bugfix.v1",
+  "write_paths": ["src", "tests/regression.rs"],
+  "timeout_seconds": 120,
+  "attempts": 1,
+  "remediation": {"gate_attempts": 1},
+  "bugfix": {
+    "test_paths": ["tests/regression.rs"],
+    "gate": "regression",
+    "runner": {"kind": "cargo_test", "test": "handles_empty_input"}
+  },
+  "gates": [{
+    "name": "regression",
+    "operation": {
+      "kind": "native",
+      "program": "cargo",
+      "args": ["test", "--locked", "--test", "regression", "handles_empty_input", "--", "--exact"]
+    }
+  }]
+}
+```
+
+The first implementation call may add only new regular test files. Factory runs the gate on the base plus that test commit. A passing test goes back for replacement within the shared `remediation.gate_attempts` budget. If the budget runs out or the provider cannot reproduce the fault, the run stops as `not_reproduced` and asks the reporter for an example. The fix call can start only after a confirmed failure. It must preserve the tests. Factory reruns the same gate on the fixed revision before the remaining gates and independent review. This workflow uses one attempt per call and does not use a separate planning call.
+
+For Cargo, use the standard output with one named test, a matching summary and a single `Running` line that identifies the new test file. For a different native runner, use a rule such as `{"kind":"expected_text","failed":"empty input assertion failed","passed":"empty input assertion passed"}`. Choose two distinct, exact output lines that only the executed assertion can produce. A matching line must occur once and agree with the exit status. Output that looks like a setup failure, such as “not found” or “timed out”, is inconclusive for this kind of rule. Inconclusive results, including truncated output, timeouts and empty test selections, stop the run as unproven.
+
+The final `bugfix.json` receipt and `run audit` include the base, test and fixed revisions, matched results, receipt paths and scanned report. The gate’s `reuse_on_resume` setting applies to both proofs. Approval verifies the receipts and logs. The existing DIT approval comment includes the root cause, fix and prevention.
+
 ### Choose agents for implementation and review
 
 The optional `agents` object in an execution policy assigns a specialist to either or both positions.

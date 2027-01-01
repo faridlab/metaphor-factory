@@ -54,7 +54,9 @@ struct RepairPlan {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StepKind {
     Plan,
+    Reproduce,
     Implement,
+    Prove,
     DependencyReview,
     MigrationCheck,
     MigrationGate,
@@ -203,6 +205,7 @@ impl<'a> Plan<'a> {
                     None,
                     None,
                 ),
+                Kind::Reproduce | Kind::Prove => append_proof(&mut steps, step, gates, check_shell),
                 Kind::Implement => implementation.implement(&mut steps, id),
                 Kind::Gates => {
                     for &index in &step.gates {
@@ -381,6 +384,34 @@ fn append_completion<'a>(
         Some(completion.plan(check_shell)),
         None,
     );
+}
+
+fn append_proof<'a>(
+    steps: &mut Vec<Step<'a>>,
+    step: &crate::workflow::definition::Operation,
+    gates: &'a [Gate],
+    check_shell: bool,
+) {
+    if let Some(&index) = step.gates.first() {
+        let gate = &gates[index];
+        append(
+            steps,
+            step.id.clone(),
+            StepKind::Prove,
+            gate.name(),
+            Some(gate.environment_variables().plan(check_shell)),
+            None,
+        );
+    } else {
+        append(
+            steps,
+            step.id.clone(),
+            StepKind::Reproduce,
+            "Add a regression test and confirm failure on the base",
+            None,
+            None,
+        );
+    }
 }
 
 fn append_gate<'a>(
