@@ -224,14 +224,45 @@ fn unchanged_rust_tests(before: &str, after: &str) -> bool {
     else {
         return false;
     };
-    // Even with identical test bytes, a new comment, string, macro or
-    // conditional attribute could consume or disable the entire test module.
-    let sensitive = |line: &&str| has(line, &["/*", "*/", "\"", "macro_rules", "#"]);
+    // A blank line does not detach an attribute from the following module.
+    let previous = old.trim_end().lines().next_back();
+    let current = new.trim_end().lines().next_back();
+    if previous != current
+        && [previous, current]
+            .into_iter()
+            .flatten()
+            .any(|line| !line.ends_with(['}', ';']))
+    {
+        return false;
+    }
+
     tests == updated
         && old
             .lines()
-            .filter(sensitive)
-            .eq(new.lines().filter(sensitive))
+            .filter(|line| sensitive_rust_line(line))
+            .eq(new.lines().filter(|line| sensitive_rust_line(line)))
+}
+
+fn sensitive_rust_line(line: &str) -> bool {
+    if has(line, &["/*", "*/", "macro_rules", "#![", "cfg"]) {
+        return true;
+    }
+
+    // Track quote parity on this line only. Skipping escape pairs handles
+    // both escaped quotes and even runs of backslashes before a closing quote.
+    let mut quoted = false;
+    let mut bytes = line.as_bytes();
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        match byte {
+            b'r' if !quoted && matches!(rest.first(), Some(b'"' | b'#')) => return true,
+            b'\'' if !quoted && rest.starts_with(b"\"'") => bytes = &rest[2..],
+            b'\\' if !rest.is_empty() => bytes = &rest[1..],
+            b'"' => quoted = !quoted,
+            _ => {}
+        }
+    }
+    quoted
 }
 
 fn rust_test_split(source: &str) -> Option<(&str, &str)> {
