@@ -2782,9 +2782,7 @@ impl Round<'_> {
         let handoff_path = directory.join("handoff.json");
         write_record(&handoff_path, &handoff)?;
         let mut checks = assess_checks(
-            store,
-            input,
-            checkout,
+            self,
             changes,
             &artifacts,
             migrations,
@@ -3037,17 +3035,17 @@ fn review_body(
 }
 
 fn assess_checks(
-    store: &Store,
-    input: &Inputs<'_>,
-    checkout: &Worktree,
+    round: &Round<'_>,
     changes: &Changes,
     artifacts: &Path,
     migrations: Option<migrations::Assessment>,
     comparison: Option<&refactor::Report>,
 ) -> Result<check_changes::Assessment, WorkflowError> {
-    let peers = review_repair::open_patches(store, input.state_dir, input.run).unwrap_or_default();
+    let input = round.input;
+    let peers =
+        review_repair::open_patches(round.store, input.state_dir, input.run).unwrap_or_default();
     let mut checks = check_changes::assess_reuse(
-        checkout.path(),
+        round.checkout.path(),
         &changes.base,
         &changes.tested,
         &input.policy.document.intended_copies,
