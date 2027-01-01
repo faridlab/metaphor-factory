@@ -33,6 +33,8 @@ pub struct RunAudit {
     pub rounds: Vec<RoundAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline: Vec<BaselineAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub technical_plan: Option<PlanAudit>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -51,6 +53,54 @@ pub struct SlotAudit {
     pub first_port: u16,
     pub last_port: u16,
     pub recovery_required: bool,
+}
+
+#[derive(Serialize)]
+pub struct PlanAudit {
+    pub attempt: i64,
+    pub base: String,
+    pub policy: String,
+    pub digest: String,
+    pub decision: String,
+    #[serde(skip)]
+    pub operator: Option<String>,
+    pub decided_at: Option<String>,
+    // Keep provider text out of audit exports. The console labels it separately.
+    #[serde(skip)]
+    pub document: String,
+    #[serde(skip)]
+    pub(crate) context_hash: String,
+    #[serde(skip)]
+    pub(crate) approved_binding: Option<String>,
+}
+
+impl Store {
+    pub(crate) fn technical_plan(&self, id: RunId) -> rusqlite::Result<Option<PlanAudit>> {
+        if schema_version(&self.connection)? < crate::store::PLANNING_VERSION {
+            return Ok(None);
+        }
+        self.connection
+            .query_row(
+                "SELECT attempt_id, base, policy, digest, decision, operator, decided_at,
+                    document, context_hash, approved_binding FROM technical_plans WHERE run_id=?1",
+                [id.get()],
+                |row| {
+                    Ok(PlanAudit {
+                        attempt: row.get(0)?,
+                        base: row.get(1)?,
+                        policy: row.get(2)?,
+                        digest: row.get(3)?,
+                        decision: row.get(4)?,
+                        operator: row.get(5)?,
+                        decided_at: row.get(6)?,
+                        document: row.get(7)?,
+                        context_hash: row.get(8)?,
+                        approved_binding: row.get(9)?,
+                    })
+                },
+            )
+            .optional()
+    }
 }
 
 #[derive(Serialize)]
@@ -630,6 +680,12 @@ fn read_review(
 
 impl Store {
     pub(crate) fn restarting(&self, id: RunId) -> rusqlite::Result<bool> {
+        if schema_version(&self.connection)? >= crate::store::PLANNING_VERSION
+            && self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM technical_plans WHERE run_id=?1 AND decision='approved')",
+                [id.get()], |row| row.get::<_, bool>(0))? {
+            return Ok(true);
+        }
         self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM limit_holds WHERE run_id=?1 AND released=1)",
             [id.get()],
@@ -659,6 +715,7 @@ impl Store {
             attempts: Vec::new(),
             rounds: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
+            technical_plan: self.technical_plan(id)?,
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]

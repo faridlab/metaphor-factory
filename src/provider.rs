@@ -1,6 +1,6 @@
 //! Interface between the runner and provider-specific CLI processes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -184,6 +184,18 @@ impl Capabilities {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TechnicalPlan {
+    pub(crate) approach: String,
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) reused_code: Vec<String>,
+    pub(crate) risks: Vec<String>,
+    pub(crate) test_plan: Vec<String>,
+    pub(crate) open_questions: Vec<String>,
+    pub(crate) estimated_lines: u32,
 }
 
 pub struct Request<'a> {
@@ -390,6 +402,9 @@ pub trait Adapter {
     ) -> Result<(), crate::isolation::IsolationError> {
         Ok(())
     }
+
+    /// Select technical plan output on the tools-disabled review profile.
+    fn require_plan(&mut self, _enabled: bool) {}
 
     /// Select the output schema for an independent review.
     fn require_criteria(&mut self, _enabled: bool) {}

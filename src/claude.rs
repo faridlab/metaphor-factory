@@ -17,6 +17,19 @@ use crate::model_policy::{ModelSelection, Provider};
 use crate::review::ReviewOutput;
 
 const EXECUTABLE: &str = "claude";
+const PLAN_SCHEMA: &str = r#"{
+    "type":"object","additionalProperties":false,
+    "required":["approach","files","reused_code","risks","test_plan","open_questions","estimated_lines"],
+    "properties":{
+        "approach":{"type":"string"},
+        "files":{"type":"array","items":{"type":"string"}},
+        "reused_code":{"type":"array","items":{"type":"string"}},
+        "risks":{"type":"array","items":{"type":"string"}},
+        "test_plan":{"type":"array","items":{"type":"string"}},
+        "open_questions":{"type":"array","items":{"type":"string"}},
+        "estimated_lines":{"type":"integer"}
+    }
+}"#;
 const REVIEW_SCHEMA: &str = r#"{
     "type": "object",
     "properties": {
@@ -47,6 +60,7 @@ pub struct Claude {
     executable: Option<String>,
     execution: ProviderExecution,
     reads: Option<Reads>,
+    planning: bool,
     require_criteria: bool,
     require_resolutions: bool,
 }
@@ -156,6 +170,7 @@ impl Adapter for Claude {
             executable: self.executable.clone(),
             execution: self.execution.clone(),
             reads: Some(Reads::default()),
+            planning: false,
             require_criteria: self.require_criteria,
             require_resolutions: self.require_resolutions,
         })
@@ -167,6 +182,10 @@ impl Adapter for Claude {
         };
         reads.pending.clear();
         std::mem::take(&mut reads.opened).into_iter().collect()
+    }
+
+    fn require_plan(&mut self, enabled: bool) {
+        self.planning = enabled;
     }
 
     fn require_criteria(&mut self, enabled: bool) {
@@ -302,13 +321,12 @@ impl Adapter for Claude {
         {
             "system" if subtype == Some("init") => {
                 // StructuredOutput returns the schema result and has no file access.
-                if self.reads.is_some()
+                if (self.reads.is_some() || self.planning)
                     && (event["tools"].as_array().is_some_and(|tools| {
                         tools.iter().any(|name| {
-                            !matches!(
-                                name.as_str(),
-                                Some("Read" | "Grep" | "Glob" | "StructuredOutput")
-                            )
+                            name != "StructuredOutput"
+                                && (self.planning
+                                    || !matches!(name.as_str(), Some("Read" | "Grep" | "Glob")))
                         })
                     }) || event["mcp_servers"]
                         .as_array()
@@ -370,7 +388,12 @@ impl Adapter for Claude {
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
             {
-                usage(&event).complete(review_output(&event, self.require_criteria))?
+                let output = if self.planning {
+                    plan_output(line, &event)
+                } else {
+                    review_output(&event, self.require_criteria)
+                };
+                usage(&event).complete(output)?
             }
             "result" => usage(&event).failed(),
             _ => return Ok(None),
@@ -387,6 +410,9 @@ impl Claude {
     ) -> Result<Invocation, ProviderError> {
         if request.role != Role::Review {
             return Err(ProviderError::UnsupportedRole(request.role));
+        }
+        if self.planning && self.reads.is_some() {
+            return Err(ProviderError::ReviewContext);
         }
         let mut schema = self.require_criteria.then(criteria_schema).transpose()?;
         if self.require_resolutions {
@@ -412,7 +438,11 @@ impl Claude {
                 "stream-json",
                 "--verbose",
                 "--json-schema",
-                schema.as_deref().unwrap_or(REVIEW_SCHEMA),
+                if self.planning {
+                    PLAN_SCHEMA
+                } else {
+                    schema.as_deref().unwrap_or(REVIEW_SCHEMA)
+                },
                 "--restricted",
                 "--safe-mode",
                 "--no-session-persistence",
@@ -462,6 +492,21 @@ fn criteria_schema() -> Result<String, ProviderError> {
         }
     });
     Ok(serde_json::to_string(&schema)?)
+}
+
+fn plan_output(line: &str, event: &Value) -> Result<String, ProviderError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        structured_output: crate::provider::TechnicalPlan,
+    }
+    // Decode from the original line so duplicate fields cannot replace a path
+    // or estimate. Avoid repeating invalid provider text in diagnostics.
+    if !event["structured_output"].is_object() {
+        return Err(ProviderError::InvalidField("structured_output"));
+    }
+    let reply: Reply =
+        serde_json::from_str(line).map_err(|_| ProviderError::InvalidField("structured_output"))?;
+    Ok(serde_json::to_string(&reply.structured_output)?)
 }
 
 fn review_output(event: &Value, require_criteria: bool) -> Result<String, ProviderError> {
@@ -534,6 +579,37 @@ fn command(executable: Option<&str>) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_uses_the_tools_disabled_review_profile() -> anyhow::Result<()> {
+        let mut adapter = Claude::default();
+        adapter.require_plan(true);
+        let invocation = adapter.invocation(
+            &Request {
+                role: Role::Review,
+                checkout: std::path::Path::new("."),
+                prompt: "plan",
+            },
+            None,
+        )?;
+        let args: Vec<_> = invocation.command.get_args().collect();
+        assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
+        let schema = args
+            .windows(2)
+            .find(|pair| pair[0] == "--json-schema")
+            .unwrap()[1];
+        assert!(schema.to_str().unwrap().contains("estimated_lines"));
+        let event = r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"approach":"edit","files":["a"],"reused_code":[],"risks":[],"test_plan":["check"],"open_questions":[],"estimated_lines":1}}"#;
+        assert!(adapter.decode(event)?.is_some());
+        let duplicate = event.replace(
+            r#""estimated_lines":1"#,
+            r#""estimated_lines":99,"estimated_lines":1"#,
+        );
+        assert!(adapter.decode(&duplicate).is_err());
+        adapter.require_plan(false);
+        assert!(adapter.decode(event).is_err());
+        Ok(())
+    }
 
     #[test]
     fn criteria_schema_is_selected_only_for_enabled_reviews() -> anyhow::Result<()> {

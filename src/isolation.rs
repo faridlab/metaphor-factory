@@ -376,7 +376,7 @@ impl WorkerConfig {
 }
 
 impl Worker {
-    fn record_path(state: &Path, run: RunId) -> PathBuf {
+    pub(crate) fn record_path(state: &Path, run: RunId) -> PathBuf {
         state.join(format!("artifacts/run-{}.worker.json", run.get()))
     }
 

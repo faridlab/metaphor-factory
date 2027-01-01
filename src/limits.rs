@@ -529,6 +529,11 @@ impl Store {
                 )? == 1,
             "run is not held for a provider limit"
         );
+        self.restart_dispatch(id)?;
+        Ok(())
+    }
+
+    pub(crate) fn restart_dispatch(&self, id: RunId) -> Result<(), StoreError> {
         self.set_status(id, RunStatus::Registered)?;
         self.connection.execute(
             "UPDATE run_controls SET waiting_since=NULL WHERE run_id=?1",

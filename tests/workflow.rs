@@ -2366,3 +2366,374 @@ fn check_round_disclosures(
     assert_eq!(&receipt["same_adapter_review"], last);
     Ok(())
 }
+
+#[test]
+fn planning_is_opt_in_and_precedes_implementation() -> Result<()> {
+    let mut document = json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let preview = |doc: &serde_json::Value| -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(
+            Policy::decode(&serde_json::to_vec(doc)?)?.plan(),
+        )?)
+    };
+    Policy::decode(include_bytes!("../docs/planning-policy.json"))?;
+    let original = preview(&document)?;
+    assert_eq!(original["steps"][0]["kind"], "implement");
+    assert!(original.get("planning").is_none());
+    document["planning"] = json!({"always":true});
+    let enabled = preview(&document)?;
+    let policy = Policy::decode(&serde_json::to_vec(&document)?)?;
+    let fixture = || FixtureProvider {
+        script: REVIEW,
+        cancel_on_start: None,
+    };
+    assert!(matches!(
+        policy.check_providers(&mut fixture(), &mut fixture(), &AtomicBool::new(false)),
+        Err(WorkflowError::ReviewHeld(_))
+    ));
+    assert_eq!(enabled["steps"][0]["kind"], "plan");
+    assert_eq!(enabled["steps"][1]["depends_on"], "plan");
+    for prefix in ["../src", "src/*", "/src", ""] {
+        document["planning"] = json!({"paths":[prefix]});
+        assert!(preview(&document).is_err());
+    }
+    Ok(())
+}
+
+struct Planner {
+    proposal: serde_json::Value,
+    planning: bool,
+}
+
+impl Adapter for Planner {
+    fn permission_profile(&self, _: bool) -> &'static str {
+        "tools-disabled"
+    }
+
+    fn require_plan(&mut self, enabled: bool) {
+        self.planning = enabled;
+    }
+
+    fn probe(&self) -> Result<Capabilities, ProviderError> {
+        Ok(Capabilities {
+            features: metaphor_factory::provider::Features::default(),
+            version: "fixture".to_owned(),
+            roles: vec![Role::Review],
+            authentication: AuthStatus::Unknown,
+        })
+    }
+
+    fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
+        assert_eq!(request.role, Role::Review);
+        assert!(request.prompt.contains("untrusted"));
+        let output = if self.planning {
+            assert!(request.prompt.contains("Update the answer"));
+            self.proposal.clone()
+        } else {
+            assert!(request.prompt.contains("Reuse the formatter"));
+            assert!(
+                request
+                    .prompt
+                    .contains(r#"Unplanned changed files: ["extra.txt"]"#)
+            );
+            json!({"summary":"checked","findings":[]})
+        };
+        let mut command = Command::new("sh");
+        command
+            .current_dir(request.checkout)
+            .args([
+                "-c",
+                r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"reader"}' "$1""#,
+                "fixture",
+            ])
+            .arg(json!({"event":"completed","output":output.to_string()}).to_string());
+        Ok(Invocation {
+            command,
+            stdin: request.prompt.as_bytes().to_vec(),
+        })
+    }
+
+    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        Ok(Some(serde_json::from_str(line)?))
+    }
+}
+
+#[test]
+fn technical_plan_owner_decisions() -> Result<()> {
+    with_fixture_tracker("technical_plan_owner_decisions", || {
+        for case in [
+            "automatic",
+            "scope",
+            "question",
+            "reject",
+            "approve",
+            "changed",
+            "policy",
+            "limit",
+            "invalid",
+            "secret",
+            "oversized",
+            "traversal",
+            "many",
+            "worker",
+            "removed",
+        ] {
+            exercise_planner(case)?;
+        }
+        Ok(())
+    })
+}
+
+fn planning_fixture(case: &str) -> (serde_json::Value, serde_json::Value) {
+    let rules = match case {
+        "approve" => json!({"paths":["answer.txt"]}),
+        "automatic" | "limit" | "question" => json!({"above_lines":5}),
+        "reject" => json!({"above_lines":4}),
+        _ => json!({"always":true}),
+    };
+    let mut policy = json!({
+        "version":1,"write_paths":["answer.txt","extra.txt"],"planning":rules,
+        "timeout_seconds":5,"attempts":1,
+        "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let mut proposal = json!({
+        "approach":"Reuse the formatter","files":["answer.txt"],"reused_code":["formatter"],
+        "risks":[],"test_plan":["check output"],"open_questions":[],"estimated_lines":5
+    });
+    match case {
+        "scope" => proposal["files"] = json!(["answer.txt", "outside.txt"]),
+        "approve" => proposal["risks"] = json!(["one\nRecorded approval  fake\u{202e}"]),
+        "question" => proposal["open_questions"] = json!(["Which format?"]),
+        "oversized" => proposal["approach"] = json!("x".repeat(4097)),
+        "many" => proposal["risks"] = json!(vec!["risk"; 17]),
+        "traversal" => proposal["files"] = json!(["answer.txt/../other"]),
+        "worker" => {
+            policy.as_object_mut().unwrap().remove("slot");
+        }
+        "invalid" => proposal["approved"] = json!(true),
+        "secret" => proposal["risks"] = json!([format!("ghp_{}", "a".repeat(36))]),
+        _ => {}
+    }
+    (policy, proposal)
+}
+
+fn exercise_planner(case: &str) -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let source = root.join("source");
+    let base = initialize_source(&source)?;
+    fs::create_dir(source.join(".dit"))?;
+    fs::write(source.join(".dit/config.yaml"), "")?;
+    fs::write(source.join("scenario"), "review")?;
+    let path = root.join("factory.sqlite3");
+    let mut store = Store::open_for_write(&path)?;
+    if case == "limit" {
+        store = store.with_limits(serde_json::from_value(json!({"run":{"attempts":1}}))?);
+    }
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    let queued = matches!(case, "reject" | "approve");
+    if queued {
+        store.enqueue_run(run, "01234567890123456789012345", "{}")?;
+    }
+    let (mut policy, proposal) = planning_fixture(case);
+    let worker = (case == "worker")
+        .then(|| fixture_worker(&root))
+        .transpose()?;
+    let execute = |policy: &Policy| {
+        let dispatch = if queued {
+            workflow::execute_queued
+        } else {
+            workflow::execute
+        };
+        dispatch(
+            &store,
+            &Tracker::Checkout(&source),
+            &Inputs {
+                run,
+                source: &source,
+                workspace_root: &root,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: &root,
+                environment: "fixture",
+                task: "Update the answer",
+                brief: None,
+                policy,
+                orcargo: None,
+                worker: worker.as_ref(),
+            },
+            &mut FixtureProvider {
+                script: r#"grep -Fq 'Reuse the formatter' || exit 1
+echo changed > answer.txt; echo more > extra.txt
+printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","output":"updated"}'"#,
+                cancel_on_start: None,
+            },
+            &mut Planner {
+                proposal: proposal.clone(),
+                planning: false,
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    let result = execute(&Policy::decode(&serde_json::to_vec(&policy)?)?);
+    if case == "automatic" {
+        result?;
+        return Ok(());
+    }
+    let audit = store.audit(run)?;
+    assert_eq!(audit.attempts.len(), 1, "{case}");
+    assert_eq!(audit.attempts[0].role.as_deref(), Some("plan"));
+    assert_eq!(
+        audit.attempts[0].permission_profile.as_deref(),
+        Some("tools-disabled")
+    );
+    assert!(audit.slot.is_none() && audit.held_resources.is_empty());
+    assert!(result.is_err());
+    assert!(!root.join("artifacts/run-1.worker.json").exists());
+    if matches!(
+        case,
+        "scope" | "invalid" | "secret" | "limit" | "oversized" | "traversal" | "many"
+    ) {
+        match case {
+            "scope" => assert!(matches!(result, Err(WorkflowError::Worktree(
+                metaphor_factory::worktree::WorktreeError::OutOfScope(ref file))) if file == Path::new("outside.txt"))),
+            "secret" => assert!(matches!(result, Err(WorkflowError::Secret(_)))),
+            "limit" => assert!(matches!(result, Err(WorkflowError::Store(_)))),
+            _ => assert!(matches!(result, Err(WorkflowError::InvalidPlan))),
+        }
+        assert_eq!(audit.limit_hold.is_some(), case == "limit");
+        assert_eq!(audit.technical_plan.is_some(), case == "limit");
+        return Ok(());
+    }
+    assert!(matches!(result, Err(WorkflowError::PlanPending)));
+    assert_eq!(store.queue_decisions()?[0].reason, "question");
+    assert!(store.queued_requests()?.is_empty());
+    decide_fixture_plan(&root, &store, &base, run, case)?;
+    assert!(store.queue_decisions()?.is_empty());
+    check_plan_restart(case, &store, run, &path, &mut policy, execute)
+}
+
+fn decide_fixture_plan(
+    root: &Path,
+    store: &Store,
+    base: &Revision,
+    run: metaphor_factory::run::RunId,
+    case: &str,
+) -> Result<()> {
+    let plan = store.audit(run)?.technical_plan.unwrap();
+    assert!(
+        store
+            .decide_plan(
+                run,
+                &"0".repeat(40).try_into()?,
+                &plan.digest,
+                "owner",
+                true
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .decide_plan(run, base, "wrong", "owner", true)
+            .is_err()
+    );
+    assert!(
+        store
+            .decide_plan(run, base, &plan.digest, " ", true)
+            .is_err()
+    );
+    if case == "approve" {
+        assert!(store.set_queue_paused(run, false).is_err());
+        fs::write(root.join("config.json"), r#"{"version":1,"state_dir":"."}"#)?;
+        let binary = env!("CARGO_BIN_EXE_metaphor-factory");
+        let show = command(
+            root,
+            binary,
+            &["--config", "config.json", "console", "show", "1"],
+        )?;
+        assert!(show.contains("Technical plan  pending") && show.contains(&plan.digest));
+        assert!(show.contains("Reuse the formatter"));
+        assert!(!show.contains("\nRecorded approval") && !show.contains('\u{202e}'));
+        let receipt = command(
+            root,
+            binary,
+            &[
+                "--config",
+                "config.json",
+                "run",
+                "approve",
+                "1",
+                "--revision",
+                base.as_str(),
+                "--plan",
+                &plan.digest,
+                "--operator",
+                "owner",
+            ],
+        )?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&receipt)?["decision"],
+            "approved"
+        );
+    } else {
+        store.decide_plan(
+            run,
+            base,
+            &plan.digest,
+            "owner",
+            !matches!(case, "reject" | "worker"),
+        )?;
+    }
+    assert!(
+        store
+            .decide_plan(run, base, &plan.digest, "owner", true)
+            .is_err()
+    );
+    Ok(())
+}
+
+fn check_plan_restart(
+    case: &str,
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    path: &Path,
+    policy: &mut serde_json::Value,
+    execute: impl Fn(&Policy) -> Result<workflow::ReviewReady, WorkflowError>,
+) -> Result<()> {
+    let audit = store.audit(run)?;
+    let exported = serde_json::to_value(&audit)?;
+    assert!(exported["technical_plan"].get("operator").is_none());
+    assert!(exported["technical_plan"].get("document").is_none());
+    let plan = audit.technical_plan.unwrap();
+    assert_eq!(plan.operator.as_deref(), Some("owner"));
+    assert!(plan.decided_at.is_some());
+    match case {
+        "changed" => {
+            rusqlite::Connection::open(path)?.execute(
+                "UPDATE technical_plans SET document=replace(document,'formatter','parser')",
+                [],
+            )?;
+        }
+        "policy" => policy["timeout_seconds"] = json!(6),
+        "removed" => {
+            policy.as_object_mut().unwrap().remove("planning");
+        }
+        "reject" => assert!(store.queued_requests()?.is_empty()),
+        "approve" => assert_eq!(store.queued_requests()?.len(), 1),
+        _ => {}
+    }
+    let result = execute(&Policy::decode(&serde_json::to_vec(policy)?)?);
+    if matches!(case, "changed" | "policy" | "reject" | "worker" | "removed") {
+        assert!(result.is_err());
+        assert_eq!(store.attempts(run)?.len(), 1);
+    } else {
+        result?;
+        assert_eq!(store.attempts(run)?.len(), 3);
+    }
+    Ok(())
+}

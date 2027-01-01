@@ -250,17 +250,27 @@ enum RunCommand {
         #[arg(long)]
         policy: PathBuf,
     },
-    /// Record a human approval for the exact reviewed revision.
+    /// Approve the reviewed revision or decide a technical plan.
     #[cfg(unix)]
-    Approve {
-        id: RunId,
-        #[arg(long)]
-        revision: String,
-        #[arg(long)]
-        operator: String,
-        #[arg(long)]
-        complete_issue: bool,
-    },
+    Approve(ApproveArgs),
+}
+
+#[cfg(unix)]
+#[derive(clap::Args)]
+struct ApproveArgs {
+    id: RunId,
+    #[arg(long)]
+    revision: String,
+    #[arg(long)]
+    operator: String,
+    #[arg(long)]
+    complete_issue: bool,
+    /// Decide this technical plan digest at the given base revision.
+    #[arg(long, conflicts_with = "complete_issue")]
+    plan: Option<String>,
+    /// Reject the proposed plan and cancel this run.
+    #[arg(long, requires = "plan")]
+    reject: bool,
 }
 
 #[cfg(unix)]
@@ -721,12 +731,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         #[cfg(unix)]
         RunCommand::Integrate { id, policy } => integrate(id, &policy, config, stdout),
         #[cfg(unix)]
-        RunCommand::Approve {
-            id,
-            revision,
-            operator,
-            complete_issue,
-        } => approve(id, revision, &operator, complete_issue, config, stdout),
+        RunCommand::Approve(args) => approve(args, config, stdout),
     }
 }
 
@@ -801,8 +806,26 @@ fn execute_workflow(
         &args.spec.target.workspace,
         &args.spec.target.project,
     )?;
-    let result = prepared.execute(&store, args.id, &cancel, None)?;
-    write_json(stdout, &result)
+    match prepared.execute(&store, args.id, &cancel, None) {
+        Ok(result) => write_json(stdout, &result),
+        Err(error)
+            if matches!(
+                error.downcast_ref::<metaphor_factory::workflow::WorkflowError>(),
+                Some(metaphor_factory::workflow::WorkflowError::PlanPending)
+            ) =>
+        {
+            write_json(stdout, &plan_hold(&store, args.id)?)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn plan_hold(store: &Store, id: RunId) -> anyhow::Result<serde_json::Value> {
+    Ok(
+        json!({"run_id": id, "status": store.run(id)?.status, "hold_reason": "question",
+        "technical_plan": store.audit(id)?.technical_plan}),
+    )
 }
 
 #[cfg(unix)]
@@ -824,17 +847,25 @@ fn write_json(mut writer: impl Write, value: &impl Serialize) -> anyhow::Result<
 }
 
 #[cfg(unix)]
-fn approve(
-    id: RunId,
-    revision: String,
-    operator: &str,
-    complete_issue: bool,
-    config: &Config,
-    stdout: impl Write,
-) -> anyhow::Result<()> {
+fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    let ApproveArgs {
+        id,
+        revision,
+        operator,
+        complete_issue,
+        plan,
+        reject,
+    } = args;
+    let operator = operator.as_str();
     let store = Store::open_for_write(&config.database_path())?;
-    let _lease = store.lock_workflow(id)?;
     let revision = revision.try_into()?;
+    if let Some(digest) = plan {
+        return write_json(
+            stdout,
+            &store.decide_plan(id, &revision, &digest, operator, !reject)?,
+        );
+    }
+    let _lease = store.lock_workflow(id)?;
     let integration_required =
         store.integration_required(id, &integration_artifacts(config, id))?;
     anyhow::ensure!(
