@@ -64,16 +64,22 @@ impl Adapter for Fixture {
         _: bool,
     ) -> Result<Invocation, ProviderError> {
         self.calls.set(self.calls.get() + 1);
-        if selection.model == "missing-model" {
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", "exit 9"]);
-            Ok(Invocation {
-                command,
-                stdin: Vec::new(),
-            })
-        } else {
-            self.prepare(request)
-        }
+        let failure = match selection.model.as_str() {
+            "missing-model" => "exit 9",
+            "busy" => "echo 'rate limit private-detail' >&2; exit 1",
+            "signed-out" => "echo 'not logged in private-detail' >&2; exit 1",
+            "unsupported" => {
+                r#"echo '{"event":"failed","code":"model_not_found","detail":"private-detail"}'"#
+            }
+            "slow" => "exec sleep 5",
+            _ => return self.prepare(request),
+        };
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", failure]);
+        Ok(Invocation {
+            command,
+            stdin: Vec::new(),
+        })
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
@@ -157,9 +163,6 @@ fn attempt_metadata_survives_missing_reports_and_old_data() -> Result<()> {
     connection.execute_batch(
         "INSERT INTO attempts (run_id,status,role) VALUES (1,'completed','implement');
          DROP TABLE attempt_models;
-         DROP TRIGGER run_retention_status;
-         DROP TRIGGER run_retention_replacement;
-         DROP TABLE run_retention;
          PRAGMA user_version = 7;",
     )?;
     drop(connection);
@@ -277,5 +280,109 @@ fn a_task_that_cannot_be_claimed_makes_no_provider_call() -> Result<()> {
         Err(crate::workflow::WorkflowError::Dit(_))
     ));
     assert_eq!((implementer.calls.get(), reviewer.calls.get()), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn baseline_plan_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    let mut document = json!({
+        "version": 1, "write_paths": ["src"], "timeout_seconds": 30, "attempts": 1,
+        "gates": [{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let bytes = serde_json::to_vec_pretty(&document)?;
+    let plan = serde_json::to_value(Policy::decode(&bytes)?.plan())?;
+    let mut digest = String::new();
+    for byte in Sha256::digest(&bytes) {
+        write!(digest, "{byte:02x}")?;
+    }
+    assert_eq!(
+        plan,
+        json!({
+            "version": 1, "policy": digest, "write_paths": ["src"],
+            "timeout_seconds": 30, "implementation_attempts": 1,
+            "steps": [
+                {"id":"implement","kind":"implement","name":"Implement with Codex","depends_on":null},
+                {"id":"gate-0","kind":"native_gate","name":"fixture","depends_on":"implement",
+                 "environment":{"requested":[],"withheld_credentials":[]}},
+                {"id":"review","kind":"review","name":"Review with Claude","depends_on":"gate-0"},
+                {"id":"approve","kind":"human_approval","name":"Approve the tested revision","depends_on":"review"}
+            ]
+        })
+    );
+    document["gates"][0]["baseline"] = json!("must_pass");
+    let plan = serde_json::to_value(Policy::decode(&serde_json::to_vec(&document)?)?.plan())?;
+    assert_eq!(plan["steps"][0]["baseline"], "must_pass");
+    assert_eq!(plan["steps"][1]["depends_on"], "baseline-0");
+    document["gates"][0]["baseline"] = json!("ignore");
+    assert!(Policy::decode(&serde_json::to_vec(&document)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn version_nine_history_survives_checks_migration() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store.register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?;
+    store.connection.execute_batch(
+        "DROP TABLE gate_baselines;
+         DROP TABLE provider_checks;
+         PRAGMA user_version = 9;",
+    )?;
+    drop(store);
+    let old = serde_json::to_value(Store::open_for_read(&path)?.audit(run.id)?)?;
+    assert!(old.get("baseline").is_none());
+    let migrated = Store::open_for_write(&path)?;
+    assert_eq!(old, serde_json::to_value(migrated.audit(run.id)?)?);
+    migrated
+        .connection
+        .prepare("SELECT * FROM gate_baselines")?;
+    migrated
+        .connection
+        .prepare("SELECT * FROM provider_checks")?;
+    Ok(())
+}
+
+#[test]
+fn compatibility_reports_only_safe_causes_and_bounds_the_timeout() -> Result<()> {
+    let fixture = |provider| Fixture {
+        provider,
+        version: "1.2.3",
+        reported: None,
+        calls: std::cell::Cell::default(),
+    };
+    let policy = |model, seconds| {
+        Policy::decode(&serde_json::to_vec(&json!({
+            "version": 1, "write_paths": ["src"], "timeout_seconds": 30, "attempts": 1,
+            "gates": [{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],
+            "providers": {"compatibility_timeout_seconds": seconds, "current": {
+                "implement": selection(Provider::Codex, model),
+                "review": selection(Provider::Claude, "fixture-reviewer"),
+            }}
+        }))?)
+    };
+    for invalid in [0, 3601] {
+        assert!(policy("valid", invalid).is_err());
+    }
+    for (model, expected) in [
+        ("slow", "timeout"),
+        ("unsupported", "unknown model"),
+        ("busy", "rate limit"),
+        ("signed-out", "sign-in"),
+        ("missing-model", "provider failure"),
+    ] {
+        let result = policy(model, 1)?.check_providers(
+            &mut fixture(Provider::Codex),
+            &mut fixture(Provider::Claude),
+            &AtomicBool::new(false),
+        );
+        let error = result.expect_err("expected compatibility failure");
+        let message = format!("{error:#}");
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("private-detail"));
+    }
     Ok(())
 }

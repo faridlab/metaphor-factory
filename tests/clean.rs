@@ -329,7 +329,7 @@ fn a_named_log_symlink_is_held_without_touching_its_target() -> Result<()> {
 }
 
 #[test]
-fn version_nine_history_remains_readable_before_and_after_upgrade() -> Result<()> {
+fn older_history_remains_readable_before_and_after_upgrade() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.approved()?;
     fixture.integrated()?;
@@ -339,19 +339,19 @@ fn version_nine_history_remains_readable_before_and_after_upgrade() -> Result<()
         "DROP TRIGGER run_retention_status;
         DROP TRIGGER run_retention_replacement;
         DROP TABLE run_retention;
-        PRAGMA user_version = 9;",
+        PRAGMA user_version = 10;",
     )?;
     let before = fixture.cli(&["run", "audit", "1"])?;
     let preview = fixture.cli(&["clean"])?;
     assert_eq!(fixture.worktree_entry(&preview)?["action"], "remove");
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-        9
+        10
     );
     Store::open_for_write(&fixture.state.join("factory.sqlite3"))?;
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-        10
+        11
     );
     assert_eq!(fixture.cli(&["run", "audit", "1"])?, before);
     assert_eq!(fixture.cli(&["clean"])?, preview);

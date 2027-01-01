@@ -270,7 +270,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::CheckProviders { policy } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let cancel = execution::cancellation(false)?;
             policy.check_providers(
                 &mut metaphor_factory::codex::Codex::default(),
                 &mut metaphor_factory::claude::Claude::default(),
@@ -460,7 +460,10 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             let store = Store::open_for_write(&config.database_path())?;
             let recovered =
                 store.confirm_stopped_with_worker(id, config.unattended_worker.as_ref())?;
-            write_json(stdout, &json!({"recovered": recovered}))
+            write_json(
+                stdout,
+                &json!({"recovered": recovered, "pending_failure": store.pending_failure(id)?}),
+            )
         }
         #[cfg(unix)]
         RunCommand::Integrate { id, policy } => integrate(id, &policy, config, stdout),
@@ -529,11 +532,11 @@ fn execute_workflow(
 
 #[cfg(unix)]
 fn read_input(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
-    const MAX: u64 = 256 * 1024;
+    let max = u64::try_from(metaphor_factory::workflow::MAX_INPUT_BYTES)?;
     let mut bytes = Vec::new();
-    File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+    File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(
-        u64::try_from(bytes.len())? <= MAX,
+        u64::try_from(bytes.len())? <= max,
         "workflow input exceeds the size limit"
     );
     Ok(bytes)

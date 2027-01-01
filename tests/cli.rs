@@ -140,9 +140,6 @@ fn audit_exports_metadata_without_local_paths_or_operator_identity() -> Result<(
     )?;
     db.execute_batch(
         "DROP TABLE attempt_models;
-         DROP TRIGGER run_retention_status;
-         DROP TRIGGER run_retention_replacement;
-         DROP TABLE run_retention;
          DROP TABLE review_findings;
          ALTER TABLE reviews DROP COLUMN blocking_findings;
          PRAGMA user_version = 6;",

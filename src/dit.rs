@@ -318,11 +318,10 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
         tested: Option<&crate::handoff::Revision>,
-        verify: bool,
     ) -> Result<(), DitError> {
         match self {
             Self::Shared(shared) => shared.record(claim, id, disposition, tested),
-            _ => self.record_with_revision(claim, id, disposition, tested, verify),
+            _ => self.record_with_revision(claim, id, disposition, tested, true),
         }
     }
 

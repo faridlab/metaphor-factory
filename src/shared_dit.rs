@@ -30,7 +30,11 @@ pub struct SharedConfig {
 #[derive(Deserialize, Serialize)]
 struct Receipt {
     actor: String,
+    #[serde(default)]
+    run_id: Option<i64>,
     tested: Option<Revision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_run: Option<i64>,
 }
 
 pub struct SharedTracker {
@@ -38,6 +42,7 @@ pub struct SharedTracker {
     config: SharedConfig,
     name: String,
     actor: String,
+    run_id: RunId,
     interrupt: Arc<AtomicBool>,
 }
 
@@ -46,12 +51,18 @@ impl SharedTracker {
     ///
     /// # Errors
     /// Returns an error when the checkout or remote configuration is invalid.
-    pub fn open(config: SharedConfig, name: String, actor: String) -> Result<Self, DitError> {
+    pub fn open(
+        config: SharedConfig,
+        name: String,
+        actor: String,
+        run_id: RunId,
+    ) -> Result<Self, DitError> {
         let checkout = Self {
             directory: tempfile::tempdir()?,
             config,
             name,
             actor,
+            run_id,
             interrupt: Arc::new(AtomicBool::new(false)),
         };
         checkout.git("init", &["init", "--quiet"])?;
@@ -92,7 +103,7 @@ impl SharedTracker {
                 && let Some(lease) = current.claim
             {
                 if lease.state == "live" && lease.by.as_deref() == Some(self.actor.as_str()) {
-                    self.require_receipt(reference)?;
+                    self.require_receipt(reference, false)?;
                     return Ok(claim);
                 }
                 if lease.state == "stale"
@@ -102,7 +113,7 @@ impl SharedTracker {
                 }
             }
             let claim = snapshot.begin_as(issue, identity, Some(&self.actor))?;
-            self.save_receipt(&claim.issue_id, None)?;
+            self.save_receipt(&claim.issue_id, None, None)?;
             if self.push().is_ok() {
                 return Ok(claim);
             }
@@ -114,9 +125,8 @@ impl SharedTracker {
         &self,
         claim: &Claim,
         cancel: &AtomicBool,
-        stop_on_loss: bool,
         run: impl FnOnce(&AtomicBool) -> T,
-    ) -> T {
+    ) -> Result<T, DitError> {
         let seconds = self
             .config
             .renew_interval_seconds
@@ -126,21 +136,21 @@ impl SharedTracker {
         let interrupt = Arc::new(AtomicBool::new(false));
         // A queue pass may share its cancellation flag across several runs.
         let local = AtomicBool::new(cancel.load(Ordering::Relaxed));
-        let active = if stop_on_loss { &local } else { cancel };
-        thread::scope(|scope| {
+        let active = &local;
+        let mut lost = false;
+        let result = thread::scope(|scope| {
             let (done, wait) = mpsc::channel::<()>();
-            if stop_on_loss {
-                scope.spawn(move || {
-                    while let Err(mpsc::RecvTimeoutError::Timeout) =
-                        wait.recv_timeout(Duration::from_millis(25))
-                    {
-                        if cancel.load(Ordering::Relaxed) {
-                            active.store(true, Ordering::Relaxed);
-                            break;
-                        }
+            scope.spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    wait.recv_timeout(Duration::from_millis(25))
+                {
+                    if cancel.load(Ordering::Relaxed) {
+                        active.store(true, Ordering::Relaxed);
+                        break;
                     }
-                });
-            }
+                }
+            });
+            let lost = &mut lost;
             let renewal_interrupt = Arc::clone(&interrupt);
             scope.spawn(move || {
                 let mut renewal = None;
@@ -152,20 +162,23 @@ impl SharedTracker {
                         break;
                     }
                     if renewal.is_none() {
-                        renewal =
-                            Self::open(self.config.clone(), self.name.clone(), self.actor.clone())
-                                .ok()
-                                .map(|mut tracker| {
-                                    tracker.interrupt = Arc::clone(&renewal_interrupt);
-                                    tracker
-                                });
+                        renewal = Self::open(
+                            self.config.clone(),
+                            self.name.clone(),
+                            self.actor.clone(),
+                            self.run_id,
+                        )
+                        .ok()
+                        .map(|mut tracker| {
+                            tracker.interrupt = Arc::clone(&renewal_interrupt);
+                            tracker
+                        });
                     }
                     if let Some(tracker) = &renewal
                         && matches!(tracker.renew(claim), Err(DitError::StaleClaim))
                     {
-                        if stop_on_loss {
-                            active.store(true, Ordering::Relaxed);
-                        }
+                        *lost = true;
+                        active.store(true, Ordering::Relaxed);
                         break;
                     }
                 }
@@ -175,18 +188,23 @@ impl SharedTracker {
             interrupt.store(true, Ordering::Relaxed);
             drop(finish);
             result
-        })
+        });
+        if lost {
+            Err(DitError::StaleClaim)
+        } else {
+            Ok(result)
+        }
     }
 
     pub(crate) fn verify_claim(&self, claim: &Claim) -> Result<(), DitError> {
         self.refresh()?;
-        self.require_receipt(&claim.issue_id)?;
+        self.require_receipt(&claim.issue_id, false)?;
         self.check_live_claim(&Tracker::Checkout(self.path()).issue_context(&claim.issue_id)?)
     }
 
     fn renew(&self, claim: &Claim) -> Result<(), DitError> {
         self.update(|snapshot| {
-            self.require_receipt(&claim.issue_id)?;
+            self.require_receipt(&claim.issue_id, false)?;
             self.check_live_claim(&snapshot.issue_context(&claim.issue_id)?)?;
             snapshot.invoke(Some(&self.actor), "claim", &[&claim.issue_id, "--renew"])?;
             Ok(())
@@ -211,29 +229,45 @@ impl SharedTracker {
         disposition: Disposition,
         tested: Option<&Revision>,
     ) -> Result<(), DitError> {
+        if run.get() != self.run_id.get() {
+            return Err(DitError::StaleClaim);
+        }
         self.update(|snapshot| {
-            let receipt = self.require_receipt(&claim.issue_id)?;
+            let receipt = self.require_receipt(
+                &claim.issue_id,
+                matches!(disposition, Disposition::ReadyForReview),
+            )?;
             let current = snapshot.issue_context(&claim.issue_id)?;
+            let failed_run = matches!(disposition, Disposition::Failed).then_some(run.get());
+            if failed_run.is_some() && receipt.failed_run == failed_run && current.status == "todo"
+            {
+                return Ok(());
+            }
             if receipt.tested.as_ref() == tested && tested.is_some() && current.status == "review" {
                 return Ok(());
             }
             self.check_live_claim(&current)?;
             snapshot.record_with_revision(claim, run, disposition, tested, false)?;
-            self.save_receipt(&claim.issue_id, tested)
+            self.save_receipt(&claim.issue_id, tested, failed_run)
         })
     }
 
-    pub(crate) fn resume_review(
+    pub(crate) fn resume_result(
         &self,
         issue: String,
         run: RunId,
-        tested: &Revision,
+        tested: Option<&Revision>,
     ) -> Result<(), DitError> {
         let claim = Claim {
             issue_id: issue,
             actor: self.actor.clone(),
         };
-        self.record(&claim, run, Disposition::ReadyForReview, Some(tested))
+        let disposition = if tested.is_some() {
+            Disposition::ReadyForReview
+        } else {
+            Disposition::Failed
+        };
+        self.record(&claim, run, disposition, tested)
     }
 
     /// Check that the exact queued run still owns the remote review before approving it.
@@ -267,7 +301,7 @@ impl SharedTracker {
         reference: &str,
         tested: &Revision,
     ) -> Result<(), DitError> {
-        let receipt = self.require_receipt(reference)?;
+        let receipt = self.require_receipt(reference, true)?;
         let current = snapshot.issue_context(reference)?;
         if receipt.tested.as_ref() != Some(tested)
             || !matches!(current.status.as_str(), "review" | "done")
@@ -277,7 +311,7 @@ impl SharedTracker {
         Ok(())
     }
 
-    fn require_receipt(&self, issue: &str) -> Result<Receipt, DitError> {
+    fn require_receipt(&self, issue: &str, allow_legacy_review: bool) -> Result<Receipt, DitError> {
         let file = self.path().join(receipt_path(issue)?);
         let bytes = fs::read(file).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -287,13 +321,22 @@ impl SharedTracker {
             }
         })?;
         let receipt: Receipt = serde_json::from_slice(&bytes)?;
-        if receipt.actor != self.actor {
+        // Older receipts can still publish a review, but cannot authorize a failure or renewal.
+        let same_run = receipt
+            .run_id
+            .map_or(allow_legacy_review, |id| id == self.run_id.get());
+        if receipt.actor != self.actor || !same_run {
             return Err(DitError::StaleClaim);
         }
         Ok(receipt)
     }
 
-    fn save_receipt(&self, issue: &str, tested: Option<&Revision>) -> Result<(), DitError> {
+    fn save_receipt(
+        &self,
+        issue: &str,
+        tested: Option<&Revision>,
+        failed_run: Option<i64>,
+    ) -> Result<(), DitError> {
         let relative = receipt_path(issue)?;
         let file = self.path().join(&relative);
         if let Some(parent) = file.parent() {
@@ -301,7 +344,9 @@ impl SharedTracker {
         }
         let receipt = Receipt {
             actor: self.actor.clone(),
+            run_id: Some(self.run_id.get()),
             tested: tested.cloned(),
+            failed_run,
         };
         fs::write(&file, serde_json::to_vec(&receipt)?)?;
         let relative = relative.to_str().ok_or(DitError::IssueIdentity)?;

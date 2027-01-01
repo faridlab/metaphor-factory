@@ -109,9 +109,6 @@ impl Fixture {
         let db = rusqlite::Connection::open(&legacy)?;
         db.execute_batch(
             "DROP TABLE finding_decisions;
-         DROP TRIGGER run_retention_status;
-         DROP TRIGGER run_retention_replacement;
-         DROP TABLE run_retention;
              PRAGMA user_version=8;
              INSERT INTO runs VALUES (1, 'fixture', 1, 'registered');
              INSERT INTO attempts (id, run_id, status, role) VALUES (1, 1, 'completed', 'review');
