@@ -65,6 +65,21 @@ cargo run -- resolve --workspace shop --project apps/storefront --environment lo
 
 Resolution checks the checkout roots and reports whether an Orcargo configuration is available. It reads project metadata without starting the environment or running operational checks.
 
+## Propose a policy from a local repository
+
+```sh
+metaphor-factory policy init --root ./project --base HEAD
+metaphor-factory policy init --root ./project --output policy.json
+metaphor-factory policy diff policy.json --root ./project
+metaphor-factory --config factory.json policy init --root ./project --check
+```
+
+The first command prints JSON with the resolved revision, detected project kinds, a proposed policy and notes. The defaults are the current directory and `HEAD`. Uncommitted changes are ignored. Only `--output` creates a policy file, and the path must be new. The file contains just the validated policy. If there is no safe write path or eligible gate, the report explains what is missing and no file is created. The diff lists changed policy fields with their old and proposed values.
+
+Review the notes and repository rules before using the policy. Each gate cites its source. Factory considers standard Cargo checks, package and Composer check scripts, and simple single-line `run` steps in GitHub workflows. Shell expressions, multiline commands and steps requiring a different working directory need manual review. A project marker alone cannot supply a test command.
+
+Only `--check` runs repository code. It requires an operator-owned configuration outside the inspected repository with an [offline worker](docs/continuation.md#isolated-workers). Each gate gets a fresh checkout of the selected commit. The notes show which gates passed, failed or were unavailable. Only passing gates have `verified: true`. A subsequent run checks the approved base again and stops before implementation if any required baseline fails.
+
 ## Run one approved DIT task
 
 Keep the task brief and policy under operator control. The policy names the paths Factory can commit and contains the mandatory commands. For an Orcargo gate use the `orcargo` operation with `command` set to `check` or `status`, the configured `config` path and `target` environment, and any explicitly `required` report labels or services.

@@ -73,10 +73,13 @@ fn fake(dir: &Path, path: &str) -> Result<Settings> {
 // free a moment ago can be taken before the app starts.
 fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = u16::try_from(std::process::id() % 8000).unwrap_or_default();
+    // Test processes that start together have neighbouring IDs, so each gets a block.
+    let start = u16::try_from(std::process::id() % 250 * 32).unwrap_or_default();
     loop {
         let port = 20000 + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % 8000;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        let address = ("127.0.0.1", port);
+        // On macOS a bind succeeds next to a listener on all addresses.
+        if TcpStream::connect(address).is_err() && TcpListener::bind(address).is_ok() {
             return port;
         }
     }
@@ -301,7 +304,7 @@ fn workflow_skips_or_repairs_from_text_receipts() -> Result<()> {
     let settings = fake(root, "/broken")?;
     let policy_file = root.join("policy.json");
     let bytes = serde_json::to_vec(&json!({"version":1,"attempts":1,"timeout_seconds":15,
-        "write_paths":["web"],"slot":{"first_port":28500,"count":100,"ports_per_slot":1},
+        "write_paths":["web"],"slot":{"first_port":free_port(),"count":1,"ports_per_slot":1},
         "gates":[{"name":"unit","operation":{"kind":"native","program":"true","args":[]}}],
         "browser":config(&settings.executable,"/broken"),"remediation":{"gate_attempts":1}}))?;
     fs::write(&policy_file, &bytes)?;

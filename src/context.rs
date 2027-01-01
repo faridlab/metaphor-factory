@@ -312,7 +312,7 @@ impl<'a> Source<'a> {
     }
 }
 
-fn commit(root: &Path, base: &str) -> Result<String, ContextError> {
+pub(crate) fn commit(root: &Path, base: &str) -> Result<String, ContextError> {
     Ok(git::text(
         root,
         &[

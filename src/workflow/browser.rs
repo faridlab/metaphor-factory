@@ -404,8 +404,16 @@ impl Settings {
             pipe::run(self, &origin, dir, &limit, report)
         };
         if let Some(cmd) = self.command(root, port) {
-            if TcpStream::connect_timeout(&socket, Duration::from_millis(100)).is_ok() {
-                return Err(io::Error::other("slot port already in use").into());
+            // A process started by another thread can hold the closed port probe
+            // of the slot until it runs its program. Give it a moment.
+            let busy = || TcpStream::connect_timeout(&socket, Duration::from_millis(100)).is_ok();
+            let mut tries = 0;
+            while busy() {
+                if tries == 10 {
+                    return Err(io::Error::other("slot port already in use").into());
+                }
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
             }
             supervisor::service(cmd, cancel, |child| run(Some(child)))
         } else {

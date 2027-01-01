@@ -12,6 +12,8 @@ mod findings_cli;
 #[cfg(unix)]
 mod intake;
 #[cfg(unix)]
+mod policy_cli;
+#[cfg(unix)]
 mod queue_cli;
 #[cfg(unix)]
 mod workflow_cli;
@@ -94,6 +96,12 @@ enum Command {
         id: String,
         #[arg(long)]
         version: u32,
+    },
+    /// Propose or compare a policy from committed repository files.
+    #[cfg(unix)]
+    Policy {
+        #[command(subcommand)]
+        action: policy_cli::Action,
     },
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
@@ -423,6 +431,8 @@ fn main() -> anyhow::Result<()> {
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
+        #[cfg(unix)]
+        Command::Policy { action } => policy_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
         #[cfg(unix)]

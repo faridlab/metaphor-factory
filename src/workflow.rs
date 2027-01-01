@@ -45,6 +45,7 @@ pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
 mod migrations;
 pub(crate) mod planning;
+pub mod proposal;
 mod repair;
 mod resume;
 pub use resume::resume;
