@@ -10,6 +10,8 @@ mod execution;
 #[cfg(unix)]
 mod explain_cli;
 #[cfg(unix)]
+mod extension_cli;
+#[cfg(unix)]
 mod findings_cli;
 #[cfg(unix)]
 mod health_cli;
@@ -76,6 +78,12 @@ enum Command {
         all: bool,
         #[arg(long)]
         operator: String,
+    },
+    /// List or test installed gate and notification programs.
+    #[cfg(unix)]
+    Extension {
+        #[command(subcommand)]
+        action: extension_cli::Action,
     },
     /// List, inspect or validate operator agents.
     #[cfg(unix)]
@@ -511,6 +519,8 @@ fn main() -> anyhow::Result<()> {
             access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
         }
         #[cfg(unix)]
+        Command::Extension { action } => extension_cli::run(&action, &config()?, stdout),
+        #[cfg(unix)]
         Command::Agent { action } => agent_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
@@ -546,21 +556,9 @@ fn main() -> anyhow::Result<()> {
         }),
         #[cfg(unix)]
         Command::Context {
-            action:
-                Some(ContextCommand::Explain {
-                    root,
-                    base,
-                    scope,
-                    task,
-                    policy,
-                }),
+            action: Some(action),
             ..
-        } => {
-            let task = String::from_utf8(read_input(&task)?)?;
-            let snapshot =
-                explain_context(policy.as_deref(), &root, &scope, &base, &task, &cli.config)?;
-            write_json(stdout, &snapshot)
-        }
+        } => explain_input(&action, &cli.config, stdout),
         Command::Context {
             target: Some(target),
             run: Some(run),
@@ -626,6 +624,24 @@ fn clean(config: &Config, apply: bool, stdout: impl Write) -> anyhow::Result<()>
         stdout,
         &metaphor_factory::clean::run(config.state_dir(), config.retention_days, apply)?,
     )
+}
+
+#[cfg(unix)]
+fn explain_input(
+    action: &ContextCommand,
+    config: &std::path::Path,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let ContextCommand::Explain {
+        root,
+        base,
+        scope,
+        task,
+        policy,
+    } = action;
+    let text = String::from_utf8(read_input(task)?)?;
+    let snapshot = explain_context(policy.as_deref(), root, scope, base, &text, config)?;
+    write_json(stdout, &snapshot)
 }
 
 #[cfg(unix)]

@@ -32,7 +32,7 @@ impl Round<'_> {
         let mut task = format!("{}{}", self.input.task, step.baseline);
         for (index, gate) in self.input.policy.document.gates.iter().enumerate() {
             let Some(mode) = gate.baseline else { continue };
-            if !matches!(gate.operation, Operation::Ci(_)) {
+            if !gate.is_extension() && !matches!(gate.operation, Operation::Ci(_)) {
                 continue;
             }
             let artifact = self.artifacts.join(format!("baseline/gate-{index}.json"));

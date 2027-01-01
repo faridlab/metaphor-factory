@@ -62,6 +62,15 @@ struct Clock {
 }
 
 impl Settings {
+    /// Resolve a named notification program against the operator configuration.
+    #[must_use]
+    pub fn bind_extension(&mut self, registry: &crate::registry::Registry) -> bool {
+        if let Channel::Extension(reference) = &mut self.channel {
+            return reference.bind(registry, crate::extensions::program::Kind::Notification);
+        }
+        true
+    }
+
     #[must_use]
     pub fn valid(&self) -> bool {
         self.channel.valid()

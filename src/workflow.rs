@@ -53,6 +53,7 @@ mod refactor_tests;
 mod scripted;
 use definition::Kind;
 mod hidden;
+pub(crate) use hidden::populate as copy_revision;
 mod instructions;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
@@ -405,7 +406,9 @@ impl Policy {
     /// Returns an error when the source or policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
         self.flow.outside(source)?;
-        if self.extensions().is_some() && !crate::extensions::operator_file(policy) {
+        if (self.extensions().is_some() || self.document.gates.iter().any(Gate::is_extension))
+            && !crate::extensions::operator_file(policy)
+        {
             return Err(crate::agent::AgentError::Registration.into());
         }
         if self
@@ -1649,7 +1652,7 @@ fn resume_review_locked(
     let tested: Revision = revision.try_into()?;
     let checkout = Path::new(&checkout);
     verify_revision(checkout, &tested)?;
-    resume::refresh_ci(store, input, checkout, &tested, cancel)?;
+    resume::refresh_external_gates(store, input, checkout, &tested, cancel)?;
     let health = publication_health(input, checkout, &tested);
     let identity = store
         .issue_binding(input.run)?

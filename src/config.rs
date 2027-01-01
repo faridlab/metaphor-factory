@@ -150,6 +150,12 @@ impl Config {
         #[cfg(unix)]
         std::mem::take(&mut config.extensions).bind(&path, &mut config.providers)?;
         #[cfg(unix)]
+        if let Some(settings) = &mut config.notifications
+            && !settings.bind_extension(&config.providers)
+        {
+            return Err(ConfigError::Notifications);
+        }
+        #[cfg(unix)]
         for workflow in &mut config.workflows {
             workflow.path = parent.join(&workflow.path);
         }
