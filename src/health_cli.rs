@@ -40,6 +40,11 @@ pub(crate) enum View {
         #[arg(long)]
         base: String,
     },
+    /// Count merged changes and answered questions per important area.
+    Unread {
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+    },
     /// Show stored samples, weekly observations and proposed repairs.
     Trend {
         #[arg(long)]
@@ -71,6 +76,10 @@ pub(crate) fn run(
     let (source, base) = match view {
         View::Measure(source) => (source, None),
         View::Compare { source, base } => (source, Some(base)),
+        View::Unread { days } => {
+            let store = Store::open_for_read(&load()?.database_path())?;
+            return write_json(out, &store.unread(days)?);
+        }
         View::Trend { workspace, project } => {
             let config = load()?;
             let label = config

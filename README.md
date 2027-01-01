@@ -102,6 +102,8 @@ Set the optional `commit_subject` when the project requires a descriptive subjec
 
 For work that needs an approach agreed before implementation, enable [technical planning](docs/planning.md). See the [example policy](docs/planning-policy.json). To let an implementer pause for an owner decision during the work, enable [implementation questions](docs/questions.md).
 
+Enable [change explanations](docs/explanations.md) to find the reason for a line, review important areas before approval and see monthly reading counts.
+
 ```sh
 metaphor-factory plan --policy policy.json
 ```

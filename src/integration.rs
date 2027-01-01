@@ -106,6 +106,10 @@ pub struct PullRequest {
     head_ref_name: String,
     base_ref_name: String,
     is_cross_repository: bool,
+    #[serde(skip_serializing)]
+    merge_commit: Option<MergeCommit>,
+    #[serde(skip_serializing)]
+    merged_at: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -116,7 +120,13 @@ pub enum PullRequestState {
     Merged,
 }
 
+#[derive(Deserialize)]
+struct MergeCommit {
+    oid: Revision,
+}
+
 struct ApprovedRun {
+    explain: bool,
     attempt: i64,
     revision: Revision,
     worktree: PathBuf,
@@ -197,6 +207,11 @@ impl Store {
         }
         verify_checkout(&worktree, &revision)?;
         Ok(ApprovedRun {
+            explain: self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM run_explanations WHERE attempt_id=?1)",
+                [attempt],
+                |row| row.get(0),
+            )?,
             attempt,
             revision: revision
                 .try_into()
@@ -292,6 +307,20 @@ impl Store {
             body.map(|body| policy.create_pull_request(&approved, &branch, &body))
                 .transpose()?
         };
+        if approved.explain
+            && let Some(pr) = &pull_request
+            && matches!(pr.state, PullRequestState::Merged)
+        {
+            self.connection.execute(
+                "UPDATE run_explanations SET merged_at=coalesce(unixepoch(?2),unixepoch()),merge_revision=?3
+                 WHERE attempt_id=?1 AND merged_at IS NULL",
+                params![
+                    approved.attempt,
+                    pr.merged_at,
+                    pr.merge_commit.as_ref().map(|commit| commit.oid.as_str())
+                ],
+            )?;
+        }
         let receipt = IntegrationReceipt {
             branch,
             revision: approved.revision,
@@ -467,7 +496,11 @@ impl IntegrationPolicy {
                 "--state",
                 "all",
                 "--json",
-                "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository",
+                if approved.explain {
+                    "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository,mergeCommit,mergedAt"
+                } else {
+                    "number,url,state,headRefOid,headRefName,baseRefName,isCrossRepository"
+                },
             ],
         )?;
         let mut results: Vec<PullRequest> = serde_json::from_slice(&bytes)?;

@@ -112,6 +112,11 @@ impl History {
             claims = Some(rest);
         }
         let requested = std::mem::take(&mut self.requested_reuse);
+        if (requested || self.following_up()) && input.policy.document.explanation.is_some() {
+            claims = Some(crate::explanation::repair_claims(
+                claims.as_deref().unwrap_or(report),
+            )?);
+        }
         if requested && !self.following_up() {
             input.scanner().check("reuse claim", report)?;
             let claim = claims.as_deref().unwrap_or(report);

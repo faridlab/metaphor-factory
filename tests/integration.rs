@@ -1166,3 +1166,6 @@ fn lfs_requires_an_exact_operator_opt_in_before_claim() -> anyhow::Result<()> {
 
 #[path = "fixtures/resume.rs"]
 mod resume;
+
+#[path = "integration/explanation.rs"]
+mod explanation;
