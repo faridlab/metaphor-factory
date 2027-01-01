@@ -43,6 +43,7 @@ pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
 mod migrations;
 pub(crate) mod planning;
+pub mod proposal;
 mod repair;
 mod review_copy;
 mod review_passes;

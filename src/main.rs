@@ -12,6 +12,8 @@ mod findings_cli;
 #[cfg(unix)]
 mod intake;
 #[cfg(unix)]
+mod policy_cli;
+#[cfg(unix)]
 mod queue_cli;
 mod workspace;
 
@@ -86,6 +88,12 @@ enum Command {
         id: String,
         #[arg(long)]
         version: u32,
+    },
+    /// Propose or compare a policy from committed repository files.
+    #[cfg(unix)]
+    Policy {
+        #[command(subcommand)]
+        action: policy_cli::Action,
     },
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
@@ -412,16 +420,14 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
         #[cfg(unix)]
+        Command::Policy { action } => policy_cli::run(action, &cli.config, stdout),
+        #[cfg(unix)]
         Command::Plan {
             policy,
             check_environment,
         } => preview_plan(&policy, &cli.config, check_environment, stdout),
         #[cfg(unix)]
-        Command::CheckProviders { policy } => {
-            let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            execution::check_providers(&mut policy, &cli.config)?;
-            write_json(stdout, &json!({"provider_check": "passed"}))
-        }
+        Command::CheckProviders { policy } => check_providers(&policy, &cli.config, stdout),
         #[cfg(unix)]
         Command::RollbackProviders { policy } => {
             let policy =
@@ -487,6 +493,17 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn check_providers(
+    policy: &std::path::Path,
+    config: &std::path::Path,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(policy)?)?;
+    execution::check_providers(&mut policy, config)?;
+    write_json(stdout, &json!({"provider_check": "passed"}))
 }
 
 #[cfg(unix)]
