@@ -52,6 +52,14 @@ pub enum AgentError {
     Capability(Role),
     #[error("agent permissions exceed the policy or provider profile")]
     Permission,
+    #[error("extension registrations and policies must be operator files outside Git")]
+    Registration,
+    #[error("extension not authorized for this agent and project: {0}")]
+    Extension(String),
+    #[error("skill {0} is invalid or its approved hash changed")]
+    Skill(String),
+    #[error("MCP tool {0} requires host Codex. Claude safe mode cannot guarantee a single broker")]
+    Broker(String),
     #[error("agent preference is not allowed by the selected provider and model")]
     Preference,
 }
@@ -137,6 +145,10 @@ pub struct Agent {
     capabilities: Vec<Role>,
     instruction_refs: Vec<String>,
     skill_refs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp: Option<crate::extensions::Request>,
+    #[serde(skip)]
+    pub(crate) grant: crate::extensions::Grant,
     tool_permissions: Tools,
     context: ContextRule,
     limits: Limits,
@@ -211,6 +223,8 @@ impl Import {
                 capabilities: vec![role],
                 instruction_refs: Vec::new(),
                 skill_refs: Vec::new(),
+                mcp: None,
+                grant: crate::extensions::Grant::default(),
                 tool_permissions: Tools {
                     implement: (role == Role::Implement).then_some(Permission::WorkspaceWrite),
                     review: (role == Role::Review).then_some(Permission::Disabled),
@@ -240,6 +254,7 @@ impl Agent {
             || self.id.len() > 64
             || !valid_id(&self.version)
             || self.version.len() > 64
+            || self.mcp.as_ref().is_some_and(|request| !request.valid())
             || self.capabilities.is_empty()
             || self.capabilities.len() > 2
             || self.capabilities.windows(2).any(|pair| pair[0] == pair[1])
@@ -300,6 +315,10 @@ impl Agent {
         })
     }
 
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub(crate) fn prompt(&self) -> String {
         format!(
             "Operator agent {} v{} ({}), SHA-256 {}\n{}\n{}\n",
@@ -324,7 +343,8 @@ impl Agent {
         role: Role,
         policy: Option<&Policy>,
         entry: &Entry,
-    ) -> Result<(), AgentError> {
+        registry: &Registry,
+    ) -> Result<crate::extensions::Grant, AgentError> {
         let requested = self
             .tool_permissions
             .get(role)
@@ -353,7 +373,13 @@ impl Agent {
         {
             return Err(AgentError::Preference);
         }
-        Ok(())
+        registry.extensions.resolve(
+            &self.skill_refs,
+            self.mcp.as_ref(),
+            policy.and_then(Policy::extensions),
+            role,
+            entry.adapter,
+        )
     }
 }
 
@@ -409,7 +435,7 @@ impl Catalogue {
                     Role::Implement => providers[0],
                     Role::Review => providers[1],
                 };
-                agent.authorize(role, policy.as_ref(), entry)?;
+                agent.authorize(role, policy.as_ref(), entry, registry)?;
             }
             Ok(agent.identity())
         };

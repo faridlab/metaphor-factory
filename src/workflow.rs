@@ -149,6 +149,7 @@ struct PolicyDocument {
     metaphor_done: bool,
     #[serde(default)]
     agents: agents::Assignments,
+    extensions: Option<crate::extensions::Allow>,
     providers: Option<ProviderPolicy>,
     integration: Option<crate::integration::IntegrationPolicy>,
     #[serde(default)]
@@ -306,6 +307,10 @@ impl Policy {
             return Err(WorkflowError::ReviewLimit);
         }
         if document.version != 1
+            || document
+                .extensions
+                .as_ref()
+                .is_some_and(|settings| !settings.valid())
             || document.intended_copies.iter().any(|copy| !copy.valid())
             || document
                 .context
@@ -377,6 +382,9 @@ impl Policy {
     /// Returns an error when the source or policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
         self.flow.outside(source)?;
+        if self.extensions().is_some() && !crate::extensions::operator_file(policy) {
+            return Err(crate::agent::AgentError::Registration.into());
+        }
         if self
             .document
             .slot
@@ -541,6 +549,12 @@ impl Policy {
             return Err(WorkflowError::ReviewHeld(
                 "planning requires a tools-disabled reviewer".into(),
             ));
+        }
+        if let Some(server) = self
+            .bound_agent(Role::Implement)?
+            .and_then(|a| a.grant.server.as_ref())
+        {
+            server.check_host(implementation)?;
         }
         for (role, adapter) in [(Role::Implement, implementation), (Role::Review, reviewer)] {
             if self.bound_agent(role)?.is_some()
@@ -740,7 +754,11 @@ impl Policy {
             self.document.remediation.gate_attempts,
             self.document.remediation.review_rounds,
         )
-        .with_context(self.document.context.as_ref(), self.agent_identities())
+        .with_context(
+            self.document.context.as_ref(),
+            self.agent_identities(),
+            self.extension_plan(),
+        )
     }
 }
 
@@ -784,6 +802,7 @@ impl Inputs<'_> {
             return Err(WorkflowError::Cancelled);
         }
         self.policy.flow.outside(self.source)?;
+        self.policy.verify_extensions(self.source)?;
         self.policy.validate_worker(self.worker)?;
         if self.policy.document.hidden_scenarios.is_some() {
             self.policy
@@ -2436,12 +2455,7 @@ impl Round<'_> {
         AttemptOptions {
             project: self.input.source,
             selection: self.input.policy.model(role),
-            agent: self
-                .input
-                .policy
-                .agents
-                .get(role.as_str())
-                .map(crate::agent::Agent::identity),
+            agent: self.input.policy.agents.get(role.as_str()),
             round: self.number.map(|number| RoundMarker {
                 number,
                 start: first && self.input.policy.document.remediation.review_rounds > 0,
@@ -2582,6 +2596,7 @@ impl Round<'_> {
             let paths = test_paths.unwrap_or(&input.policy.document.write_paths);
             let targets =
                 checkout.link_targets(step.held_tree.as_ref().unwrap_or(parent), paths)?;
+            input.policy.recheck_skills(Role::Implement)?;
             let result = store.execute_round(
                 input.run,
                 adapter,

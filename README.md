@@ -565,7 +565,7 @@ metaphor-factory agent check
 metaphor-factory agent check candidate.json --policy policy.json
 ```
 
-The [shipped definitions](agents) are strict JSON files embedded in the CLI. Each file names its group, role, responsibilities and instructions. Use the file for a similar specialist as a template. Give each agent a unique ID and a version string. Both use the provider ID syntax with a 64-byte limit. Instruction and skill references are identifiers for documentation. Factory does not load files or enable tools from those references.
+The [shipped definitions](agents) are strict JSON files embedded in the CLI. Each file names its group, role, responsibilities and instructions. Use the file for a similar specialist as a template. Give each agent a unique ID and a version string. Both use the provider ID syntax with a 64-byte limit. Instruction references are for documentation. Skill references also stay inactive unless the policy opts in. See [operator-approved skills and MCP tools](docs/extensions.md) for registration, pinning and a read-only code graph example.
 
 Each capability needs a matching entry in `tool_permissions`. Implementation requires `workspace_write` within the existing write scope. Review accepts `disabled` or, when `review.mode` is `context`, `filtered_read`. A tools-disabled reviewer gets no file tools even when the policy allows them. Use `context: "policy"` to follow the policy or `context: "patch_only"` on a tools-disabled reviewer to omit repository guidance as well. The lower of the policy and agent timeouts applies to each specialist call. Any provider or model preference must match the policy's resolved choice. Factory rejects excess permissions and incompatible assignments before a run.
 

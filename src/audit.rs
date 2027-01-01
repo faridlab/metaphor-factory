@@ -200,6 +200,9 @@ pub enum PublicationStatus {
 
 #[derive(Serialize)]
 pub struct AttemptAudit {
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_calls: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::context::AgentIdentity>,
     pub project: Option<String>,
@@ -706,6 +709,12 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
     query
         .query_map([id.get()], |row| {
             Ok(AttemptAudit {
+                #[cfg(unix)]
+                mcp_calls: if version >= TELEMETRY_VERSION {
+                    crate::extensions::broker::read_calls(db, row.get(0)?)?
+                } else {
+                    Vec::new()
+                },
                 id: row.get(0)?,
                 provider: row.get(8)?,
                 tool_version: row.get(9)?,

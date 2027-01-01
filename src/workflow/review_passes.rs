@@ -268,6 +268,7 @@ impl Round<'_> {
         }
         self.input.scanner().check("review prompt", prompt)?;
         self.check_owner()?;
+        self.input.policy.recheck_skills(Role::Review)?;
         let mut options = self.attempt_options(Role::Review, false);
         options.review_pass = pass;
         self.store
