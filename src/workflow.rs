@@ -1575,6 +1575,7 @@ fn resume_review_locked(
     let tested: Revision = revision.try_into()?;
     let checkout = Path::new(&checkout);
     verify_revision(checkout, &tested)?;
+    resume::refresh_ci(store, input, checkout, &tested, cancel)?;
     let health = publication_health(input, checkout, &tested);
     let identity = store
         .issue_binding(input.run)?
@@ -1852,7 +1853,7 @@ fn stages(
             artifacts: &artifacts,
         };
         let task = if let Some((progress, _)) = &saved {
-            format!("{}{}", input.task, progress.baseline)
+            round.resumed_task(progress)?
         } else if baseline {
             let task = round.baseline_task()?;
             check_providers(implementation, reviewer)?;
@@ -2623,7 +2624,7 @@ impl Round<'_> {
                 .map_err(GateError::from)?;
             }
             self.store
-                .gate_event(input.run, "gate_started", gate.name())?;
+                .gate_event(input.run, "gate_started", &gate.event_name(None))?;
             let result = gate.run_in_slot(
                 self.checkout.path(),
                 revision,

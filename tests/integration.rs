@@ -1169,3 +1169,6 @@ mod resume;
 
 #[path = "integration/explanation.rs"]
 mod explanation;
+
+#[path = "integration/ci.rs"]
+mod ci;

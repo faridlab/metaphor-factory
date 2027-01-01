@@ -9,6 +9,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod ci;
+
 use crate::{
     gate_diagnostics::{GateCheck, Output, Redactor, StdoutKind},
     gate_environment::GateEnvironment,
@@ -38,6 +40,7 @@ impl OrcargoCommand {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Ci(ci::Policy),
     Native {
         program: String,
         args: Vec<String>,
@@ -132,6 +135,8 @@ pub struct GateRecord {
     pub browser: Option<BrowserEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<HiddenEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<Box<ci::Receipt>>,
     #[serde(skip)]
     log: String,
 }
@@ -191,6 +196,7 @@ pub enum GateFailure {
     Migration,
     Browser,
     Hidden,
+    Ci,
     RequiredCheckMissing,
     StaleRevision,
     Execution,
@@ -223,9 +229,12 @@ impl GateRecord {
             environment: environment.into(),
             outcome: match failure_reason {
                 None => GateOutcome::Passed,
-                Some(GateFailure::Migration | GateFailure::Browser | GateFailure::Hidden) => {
-                    GateOutcome::Failed
-                }
+                Some(
+                    GateFailure::Migration
+                    | GateFailure::Browser
+                    | GateFailure::Hidden
+                    | GateFailure::Ci,
+                ) => GateOutcome::Failed,
                 Some(_) => GateOutcome::Unavailable,
             },
             exit_code: None,
@@ -235,6 +244,7 @@ impl GateRecord {
             orcargo: None,
             browser: None,
             hidden: None,
+            ci: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
                 command: vec![name.into()],
@@ -277,6 +287,7 @@ impl GateRecord {
             orcargo,
             browser: None,
             hidden: None,
+            ci: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
                 command: check.command,
@@ -313,6 +324,14 @@ impl GateRecord {
 
     pub(crate) fn redacted_log(&self) -> &str {
         &self.log
+    }
+
+    pub(crate) fn hold_reason(self) -> String {
+        if let Some(ci) = self.ci {
+            format!("{} ({}): {}", self.name, ci.state(), self.log)
+        } else {
+            self.name
+        }
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -377,6 +396,10 @@ pub enum GateError {
     MissingName,
     #[error("quality gate contains an invalid executable or argument")]
     InvalidCommand,
+    #[error(
+        "ci requires github, an owner/repository, a workflow file under .github/workflows, a job, required_conclusion success and a lowercase workflow_sha256"
+    )]
+    CiPolicy,
     #[error("gate environment variables must be distinct shell variable names")]
     EnvironmentVariables,
     #[error("gate resources must be distinct resource names")]
@@ -504,6 +527,21 @@ impl Gate {
         &self.name
     }
 
+    pub(crate) fn event_name(
+        &self,
+        result: Option<&Result<GateRecord, GateError>>,
+    ) -> std::borrow::Cow<'_, str> {
+        if !matches!(self.operation, Operation::Ci(_)) {
+            return self.name().into();
+        }
+        let state = match result {
+            None => "waiting",
+            Some(Ok(record)) => record.ci.as_ref().map_or("unavailable", |ci| ci.state()),
+            Some(Err(_)) => "unavailable",
+        };
+        format!("{} ({state})", self.name).into()
+    }
+
     pub(crate) fn repairable(&self, record: &GateRecord, isolated: bool) -> bool {
         // Container engines reserve these exits for a failure to start the check.
         if isolated && matches!(record.exit_code, Some(125..=127)) {
@@ -521,6 +559,7 @@ impl Gate {
 
     pub(crate) fn definition_paths(&self) -> Vec<&Path> {
         match &self.operation {
+            Operation::Ci(policy) => vec![Path::new(&policy.workflow)],
             Operation::Orcargo { config, .. } => vec![config],
             Operation::Native { program, args } => {
                 let mut paths = vec![Path::new(program)];
@@ -555,6 +594,7 @@ impl Gate {
         use crate::plan::StepKind;
 
         match self.operation {
+            Operation::Ci(_) => StepKind::CiGate,
             Operation::Native { .. } => StepKind::NativeGate,
             Operation::Orcargo { .. } => StepKind::OrcargoGate,
         }
@@ -602,6 +642,12 @@ impl Gate {
             return Err(GateError::EnvironmentVariables);
         }
         match &self.operation {
+            Operation::Ci(policy) => {
+                policy.validate()?;
+                if !self.environment_variables.names().is_empty() {
+                    return Err(GateError::EnvironmentVariables);
+                }
+            }
             Operation::Native { program, args } => {
                 if program.trim().is_empty() {
                     return Err(GateError::MissingName);
@@ -666,6 +712,12 @@ impl Gate {
     }
 
     pub(crate) fn verify_worker(&self) -> Result<(), IsolationError> {
+        if matches!(self.operation, Operation::Ci(_)) {
+            return Err(IsolationError::HostCheck(format!(
+                "GitHub CLI ({})",
+                self.name
+            )));
+        }
         if matches!(self.operation, Operation::Orcargo { .. }) {
             return Err(IsolationError::HostCheck(format!(
                 "Orcargo ({})",
@@ -731,15 +783,22 @@ impl Gate {
         scanner.check("gate name", &self.name)?;
         scanner.check("gate environment", environment)?;
         verify_revision(root, revision)?;
+        let stdout = match &self.operation {
+            Operation::Ci(policy) => {
+                if worker.is_some() {
+                    self.verify_worker()?;
+                }
+                policy.scan(scanner)?;
+                return policy.run(self, root, revision, environment, timeout, cancel);
+            }
+            Operation::Native { .. } => StdoutKind::Diagnostic,
+            Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
+        };
         let PreparedGate {
             command,
             container,
             environment_variables,
         } = self.prepare(root, worker, slot)?;
-        let stdout = match &self.operation {
-            Operation::Native { .. } => StdoutKind::Diagnostic,
-            Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
-        };
         scanner.check("gate command", &command.get_program().to_string_lossy())?;
         for argument in command.get_args() {
             scanner.check("gate command", &argument.to_string_lossy())?;
@@ -810,6 +869,11 @@ impl Gate {
                 Some(GateFailure::from(error)),
             ),
             Ok(status) => match &self.operation {
+                Operation::Ci(_) => (
+                    GateOutcome::Unavailable,
+                    None,
+                    Some(GateFailure::InvalidReport),
+                ),
                 Operation::Native { .. } if status.success() => (GateOutcome::Passed, None, None),
                 Operation::Native { .. } => {
                     (GateOutcome::Failed, None, Some(GateFailure::ExitNonzero))
@@ -869,6 +933,7 @@ impl Gate {
 
     fn command(&self, root: &Path) -> Result<Command, GateError> {
         let mut command = match &self.operation {
+            Operation::Ci(_) => return Err(GateError::InvalidCommand),
             Operation::Native { program, args } => {
                 if program.trim().is_empty() {
                     return Err(GateError::MissingName);

@@ -427,6 +427,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
             round_receipts(&artifacts, last, out)?;
         }
         gate_receipts(&artifacts, out)?;
+        if audit.review.is_some() {
+            resumed_ci_receipts(&artifacts, out)?;
+        }
         if artifacts.join("plan.json").try_exists()? {
             writeln!(out, "Execution plan  console plan {}", id.get())?;
         }
@@ -631,14 +634,49 @@ fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn resumed_ci_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let mut indices = Vec::new();
+    for entry in fs::read_dir(artifacts)? {
+        let entry = entry?;
+        if let Some(index) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.strip_prefix("ci-resume-"))
+            .and_then(|s| s.strip_suffix(".json"))
+            .and_then(|s| s.parse::<usize>().ok())
+            && entry.file_type()?.is_file()
+        {
+            indices.push(index);
+        }
+    }
+    if !indices.is_empty() {
+        writeln!(out, "GitHub Actions checked on resume")?;
+        indices.sort_unstable();
+        for index in indices {
+            show_gate(&artifacts.join(format!("ci-resume-{index}.json")), out)?;
+        }
+    }
+    Ok(())
+}
+
 fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     let receipt: GateRecord = serde_json::from_slice(&read_input(path)?)?;
+    let outcome = serde_json::to_string(&receipt.outcome)?;
     writeln!(
         out,
         "Gate  {}  {}",
         printable(&receipt.name),
-        serde_json::to_string(&receipt.outcome)?.trim_matches('"')
+        receipt
+            .ci
+            .as_ref()
+            .map_or(outcome.trim_matches('"'), |ci| ci.state())
     )?;
+    if let Some(url) = receipt.ci.as_ref().and_then(|ci| ci.job_url()) {
+        writeln!(out, "  GitHub Actions  {url}")?;
+    }
+    if let Some(scope) = receipt.ci.as_ref().and_then(|ci| ci.scope()) {
+        writeln!(out, "  {scope}")?;
+    }
     if let Some(hidden) = receipt.hidden {
         writeln!(
             out,

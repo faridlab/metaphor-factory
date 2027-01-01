@@ -157,7 +157,7 @@ impl Round<'_> {
         let finished = self.store.gate_checkpoint(
             input.run,
             "gate_finished",
-            gate.name(),
+            &gate.event_name(Some(&result)),
             receipt.as_ref().map(|(key, value)| (*key, value.as_str())),
         );
         let record = result?;
@@ -230,7 +230,7 @@ impl Round<'_> {
                     {
                         return Ok(Some(record));
                     }
-                    return Err(WorkflowError::GateHeld(record.name));
+                    return Err(WorkflowError::GateHeld(record.hold_reason()));
                 }
                 evidence.push(record.evidence(check.artifact));
                 records.push(record);

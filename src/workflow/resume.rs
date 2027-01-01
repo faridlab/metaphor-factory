@@ -904,3 +904,88 @@ impl Restart {
         })
     }
 }
+
+// A published review can bypass the normal verification loop. Keep its
+// original receipts intact and check mutable GitHub results before finishing.
+pub(super) fn refresh_ci(
+    store: &Store,
+    input: &Inputs<'_>,
+    checkout: &Path,
+    tested: &Revision,
+    cancel: &AtomicBool,
+) -> Result<(), WorkflowError> {
+    let mut gates = input
+        .policy
+        .document
+        .gates
+        .iter()
+        .enumerate()
+        .filter(|(_, gate)| matches!(gate.operation, crate::gates::Operation::Ci(_)))
+        .peekable();
+    if gates.peek().is_none() {
+        return Ok(());
+    }
+    let id = input.run;
+    let _watch = crate::supervisor::watch_run(store, id, cancel)?;
+    // Saving a review normally closes cancellation. Reopen it for this wait.
+    let status = store.run(id)?.status;
+    store.set_status(id, RunStatus::Checking)?;
+    store
+        .connection
+        .execute(
+            "UPDATE run_controls SET closed=0 WHERE run_id=?1",
+            [id.get()],
+        )
+        .map_err(StoreError::from)?;
+    for (index, gate) in gates {
+        let path = input
+            .state_dir
+            .join(format!("artifacts/run-{}/ci-resume-{index}.json", id.get()));
+        let execute = || {
+            store.gate_event(id, "gate_started", &gate.event_name(None))?;
+            let result = gate.run_with_worker(
+                checkout,
+                tested,
+                input.environment,
+                std::time::Duration::from_secs(input.policy.document.timeout_seconds),
+                cancel,
+                (input.worker, input.scanner()),
+            );
+            let finished = store.gate_event(id, "gate_finished", &gate.event_name(Some(&result)));
+            let mut record = result?;
+            finished?;
+            record.bind_policy(&input.policy.digest);
+            record.persist(&path)?;
+            Ok(record)
+        };
+        let result = input
+            .policy
+            .resource_limits
+            .run(store, id, gate.resources(), cancel, execute);
+        if let Err(error) = &result {
+            let held = if error.unconfirmed_stop() {
+                RunStatus::Interrupted
+            } else if error.cancelled() {
+                RunStatus::Cancelled
+            } else {
+                status
+            };
+            store.set_status(id, held)?;
+        }
+        let record = result?;
+        if record.cancelled() {
+            store.set_status(id, RunStatus::Cancelled)?;
+            return Err(WorkflowError::Cancelled);
+        }
+        if record.outcome != GateOutcome::Passed {
+            store.set_status(id, RunStatus::GateHeld)?;
+            return Err(WorkflowError::GateHeld(record.hold_reason()));
+        }
+    }
+    if !input.policy.document.metaphor_done && store.close_cancellation(id)? {
+        store.set_status(id, RunStatus::Cancelled)?;
+        return Err(WorkflowError::Cancelled);
+    }
+    store.set_status(id, status)?;
+    Ok(())
+}

@@ -9,7 +9,7 @@ use super::{Inputs, MAX_INPUT_BYTES, Policy, Round, WorkflowError, write_private
 use crate::{
     approval::ApprovalError,
     check_changes,
-    gates::{Baseline, Gate, GateFailure, GateRecord, verify_revision},
+    gates::{Baseline, Gate, GateFailure, GateRecord, Operation, verify_revision},
     handoff::{GateOutcome, Revision},
     store::StoreError,
     worktree::{Changes, Worktree},
@@ -24,6 +24,45 @@ fn outcome_name(outcome: GateOutcome) -> &'static str {
 }
 
 impl Round<'_> {
+    pub(super) fn resumed_task(
+        &self,
+        step: &super::resume::Progress,
+    ) -> Result<String, WorkflowError> {
+        let mut task = format!("{}{}", self.input.task, step.baseline);
+        for (index, gate) in self.input.policy.document.gates.iter().enumerate() {
+            let Some(mode) = gate.baseline else { continue };
+            if !matches!(gate.operation, Operation::Ci(_)) {
+                continue;
+            }
+            let artifact = self.artifacts.join(format!("baseline/gate-{index}.json"));
+            let record =
+                self.before_gate(step.revision(), self.checkout.base(), gate, &artifact)?;
+            let outcome = outcome_name(record.outcome);
+            self.store
+                .connection
+                .execute(
+                    "UPDATE gate_baselines SET outcome=?3 WHERE run_id=?1 AND name=?2",
+                    (self.input.run.get(), gate.name(), outcome),
+                )
+                .map_err(StoreError::from)?;
+            if mode == Baseline::MustPass && record.outcome != GateOutcome::Passed {
+                return Err(WorkflowError::GateHeld(record.hold_reason()));
+            }
+            // The final line is the JSON summary written by baseline_task.
+            let (prefix, line) = task.rsplit_once('\n').ok_or(WorkflowError::Policy)?;
+            let mut rows: Vec<serde_json::Value> = serde_json::from_str(line)?;
+            let row = rows
+                .iter_mut()
+                .find(|r| r["gate"] == gate.name())
+                .ok_or(WorkflowError::Policy)?;
+            row["outcome"] = outcome.into();
+            row["reason"] =
+                serde_json::to_value(record.diagnostics.and_then(|d| d.failure_reason))?;
+            task = format!("{prefix}\n{}", serde_json::to_string(&rows)?);
+        }
+        Ok(task)
+    }
+
     pub(super) fn baseline_task(&self) -> Result<String, WorkflowError> {
         let input = self.input;
         let directory = self.artifacts.join("baseline");
@@ -53,7 +92,10 @@ impl Round<'_> {
                 )
                 .map_err(StoreError::from)?;
             // Observe tolerates a failing check, but the required worker must be available.
-            let reason = record.diagnostics.and_then(|data| data.failure_reason);
+            let reason = record
+                .diagnostics
+                .as_ref()
+                .and_then(|data| data.failure_reason);
             if input.worker.is_some()
                 && (reason == Some(GateFailure::Execution) || record.exit_code == Some(125))
             {
@@ -63,6 +105,9 @@ impl Round<'_> {
                 )));
             }
             if mode == Baseline::MustPass && record.outcome != GateOutcome::Passed {
+                if record.ci.is_some() {
+                    return Err(WorkflowError::GateHeld(record.hold_reason()));
+                }
                 blocked.get_or_insert(gate.name());
             }
             summary.push(serde_json::json!({
