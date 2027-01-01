@@ -57,7 +57,7 @@ use metaphor_factory::{
     provider::Role,
 };
 #[cfg(unix)]
-use weekly_cli::release;
+use weekly_cli::{deploy, release};
 use workspace::WorkspaceError;
 
 #[derive(Parser)]
@@ -232,6 +232,12 @@ enum Command {
     Release {
         #[command(subcommand)]
         action: metaphor_factory::workflow::weekly::release::Action,
+    },
+    /// Deploy approved releases and practise recovery.
+    #[cfg(unix)]
+    Deploy {
+        #[command(subcommand)]
+        action: metaphor_factory::workflow::weekly::deploy::Action,
     },
     /// Preview retention cleanup of finished Factory runs.
     #[cfg(unix)]
@@ -537,12 +543,10 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     #[cfg(unix)]
     let scope = std::cell::OnceCell::new();
-    let config = || -> Result<Config, config::ConfigError> {
-        let config = Config::load(&cli.config)?;
-        #[cfg(unix)]
-        scope.get_or_init(|| config.monitor());
-        Ok(config)
-    };
+    #[cfg(unix)]
+    let config = || Config::load_monitored(&cli.config, &scope);
+    #[cfg(not(unix))]
+    let config = || Config::load(&cli.config);
     let stdout = io::stdout().lock();
     match cli.command {
         #[cfg(unix)]
@@ -627,6 +631,8 @@ fn main() -> anyhow::Result<()> {
         Command::Weekly { action } => weekly_cli::run(action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Release { action } => release(&action, &config()?, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Deploy { action } => deploy(&action, config(), &cli.config, stdout),
         #[cfg(unix)]
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),

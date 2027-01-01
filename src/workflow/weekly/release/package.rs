@@ -37,6 +37,21 @@ fn fingerprint(path: &Path) -> Result<Value> {
     Ok(json!({"size":meta.len(),"sha256":hex}))
 }
 
+pub(in crate::workflow::weekly) fn executable(path: &Path) -> Result<String> {
+    ensure!(
+        path.is_absolute()
+            && extensions::operator_file(path)
+            && path.metadata()?.mode() & 0o111 != 0
+            // System tools belong to root. Another user must not own the program.
+            && [0, nix::unistd::geteuid().as_raw()].contains(&path.metadata()?.uid()),
+        "expected absolute operator executable or ./script"
+    );
+    Ok(fingerprint(path)?["sha256"]
+        .as_str()
+        .context("missing program hash")?
+        .to_owned())
+}
+
 fn program(job: &Job<'_>, args: &[String]) -> Result<Value> {
     let name = args.first().context("empty release command")?;
     let path = Path::new(name);
@@ -51,18 +66,7 @@ fn program(job: &Job<'_>, args: &[String]) -> Result<Value> {
         let bytes = blob(job, script)?.context("missing committed release script")?;
         digest(&bytes)
     } else {
-        ensure!(
-            path.is_absolute()
-                && extensions::operator_file(path)
-                && path.metadata()?.mode() & 0o111 != 0
-                // System tools belong to root. Another user must not own the program.
-                && [0, nix::unistd::geteuid().as_raw()].contains(&path.metadata()?.uid()),
-            "expected absolute operator executable or ./script"
-        );
-        fingerprint(path)?["sha256"]
-            .as_str()
-            .context("missing program hash")?
-            .to_owned()
+        executable(path)?
     };
     Ok(json!({"argv":digest(&serde_json::to_vec(args)?),"program":sha}))
 }

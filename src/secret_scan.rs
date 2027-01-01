@@ -416,7 +416,7 @@ fn key(state: Option<&Path>) -> io::Result<[u8; 32]> {
 }
 
 // HMAC-SHA-256 with a fixed 32-byte key and SHA-256's 64-byte block size.
-fn fingerprint(state: Option<&Path>, value: &str) -> io::Result<String> {
+pub(crate) fn fingerprint(state: Option<&Path>, value: &str) -> io::Result<String> {
     let secret = key(state)?;
     let pad = |byte| {
         let mut block = [byte; 64];

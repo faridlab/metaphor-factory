@@ -50,7 +50,7 @@ pub(super) fn blob(job: &Job<'_>, path: &str) -> Result<Option<Vec<u8>>> {
     )?))
 }
 
-fn semver(raw: &str) -> Result<[u32; 3]> {
+pub(in crate::workflow::weekly) fn semver(raw: &str) -> Result<[u32; 3]> {
     let mut parts = raw.split('.');
     let mut version = [0; 3];
     for part in &mut version {
