@@ -30,9 +30,19 @@ impl Severity {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReviewMode {
+    #[default]
+    PatchOnly,
+    Context,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReviewPolicy {
+    #[serde(default)]
+    pub(crate) mode: ReviewMode,
     #[serde(default)]
     pub(crate) blocking_severity: Severity,
     #[serde(default)]
@@ -61,14 +71,14 @@ fn decode_rows<'de, D: serde::Deserializer<'de>>(
     Vec::deserialize(decoder).map(Some)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CriterionRow {
     pub(crate) id: String,
     pub(crate) evidence: Proof,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Proof {
     Gate { gate: String },
@@ -91,6 +101,8 @@ impl std::fmt::Display for Proof {
 pub struct Criterion {
     pub text: String,
     pub evidence: Proof,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passes: BTreeMap<String, Proof>,
 }
 
 #[derive(Deserialize, Serialize)]

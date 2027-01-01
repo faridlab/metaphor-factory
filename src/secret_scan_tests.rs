@@ -187,3 +187,36 @@ fn rejects_secrets_in_removed_lines_context_and_file_names() {
     assert!(scanner.check("private.txt", &marker).is_err());
     assert!(crate::model_policy::safe_identifier(&sample).is_none());
 }
+
+#[test]
+fn sensitive_names_distinguish_source_code_from_data_and_keys() {
+    use std::path::Path;
+    for path in [
+        "src/secret_scan.rs",
+        "src/tokenizer.rs",
+        "ui/password_reset.tsx",
+        "credentials/parse.PY",
+        "src/api-key.ts",
+        "src/private_key.go",
+        "src/settings.json",
+    ] {
+        assert!(!super::sensitive_path(Path::new(path)), "{path}");
+    }
+    let token_path = format!("src/ghp_{}.rs", "A7".repeat(16));
+    assert!(super::sensitive_path(Path::new(&token_path)));
+    for path in [
+        "secrets.json",
+        "config/credentials.YAML",
+        "token.toml",
+        "private_key.ini",
+        "api-key.txt",
+        "password",
+        "credentials/values.csv",
+        "token.rs.bak",
+        ".env.ts",
+        ".ssh/load.rs",
+        "signing.pem",
+    ] {
+        assert!(super::sensitive_path(Path::new(path)), "{path}");
+    }
+}
