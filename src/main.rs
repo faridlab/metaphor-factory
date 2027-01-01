@@ -101,6 +101,13 @@ enum Command {
         #[command(subcommand)]
         view: queue_cli::View,
     },
+    /// Preview retention cleanup of finished Factory runs.
+    #[cfg(unix)]
+    Clean {
+        /// Remove the paths selected by the retention policy.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Work with the local run history.
     Run {
         #[command(subcommand)]
@@ -328,6 +335,14 @@ fn main() -> anyhow::Result<()> {
         }
         #[cfg(unix)]
         Command::Queue { view } => queue_cli::run(view, &config()?, stdout),
+        #[cfg(unix)]
+        Command::Clean { apply } => {
+            let config = config()?;
+            write_json(
+                stdout,
+                &metaphor_factory::clean::run(config.state_dir(), config.retention_days, apply)?,
+            )
+        }
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
 }

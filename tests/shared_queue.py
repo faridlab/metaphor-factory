@@ -933,3 +933,39 @@ with subprocess.Popen(cli(operator, "queue", "work", "--watch", "--every", "1", 
         assert worker.returncode == 0, stderr
 assert obj(operator, "queue", "status")["worker_active"] is False
 print("Operator pause survived catalog reimports; independent work advanced and the resumed run executed exactly once.")
+
+remote_issue(30)
+run([real_dit, "issue", "new", "Retention fixture"], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+retention = member("retention")
+isolate(retention)
+retention_path, _ = retention
+retention_config = retention_path / "factory.json"
+retention_settings = json.loads(retention_config.read_text())
+retention_settings["retention_days"] = 0
+retention_config.write_text(json.dumps(retention_settings))
+retention_policy = root / "retention-policy.json"
+retention_policy.write_text(json.dumps({**json.loads(policy.read_text()),
+    "integration": {"mode": "local_branch", "target": "main", "branch_prefix": "factory/retention-"}}))
+retained_id = enqueue(retention, 32, execution_policy=retention_policy)
+retained_checkout = retention_path / "state" / "worktrees" / f"run-{retained_id}"
+
+def clean_checkout(member, *args):
+    report = obj(member, "clean", *args)
+    return next(item for item in report["paths"] if Path(item["path"]) == retained_checkout)
+
+with paused_queue(retention, retained_id):
+    held = clean_checkout(retention, "--apply")
+    assert held["action"] == "keep" and "lease" in held["reason"], held
+    assert retained_checkout.is_dir()
+retained_revision = obj(retention, "run", "audit", retained_id)["review"]["revision"]
+obj(retention, "run", "approve", retained_id, "--revision", retained_revision,
+    "--operator", "fixture-owner", "--complete-issue")
+assert clean_checkout(retention, "--apply")["action"] == "keep"
+obj(retention, "run", "integrate", retained_id, "--policy", str(retention_policy))
+retained_audit = obj(retention, "run", "audit", retained_id)
+assert clean_checkout(retention)["action"] == "remove" and retained_checkout.is_dir()
+assert clean_checkout(retention, "--apply")["action"] == "removed"
+assert not retained_checkout.exists()
+assert obj(retention, "run", "audit", retained_id) == retained_audit
+print("Retention kept an active queue checkout, then removed it after approval and integration while preserving its audit.")

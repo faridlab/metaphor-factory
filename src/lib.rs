@@ -6,6 +6,8 @@ pub mod audit;
 #[cfg(unix)]
 mod check_changes;
 pub mod claude;
+#[cfg(unix)]
+pub mod clean;
 pub mod codex;
 #[cfg(unix)]
 mod completion;

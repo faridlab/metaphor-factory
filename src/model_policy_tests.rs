@@ -157,6 +157,9 @@ fn attempt_metadata_survives_missing_reports_and_old_data() -> Result<()> {
     connection.execute_batch(
         "INSERT INTO attempts (run_id,status,role) VALUES (1,'completed','implement');
          DROP TABLE attempt_models;
+         DROP TRIGGER run_retention_status;
+         DROP TRIGGER run_retention_replacement;
+         DROP TABLE run_retention;
          PRAGMA user_version = 7;",
     )?;
     drop(connection);
