@@ -25,6 +25,8 @@ pub struct Plan<'a> {
     slot: Option<SlotPlan<'a>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     gate_resources: BTreeMap<&'a str, &'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<&'a crate::workflow::ContextPolicy>,
     steps: Vec<Step<'a>>,
 }
 
@@ -65,7 +67,7 @@ impl GateIsolation {
                 "Gates run on the host with the operator's file and network access. Environment filtering does not sandbox code.".to_owned()
             }
             Self::Container => {
-                let label = if limits.is_some() { "Limits" } else { "Default worker limits" };
+                let label = if limits.is_some() { "Worker limits" } else { "Default worker limits" };
                 let GateLimits { memory_mib, cpus, processes } = limits.unwrap_or_default();
                 let cpu_unit = if cpus == 1 { "CPU" } else { "CPUs" };
                 format!(
@@ -157,6 +159,7 @@ impl<'a> Plan<'a> {
             remediation: None,
             slot: None,
             gate_resources: BTreeMap::new(),
+            context: None,
             steps,
         }
     }
@@ -168,6 +171,14 @@ impl<'a> Plan<'a> {
             .filter(|gate| !gate.resources().is_empty())
             .map(|gate| (gate.name(), gate.resources()))
             .collect();
+        self
+    }
+
+    pub(crate) fn with_context(
+        mut self,
+        context: Option<&'a crate::workflow::ContextPolicy>,
+    ) -> Self {
+        self.context = context;
         self
     }
 

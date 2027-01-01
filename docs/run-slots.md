@@ -89,7 +89,7 @@ each gate that requests them.
 
 ## Operator limits
 
-Add this field to the Factory configuration. Use the same settings for all
+Set shared gate limits under `resource_limits`. Use the same settings for all
 runners sharing a store.
 
 ```json
@@ -113,7 +113,13 @@ point-in-time checks. Omitted thresholds default to zero.
 
 Follow `resource_wait` events with `console follow <id>`. Attempt zero means
 the first provider has yet to start. Waiting does not count against the
-gate timeout. Use `run cancel <id>` to cancel an active wait.
+gate timeout or [provider limits](local-audit.md#provider-limits). Use
+`run cancel <id>` to cancel an active wait.
+
+The plan lists each gate's requests under `gate_resources`. A provider
+limit, provider pause or workflow hold releases the slot and shared resources
+when the run stops. A restart reserves a fresh slot and prepares it again.
+The same port range can be assigned again after cleanup.
 
 ## External data and recovery
 

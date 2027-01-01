@@ -17,14 +17,72 @@ Run `console follow <run> --after <id>` with the last displayed event ID to resu
 
 Run `console usage` to total the fields providers reported across attempts, including failures and cancellations. The groups cover runs, tracker and issue numbers, projects, providers and UTC weeks starting on Monday. Match the project ID to the one in `run audit`. It hashes the source root, so moving the repository changes the ID. A total can be partial when providers omit fields. Each field stays null until a provider supplies it. Claude Code’s USD cost is an estimate. Factory does not infer quota.
 
-`input_tokens` counts all input, including cache reads and writes once. Factory uses the Codex input total directly. For Claude Code it adds the final result’s input, cache read and cache creation counts. If any of those three counts is missing, the attempt’s input total is null. `cached_input_tokens` shows the cache reads separately. Reasoning tokens are part of output. Factory ignores interim thinking estimates, per-model breakdowns and rate-limit events.
+`input_tokens` counts all input, including cache reads and writes once. Factory uses the Codex input total directly. For Claude Code it adds the final result’s input, cache read and cache creation counts. If any of those three counts is missing, the attempt’s input total is null. `cached_input_tokens` shows the cache reads separately. Reasoning tokens are part of output. Factory ignores interim thinking estimates and per-model breakdowns. Rate-limit events carry no token or price information.
+
+## Provider limits
+
+Set `provider_limits` in the operator's `factory.json`, alongside `state_dir`. Factory also accepts the original key `limits`. Use only one of these keys. [Shared gate resources](run-slots.md#operator-limits) use a separate `resource_limits` setting.
+
+```json
+{
+  "provider_limits": {
+    "run":     {"attempts": 6, "wall_seconds": 1800},
+    "issue":   {"tokens": 500000, "attempts": 12},
+    "project": {"cost_usd": 50, "wall_seconds": 14400},
+    "day":     {"attempts": 40, "tokens": 2000000, "cost_usd": 25}
+  }
+}
+```
+
+Each scope accepts any combination of the four fields. Omit a field to leave it unrestricted. Zero blocks new calls. Use nonnegative integers except for `cost_usd`, which accepts fractional dollars. The operator controls the configuration and SQLite state. Keep both outside agent-writable directories. Use the same configuration and state for direct runs, queue workers and scheduled passes. Restart watching workers after a configuration change. A worker loads its limits once and never consults the agent's checkout for them.
+
+The approved workflow policy still sets `timeout_seconds`, retries through `attempts`, and gate repairs through `remediation.gate_attempts`. Those settings depend on the task. A shared allowance must cover different policies, including successive runs on the same issue. Changing an operator limit leaves the policy digest intact. The worker's `--jobs` and repository writer lease still bound simultaneous work.
+
+- A run covers all its provider attempts, including retries, repairs and independent review. With limits enabled, uncached synthetic model calls made by the workflow count too. Local installation and sign-in probes consume no attempt. Standalone `check-providers` runs outside a workflow and has no run or state database.
+- An issue combines the tracker name and issue number across runs. A project uses the same hashed source root as `console usage`. These scopes cover retained local history. Attempts from before project telemetry have no project key.
+- A day spans local midnight to the next local midnight on the runner. Attempts, tokens and prices belong to the start day. Wall time sums provider elapsed seconds, including active attempts, with only the portion since midnight counted for the day. Parallel calls each contribute time.
+- Tokens are input plus output. Only reported USD prices count. An incomplete total is a lower bound. Factory reports missing data in `run audit` and `console show`. Set attempts and time as fallbacks for providers that omit usage.
+
+Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A provider process that could not start releases its attempt reservation. Waiting for a run slot or a shared gate resource uses no provider time. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. Token and price limits can only block the next call once usage is known.
+
+A refusal creates no attempt. Inspect `queue decisions` and `run audit <id>` for the scope, amount used and threshold. A held workflow returns the issue to `todo` and stays `gate_held` until an operator acts. To raise one configured threshold for a single run, use an interactive operator terminal and confirm the run ID.
+
+```sh
+metaphor-factory --config "$CONFIG" run raise-limit "$RUN" \
+  --scope day --metric attempts --value 44 \
+  --operator "$USER" --reason "Allow a fresh implementation and review"
+```
+
+The value is an absolute ceiling. Usage still counts toward everyone else's totals. The local record includes the operator, timestamp, old and new values and reason. The audit export omits the operator alias. Keep sensitive data out of reasons. To retry without a raise, for example after midnight, use `run release-limit <id>`. These commands refuse piped input and known agent or CI environments.
+
+Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
+
+Structured provider rejections start a shared pause of 5 seconds. Repeated rejections double the pause up to 300 seconds. A successful call after expiry resets it. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
 
 ## Execution boundaries
 
 - Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and a single provider execution lock per state database.
-- Claude review uses its restricted mode with tools disabled. Its input is the scoped guidance, patch and validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
+- Claude review defaults to restricted mode with tools disabled. The default input includes scoped guidance, the patch and the validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
 - The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Native, Orcargo, and Metaphor completion checks inherit a basic host environment. Additional names are declared separately for each check. Names resembling credentials are withheld even when requested.
 - Factory consumes native checks and read-only Orcargo health or readiness checks. A project release or production operation follows its existing owner-controlled procedure.
+
+## Review permissions and evidence
+
+Keep `review.mode` unset or use `patch_only` for sensitive projects. Set it to `context` to let the reviewer inspect a temporary copy in the run’s artifact directory. Factory reads regular UTF-8 text blobs up to 8 MiB from the tested commit. It skips symlinks, Git links, ignored files, Git metadata, agent instructions, sensitive filenames and files flagged by the secret scanner. For recognized source extensions, words such as `token` or `password` in a path are allowed. The content scan and explicit exclusions such as `.env` and `.ssh` still apply. The copy uses no secret exceptions. These filters cannot recognize every credential. The separately scanned patch still includes all changes.
+
+In context mode Factory starts Claude Code in that directory with no additional working directories. It checks the CLI help before implementation and before each review call. Missing options or missing documentation of file confinement hold the run.
+
+- `--restricted` confines file tools to the working directories and ignores user, project and local settings. `--tools Read,Grep,Glob` omits shell, write and web tools. `--permission-mode dontAsk` denies operations that would prompt.
+- `--safe-mode` disables customizations including automatic instructions, installed plugins and user and project hooks. `--disable-slash-commands` disables skills and commands. Factory omits repository guidance from the context prompt and treats repository content as untrusted.
+- `--strict-mcp-config` excludes configured MCP servers. Factory supplies no MCP configuration, uses `--no-chrome` and `--no-session-persistence`, and rejects unexpected tools or MCP servers reported at startup.
+
+The trusted CLI runs on the host with provider authentication and network access. Admin-managed settings and managed plugin hooks can still apply. File confinement depends on the CLI. Read-only file and directory permissions add write protection. They do not sandbox the host process or stop its owner from changing permissions. Factory removes the copy after success, failure or cancellation.
+
+Each context prompt and the `omitted` field in `review-files.json` give the total number of withheld tracked paths and list up to 64 paths with reasons, capped at 8 KiB of compact JSON. Factory redacts paths that trigger the secret scanner or contain control characters. An omitted file exists in the tested revision even though the reviewer cannot open it in the copy.
+
+The `attempts` field in `review-files.json` lists paths relative to the copy for successful `Read` calls by attempt. Factory matches tool calls to results. Search matches alone do not count as opened files. A reported edit or command attempt is recorded and fails the review.
+
+Both modes budget 256 KiB for the complete prompt. If the patch needs multiple calls, `review_pass` events identify each file group and the final synthesis. All group findings count toward approval. The final pass combines the summaries and can add cross-file findings. An oversized file or synthesis holds the run. A failed call stops review without an approval receipt.
 
 ## Verification
 
@@ -40,6 +98,28 @@ Pattern checks can flag intentional snapshot updates, option defaults that canno
 
 
 Record an owner decision with `run finding accept <run> <finding> --revision <sha> --operator <name> --reason <reason>`, or use `reject` for an inapplicable finding. Repeat a critical finding's summary with `--confirm-finding`. A decision applies to the exact review, revision and policy. Audit includes the reason and disposition. DIT approval evidence lists accepted findings by severity. Keep private material out of reasons. Use a separate DIT task for an accepted risk that needs follow-up.
+
+## Context snapshots
+
+`implementation-context.json` and `review-context.json` use version 2. The SHA-256 `context_hash` covers the exact prompt bytes of an implementation. For a review it covers the assembled text before Factory adds the patch and the list of omitted files. The snapshot records the Git revision, instruction blobs, selected files in prompt order, layer sizes including headings, and exclusion reasons. It contains no file bodies. A repair has its own snapshot under `round-N`.
+
+Set `context.budget_bytes` in the policy to an integer from 0 to 262144. An empty `context` object enables 65536 bytes. An absent object or zero disables selection. Factory still hashes the original policy bytes. Required text takes priority over optional files within the 256 KiB prompt limit. The task layer includes previous findings and baseline results when supplied. Repairs drop whole files from the end to make room for the patch and gate output. If required text alone exceeds the limit, the run stops.
+
+Factory reads optional files from the approved Git tree. The prompt marks file bodies and the path list as untrusted data. The snapshot separates three outcomes.
+
+- `selected` records files included in full, with their ranks, reasons, Git blobs and byte counts.
+- `listed` gives a ranked path and reason for each additional file the implementer can open in the checkout. It contains no file content. Files over 64 KiB and files that do not fit in full can appear here. The list uses at most one eighth of the available allowance, capped at 4 KiB, including its heading. The `paths` layer reports its actual size. Repairs can move files from full content to this list.
+- `excluded` records filtered entries and candidates that fit in neither form. The selector can miss relevant files. It does not inventory unrelated files in the snapshot.
+
+Task paths and file names take priority, including explicitly named documents. Other source and test files come before documents. Within each group, Factory reserves shares for related files (50%), linked decisions (20%), handoffs (15%) and recent changes (15%), then fills spare room in rank order. Exact identifiers, matching file names, module references and test names carry more weight than general word overlap. The score counts at most five distinct identifiers and four shared prose terms. Matching a word does not establish a dependency.
+
+Factory looks back at most 32 first-parent commits, excluding the root. It counts commits shared with named files or, when none are named, the top three related code candidates. Changes touching over 100 paths do not count toward this signal. The five most recent changes also supply candidates. Renames count as separate paths. Factory prefers the most recently changed handoff in that window and breaks ties by path. If none changed in the window, it falls back to path order.
+
+Both forms exclude non-regular entries, unsafe paths, binary data, recognized generated and lock files, environment and key files, and content flagged by the secret scanner. Secret exceptions do not grant access to optional files. For large files, ranking uses the first 64 KiB through the next line ending. Factory checks the remaining content before listing a path. It excludes files if a scan chunk needs more than another 1 MiB to reach a line ending.
+
+For the first eligible named file, Factory gives `dit code users` 500 ms. The `dit_code` field records the outcome and only reports paths independently confirmed by a reference in the base tree. The index cannot change the ranking or hash. A preview uses the supplied task and policy. An actual run can have a different prompt if it includes a brief, previous findings, baseline results or repair instructions.
+
+The ignored `replay_context_from_parents` test reads a JSON array from the file named by `FACTORY_CONTEXT_REPLAY`. Each object has a `commit` and the original `task` text. Run with `--ignored --nocapture` to see per-case paths and totals. Selection runs at each first parent before examining the diff. The report counts only changed paths that existed at that parent and separates full files, listed paths and misses. The replay measures coverage without a pass threshold. Ordinary fixture tests check the ranking signals and exclusions.
 
 ## Gate repairs
 

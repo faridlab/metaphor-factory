@@ -25,7 +25,7 @@ use crate::{
     model_policy::{ModelSelection, ProviderPolicy},
     plan::Plan,
     provider::{Adapter, ProviderError, Request, Role},
-    review::ReviewPolicy,
+    review::{ReviewMode, ReviewPolicy},
     run::{RunId, RunStatus},
     secret_scan::{Exception, ScanError, Scanner},
     store::{AttemptOptions, RecordedAttempt, Store, StoreError},
@@ -34,6 +34,10 @@ use crate::{
 };
 
 mod repair;
+mod review_copy;
+mod review_passes;
+#[cfg(test)]
+mod review_tests;
 pub(crate) mod slots;
 pub use slots::ResourceLimits;
 
@@ -44,7 +48,18 @@ struct Remediation {
     gate_attempts: u8,
 }
 
-pub const MAX_INPUT_BYTES: usize = 256 * 1024;
+pub const MAX_INPUT_BYTES: usize = context::CONTEXT_LIMIT;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContextPolicy {
+    #[serde(default = "default_context_budget")]
+    budget_bytes: usize,
+}
+
+fn default_context_budget() -> usize {
+    context::DEFAULT_BUDGET
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +71,7 @@ struct PolicyDocument {
     attempts: u8,
     #[serde(default)]
     remediation: Remediation,
+    context: Option<ContextPolicy>,
     #[serde(default)]
     gate_isolation: GateIsolation,
     gates: Vec<Gate>,
@@ -77,10 +93,15 @@ pub struct Policy {
     digest: String,
     project_path: Option<PathBuf>,
     origin: Option<PathBuf>,
-    limits: ResourceLimits,
+    resource_limits: ResourceLimits,
 }
 
 impl Policy {
+    #[must_use]
+    pub fn review_with_files(&self) -> bool {
+        self.document.review.mode == ReviewMode::Context
+    }
+
     /// Parse a versioned, operator-owned workflow policy.
     ///
     /// # Errors
@@ -102,6 +123,10 @@ impl Policy {
             return Err(WorkflowError::RepairLimit);
         }
         if document.version != 1
+            || document
+                .context
+                .as_ref()
+                .is_some_and(|policy| policy.budget_bytes > MAX_INPUT_BYTES)
             || !(1..=3600).contains(&document.timeout_seconds)
             || !(1..=3).contains(&document.attempts)
             || document.gates.is_empty()
@@ -170,7 +195,7 @@ impl Policy {
             digest,
             project_path: None,
             origin: None,
-            limits: ResourceLimits::default(),
+            resource_limits: ResourceLimits::default(),
         })
     }
 
@@ -300,8 +325,22 @@ impl Policy {
         reviewer: &mut impl Adapter,
         cancel: &AtomicBool,
         verify_claim: &dyn Fn() -> Result<(), DitError>,
-        store: Option<&Store>,
+        store: Option<(&Store, RunId, &Path)>,
     ) -> Result<(), WorkflowError> {
+        if self.review_with_files() {
+            let context = reviewer
+                .context_reviewer()
+                .map_err(|error| WorkflowError::ReviewHeld(error.to_string()))?;
+            let timeout = Duration::from_secs(self.document.timeout_seconds);
+            crate::provider::probe_for_run(&context, timeout, cancel)
+                .and_then(|caps| caps.require(Role::Review).map_err(ExecutionError::from))
+                .map_err(|error| match error {
+                    ExecutionError::Cancelled | ExecutionError::Cleanup { .. } => {
+                        WorkflowError::ProviderCompatibility(error)
+                    }
+                    _ => WorkflowError::ReviewHeld(error.to_string()),
+                })?;
+        }
         if let Some(policy) = &self.document.providers {
             policy.validate_models(
                 implementation,
@@ -337,6 +376,15 @@ impl Policy {
         Ok(document)
     }
 
+    /// Existing policies leave optional repository selection disabled.
+    #[must_use]
+    pub fn context_budget(&self) -> usize {
+        self.document
+            .context
+            .as_ref()
+            .map_or(0, |policy| policy.budget_bytes)
+    }
+
     /// Preview the same policy used for execution without starting it.
     #[must_use]
     pub fn plan(&self) -> Plan<'_> {
@@ -359,6 +407,7 @@ impl Policy {
         .with_resources(self.document.slot.as_ref(), &self.document.gates)
         .with_isolation(self.document.gate_isolation, None)
         .with_remediation(self.document.remediation.gate_attempts)
+        .with_context(self.document.context.as_ref())
     }
 }
 
@@ -451,6 +500,8 @@ pub enum WorkflowError {
     Input,
     #[error("execution cancelled")]
     Cancelled,
+    #[error("review held: {0}")]
+    ReviewHeld(String),
     #[error("the stored review does not match the current workflow inputs")]
     ReviewMismatch,
     #[error("the run already started; register a new run to retry")]
@@ -558,6 +609,8 @@ fn execute_with_dispatch(
     if item.status != RunStatus::Registered {
         return Err(WorkflowError::AlreadyStarted);
     }
+    // A restart must leave the previous artifacts in place until cleanup succeeds.
+    store.ensure_resources_released(input.run)?;
     let revision_task = task_with_previous_findings(store, input)?;
     let revision_input = Inputs {
         task: revision_task.as_deref().unwrap_or(input.task),
@@ -628,15 +681,13 @@ fn execute_with_dispatch(
             cleanup,
         });
     }
-    let (status, result) = publish_result(
-        store,
-        tracker,
-        input,
-        &claim,
-        item.task.issue(),
-        cancel,
-        run,
-    );
+    if let Err(WorkflowError::Store(error @ StoreError::Paused { .. })) = &run {
+        store
+            .record_limit_hold(input.run, &error.to_string())
+            .map_err(StoreError::from)?;
+    }
+    let issue = item.task.issue();
+    let (status, result) = publish_result(store, tracker, input, &claim, issue, cancel, run);
     let result = match pending {
         Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
         None => result,
@@ -778,7 +829,9 @@ fn final_status(
         ) => RunStatus::Interrupted,
         (
             Err(
-                WorkflowError::GateHeld(_)
+                WorkflowError::Store(StoreError::Limit(_) | StoreError::Paused { .. })
+                | WorkflowError::GateHeld(_)
+                | WorkflowError::ReviewHeld(_)
                 | WorkflowError::Secret(_)
                 | WorkflowError::Gate(GateError::Secret(_))
                 | WorkflowError::Approval(ApprovalError::Secret(_)),
@@ -839,6 +892,8 @@ pub fn resume_shared_failure(
     shared.resume_result(identity, run, None)?;
     let status = if store.cancel_requested(run)? {
         RunStatus::Cancelled
+    } else if store.audit(run)?.limit_hold.is_some() {
+        RunStatus::GateHeld
     } else {
         RunStatus::Failed
     };
@@ -1026,13 +1081,17 @@ fn stages(
         .gates
         .iter()
         .any(|gate| gate.baseline.is_some());
+    if store.restarting(input.run).map_err(StoreError::from)? {
+        crate::clean::archive_held_work(store, input.run, input.source, input.state_dir)
+            .map_err(std::io::Error::other)?;
+    }
     let check_providers = |implementation: &mut _, reviewer: &mut _| {
         input.policy.check_providers_before_run(
             implementation,
             reviewer,
             cancel,
             verify_claim,
-            Some(store),
+            Some((store, input.run, input.source)),
         )
     };
     if !baseline {
@@ -1114,21 +1173,24 @@ fn run_rounds(
     } = round;
     let artifact_dir = input.state_dir.join(round.artifacts);
     let limit = input.policy.document.remediation.gate_attempts;
-    let implementation_task = input.policy.requires_criteria().then(|| format!(
-        "{}\n\nReturn only a JSON object with changed_files and gates_run arrays of strings. Report repository-relative files changed and named gates actually run for the final change. Use empty arrays when appropriate.", input.task));
-    let project = context::assemble(
+    let implementation_task = input
+        .policy
+        .requires_criteria()
+        .then(|| format!("{}{}", input.task, context::REPORT_REQUEST));
+    let project = context::implementation(
         checkout.path(),
         input.scope,
-        Role::Implement,
+        checkout.base().as_str(),
         implementation_task.as_deref().unwrap_or(input.task),
         input.brief,
+        input.policy.context_budget(),
     )?;
     write_record(
         &artifact_dir.join("implementation-context.json"),
         &project.snapshot,
     )?;
     let mut parent = checkout.base().clone();
-    let mut prompt = project.prompt.clone();
+    let mut repaired = None;
     let mut previous = None;
     let mut protected = repair::definitions(input.policy, checkout.path());
     loop {
@@ -1136,7 +1198,17 @@ fn run_rounds(
         if round.number.is_some() {
             fs::create_dir(input.state_dir.join(&directory))?;
         }
-        let (changes, report) = round.implement(implementation, &prompt, &parent)?;
+        let current = repaired.as_ref().unwrap_or(&project);
+        if repaired.is_some() {
+            write_record(
+                &input
+                    .state_dir
+                    .join(&directory)
+                    .join("implementation-context.json"),
+                &current.snapshot,
+            )?;
+        }
+        let (changes, report) = round.implement(implementation, &current.prompt, &parent)?;
         store.set_status(input.run, RunStatus::Checking)?;
         let patch = checkout.patch(&changes.tested)?;
         input.scanner().patch(&patch)?;
@@ -1176,7 +1248,8 @@ fn run_rounds(
                 previous = Some(signature);
                 parent = changes.tested;
                 round.number = Some(number + 1);
-                prompt = repair::prompt(input, &project.prompt, number + 1, &patch, &failure)?;
+                let suffix = repair::prompt_suffix(input, number + 1, &patch, &failure)?;
+                repaired = Some(project.repair(&suffix)?);
                 store.set_status(input.run, RunStatus::Implementing)?;
             }
         }
@@ -1212,6 +1285,7 @@ impl Round<'_> {
             project: self.input.source,
             selection: self.input.policy.model(role),
             round: self.number,
+            review_pass: None,
             verify_claim: self.verify_claim,
         }
     }
@@ -1345,7 +1419,7 @@ impl Round<'_> {
             Ok(record)
         };
         let mut record = if self.slot.is_some() || !gate.resources().is_empty() {
-            input.policy.limits.run(
+            input.policy.resource_limits.run(
                 self.store,
                 input.run,
                 gate.resources(),
@@ -1404,10 +1478,8 @@ impl Round<'_> {
             input,
             checkout,
             artifacts,
-            cancel,
             ..
         } = *self;
-        let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
         let handoff = Handoff::try_from(Draft {
             version: 1,
             run_id: input.run.get(),
@@ -1423,9 +1495,22 @@ impl Round<'_> {
         let handoff_path = input.state_dir.join(artifacts).join("handoff.json");
         write_record(&handoff_path, &handoff)?;
         let mut checks = assess_checks(input, checkout, changes, artifacts)?;
-        let body = review_body(input, implementation, &handoff, &mut checks, patch)?;
-        let review = context::assemble(checkout.path(), input.scope, Role::Review, &body, None)?;
-        input.scanner().check("review prompt", &review.prompt)?;
+        let body = review_body(input, implementation, &handoff, &mut checks)?;
+        let (mut review, offset) = context::review_prompt(
+            checkout.path(),
+            input.scope,
+            &body,
+            input.policy.review_with_files(),
+        )
+        .map_err(|error| match error {
+            ContextError::ContextLimit => WorkflowError::ReviewHeld(
+                "review instructions and handoff exceed the 256 KiB prompt limit".into(),
+            ),
+            other => other.into(),
+        })?;
+        if review.snapshot.revision != changes.tested.as_str() {
+            return Err(WorkflowError::ReviewMismatch);
+        }
         write_record(
             &input.state_dir.join(artifacts).join("review-context.json"),
             &review.snapshot,
@@ -1433,20 +1518,14 @@ impl Round<'_> {
         store.ensure_current(input.run)?;
         store.set_status(input.run, RunStatus::Reviewing)?;
         reviewer.require_criteria(input.policy.requires_criteria());
-        let result = store.execute_round(
-            input.run,
-            reviewer,
-            &Request {
-                role: Role::Review,
-                checkout: checkout.path(),
-                prompt: &review.prompt,
-            },
-            timeout,
-            cancel,
-            self.attempt_options(Role::Review),
-        );
+        let plan = review_passes::Plan {
+            handoff: &handoff,
+            gates: records,
+            patch,
+        };
+        let result = self.review_passes(reviewer, &mut review, offset, &plan, &mut checks);
         reviewer.require_criteria(false);
-        let result = result?;
+        let (result, groups) = result?;
         self.check_owner()?;
         // Once review evidence is durable, the next step is publication.
         if !input.policy.document.metaphor_done && store.close_cancellation(input.run)? {
@@ -1466,6 +1545,7 @@ impl Round<'_> {
             checks,
             input.policy.requires_pull_request(),
             input.scanner(),
+            groups,
         );
         if let Err(ApprovalError::Secret(error)) = &recorded {
             error.incident(&input.state_dir.join(artifacts), changes.tested.as_str())?;
@@ -1494,7 +1574,6 @@ fn review_body(
     implementation: &str,
     handoff: &Handoff,
     checks: &mut check_changes::Assessment,
-    patch: &str,
 ) -> Result<String, WorkflowError> {
     let policy = &input.policy.document.review;
     let mut instructions = String::new();
@@ -1505,7 +1584,7 @@ fn review_body(
         );
     }
     let body = format!(
-        "{instructions}Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n{patch}",
+        "{instructions}Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n",
         input.task,
         serde_json::to_string(handoff)?,
         serde_json::to_string(checks)?,

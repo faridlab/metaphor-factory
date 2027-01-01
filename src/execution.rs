@@ -76,6 +76,7 @@ impl<'a> Prepared<'a> {
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
         }
+        store.check_providers_available()?;
         let worker = self
             .config
             .unattended_worker

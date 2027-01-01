@@ -438,3 +438,74 @@ fn unattended_work_requires_an_isolated_worker() -> Result<()> {
     assert!(!fixture.path().join("state").exists());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn plan_distinguishes_gate_resources_from_provider_budgets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "version":1, "state_dir":"state",
+            "provider_limits":{"run":{"attempts":4}},
+            "resource_limits":{"counts":{"rust-build":2}}
+        }))?,
+    )?;
+    let policy = dir.path().join("policy.json");
+    fs::write(
+        &policy,
+        serde_json::to_vec(&json!({
+            "version":1,"write_paths":["src"],"timeout_seconds":20,"attempts":1,
+            "context":{"budget_bytes":4096},
+            "slot":{"first_port":32000,"ports_per_slot":2,"count":3},
+            "gates":[{"name":"build","resources":["rust-build"],
+                "operation":{"kind":"native","program":"true","args":[]}}]
+        }))?,
+    )?;
+    let result = factory(&config, &["plan", "--policy", &policy.to_string_lossy()])?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(plan["implementation_attempts"], 1);
+    assert_eq!(plan["context"]["budget_bytes"], 4096);
+    assert_eq!(plan["gate_resources"]["build"], json!(["rust-build"]));
+    assert_eq!(plan["slot"]["count"], 3);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_cannot_raise_a_run_limit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    fs::write(
+        &config,
+        r#"{"version":1,"state_dir":"state","limits":{"day":{"attempts":1}}}"#,
+    )?;
+    let result = factory(
+        &config,
+        &[
+            "run",
+            "raise-limit",
+            "1",
+            "--scope",
+            "day",
+            "--metric",
+            "attempts",
+            "--value",
+            "2",
+            "--reason",
+            "one review",
+            "--operator",
+            "owner",
+        ],
+    )?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("interactive operator"));
+    assert!(!dir.path().join("state").exists());
+    Ok(())
+}

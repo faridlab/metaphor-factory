@@ -113,6 +113,94 @@ fn end_day(date: &str) -> Option<u64> {
     )
 }
 
+/// Source names often describe the credentials their code handles. Always scan
+/// file contents, even when the name is safe to include in provider context.
+pub(crate) fn sensitive_path(path: &Path) -> bool {
+    const SOURCE: &[&str] = &[
+        "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "cs", "go", "java", "kt", "kts", "scala",
+        "swift", "m", "mm", "dart", "py", "pyi", "rb", "php", "pl", "lua", "ex", "exs", "erl",
+        "hs", "ml", "fs", "clj", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue",
+        "svelte", "astro", "html", "css", "scss", "sass", "less", "sql", "sh", "bash", "zsh",
+        "fish", "ps1", "r", "zig", "sol", "graphql", "proto",
+    ];
+    const WORDS: &[&str] = &[
+        "secret",
+        "credential",
+        "password",
+        "private_key",
+        "private-key",
+        "api_key",
+        "api-key",
+        "token",
+    ];
+    const RESERVED: &[&str] = &[
+        ".git",
+        ".gitignore",
+        ".claude",
+        "claude.md",
+        "claude.local.md",
+        "agents.md",
+        ".mcp.json",
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".docker",
+        ".kube",
+        ".git-credentials",
+        "auth.json",
+        ".auth",
+        ".config",
+        ".codex",
+        ".claude.json",
+        "id_rsa",
+        "id_ed25519",
+        "id_dsa",
+        "id_ecdsa",
+    ];
+    let Some(raw) = path.to_str() else {
+        return true;
+    };
+    if raw.chars().any(char::is_control) || Scanner::default().check("file name", raw).is_err() {
+        return true;
+    }
+    let source = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            SOURCE
+                .iter()
+                .any(|item| extension.eq_ignore_ascii_case(item))
+        });
+    path.components().any(|part| {
+        let std::path::Component::Normal(name) = part else {
+            return true;
+        };
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        RESERVED.contains(&name.as_str())
+            || name.starts_with(':')
+            || name.starts_with(".env")
+            || [
+                ".pem",
+                ".key",
+                ".p12",
+                ".pfx",
+                ".jks",
+                ".keystore",
+                ".env",
+                ".ppk",
+                ".pk8",
+            ]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+            || name.contains(".key.")
+            || name.contains(".pem.")
+            || (!source && WORDS.iter().any(|word| name.contains(word)))
+    })
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Scanner<'a> {
     state: Option<&'a Path>,

@@ -31,6 +31,8 @@ pub mod handoff;
 pub mod integration;
 #[cfg(unix)]
 pub mod isolation;
+#[cfg(unix)]
+pub mod limits;
 pub mod model_policy;
 #[cfg(unix)]
 pub mod plan;

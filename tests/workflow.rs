@@ -760,6 +760,110 @@ printf '%s\n' '{"event":"started","session":"fixture"}' '{"event":"completed","o
 }
 
 #[test]
+fn provider_hold_releases_slot_and_restarts_with_fresh_resources() -> Result<()> {
+    with_fixture_tracker(
+        "provider_hold_releases_slot_and_restarts_with_fresh_resources",
+        restart_held_run,
+    )
+}
+
+fn restart_held_run() -> Result<()> {
+    use metaphor_factory::{limits::Scope, run::RunStatus, store::StoreError};
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let source = root.join("source");
+    let base = initialize_source(&source)?;
+    fs::create_dir(source.join(".dit"))?;
+    fs::write(source.join(".dit/config.yaml"), "")?;
+    fs::write(source.join("scenario"), "review")?;
+    let path = root.join("factory.sqlite3");
+    let store = Store::open_for_write(&path)?
+        .with_limits(serde_json::from_value(json!({"run":{"attempts":1}}))?);
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    trace_build_permits(&root)?;
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch(
+        "CREATE TRIGGER reserve_slot AFTER INSERT ON run_slots
+           BEGIN INSERT INTO build_trace VALUES ('slot'); END;
+         CREATE TRIGGER outside_provider BEFORE INSERT ON build_trace
+           WHEN EXISTS(SELECT 1 FROM attempts WHERE finished_at IS NULL)
+           BEGIN SELECT RAISE(ABORT, 'resource wait inside provider attempt'); END;",
+    )?;
+    let policy = Policy::decode(&serde_json::to_vec(&json!({
+        "version":1, "write_paths":["answer.txt"], "timeout_seconds":10, "attempts":1,
+        "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
+        "gates":[{"name":"build","resources":["rust-build"],
+            "environment_variables":["FACTORY_CACHE_DIR"],
+            "operation":{"kind":"native","program":"sh","args":["-c",r#"mkdir "$FACTORY_CACHE_DIR/fresh""#]}}]
+    }))?)?;
+    let dispatch = || {
+        workflow::execute(
+            &store,
+            &Tracker::Checkout(&source),
+            &Inputs {
+                run,
+                source: &source,
+                workspace_root: &root,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: &root,
+                environment: "fixture",
+                task: "Update the answer",
+                brief: None,
+                policy: &policy,
+                orcargo: None,
+                worker: None,
+            },
+            &mut FixtureProvider {
+                script: CHANGE,
+                cancel_on_start: None,
+            },
+            &mut FixtureProvider {
+                script: REVIEW,
+                cancel_on_start: None,
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    let check = |status, dispatches: usize| -> Result<()> {
+        let audit = store.audit(run)?;
+        assert!(audit.run.status == status);
+        assert!(audit.slot.is_none() && audit.held_resources.is_empty());
+        let trace: String = db.query_row(
+            "SELECT group_concat(step, ',') FROM (SELECT step FROM build_trace ORDER BY rowid)",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            trace,
+            vec!["slot,take,gate_started,gate_finished,release"; dispatches].join(",")
+        );
+        Ok(())
+    };
+    assert!(matches!(
+        dispatch(),
+        Err(WorkflowError::Store(StoreError::Limit(_)))
+    ));
+    check(RunStatus::GateHeld, 1)?;
+    store.raise_limit(
+        run,
+        Scope::Run,
+        "attempts",
+        "3",
+        "owner",
+        "retry and review",
+    )?;
+    check(RunStatus::Registered, 1)?;
+    dispatch()?;
+    check(RunStatus::AwaitingApproval, 2)?;
+    assert_eq!(store.attempts(run)?.len(), 3);
+    Ok(())
+}
+
+#[test]
 fn mandatory_gate_repairs() -> Result<()> {
     with_fixture_tracker("mandatory_gate_repairs", repair_cases)
 }
@@ -1434,5 +1538,39 @@ fn reopening_between_rounds_requires_recovery_and_never_replays() -> Result<()> 
             assert_eq!(store.confirm_stopped(run)?, 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn context_budget_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut document = json!({
+        "version":1, "write_paths":["src"], "timeout_seconds":5, "attempts":1,
+        "gates":[{"name":"compile","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let bytes = serde_json::to_vec(&document)?;
+    let legacy = Policy::decode(&bytes)?;
+    assert_eq!(legacy.context_budget(), 0);
+    let plan = serde_json::to_value(legacy.plan())?;
+    let digest = Sha256::digest(&bytes);
+    let hex = std::fmt::from_fn(|out| {
+        for byte in &digest {
+            write!(out, "{byte:02x}")?;
+        }
+        Ok(())
+    });
+    assert_eq!(plan["policy"], hex.to_string());
+    assert!(plan.get("context").is_none());
+    document["context"] = json!({});
+    let enabled = Policy::decode(&serde_json::to_vec(&document)?)?;
+    assert_eq!(enabled.context_budget(), 64 * 1024);
+    document["context"]["budget_bytes"] = json!(2048);
+    let custom = Policy::decode(&serde_json::to_vec(&document)?)?;
+    assert_eq!(
+        serde_json::to_value(custom.plan())?["context"]["budget_bytes"],
+        2048
+    );
+    document["context"]["budget_bytes"] = json!(262_145);
+    assert!(Policy::decode(&serde_json::to_vec(&document)?).is_err());
     Ok(())
 }

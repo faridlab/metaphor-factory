@@ -553,7 +553,8 @@ fn work_pass(
                 let path = &path;
                 scope.spawn(move || {
                     let result = catch_unwind(AssertUnwindSafe(|| {
-                        let store = Store::open_for_write(path)?;
+                        let store = Store::open_for_write(path)?
+                            .with_limits(config.provider_limits.clone());
                         dispatch(
                             config,
                             &store,
@@ -664,6 +665,24 @@ fn dispatch(
         store.record_override(id, operator)?;
     }
     let result = prepared.execute(store, id, cancel, Some(&tracker));
+    if let Err(error) = &result {
+        if let Some(StoreError::Paused { until, provider }) = error.downcast_ref::<StoreError>() {
+            store.hold_queued(id, QueueHold::RateLimited)?;
+            return Ok(
+                json!({"run_id":id,"status":"rate_limited","provider":provider,"until":until}),
+            );
+        }
+        if matches!(
+            error.downcast_ref::<WorkflowError>(),
+            Some(WorkflowError::Store(
+                StoreError::Limit(_) | StoreError::Paused { .. }
+            ))
+        ) {
+            return Ok(
+                json!({"run_id":id,"status":store.run(id)?.status,"hold_reason":error.to_string()}),
+            );
+        }
+    }
     execution_result(store, entry, result)
 }
 

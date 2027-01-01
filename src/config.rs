@@ -15,6 +15,9 @@ pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
     #[cfg(unix)]
+    #[serde(default, alias = "limits")]
+    pub(crate) provider_limits: metaphor_factory::limits::Limits,
+    #[cfg(unix)]
     #[serde(default)]
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
     #[cfg(unix)]

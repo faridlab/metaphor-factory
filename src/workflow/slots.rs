@@ -40,7 +40,7 @@ impl Policy {
     /// # Errors
     /// Returns an error for missing or invalid resource counts.
     pub fn set_resource_limits(&mut self, limits: &ResourceLimits) -> Result<(), WorkflowError> {
-        self.limits = limits.clone();
+        self.resource_limits = limits.clone();
         self.validate_resources()
     }
 
@@ -51,9 +51,9 @@ impl Policy {
             .iter()
             .flat_map(crate::gates::Gate::resources)
         {
-            if self.limits.count(name) == 0 {
+            if self.resource_limits.count(name) == 0 {
                 return Err(WorkflowError::Resources(format!(
-                    "missing positive count for {name}"
+                    "missing positive count for {name} in resource_limits.counts"
                 )));
             }
         }
@@ -148,7 +148,7 @@ impl ResourceLimits {
                 )
                 .map_err(StoreError::from)?;
             if used >= self.count(name) {
-                return Ok(Some(format!("resource {name} at capacity")));
+                return Ok(Some(format!("shared resource {name} at capacity")));
             }
         }
         for name in names {

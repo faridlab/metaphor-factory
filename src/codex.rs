@@ -185,6 +185,18 @@ impl Adapter for Codex {
                     .take()
                     .ok_or(ProviderError::InvalidField("item.text")),
             )?,
+            "turn.failed" | "error"
+                if event["error"]["code"] == "rate_limit_exceeded"
+                    || event["code"] == "rate_limit_exceeded"
+                    || event["error"]["status_code"] == 429
+                    || event["error"]["status"] == 429
+                    || event["status_code"] == 429 =>
+            {
+                Event::RateLimited {
+                    usage: usage(&event).reported(),
+                    terminal: true,
+                }
+            }
             "turn.failed" | "error" => usage(&event).failed(),
             _ => return Ok(None),
         };

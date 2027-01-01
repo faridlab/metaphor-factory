@@ -17,8 +17,9 @@ pub enum GitError {
     InvalidLink,
 }
 
-pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
-    let output = Command::new("git")
+pub(crate) fn command(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
         .current_dir(root)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -30,7 +31,12 @@ pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
             "core.fsmonitor=false",
             "-c",
             "submodule.recurse=false",
-        ])
+        ]);
+    command
+}
+
+pub(crate) fn output(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let output = command(root)
         .arg("--literal-pathspecs")
         .args(args)
         .output()?;
