@@ -97,6 +97,10 @@ impl Store {
         input: &ReviewInput<'_>,
     ) -> Result<Findings, ApprovalError> {
         let handoff = input.handoff.details();
+        let revisions = [handoff.base.as_str(), handoff.tested.as_str()];
+        if git::invalid_link(input.checkout, &revisions, &[])?.is_some() {
+            return Err(ApprovalError::Stale);
+        }
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
         self.record_review_with_checks(run, input, checks, false)
     }
@@ -302,9 +306,10 @@ impl Store {
 }
 
 pub(crate) fn verify_checkout(checkout: &Path, revision: &str) -> Result<(), ApprovalError> {
-    let head = git::text(checkout, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let dirty = git::status(checkout)?;
-    if head.trim() != revision || !dirty.is_empty() {
+    // Review receipts store only the tested revision. A Factory commit's parent is its base.
+    let head = git::text(checkout, &["rev-list", "-1", "--parents", "HEAD"])?;
+    let revisions: Vec<_> = head.split_ascii_whitespace().collect();
+    if revisions.first() != Some(&revision) || !git::is_clean(checkout, &revisions)? {
         return Err(ApprovalError::Stale);
     }
     Ok(())

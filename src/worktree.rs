@@ -36,6 +36,8 @@ pub enum WorktreeError {
     OutOfScope(PathBuf),
     #[error("the implementation created a Git repository inside the checkout: {}", .0.display())]
     NestedRepository(PathBuf),
+    #[error("a Git link must be empty, unchanged and outside the approved paths: {}", .0.display())]
+    GitLink(PathBuf),
     #[error("the implementation produced no changed files")]
     NoChanges,
     #[error("the Git status response was invalid")]
@@ -163,16 +165,28 @@ impl Worktree {
         &self.base
     }
 
+    pub(crate) fn check_links(&self, allowed: &[PathBuf]) -> Result<(), WorktreeError> {
+        if let Some(path) = git::invalid_link(&self.path, &[self.base.as_str()], allowed)? {
+            return Err(WorktreeError::GitLink(path));
+        }
+        Ok(())
+    }
+
     /// Read the tested commit and changed paths from a clean worktree.
     ///
     /// # Errors
     /// Returns an error for an uncommitted or unrelated revision or if Git cannot inspect it.
     pub fn capture(&self) -> Result<Changes, WorktreeError> {
+        let tested = revision(&self.path)?;
+        if let Some(path) =
+            git::invalid_link(&self.path, &[self.base.as_str(), tested.as_str()], &[])?
+        {
+            return Err(WorktreeError::GitLink(path));
+        }
         let dirty = git::status(&self.path)?;
         if !dirty.is_empty() {
             return Err(WorktreeError::Dirty);
         }
-        let tested = revision(&self.path)?;
         git::output(
             &self.path,
             &[
@@ -220,6 +234,7 @@ impl Worktree {
         subject: &str,
     ) -> Result<Changes, WorktreeError> {
         self.require_detached_head(&self.base)?;
+        self.check_links(allowed)?;
         let status = git::status(&self.path)?;
         let mut paths = Vec::new();
         for entry in status.split_terminator('\0') {
@@ -240,6 +255,7 @@ impl Worktree {
         let mut args = vec!["add", "--"];
         args.extend(paths);
         git::output(&self.path, &args)?;
+        self.check_links(allowed)?;
         let staged = git::text(
             &self.path,
             &[
@@ -293,6 +309,7 @@ impl Worktree {
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--submodule=short",
                 "--no-renames",
                 self.base.as_str(),
                 tested.as_str(),
@@ -300,6 +317,26 @@ impl Worktree {
             ],
         )?)
     }
+}
+
+/// Show the tested commit and patch for the operator console.
+///
+/// # Errors
+/// Returns an error if Git cannot read the commit.
+pub fn show_patch(root: &Path, tested: &Revision) -> Result<Vec<u8>, WorktreeError> {
+    Ok(git::output(
+        root,
+        &[
+            "--no-pager",
+            "show",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--submodule=short",
+            "--no-color",
+            tested.as_str(),
+            "--",
+        ],
+    )?)
 }
 
 fn approve_path(path: &Path, allowed: &[PathBuf]) -> Result<(), WorktreeError> {

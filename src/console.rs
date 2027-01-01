@@ -1,7 +1,6 @@
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -420,30 +419,8 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
         .state_dir()
         .join("worktrees")
         .join(format!("run-{}", id.get()));
-    let result = Command::new("git")
-        .args([
-            "--no-pager",
-            "show",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            details.tested.as_str(),
-            "--",
-        ])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .current_dir(root)
-        .output()?;
-    anyhow::ensure!(
-        result.status.success(),
-        "could not read the tested Git patch"
-    );
-    writeln!(
-        out,
-        "{}",
-        printable(&String::from_utf8_lossy(&result.stdout))
-    )?;
+    let patch = metaphor_factory::worktree::show_patch(&root, &details.tested)?;
+    writeln!(out, "{}", printable(&String::from_utf8_lossy(&patch)))?;
     Ok(())
 }
 

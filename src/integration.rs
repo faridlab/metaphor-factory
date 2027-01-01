@@ -490,7 +490,14 @@ fn push_branch(
     let refspec = format!("{}:{reference}", approved.revision.as_str());
     git::output(
         cwd,
-        &["push", "--no-follow-tags", "--", destination, &refspec],
+        &[
+            "push",
+            "--no-follow-tags",
+            "--no-recurse-submodules",
+            "--",
+            destination,
+            &refspec,
+        ],
     )?;
     Ok(())
 }
