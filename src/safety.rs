@@ -174,6 +174,7 @@ fn generation(state: &Path) -> io::Result<Generation> {
 pub(crate) struct Control {
     state: PathBuf,
     rules: Watchdog,
+    git_filters: BTreeSet<String>,
     generation: Option<Generation>,
     last_event: Instant,
     next_sample: Instant,
@@ -189,6 +190,22 @@ thread_local! {
 /// Restores the calling thread's previous work context on return.
 #[must_use]
 pub struct Scope(Option<Control>, std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl Scope {
+    /// Allow these exact Git filter names for the lifetime of the operator scope.
+    pub fn with_git_filters(self, names: &BTreeSet<String>) -> Self {
+        ACTIVE.with_borrow_mut(|slot| {
+            if let Some(control) = slot {
+                control.git_filters.clone_from(names);
+            }
+        });
+        self
+    }
+}
+
+pub(crate) fn allows_git_filter(name: &str) -> bool {
+    ACTIVE.with_borrow(|slot| slot.as_ref().is_some_and(|c| c.git_filters.contains(name)))
+}
 
 impl Drop for Scope {
     fn drop(&mut self) {
@@ -213,6 +230,7 @@ pub fn enter(
     install(Some(Control {
         state: state.to_owned(),
         rules: *rules,
+        git_filters: BTreeSet::new(),
         generation: generation(state).ok(),
         last_event: Instant::now(),
         next_sample: Instant::now(),

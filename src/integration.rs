@@ -305,6 +305,18 @@ impl Store {
     }
 }
 
+pub(crate) fn valid_repository(repo: &str) -> bool {
+    repo.split_once('/').is_some_and(|(owner, name)| {
+        [owner, name].iter().all(|part| {
+            !part.is_empty()
+                && !part.starts_with(['-', '.'])
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        })
+    })
+}
+
 impl IntegrationPolicy {
     /// Reject settings that could never publish, before a run spends work on this policy.
     pub(crate) fn validate(&self) -> Result<(), IntegrationError> {
@@ -391,17 +403,7 @@ impl IntegrationPolicy {
     fn repository(&self) -> Result<&str, IntegrationError> {
         self.repository
             .as_deref()
-            .filter(|repo| {
-                repo.split_once('/').is_some_and(|(owner, name)| {
-                    [owner, name].iter().all(|part| {
-                        !part.is_empty()
-                            && !part.starts_with(['-', '.'])
-                            && part
-                                .bytes()
-                                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-                    })
-                })
-            })
+            .filter(|repo| valid_repository(repo))
             .ok_or(IntegrationError::Policy)
     }
 
@@ -633,7 +635,7 @@ fn pull_request_body(
                 "| {} | {} | {}{suffix} |",
                 safe_markdown(id),
                 safe_markdown(&criterion.text),
-                safe_markdown(&criterion.evidence.to_string())
+                safe_markdown(&criterion.evidence_label())
             ));
         }
         lines.push(String::from("## Acceptance criteria"));

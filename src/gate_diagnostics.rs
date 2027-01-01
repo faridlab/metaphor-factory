@@ -219,7 +219,7 @@ impl Redactor {
         Self { values }
     }
 
-    fn command(&self, command: &std::process::Command) -> Vec<String> {
+    pub(crate) fn command(&self, command: &std::process::Command) -> Vec<String> {
         let mut args = vec![self.text(&command.get_program().to_string_lossy())];
         let mut hide_next = false;
         for item in command.get_args() {
