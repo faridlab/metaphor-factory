@@ -22,6 +22,8 @@ pub mod coordination;
 mod dependency_changes;
 pub mod dit;
 #[cfg(unix)]
+pub mod explanation;
+#[cfg(unix)]
 pub mod finding_decisions;
 #[cfg(unix)]
 pub mod findings;
