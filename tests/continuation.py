@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
                 time.sleep(0.01)
             assert counter.exists()
             assert call("tick") == {"outcome": "busy"}
+            assert json.loads((state / "budget.json").read_text())["passes"] == 1
             published_early = response.exists()
         finally:
             release.touch()
@@ -128,10 +129,11 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
 
     interrupted_queue_runner = root / "interrupted-queue_runner"
     for outcome, ending in (("failed", "sys.exit(7)"), ("timed_out", "time.sleep(10)")):
+        passes = json.loads((state / "budget.json").read_text())["passes"]
         interrupted_queue_runner.write_text(
             f"#!{sys.executable}\n"
             "import sys, time\n"
-            "print('Unverified', flush=True)\n"
+            "print('{\"run_id\": 1, \"status\": \"dit_not_ready\"}', flush=True)\n"
             "print('Wrote the candidate handoff', file=sys.stderr, flush=True)\n"
             f"{ending}\n"
         )
@@ -141,6 +143,7 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         status = run("status")
         assert status.returncode == 1 and json.loads(status.stdout)["outcome"] == outcome
         assert "Wrote the candidate handoff" in (state / "last-run.log").read_text()
+        assert json.loads((state / "budget.json").read_text())["passes"] == passes + 1
         assert not response.exists(), f"{outcome} pass published an unverified handoff"
         assert not list(state.glob(".handoff-*")), f"{outcome} pass left a staged handoff"
 
@@ -205,4 +208,39 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         assert limited(output) == "completed", output
     assert limited(waiting + started) == "completed"
     assert limited(waiting) == "daily_limit"
+
+    # A successful queue result is free only after its response is published.
+    (state / "budget.json").unlink()
+    blocked_queue = root / "blocked-queue"
+    blocked_queue.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        f"Path({str(response)!r}).mkdir()\n"
+        f"print({waiting!r}, end='')\n"
+    )
+    blocked_queue.chmod(0o700)
+    failed = run("tick", "--retry", "--daily-limit", "1", executable=blocked_queue)
+    assert failed.returncode == 1 and json.loads(failed.stdout)["outcome"] == "failed"
+    response.rmdir()
+    assert limited(waiting) == "daily_limit", "failed response publication was refunded"
+
+    (state / "budget.json").unlink()
+    for status in (
+        "dit_not_ready", "dit_unavailable", "repository_busy", "inputs_changed",
+        "inputs_unavailable", "operator_paused", "dit_claim_lost",
+    ):
+        held = json.dumps({"run_id": 1, "status": status}) + "\n"
+        assert limited(imported + held) == "completed", status
+        assert json.loads((state / "budget.json").read_text())["passes"] == 0, status
+
+    for event in (
+        {"run_id": 1, "status": "future_event"},
+        {"run_id": 1, "status": "isolation_required"},
+        {"run_id": 1, "status": "dit_not_ready", "error": True},
+        {"source": "intake", "event": "future_event"},
+        {"run_id": 1, "status": "changes_required", "resumed_review": True},
+    ):
+        (state / "budget.json").unlink()
+        assert limited(waiting + json.dumps(event) + "\n") == "completed"
+        assert limited(waiting) == "daily_limit", event
     print("Continuation fixture passed overlap, wakeup, retry, fresh handoff, snapshot recovery, and integrated roadmap checks.")
