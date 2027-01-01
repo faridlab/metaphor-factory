@@ -157,6 +157,7 @@ pub struct GateRecord {
     pub ci: Option<Box<ci::Receipt>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<Box<extension::Receipt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub morse: Option<Box<morse::Receipt>>,
     #[serde(skip)]
     log: String,
