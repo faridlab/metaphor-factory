@@ -613,6 +613,19 @@ impl Tracker<'_> {
             approval.policy,
             key
         );
+        if let Some(reason) = &approval.reason {
+            let text = reason.trim();
+            let end = text
+                .match_indices(['.', '!', '?'])
+                .map(|(index, _)| index + 1)
+                .find(|&index| text[index..].starts_with(char::is_whitespace))
+                .unwrap_or(text.len());
+            evidence.push_str(" Reason: ");
+            evidence.push_str(&text[..end]);
+            if !evidence.ends_with(['.', '!', '?']) {
+                evidence.push('.');
+            }
+        }
         if let Some(comment) = &approval.bugfix {
             evidence.push(' ');
             evidence.push_str(comment);

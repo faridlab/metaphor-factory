@@ -821,8 +821,15 @@ impl Progress {
         tested: &Revision,
         report: &super::RecordedAttempt,
     ) -> Result<(), WorkflowError> {
-        let claims = if round.input.policy.requires_criteria() {
-            crate::acceptance::checkpoint_claims(report.output(), round.input.scanner())?
+        let criteria = round.input.policy.requires_criteria();
+        let explain = round.input.policy.document.explanation.is_some();
+        let claims = if criteria || explain {
+            crate::acceptance::checkpoint_claims(
+                report.output(),
+                round.input.scanner(),
+                criteria,
+                explain,
+            )?
         } else {
             String::new()
         };

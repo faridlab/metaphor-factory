@@ -33,6 +33,8 @@ pub struct Plan<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     questions: Option<&'a crate::workflow::questions::Settings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    explanation: Option<&'a crate::explanation::Settings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     planning: Option<&'a crate::workflow::planning::Settings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     change_size: Option<&'a crate::workflow::change_size::Settings>,
@@ -110,11 +112,12 @@ impl GateIsolation {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Implementation<'a> {
-    pub change_size: Option<&'a crate::workflow::change_size::Settings>,
     pub flow: &'a Program,
-    pub questions: Option<&'a crate::workflow::questions::Settings>,
-    pub planning: Option<&'a crate::workflow::planning::Settings>,
     pub attempts: u8,
+    pub planning: Option<&'a crate::workflow::planning::Settings>,
+    pub questions: Option<&'a crate::workflow::questions::Settings>,
+    pub explanation: Option<&'a crate::explanation::Settings>,
+    pub change_size: Option<&'a crate::workflow::change_size::Settings>,
     pub dependency_review: bool,
     pub migrations: bool,
     pub browser: bool,
@@ -273,9 +276,9 @@ impl<'a> Plan<'a> {
         }
         Self {
             version: 1,
-            workflow,
             gate_isolation: GateIsolation::TrustedLocal,
             gate_guarantee: GateIsolation::TrustedLocal.guarantee(None),
+            workflow,
             policy,
             write_paths,
             timeout_seconds,
@@ -284,10 +287,11 @@ impl<'a> Plan<'a> {
             slot: None,
             gate_resources: BTreeMap::new(),
             context: None,
-            agents: BTreeMap::new(),
-            planning: implementation.planning,
             questions: implementation.questions,
+            explanation: implementation.explanation,
+            planning: implementation.planning,
             change_size: implementation.change_size,
+            agents: BTreeMap::new(),
             steps,
         }
     }

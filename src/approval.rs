@@ -11,6 +11,7 @@ use crate::{
     acceptance::{GroupEvidence, combine_evidence},
     check_changes::{self, Assessment, CheckChangesError},
     coordination::Publication,
+    explanation::{Choice, Reading},
     finding_decisions,
     gates::GateRecord,
     git::{self, GitError},
@@ -28,6 +29,13 @@ pub(crate) enum ReviewStage {
     Only,
     Intermediate,
     Last,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReviewOptions<'a> {
+    pub requires_pull_request: bool,
+    pub stage: ReviewStage,
+    pub reading: Option<&'a Reading>,
 }
 
 pub struct ReviewInput<'a> {
@@ -51,6 +59,10 @@ pub struct Approval {
     pub accepted_findings: BTreeMap<String, u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bugfix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading: Option<Choice>,
+    #[serde(skip)]
+    pub(crate) reason: Option<String>,
     #[serde(skip)]
     pub(crate) criteria: crate::acceptance::Criteria,
 }
@@ -101,6 +113,14 @@ pub enum ApprovalError {
     PlanMismatch,
     #[error("approval requires a named human operator")]
     MissingOperator,
+    #[error("This review has no reading questions")]
+    NoReading,
+    #[error("A different reading choice or operator is already recorded")]
+    ReadingDecided,
+    #[error(
+        "Review these questions (untrusted claims) and repeat with --reading answered, explanation-requested or skipped.\n{0}"
+    )]
+    ReadingRequired(String),
     #[error("the tested revision requires a passing Metaphor completion check")]
     CompletionRequired,
     #[error(transparent)]
@@ -161,7 +181,17 @@ impl Store {
         }
         let review =
             self.evaluate_review(run, input, checks, scanner, GroupEvidence::new(), report)?;
-        self.save_review(run, input, &review, false, ReviewStage::Only, |_| Ok(()))?;
+        self.save_review(
+            run,
+            input,
+            &review,
+            ReviewOptions {
+                requires_pull_request: false,
+                stage: ReviewStage::Only,
+                reading: None,
+            },
+            |_| Ok(()),
+        )?;
         Ok(review)
     }
 
@@ -244,10 +274,14 @@ impl Store {
         run: RunId,
         input: &ReviewInput<'_>,
         review: &Findings,
-        requires_pull_request: bool,
-        stage: ReviewStage,
+        options: ReviewOptions<'_>,
         write_details: impl FnOnce(&[u8]) -> Result<(), ApprovalError>,
     ) -> Result<(), ApprovalError> {
+        let ReviewOptions {
+            requires_pull_request,
+            stage,
+            reading,
+        } = options;
         let handoff = input.handoff.details();
         let checkout = input
             .checkout
@@ -299,6 +333,9 @@ impl Store {
                 )?;
             }
             self.bind_proof(run, attempt)?;
+            if let Some(record) = reading {
+                record.save(&tx, input)?;
+            }
             if requires_pull_request {
                 tx.execute(
                     "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
@@ -360,7 +397,24 @@ impl Store {
         tested: Revision,
         operator: &str,
     ) -> Result<Approval, ApprovalError> {
-        self.approve_current(run, tested, operator, None)
+        self.approve_with_reading(run, tested, operator, None)
+    }
+
+    /// Approve locally with the operator's choice for any reading questions.
+    ///
+    /// # Errors
+    /// Rejects invalid approvals and missing or conflicting choices.
+    pub fn approve_with_reading(
+        &self,
+        run: RunId,
+        tested: Revision,
+        operator: &str,
+        reading: Option<Choice>,
+    ) -> Result<Approval, ApprovalError> {
+        let tx = self.connection.unchecked_transaction()?;
+        let approval = self.approve_current(run, tested, operator, None, reading)?;
+        tx.commit()?;
+        Ok(approval)
     }
 
     pub(crate) fn approval_operator<'a>(
@@ -381,6 +435,7 @@ impl Store {
         tested: Revision,
         operator: &str,
         shared: Option<&crate::shared_dit::SharedTracker>,
+        reading: Option<Choice>,
     ) -> Result<Approval, ApprovalError> {
         self.ensure_current(run)?;
         self.ensure_resources_released(run)?;
@@ -407,6 +462,7 @@ impl Store {
         let criteria = self.verify_criteria(run, attempt, shared)?;
         let bugfix = self.approved_proof(run, attempt, &tested, &policy)?;
         verify_checkout(Path::new(&checkout), &revision)?;
+        let reason = self.record_reading(attempt, reading, operator)?;
         self.connection.execute(
             "INSERT INTO approvals (run_id, attempt_id, revision, policy, operator) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(run_id, attempt_id) DO NOTHING",
@@ -435,6 +491,8 @@ impl Store {
             recorded_at,
             accepted_findings,
             bugfix,
+            reading,
+            reason,
             criteria,
         })
     }
@@ -463,11 +521,26 @@ impl Store {
         operator: &str,
         shared: Option<&crate::shared_dit::SharedTracker>,
     ) -> Result<(Approval, Publication), ApprovalError> {
+        self.approve_for_tracker_with_reading(run, tested, operator, shared, None)
+    }
+
+    /// Approve with the reading choice and reserve publication atomically.
+    ///
+    /// # Errors
+    /// Rejects stale approvals, unavailable evidence or invalid choices.
+    pub fn approve_for_tracker_with_reading(
+        &self,
+        run: RunId,
+        tested: Revision,
+        operator: &str,
+        shared: Option<&crate::shared_dit::SharedTracker>,
+        reading: Option<Choice>,
+    ) -> Result<(Approval, Publication), ApprovalError> {
         if let Some(remote) = shared {
             remote.verify_approval(self.run(run)?.task.issue(), &tested)?;
         }
         let tx = self.connection.unchecked_transaction()?;
-        let approval = self.approve_current(run, tested, operator, shared)?;
+        let approval = self.approve_current(run, tested, operator, shared, reading)?;
         let publication = self.prepare_publication(run)?;
         tx.commit()?;
         Ok((approval, publication))
