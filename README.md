@@ -124,6 +124,8 @@ Set the top-level policy field `"gate_isolation": "container"` to require the [o
 
 Omitting the field or choosing `"trusted_local"` permits gates to run with the operator's file and network access. A configured `unattended_worker` still enforces container gates for every policy. Container gates default to 4096 MiB of memory, 4 CPUs and 1024 processes. For a larger Rust link step, set `"limits": {"memory_mib": 8192}` inside `unattended_worker` in `factory.json`. See the [worker example and ranges](docs/continuation.md#gate-limits). A preview without a worker configuration labels the container limits as defaults.
 
+Use a [GitHub Actions gate](docs/ci.md) when GitHub already has the tested commit before review. Factory reads the pinned job through the operator’s existing GitHub CLI sign-in. The gate never pushes.
+
 Enable [dependency review](docs/dependency-review.md) to hold new or changed packages before gates run on the implementation.
 
 Use the [browser gate](docs/browser.md) to check a local test app when an interface path changes and review screenshots at phone and desktop widths.

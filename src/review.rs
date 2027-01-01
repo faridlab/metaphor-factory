@@ -158,6 +158,8 @@ pub struct ReportedFinding {
 pub struct RecordedFinding {
     pub id: String,
     pub anchored: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewers: Vec<String>,
     #[serde(flatten)]
     pub details: ReportedFinding,
 }
@@ -225,6 +227,7 @@ impl RecordedFinding {
         Self {
             id,
             anchored,
+            reviewers: Vec::new(),
             details,
         }
     }

@@ -186,6 +186,15 @@ impl Adapter for Claude {
         }
     }
 
+    fn review_decoder(&self) -> Option<Box<dyn Adapter + Send>> {
+        Some(Box::new(Self {
+            reads: self.reads.as_ref().map(|_| Reads::default()),
+            require_criteria: self.require_criteria,
+            require_resolutions: self.require_resolutions,
+            ..Self::default()
+        }))
+    }
+
     fn context_reviewer(&self) -> Result<Self, ProviderError> {
         Ok(Self {
             executable: self.executable.clone(),

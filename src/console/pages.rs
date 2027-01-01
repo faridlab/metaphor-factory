@@ -473,7 +473,11 @@ fn timeline(h: &mut Html, id: RunId, after: i64, events: &[AuditEvent]) {
 fn gates(h: &mut Html, audit: &RunAudit, events: &[AuditEvent]) {
     h.heading("Gates");
     if audit.baseline.is_empty() {
-        h.note("Gate outcomes unknown. Inspect local receipts in the terminal.");
+        if events.iter().any(|event| event.name == "ci_required") {
+            h.note("This review requires GitHub Actions evidence. Inspect the job link and attempt in the terminal.");
+        } else {
+            h.note("Gate outcomes unknown. Inspect local receipts in the terminal.");
+        }
     } else {
         h.table(&["Gate", "Baseline", "After change"]);
         for gate in &audit.baseline {
@@ -760,7 +764,7 @@ fn budgets(h: &mut Html, limits: &Limits) -> Result<()> {
         h.note("No budget configured here. Check provider and policy limits before dispatch.");
         return Ok(());
     }
-    h.table(&["Scope", "Attempts", "Seconds", "Tokens", "USD"]);
+    h.table(&["Scope", "Sessions", "Attempts", "Seconds", "Tokens", "USD"]);
     for (scope, budget) in limits {
         let data = serde_json::to_value(budget)?;
         let value = |key: &str| {
@@ -772,6 +776,7 @@ fn budgets(h: &mut Html, limits: &Limits) -> Result<()> {
         };
         h.row(&[
             &scope.to_string(),
+            &value("sessions"),
             &value("attempts"),
             &value("wall_seconds"),
             &value("tokens"),

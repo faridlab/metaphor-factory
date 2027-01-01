@@ -138,7 +138,7 @@ impl Store {
                 CASE WHEN approved.run_id IS NOT NULL THEN 'approved'
                      WHEN r.status='registered' AND v.attempt_id IS NOT NULL
                           AND NOT EXISTS (SELECT 1 FROM attempt_events e
-                            WHERE e.attempt_id=v.attempt_id AND e.name='round_reviewed')
+                            WHERE e.attempt_id=v.attempt_id AND e.name IN ('round_reviewed','ci_required'))
                      THEN CASE WHEN coalesce(v.blocking_findings,v.findings)=0
                           THEN 'awaiting_approval' ELSE 'changes_required' END
                      ELSE r.status END,

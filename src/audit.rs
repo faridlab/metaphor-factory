@@ -310,6 +310,8 @@ fn read_rounds(
 
 #[derive(Serialize)]
 pub struct ReviewAudit {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unique_findings: BTreeMap<String, u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same_adapter_review: Option<String>,
     pub attempt: i64,
@@ -795,7 +797,20 @@ fn read_review(
         [id.get()],
         |row| {
             let attempt = row.get(0)?;
+            let unique_findings = if version >= TELEMETRY_VERSION {
+                db.prepare(
+                    "SELECT key,value FROM json_each((
+                        SELECT d.summary FROM attempt_events e JOIN event_details d ON d.event_id=e.id
+                        WHERE e.attempt_id=?1 AND e.name='unique_findings'
+                    ))",
+                )?
+                .query_map([attempt], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+            } else {
+                BTreeMap::new()
+            };
             Ok(ReviewAudit {
+                unique_findings,
                 same_adapter_review: if version >= crate::store::PROFILES_VERSION {
                     same_adapter_review(db, attempt)?
                 } else {

@@ -1,4 +1,4 @@
-//! Sequential execution of the operator workflow for an explicitly scoped task.
+//! Execution of the operator workflow for an explicitly scoped task.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -53,6 +53,9 @@ mod instructions;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
 mod migrations;
+pub(crate) mod parallel;
+#[cfg(test)]
+mod parallel_tests;
 pub(crate) mod planning;
 mod proof;
 pub mod proposal;
@@ -65,6 +68,7 @@ pub use resume::resume;
 mod review_copy;
 mod review_passes;
 mod review_repair;
+mod review_team;
 #[cfg(test)]
 mod review_tests;
 pub mod slices;
@@ -126,6 +130,8 @@ struct PolicyDocument {
     #[serde(default)]
     gate_isolation: GateIsolation,
     gates: Vec<Gate>,
+    #[serde(default)]
+    parallel: parallel::Settings,
     dependency_review: Option<dependency_changes::Policy>,
     migrations: Option<migrations::Settings>,
     planning: Option<planning::Settings>,
@@ -260,7 +266,8 @@ impl Policy {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(WorkflowError::Policy);
         }
-        let document: PolicyDocument = serde_json::from_slice(bytes)?;
+        let mut document: PolicyDocument = serde_json::from_slice(bytes)?;
+        document.parallel.configure(&mut document.gates)?;
         if document
             .dependency_review
             .as_ref()
@@ -349,7 +356,7 @@ impl Policy {
     }
 
     fn bound(bytes: &[u8], document: PolicyDocument, flow: definition::Program) -> Self {
-        Self {
+        let mut policy = Self {
             flow,
             document,
             agents: std::collections::BTreeMap::new(),
@@ -359,7 +366,9 @@ impl Policy {
             hidden: None,
             resource_limits: ResourceLimits::default(),
             execution: None,
-        }
+        };
+        policy.apply_parallel_counts();
+        policy
     }
 
     /// Protect a policy stored inside the project from implementation changes.
@@ -721,7 +730,11 @@ impl Policy {
                 .then_some(&self.document.completion_environment_variables),
             check_shell,
         )
-        .with_resources(self.document.slot.as_ref(), &self.document.gates)
+        .with_resources(
+            self.document.slot.as_ref(),
+            &self.document.gates,
+            &self.document.parallel,
+        )
         .with_isolation(self.document.gate_isolation, None)
         .with_remediation(
             self.document.remediation.gate_attempts,
@@ -1584,6 +1597,7 @@ fn resume_review_locked(
     let tested: Revision = revision.try_into()?;
     let checkout = Path::new(&checkout);
     verify_revision(checkout, &tested)?;
+    resume::refresh_ci(store, input, checkout, &tested, cancel)?;
     let health = publication_health(input, checkout, &tested);
     let identity = store
         .issue_binding(input.run)?
@@ -1861,7 +1875,7 @@ fn stages(
             artifacts: &artifacts,
         };
         let task = if let Some((progress, _)) = &saved {
-            format!("{}{}", input.task, progress.baseline)
+            round.resumed_task(progress)?
         } else if baseline {
             let task = round.baseline_task()?;
             check_providers(implementation, reviewer)?;
@@ -2626,7 +2640,7 @@ impl Round<'_> {
                 .map_err(GateError::from)?;
             }
             self.store
-                .gate_event(input.run, "gate_started", gate.name())?;
+                .gate_event(input.run, "gate_started", &gate.event_name(None))?;
             let result = gate.run_in_slot(
                 self.checkout.path(),
                 revision,
@@ -2635,27 +2649,7 @@ impl Round<'_> {
                 self.cancel,
                 (input.worker, input.scanner(), self.slot),
             );
-            let result = result.and_then(|mut record| {
-                record.bind_policy(&input.policy.digest);
-                record.persist(&input.state_dir.join(artifact))?;
-                Ok(record)
-            });
-            let receipt = match (&result, checkpoint) {
-                (Ok(record), Some((key, slot))) if record.outcome == GateOutcome::Passed => Some((
-                    key,
-                    format!("{slot}:{}", digest(&serde_json::to_vec_pretty(record)?)),
-                )),
-                _ => None,
-            };
-            let finished = self.store.gate_checkpoint(
-                input.run,
-                "gate_finished",
-                gate.name(),
-                receipt.as_ref().map(|(key, value)| (*key, value.as_str())),
-            );
-            let record = result?;
-            finished?;
-            Ok(record)
+            self.finish_gate(gate, artifact, checkpoint, result)
         };
         let record = if self.slot.is_some() || !gate.resources().is_empty() {
             input.policy.resource_limits.run(
@@ -2688,31 +2682,12 @@ impl Round<'_> {
     ) -> Result<Option<GateRecord>, WorkflowError> {
         let migration = migrations::GateRun::new(self, &current.changes);
         let tested = &current.changes.tested;
-        let Self {
-            input, checkout, ..
-        } = *self;
+        let input = self.input;
         let artifacts = &current.directory;
         let records = &mut current.records;
         let evidence = &mut current.evidence;
-        for &index in &operation.gates {
-            let gate = &input.policy.document.gates[index];
-            safety::check()?;
-            if self.number.is_some() {
-                gate.verify_target(checkout.path(), input.orcargo)?;
-            }
-            let artifact = artifacts.join(format!("gate-{index}.json"));
-            let record = self.checked_gate(index, gate, tested, &artifact)?;
-            if gate.baseline.is_some() {
-                self.record_comparison(&record)?;
-            }
-            if record.outcome != GateOutcome::Passed {
-                if self.number.is_some() && gate.repairable(&record, input.worker.is_some()) {
-                    return Ok(Some(record));
-                }
-                return Err(WorkflowError::GateHeld(record.name));
-            }
-            evidence.push(record.evidence(artifact));
-            records.push(record);
+        if let Some(failure) = self.verify_gates(operation, tested, artifacts, records, evidence)? {
+            return Ok(Some(failure));
         }
         if !operation.remaining {
             return Ok(None);
@@ -2858,7 +2833,7 @@ impl Round<'_> {
         }
         let (mut ready, more) = self.finish_review(
             &receipt,
-            evaluated?,
+            self.attribute(evaluated?, reports.sources, reports.attempt.id)?,
             &reports.open,
             &directory,
             reading.as_ref(),

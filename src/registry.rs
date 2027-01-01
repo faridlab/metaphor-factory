@@ -224,6 +224,10 @@ impl Adapter for Registered<'_> {
         (!self.entry.limits.is_empty()).then_some(&self.entry.limits)
     }
 
+    fn review_decoder(&self) -> Option<Box<dyn Adapter + Send>> {
+        self.adapter().review_decoder()
+    }
+
     fn context_reviewer(&self) -> Result<Self, ProviderError> {
         self.require(Role::Review)?;
         let inner = match &self.inner {

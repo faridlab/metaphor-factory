@@ -290,7 +290,7 @@ enum RunCommand {
         id: RunId,
         #[arg(long, value_enum)]
         scope: metaphor_factory::limits::Scope,
-        #[arg(long,value_parser=["attempts","wall_seconds","tokens","cost_usd"])]
+        #[arg(long,value_parser=["sessions","attempts","wall_seconds","tokens","cost_usd"])]
         metric: String,
         #[arg(long)]
         value: String,

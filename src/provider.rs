@@ -442,6 +442,12 @@ pub trait Adapter {
         Err(ProviderError::ReviewContext)
     }
 
+    /// Supply independent event state for a concurrent read-only pass.
+    /// The original adapter still authorizes and prepares each invocation.
+    fn review_decoder(&self) -> Option<Box<dyn Adapter + Send>> {
+        None
+    }
+
     /// Drain confirmed file reads from the last review attempt.
     fn take_review_reads(&mut self) -> Vec<String> {
         Vec::new()

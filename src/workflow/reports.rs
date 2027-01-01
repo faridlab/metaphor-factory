@@ -83,6 +83,7 @@ impl PolicyDocument {
             || self.questions.is_some()
             || self.explanation.is_some()
             || self.context.is_some()
+            || self.parallel.enabled()
             || self.attempts != 1
         {
             return false;

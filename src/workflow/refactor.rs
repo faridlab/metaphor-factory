@@ -354,7 +354,7 @@ impl Round<'_> {
             if record.outcome != GateOutcome::Passed {
                 return Err(WorkflowError::GateHeld(format!(
                     "{} must pass on the base",
-                    gate.name()
+                    record.hold_reason()
                 )));
             }
         }
@@ -402,7 +402,7 @@ impl Round<'_> {
             )?;
             report.checkpoint(self)?;
             if record.outcome != GateOutcome::Passed {
-                return Err(WorkflowError::GateHeld(record.name));
+                return Err(WorkflowError::GateHeld(record.hold_reason()));
             }
             current.evidence.push(record.evidence(artifact));
             current.records.push(record);

@@ -12,7 +12,7 @@ fn prepare(stop: &str, reuse: bool) -> Result<Fixture> {
     Ok(f)
 }
 
-fn fixture(stop: &str, reuse: bool) -> Result<Fixture> {
+pub(super) fn fixture(stop: &str, reuse: bool) -> Result<Fixture> {
     let f = Fixture::prepare()?;
     let root = f.root.path();
     let pause = |name: &str| {
@@ -99,7 +99,7 @@ fn fixture(stop: &str, reuse: bool) -> Result<Fixture> {
     Ok(f)
 }
 
-fn interrupt(f: &Fixture, stop: &str) -> Result<()> {
+pub(super) fn interrupt(f: &Fixture, stop: &str) -> Result<()> {
     interrupt_command(f, stop, &["queue", "work"])
 }
 

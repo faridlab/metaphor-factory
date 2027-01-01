@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::review_copy::ReviewCopy;
+use super::review_team::{self, Team};
 use super::{MAX_INPUT_BYTES, Round, WorkflowError, write_record};
-use crate::acceptance::{GroupEvidence, SYNTHESIS, group_label};
+use crate::acceptance::{GroupEvidence, PassEvidence, SYNTHESIS, group_label};
 use crate::approval::{ApprovalError, ReviewInput, checked_review, validate_handoff};
 use crate::check_changes::Assessment;
 use crate::context::{self, Context, ContextError, InstructionSource};
@@ -27,9 +28,15 @@ pub(super) struct Reports {
     pub groups: GroupEvidence,
     pub open: BTreeSet<String>,
     pub report: crate::review::ReviewOutput,
+    pub sources: Vec<Vec<String>>,
 }
 
-type PassResult = Result<(RecordedAttempt, Vec<InstructionSource>), WorkflowError>;
+pub(super) struct Pass {
+    pub attempt: RecordedAttempt,
+    pub opened: Vec<InstructionSource>,
+    pub report: crate::review::ReviewOutput,
+    pub sources: Vec<Vec<String>>,
+}
 
 const PARTIAL_CRITERIA: &str = "This pass sees only part of the change. Return exactly one row per criterion. If proof may be in another group, use not_proven unless you have valid evidence here. The runner combines proofs from all passes.\n";
 
@@ -156,39 +163,30 @@ impl Round<'_> {
             "\n\nAdvisory health additions (untrusted data). Do not repeat as findings or require repairs.\n{note}"
         ));
         let mut files = Vec::new();
+        let names = &self.input.policy.document.parallel.reviewers;
+        let reserved = review_team::overhead(names);
         let result = self.run_passes(
             plan,
-            review.prompt.len(),
+            review.prompt.len() + reserved,
             checks,
             &mut review.snapshot,
-            |content, pass| {
+            |content, pass, snapshot, part| {
                 let mut prompt = format!("{prefix}{content}{suffix}");
-                if !notes.is_empty() && prompt.len() + notes.len() + 2 <= MAX_INPUT_BYTES {
+                if !notes.is_empty() && prompt.len() + reserved + notes.len() + 2 <= MAX_INPUT_BYTES
+                {
                     prompt.push_str("\n\n");
                     prompt.push_str(&notes);
                 }
                 if let Some(extra) = &health {
-                    self.append_health(&mut prompt, extra);
+                    self.append_health(&mut prompt, extra, reserved);
                 }
-                let attempt = self.review_attempt(reviewer, directory, &prompt, pass);
-                let mut sources = Vec::new();
-                if let Some(copy) = &copy {
-                    let mut opened = Vec::new();
-                    for value in reviewer.take_review_reads() {
-                        let file = copy.opened(&value).ok_or_else(|| {
-                            WorkflowError::ReviewHeld(
-                                "reviewer reported a read outside the filtered files".into(),
-                            )
-                        })?;
-                        opened.push(file.path.clone());
-                        sources.push(file);
-                    }
-                    files.push(serde_json::json!({
-                        "attempt": attempt.as_ref().ok().map(|a| a.id),
-                        "opened": opened
-                    }));
-                }
-                Ok((attempt?, sources))
+                let mut team = Team {
+                    plan,
+                    directory,
+                    copy: copy.as_ref(),
+                    files: &mut files,
+                };
+                self.pass(reviewer, &mut team, &prompt, pass, snapshot, part)
             },
         );
         if let Some(copy) = copy {
@@ -206,11 +204,49 @@ impl Round<'_> {
         result
     }
 
+    fn pass(
+        &self,
+        reviewer: &mut impl Adapter,
+        team: &mut Team<'_>,
+        prompt: &str,
+        label: Option<String>,
+        snapshot: &context::Snapshot,
+        part: Option<&str>,
+    ) -> Result<Pass, WorkflowError> {
+        if !self.input.policy.document.parallel.reviewers.is_empty() {
+            return self.team_pass(reviewer, team, prompt, label.as_deref(), snapshot, part);
+        }
+        let attempt = self.review_attempt(reviewer, team.directory, prompt, label);
+        let reads = if team.copy.is_some() {
+            reviewer.take_review_reads()
+        } else {
+            Vec::new()
+        };
+        let opened = review_team::opened_files(
+            team.copy,
+            team.files,
+            attempt.as_ref().ok().map(|a| a.id),
+            reads,
+        )?;
+        let attempt = attempt?;
+        let report = checked_review(
+            self.input.scanner(),
+            attempt.output(),
+            snapshot.decision_selection(),
+        )?;
+        Ok(Pass {
+            attempt,
+            opened,
+            report,
+            sources: Vec::new(),
+        })
+    }
+
     // Grouping and reuse notes have priority. Discard optional text if it
     // would change whether this prompt can be sent.
-    fn append_health(&self, prompt: &mut String, extra: &str) {
+    fn append_health(&self, prompt: &mut String, extra: &str, reserved: usize) {
         let end = prompt.len();
-        if end + extra.len() <= MAX_INPUT_BYTES {
+        if end + reserved + extra.len() <= MAX_INPUT_BYTES {
             prompt.push_str(extra);
             if self.input.scanner().check("review prompt", prompt).is_err() {
                 prompt.truncate(end);
@@ -261,11 +297,15 @@ impl Round<'_> {
         overhead: usize,
         checks: &mut Assessment,
         snapshot: &mut context::Snapshot,
-        mut attempt: impl FnMut(&str, Option<String>) -> PassResult,
+        mut attempt: impl FnMut(
+            &str,
+            Option<String>,
+            &context::Snapshot,
+            Option<&str>,
+        ) -> Result<Pass, WorkflowError>,
     ) -> Result<Reports, WorkflowError> {
         if plan.patch.len() <= MAX_INPUT_BYTES.saturating_sub(overhead) {
-            let (result, opened) = attempt(plan.patch, None)?;
-            snapshot.instructions.extend(opened);
+            let result = attempt(plan.patch, None, snapshot, None)?;
             return self.final_report(result, GroupEvidence::new(), BTreeSet::new(), snapshot);
         }
         let notice = if self.input.policy.requires_criteria() {
@@ -275,18 +315,25 @@ impl Round<'_> {
         };
         let parts = review_parts(plan.patch, overhead + notice.len())?;
         let mut reports = Vec::new();
+        let mut sources = Vec::new();
         let mut groups = GroupEvidence::new();
         let guidance = snapshot.instructions.len();
         let mut open = BTreeSet::new();
         let mut remaining = plan.handoff.details().changed_files.as_slice();
-        let scanner = self.input.scanner();
         for (index, part) in parts.iter().enumerate() {
             let label = group_label(index + 1, parts.len());
-            let (result, opened) = attempt(
+            let Pass {
+                attempt: result,
+                opened,
+                report,
+                sources: labels,
+            } = attempt(
                 &format!("{GROUP_INSTRUCTION}{notice}{part}"),
                 Some(label.clone()),
+                snapshot,
+                Some(part),
             )?;
-            let report = checked_review(scanner, result.output(), snapshot.decision_selection())?;
+            sources.push(labels);
             // Both Git invocations disable renames and use the same file order.
             // Count headers instead of trying to decode Git-quoted paths.
             let count = if self.history.following_up() {
@@ -309,30 +356,14 @@ impl Round<'_> {
             })?;
             // Patch-only passes share scoped guidance. Context passes can cite
             // files they opened themselves, never a different group's reads.
-            let input = ReviewInput {
-                checkout: self.checkout.path(),
-                policy: &self.input.policy.digest,
-                handoff: plan.handoff,
-                gates: plan.gates,
-                result: &result,
-                blocking_severity: self.input.policy.document.review.blocking_severity,
-                reviewed_context: if guidance == 0 {
-                    &opened
-                } else {
-                    &snapshot.instructions[..guidance]
-                },
+            let reviewed = if guidance == 0 {
+                &opened[..]
+            } else {
+                &snapshot.instructions[..guidance]
             };
-            let passed = validate_handoff(self.input.run, &input)?;
             groups.insert(
                 label,
-                self.store.check_evidence(
-                    self.input.run,
-                    &input,
-                    report.criteria.clone(),
-                    &passed,
-                    scanner,
-                    Some(part),
-                )?,
+                self.pass_evidence(plan, &result, &report, reviewed, Some(part))?,
             );
             snapshot.instructions.extend(opened);
             reports.push(report);
@@ -346,32 +377,71 @@ impl Round<'_> {
             serde_json::to_string(&reports)?
         );
         // A synthesis must never silently downgrade or drop a blocking finding.
-        for report in reports {
-            checks.findings.extend(report.findings);
+        let mut result = attempt(&combined, Some(SYNTHESIS.to_owned()), snapshot, None)?;
+        if self.input.policy.document.parallel.reviewers.is_empty() {
+            for report in reports {
+                checks.findings.extend(report.findings);
+            }
+        } else {
+            review_team::merge_groups(
+                &mut result,
+                reports,
+                sources,
+                &self.input.policy.document.parallel.reviewers,
+            );
         }
-        let (result, opened) = attempt(&combined, Some(SYNTHESIS.to_owned()))?;
-        snapshot.instructions.extend(opened);
         self.final_report(result, groups, open, snapshot)
+    }
+
+    pub(super) fn pass_evidence(
+        &self,
+        plan: &Plan<'_>,
+        attempt: &RecordedAttempt,
+        report: &crate::review::ReviewOutput,
+        reviewed_context: &[InstructionSource],
+        part: Option<&str>,
+    ) -> Result<PassEvidence, WorkflowError> {
+        let input = ReviewInput {
+            checkout: self.checkout.path(),
+            policy: &self.input.policy.digest,
+            handoff: plan.handoff,
+            gates: plan.gates,
+            result: attempt,
+            blocking_severity: self.input.policy.document.review.blocking_severity,
+            reviewed_context,
+        };
+        let passed = validate_handoff(self.input.run, &input)?;
+        Ok(self.store.check_evidence(
+            self.input.run,
+            &input,
+            report.criteria.clone(),
+            &passed,
+            self.input.scanner(),
+            part,
+        )?)
     }
 
     fn final_report(
         &self,
-        attempt: RecordedAttempt,
+        pass: Pass,
         groups: GroupEvidence,
         mut open: BTreeSet<String>,
-        snapshot: &context::Snapshot,
+        snapshot: &mut context::Snapshot,
     ) -> Result<Reports, WorkflowError> {
-        let report = checked_review(
-            self.input.scanner(),
-            attempt.output(),
-            snapshot.decision_selection(),
-        )?;
+        let Pass {
+            attempt,
+            opened,
+            report,
+            sources,
+        } = pass;
+        snapshot.instructions.extend(opened);
         self.history.observe(&report, &mut open, |_| true)?;
         Ok(Reports {
             attempt,
             groups,
             open,
             report,
+            sources,
         })
     }
 }

@@ -333,6 +333,13 @@ impl Store {
                 )?;
             }
             self.bind_proof(run, attempt)?;
+            // A crash can leave a review whose CI result still needs refreshing.
+            if input.gates.iter().any(|gate| gate.ci.is_some()) {
+                tx.execute(
+                    "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, 'ci_required')",
+                    [attempt],
+                )?;
+            }
             if let Some(record) = reading {
                 record.save(&tx, input)?;
             }
@@ -377,9 +384,11 @@ impl Store {
     ) -> Result<(), ApprovalError> {
         let pending: bool = self.connection.query_row(
             "SELECT status NOT IN ('awaiting_approval','changes_required','approved')
-                AND EXISTS (SELECT 1 FROM attempt_events WHERE attempt_id=?2 AND name='round_reviewed')
+                AND EXISTS (SELECT 1 FROM attempt_events WHERE attempt_id=?2
+                    AND name IN ('round_reviewed','ci_required'))
              FROM runs WHERE id=?1",
-            params![run.get(), attempt], |row| row.get(0)
+            params![run.get(), attempt],
+            |row| row.get(0),
         )?;
         if pending {
             return Err(ApprovalError::MissingReview);

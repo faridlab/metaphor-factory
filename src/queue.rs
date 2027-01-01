@@ -115,7 +115,8 @@ fn decision_query(version: u32) -> String {
          WHERE (approved.attempt_id IS NULL AND
             (r.status IN ('awaiting_approval', 'changes_required', 'report_ready')
               OR v.held_revision IS NOT NULL
-              OR (r.status = 'registered' AND v.attempt_id IS NOT NULL)))
+              OR (r.status = 'registered' AND v.attempt_id IS NOT NULL AND NOT EXISTS
+                (SELECT 1 FROM attempt_events e WHERE e.attempt_id=v.attempt_id AND e.name='ci_required'))))
             OR (c.publication_key IS NOT NULL AND c.published_at IS NULL)
             OR q.hold_reason IN ('question','exception') OR x.conflict_at IS NOT NULL
             OR (r.status IN ('gate_held','needs_input') AND x.waiting_since IS NOT NULL)"
