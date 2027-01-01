@@ -635,7 +635,7 @@ fn pull_request_body(
                 "| {} | {} | {}{suffix} |",
                 safe_markdown(id),
                 safe_markdown(&criterion.text),
-                safe_markdown(&criterion.evidence.to_string())
+                safe_markdown(&criterion.evidence_label())
             ));
         }
         lines.push(String::from("## Acceptance criteria"));

@@ -600,6 +600,35 @@ fn check_limit(
     Ok(())
 }
 
+/// Keep a local service under the run's stop controls for the duration of a check.
+pub(crate) fn service<T>(
+    mut command: Command,
+    cancel: &AtomicBool,
+    run: impl FnOnce(&mut Child) -> Result<T, ExecutionError>,
+) -> Result<T, ExecutionError> {
+    crate::safety::event();
+    check_cancel(cancel)?;
+    let mut child = command.stderr(Stdio::null()).process_group(0).spawn()?;
+    drop(command);
+    let record = crate::safety::processes::record(child.id());
+    let result = match &record {
+        Ok(_) => run(&mut child),
+        Err(error) => Err(ExecutionError::Io(io::Error::other(error.to_string()))),
+    };
+    let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
+    if let Err(source) = stop_group(&mut child, group, || killpg(group, Signal::SIGKILL)) {
+        return Err(ExecutionError::Cleanup {
+            outcome: Box::new(
+                result
+                    .err()
+                    .unwrap_or_else(|| io::Error::other("service finished").into()),
+            ),
+            source,
+        });
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -118,7 +118,7 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .id;
         let db = &store.connection;
         assert_eq!(schema_version(db)?, 23);
-        db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE migration_databases;")?;
+        db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE migration_databases; DROP TABLE criterion_gates; DROP TABLE local_reviews;")?;
         if version < 20 {
             db.execute_batch(
                 "DROP TABLE watchdog_runs; DROP TABLE factory_creations; DROP TABLE held_results;",
@@ -155,6 +155,12 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
         assert!(!upgraded.has_dependency_hold(id)?);
         assert!(!upgraded.held_result(id)?);
         upgraded.created_issue(1)?;
+        upgraded
+            .connection
+            .prepare("SELECT gates FROM criterion_gates")?;
+        upgraded
+            .connection
+            .prepare("SELECT digest FROM local_reviews")?;
         upgraded
             .connection
             .prepare("SELECT signature FROM watchdog_runs")?;

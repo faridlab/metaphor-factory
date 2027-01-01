@@ -180,8 +180,11 @@ impl Store {
             return Err(WorkflowError::Input);
         }
         input.scanner().check("implementation prompt", &task)?;
-        let stored = self.connection
-            .execute(
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from)?;
+        let stored = tx.execute(
                 "INSERT INTO run_acceptance(run_id, source, criteria) VALUES (?1, ?2, ?3)
                  ON CONFLICT(run_id) DO UPDATE SET source=excluded.source
                  WHERE source=excluded.source AND criteria=excluded.criteria AND attempt_id IS NULL",
@@ -191,7 +194,39 @@ impl Store {
         if stored == 0 {
             return Err(WorkflowError::ReviewMismatch);
         }
+        let linked = tx
+            .execute(
+                "INSERT INTO criterion_gates(run_id, gates) VALUES (?1, ?2)
+             ON CONFLICT(run_id) DO UPDATE SET gates=excluded.gates WHERE gates=excluded.gates",
+                params![
+                    input.run.get(),
+                    serde_json::to_string(&policy.criterion_gates)?
+                ],
+            )
+            .map_err(StoreError::from)?;
+        if linked == 0 {
+            return Err(WorkflowError::ReviewMismatch);
+        }
+        tx.commit().map_err(StoreError::from)?;
         Ok(task)
+    }
+
+    fn gate_lists(&self, run: RunId) -> Result<BTreeMap<String, Vec<String>>, ApprovalError> {
+        if crate::store::schema_version(&self.connection)? < crate::store::RECEIPTS_VERSION {
+            return Ok(BTreeMap::new());
+        }
+        let json: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT gates FROM criterion_gates WHERE run_id=?1",
+                [run.get()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(json
+            .map(|data| serde_json::from_str(&data))
+            .transpose()?
+            .unwrap_or_default())
     }
 
     pub(crate) fn verify_criteria(
@@ -257,6 +292,7 @@ impl Store {
                 let mut files = BTreeMap::new();
                 validate(
                     &serde_json::from_str(&saved)?,
+                    &self.gate_lists(run)?,
                     rows,
                     passed,
                     |file, line| {
@@ -295,10 +331,15 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(data
+        let mut criteria: PassEvidence = data
             .map(|json| serde_json::from_str(&json))
             .transpose()?
-            .unwrap_or_default())
+            .unwrap_or_default();
+        let lists = self.gate_lists(run)?;
+        for (id, row) in &mut criteria {
+            row.gate_listed = lists.contains_key(id);
+        }
+        Ok(criteria)
     }
 }
 
@@ -367,6 +408,7 @@ fn patch_lines(patch: &str) -> BTreeSet<u32> {
 
 fn validate(
     criteria: &Criteria,
+    lists: &BTreeMap<String, Vec<String>>,
     rows: Vec<CriterionRow>,
     passed: &BTreeSet<&str>,
     mut location: impl FnMut(&str, u32) -> Result<bool, ApprovalError>,
@@ -382,11 +424,15 @@ fn validate(
     {
         let text = criteria.get(&id).ok_or(ApprovalError::CriteriaOutput)?;
         let valid = match &proof {
-            Proof::Gate { gate } => passed.contains(gate.as_str()),
+            Proof::Gate { gate } => {
+                passed.contains(gate.as_str())
+                    && lists.get(&id).is_none_or(|allowed| allowed.contains(gate))
+            }
             Proof::Code { file, line } => *line > 0 && location(file, *line)?,
             Proof::NotProven {} => true,
         };
         let row = Criterion {
+            gate_listed: lists.contains_key(&id),
             text: text.clone(),
             evidence: proof,
             passes: BTreeMap::new(),

@@ -48,6 +48,7 @@ pub(crate) enum StepKind {
     DependencyReview,
     MigrationCheck,
     MigrationGate,
+    BrowserGate,
     NativeGate,
     OrcargoGate,
     Review,
@@ -93,6 +94,7 @@ pub(crate) struct Implementation {
     pub attempts: u8,
     pub dependency_review: bool,
     pub migrations: bool,
+    pub browser: bool,
 }
 
 impl Implementation {
@@ -168,6 +170,16 @@ impl<'a> Plan<'a> {
                 "migrations".into(),
                 StepKind::MigrationGate,
                 "Prove changed migrations on empty and populated databases",
+                None,
+                None,
+            );
+        }
+        if implementation.browser {
+            append(
+                &mut steps,
+                "browser".into(),
+                StepKind::BrowserGate,
+                "Walk changed interface paths in a private browser",
                 None,
                 None,
             );

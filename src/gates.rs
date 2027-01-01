@@ -118,8 +118,27 @@ pub struct GateRecord {
     environment_variables: Vec<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<GateDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserEvidence>,
     #[serde(skip)]
     log: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct BrowserEvidence {
+    pub screenshots: Vec<Screenshot>,
+    pub limits: String,
+    pub comparison: Option<String>,
+    pub start: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Screenshot {
+    pub file: String,
+    pub width: u32,
+    pub page: String,
+    pub sha256: String,
+    pub difference_ratio: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -145,6 +164,7 @@ pub enum GateFailure {
     Cancelled,
     InvalidReport,
     Migration,
+    Browser,
     RequiredCheckMissing,
     StaleRevision,
     Execution,
@@ -162,7 +182,8 @@ impl From<&ExecutionError> for GateFailure {
 }
 
 impl GateRecord {
-    pub(crate) fn migration(
+    pub(crate) fn built_in(
+        name: &str,
         revision: &Revision,
         environment: &str,
         started_at: u64,
@@ -171,12 +192,12 @@ impl GateRecord {
         log: String,
     ) -> Self {
         Self {
-            name: "migrations".into(),
+            name: name.into(),
             revision: revision.clone(),
             environment: environment.into(),
             outcome: match failure_reason {
                 None => GateOutcome::Passed,
-                Some(GateFailure::Migration) => GateOutcome::Failed,
+                Some(GateFailure::Migration | GateFailure::Browser) => GateOutcome::Failed,
                 Some(_) => GateOutcome::Unavailable,
             },
             exit_code: None,
@@ -184,9 +205,10 @@ impl GateRecord {
             limits: None,
             environment_variables: Vec::new(),
             orcargo: None,
+            browser: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
-                command: vec!["migrations".into()],
+                command: vec![name.into()],
                 started_at,
                 finished_at: started_at.saturating_add(duration_ms),
                 duration_ms,
@@ -224,6 +246,7 @@ impl GateRecord {
             limits: None,
             environment_variables: Vec::new(),
             orcargo,
+            browser: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
                 command: check.command,

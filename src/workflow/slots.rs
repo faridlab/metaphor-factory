@@ -387,6 +387,9 @@ pub(super) fn mark(store: &Store, run: RunId) -> Result<String, StoreError> {
 }
 
 impl Slot {
+    pub(super) fn port(&self) -> u16 {
+        self.first
+    }
     pub(crate) fn variables(&self) -> impl Iterator<Item = (&'static str, OsString)> {
         let values = [
             OsString::from(self.first.to_string()),

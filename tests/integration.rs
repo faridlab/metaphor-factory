@@ -126,7 +126,12 @@ if action[:2] in (['issue','comment'], ['issue','set']):
 ";
 
 fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let result = Command::new("git").current_dir(cwd).args(args).output()?;
+    let result = Command::new("git")
+        .current_dir(cwd)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(args)
+        .output()?;
     anyhow::ensure!(
         result.status.success(),
         "git {args:?}: {}",
@@ -292,6 +297,8 @@ impl Fixture {
             .current_dir(root)
             .env("PATH", paths)
             .env("FIXTURE", root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .env("GIT_TRACE", root.join("git.trace"))
             .args(args)
             .output()?;
@@ -881,6 +888,7 @@ fn every_criterion_requires_independent_evidence_or_explicit_acceptance() -> any
             "Third edit",
             "Fixture gate",
             "tests/two.php:2",
+            "gate Fixture gate (relevance not checked)",
             "not proven",
             "accepted",
         ] {
@@ -1087,5 +1095,68 @@ fn same_adapter_receipt_survives_approval_and_delivery() -> anyhow::Result<()> {
     f.approve(false, None)?;
     f.integrate(Some("GitHub CLI operation failed"))?;
     assert!(fs::read_to_string(root.join("body"))?.contains(notice));
+    Ok(())
+}
+
+#[test]
+fn a_passing_gate_outside_the_criterion_list_is_invalid() -> anyhow::Result<()> {
+    let f = acceptance_fixture()?;
+    let path = f.root.path().join("policy.json");
+    let mut policy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut id = String::from("ac-");
+    for byte in Sha256::digest(b"First edit") {
+        write!(id, "{byte:02x}")?;
+    }
+    policy["review"]["criterion_gates"] = json!({(id):["Encryption"]});
+    policy["gates"]
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing gates"))?
+        .push(
+            json!({"name":"Encryption","operation":{"kind":"native","program":"true","args":[]}}),
+        );
+    fs::write(path, serde_json::to_vec(&policy)?)?;
+    f.enqueue(None)?;
+    f.cli(&["queue", "work"], Some("valid evidence"))?;
+    assert!(f.cli(&["run", "audit", "1"], None)?["review"].is_null());
+    Ok(())
+}
+
+#[test]
+fn lfs_requires_an_exact_operator_opt_in_before_claim() -> anyhow::Result<()> {
+    for (allowed, configured) in [("LFS", true), ("lfs", false), ("lfs", true)] {
+        let mut f = Fixture::prepare()?;
+        let root = f.root.path();
+        let source = root.join("source");
+        git(&source, &["config", "filter.lfs.clean", "cat"])?;
+        git(
+            &source,
+            &["config", "filter.lfs.smudge", "touch ../lfs-ran && cat"],
+        )?;
+        fs::write(source.join(".gitattributes"), "*.bin filter=lfs\n")?;
+        fs::write(source.join("sample.bin"), "sample")?;
+        git(&source, &["add", "."])?;
+        git(&source, &["commit", "-qm", "Track a filtered file"])?;
+        f.base = git(&source, &["rev-parse", "HEAD"])?;
+        if !configured {
+            // Git skips clean and smudge when an empty process is present.
+            git(&source, &["config", "filter.lfs.process", ""])?;
+        }
+        f.enqueue(None)?;
+        let path = root.join("factory.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        config["allowed_git_filters"] = json!([allowed]);
+        fs::write(path, serde_json::to_vec(&config)?)?;
+        if allowed == "lfs" && configured {
+            assert_eq!(
+                f.cli(&["queue", "work"], None)?["status"],
+                "awaiting_approval"
+            );
+            assert!(root.join("state/worktrees/lfs-ran").exists());
+        } else {
+            f.cli(&["queue", "work"], Some("Git LFS"))?;
+            assert!(!root.join("tracker/owner").exists());
+            assert!(!root.join("state/worktrees/lfs-ran").exists());
+        }
+    }
     Ok(())
 }
