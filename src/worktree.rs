@@ -97,6 +97,42 @@ pub struct Changes {
     pub files: Vec<PathBuf>,
 }
 
+impl Changes {
+    pub(crate) fn between(
+        root: &Path,
+        base: &Revision,
+        tested: Revision,
+    ) -> Result<Self, WorktreeError> {
+        git::output(
+            root,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                base.as_str(),
+                tested.as_str(),
+            ],
+        )?;
+        let names = git::text(
+            root,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                base.as_str(),
+                tested.as_str(),
+                "--",
+            ],
+        )?;
+        Ok(Self {
+            base: base.clone(),
+            tested,
+            files: names.split_terminator('\0').map(PathBuf::from).collect(),
+        })
+    }
+}
+
 /// Resolve Git's common directory so linked worktrees share the same writer key.
 ///
 /// # Errors
@@ -127,6 +163,15 @@ impl Worktree {
         directory: &Path,
         id: RunId,
     ) -> Result<Self, WorktreeError> {
+        Self::allocate_at(writer, directory, id, None)
+    }
+
+    pub(crate) fn allocate_at(
+        writer: RepositoryWriter,
+        directory: &Path,
+        id: RunId,
+        revision_override: Option<&Revision>,
+    ) -> Result<Self, WorktreeError> {
         let source = &writer.source;
         // Resolve the nearest existing ancestor before creation so a directory symlink
         // cannot redirect state writes inside the approved source checkout.
@@ -146,6 +191,7 @@ impl Worktree {
             return Err(WorktreeError::InsideSource);
         }
         let base = revision(source)?;
+        let start = revision_override.unwrap_or(&base);
         let path = directory.join(format!("run-{}", id.get()));
         git::output(
             source,
@@ -156,11 +202,11 @@ impl Worktree {
                 "--detach",
                 "--",
                 path.to_str().ok_or(WorktreeError::UnsupportedPath)?,
-                base.as_str(),
+                start.as_str(),
             ],
         )?;
         // Read conditional Git configuration in the new worktree before populating it.
-        git::output(&path, &["reset", "--hard", base.as_str()])?;
+        git::output(&path, &["reset", "--hard", start.as_str()])?;
         let git_file = fs::read(path.join(".git")).map_err(WorktreeError::Directory)?;
         Ok(Self {
             git_file,
@@ -168,6 +214,28 @@ impl Worktree {
             base,
             _writer: writer,
         })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn reopen(
+        writer: RepositoryWriter,
+        path: PathBuf,
+        expected: &Revision,
+    ) -> Result<Self, WorktreeError> {
+        let base = revision(&writer.source)?;
+        if common_directory(&writer.source)? != common_directory(&path)? {
+            return Err(WorktreeError::Source(path));
+        }
+        let git_file = fs::read(path.join(".git")).map_err(WorktreeError::Directory)?;
+        let checkout = Self {
+            git_file,
+            path,
+            base,
+            _writer: writer,
+        };
+        checkout.verify_location()?;
+        checkout.require_detached_head(expected)?;
+        Ok(checkout)
     }
 
     #[must_use]
@@ -227,33 +295,7 @@ impl Worktree {
         if !dirty.is_empty() {
             return Err(WorktreeError::Dirty);
         }
-        git::output(
-            &self.path,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                self.base.as_str(),
-                tested.as_str(),
-            ],
-        )?;
-        let names = git::text(
-            &self.path,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-renames",
-                "--name-only",
-                "-z",
-                self.base.as_str(),
-                tested.as_str(),
-                "--",
-            ],
-        )?;
-        Ok(Changes {
-            base: self.base.clone(),
-            tested,
-            files: names.split_terminator('\0').map(PathBuf::from).collect(),
-        })
+        Changes::between(&self.path, &self.base, tested)
     }
 
     /// Commit exactly the worktree's current approved paths and capture the result.

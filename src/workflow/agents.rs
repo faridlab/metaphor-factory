@@ -14,8 +14,8 @@ use crate::registry::{Entry, Registry};
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Assignments {
-    implement: Option<String>,
-    review: Option<String>,
+    pub(super) implement: Option<String>,
+    pub(super) review: Option<String>,
 }
 
 impl Assignments {
@@ -57,12 +57,23 @@ impl Policy {
     ) -> Result<[&'a Entry; 2], WorkflowError> {
         let entries = registry.resolve(self.document.providers.as_mut())?;
         let mut bound = BTreeMap::new();
+        let mut errors = Vec::new();
         for (role, entry) in [Role::Implement, Role::Review].into_iter().zip(entries) {
             if let Some(id) = self.document.agents.id(role) {
-                let agent = catalogue.get(id)?;
-                agent.authorize(role, Some(self), entry)?;
-                bound.insert(role.as_str(), agent.clone());
+                match catalogue.get(id).and_then(|agent| {
+                    agent.authorize(role, Some(self), entry)?;
+                    Ok(agent)
+                }) {
+                    Ok(agent) => {
+                        bound.insert(role.as_str(), agent.clone());
+                    }
+                    Err(error) if self.flow.identity.is_some() => errors.push((role, error)),
+                    Err(error) => return Err(error.into()),
+                }
             }
+        }
+        if !errors.is_empty() {
+            return Err(self.flow.agent_errors(errors));
         }
         self.agents = bound;
         Ok(entries)

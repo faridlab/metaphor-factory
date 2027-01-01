@@ -107,6 +107,24 @@ pub(crate) fn archive_held_work(
     source: &Path,
     state: &Path,
 ) -> Result<()> {
+    held_work(store, id, source, state, HeldWork::ArchiveAll)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldWork {
+    Verify,
+    ArchiveTree,
+    ArchiveAll,
+}
+
+// On a provider retry keep the earlier round evidence at its original paths.
+pub(crate) fn held_work(
+    store: &Store,
+    id: RunId,
+    source: &Path,
+    state: &Path,
+    action: HeldWork,
+) -> Result<()> {
     let root = state.canonicalize()?;
     let name = format!("run-{}", id.get());
     let paths = Cleanup {
@@ -120,6 +138,10 @@ pub(crate) fn archive_held_work(
     };
     let tree = inside(&root, &paths.checkout)?.is_some();
     let artifacts = inside(&root, &paths.artifacts)?;
+    if action != HeldWork::ArchiveAll {
+        ensure!(tree, "checkpoint worktree missing");
+        ensure!(artifacts.is_some(), "checkpoint artifacts missing");
+    }
     if !tree && artifacts.is_none() {
         return Ok(());
     }
@@ -130,13 +152,16 @@ pub(crate) fn archive_held_work(
                 && owner.git_dir.as_deref().map(Path::new)
                     == Some(git_directory(&paths.checkout)?.as_path())
                 && owner.worktree_identity == Some(worktree_identity(&paths.checkout)?),
-            "held checkout no longer matches its record"
+            "held checkout no longer matches its recorded worktree"
         );
     }
     ensure!(
         artifacts.as_ref().map(identity) == owner.artifacts_identity,
         "held artifacts no longer match their record"
     );
+    if action == HeldWork::Verify {
+        return Ok(());
+    }
     let archive = tempfile::Builder::new()
         .prefix(&format!("{name}-held-"))
         .tempdir_in(&root)?
@@ -154,7 +179,7 @@ pub(crate) fn archive_held_work(
             ],
         )?;
     }
-    if artifacts.is_some() {
+    if action == HeldWork::ArchiveAll && artifacts.is_some() {
         fs::rename(paths.artifacts, archive.join("artifacts"))?;
     }
     Ok(())

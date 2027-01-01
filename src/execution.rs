@@ -31,7 +31,7 @@ impl<'a> Prepared<'a> {
     pub(crate) fn read(spec: &'a ExecutionSpec, config: &'a Config) -> anyhow::Result<Self> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
-        let mut decoded = Policy::decode(&policy)?;
+        let mut decoded = Policy::decode_with_workflows(&policy, &config.workflows)?;
         decoded.set_resource_limits(&config.resource_limits)?;
         decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
@@ -63,6 +63,9 @@ impl<'a> Prepared<'a> {
         let target = serde_json::to_vec(&self.selected)?;
         let mut digest = Sha256::new();
         digest.update(self.policy_digest);
+        if let Some(workflow) = self.policy.workflow_digest() {
+            digest.update(workflow);
+        }
         if let Some(scenarios) = self.policy.scenario_digest() {
             digest.update(scenarios);
         }
@@ -93,12 +96,23 @@ impl<'a> Prepared<'a> {
     }
 
     pub(crate) fn execute(
-        &self,
+        mut self,
         store: &Store,
         id: RunId,
         cancel: &AtomicBool,
         queued_tracker: Option<&Tracker<'_>>,
+        resume: Option<bool>,
     ) -> anyhow::Result<ReviewReady> {
+        let request = if queued_tracker.is_none() {
+            let mut request = serde_json::to_value(self.spec)?;
+            request["task"] = serde_json::to_value(std::path::absolute(&self.spec.task)?)?;
+            request["policy"] = serde_json::to_value(std::path::absolute(&self.spec.policy)?)?;
+            serde_json::to_string(&request)?
+        } else {
+            String::new()
+        };
+        let fingerprint = self.fingerprint()?;
+        self.policy.bind_execution(request, fingerprint);
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
         }
@@ -137,8 +151,19 @@ impl<'a> Prepared<'a> {
         // The sandbox probe starts Codex. Criteria runs defer it until the
         // workflow has stored the requirements from the claimed issue.
         let [mut implementation, mut reviewer] = self.providers.map(Entry::install);
-        if worker.is_some() && !self.policy.requires_criteria() {
+        if resume.is_none() && worker.is_some() && !self.policy.requires_criteria() {
             implementation.verify_worker_host(self.config.state_dir(), tracker, cancel)?;
+        }
+        if let Some(confirmed) = resume {
+            return Ok(workflow::resume(
+                store,
+                tracker,
+                &inputs,
+                &mut implementation,
+                &mut reviewer,
+                cancel,
+                confirmed,
+            )?);
         }
         Ok(execute(
             store,
@@ -191,10 +216,15 @@ impl<'a> Prepared<'a> {
     }
 }
 
-pub(crate) fn check_providers(policy: &mut Policy, config: &std::path::Path) -> anyhow::Result<()> {
-    let config = (policy.requires_container() || config.try_exists()?)
-        .then(|| Config::load(config))
-        .transpose()?;
+pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::Result<()> {
+    let mut config = path.try_exists()?.then(|| Config::load(path)).transpose()?;
+    let mut policy = Policy::decode_with_workflows(
+        bytes,
+        config.as_ref().map_or(&[], |c| c.workflows.as_slice()),
+    )?;
+    if policy.requires_container() && config.is_none() {
+        config = Some(Config::load(path)?);
+    }
     let _scope = config.as_ref().map(Config::monitor);
     metaphor_factory::safety::check()?;
     let cancel = cancellation(false)?;

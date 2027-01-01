@@ -31,7 +31,7 @@ Registration stores a run linked to the supplied DIT reference in SQLite. It pri
 
 Set optional [provider limits](docs/local-audit.md#provider-limits) in the operator configuration to share attempt, time, token and reported cost budgets across direct and scheduled work.
 
-`run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. If the runner stopped before recording an outcome, check that its earlier provider processes have stopped before running `run recover <id> --confirmed-stopped`.
+`run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. After a runner crash, use `run resume <id>` to continue from the last checkpoint. If Factory cannot verify that the old processes stopped, inspect them before adding `--confirmed-stopped`. Use `run recover <id> --confirmed-stopped` to clear the hold without continuing.
 
 `run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures.
 
@@ -64,6 +64,21 @@ cargo run -- resolve --workspace shop --project apps/storefront --environment lo
 ```
 
 Resolution checks the checkout roots and reports whether an Orcargo configuration is available. It reads project metadata without starting the environment or running operational checks.
+
+## Propose a policy from a local repository
+
+```sh
+metaphor-factory policy init --root ./project --base HEAD
+metaphor-factory policy init --root ./project --output policy.json
+metaphor-factory policy diff policy.json --root ./project
+metaphor-factory --config factory.json policy init --root ./project --check
+```
+
+The first command prints JSON with the resolved revision, detected project kinds, a proposed policy and notes. The defaults are the current directory and `HEAD`. Uncommitted changes are ignored. Only `--output` creates a policy file, and the path must be new. The file contains just the validated policy. If there is no safe write path or eligible gate, the report explains what is missing and no file is created. The diff lists changed policy fields with their old and proposed values.
+
+Review the notes and repository rules before using the policy. Each gate cites its source. Factory considers standard Cargo checks, package and Composer check scripts, and simple single-line `run` steps in GitHub workflows. Shell expressions, multiline commands and steps requiring a different working directory need manual review. A project marker alone cannot supply a test command.
+
+Only `--check` runs repository code. It requires an operator-owned configuration outside the inspected repository with an [offline worker](docs/continuation.md#isolated-workers). Each gate gets a fresh checkout of the selected commit. The notes show which gates passed, failed or were unavailable. Only passing gates have `verified: true`. A subsequent run checks the approved base again and stops before implementation if any required baseline fails.
 
 ## Run one approved DIT task
 
@@ -431,6 +446,10 @@ metaphor-factory console follow "$RUN" --after "$LAST_EVENT"
 Factory saves the validated execution plan before invoking the implementer. `console plan` shows that snapshot for runs that recorded one.
 
 Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.
+
+### Choose a workflow
+
+Factory orders the steps of a software change. It provides no workflow library for applications. Policies default to [`feature.v1`](workflows/feature.v1.json). To select another workflow, set its ID in the policy’s `workflow` field. Pin imports outside Git checkouts by `path`, `version` and `sha256` in the operator configuration’s `workflows` array. Use `workflow list`, `workflow show feature.v1` and `workflow check` to inspect them. Preview a candidate with `plan --policy policy.json --workflow candidate.json`. Resuming requires the exact original bytes.
 
 ### Choose agents for implementation and review
 

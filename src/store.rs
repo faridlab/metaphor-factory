@@ -34,6 +34,7 @@ pub(crate) const MIGRATIONS_VERSION: u32 = 21;
 pub(crate) const RECEIPTS_VERSION: u32 = 22;
 pub(crate) const OVERLAP_VERSION: u32 = 23;
 pub(crate) const PLANNING_VERSION: u32 = 25;
+const CHECKPOINT_VERSION: u32 = 28;
 pub(crate) const SIZE_VERSION: u32 = 29;
 const SCHEMA_VERSION: u32 = SIZE_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
@@ -317,6 +318,17 @@ const PLANNING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS technical_plans (
     approved_binding TEXT
 ) STRICT;";
 
+const CHECKPOINT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_checkpoints (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    actor TEXT NOT NULL,
+    runner TEXT,
+    inputs TEXT NOT NULL,
+    request TEXT,
+    progress TEXT,
+    review_digest TEXT,
+    receipts TEXT NOT NULL DEFAULT '{}'
+) STRICT;";
+
 const SIZE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS change_sizes (
     run_id INTEGER PRIMARY KEY REFERENCES runs(id),
     report TEXT NOT NULL CHECK(json_valid(report))
@@ -338,7 +350,7 @@ CREATE TABLE IF NOT EXISTS slice_runs (
     UNIQUE(root,position)
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 20] = [
+const ADDED_TABLES: [(u32, &str); 21] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -358,6 +370,7 @@ const ADDED_TABLES: [(u32, &str); 20] = [
     (RECEIPTS_VERSION, RECEIPTS_SCHEMA),
     (OVERLAP_VERSION, OVERLAP_SCHEMA),
     (PLANNING_VERSION, PLANNING_SCHEMA),
+    (CHECKPOINT_VERSION, CHECKPOINT_SCHEMA),
     (SIZE_VERSION, SIZE_SCHEMA),
 ];
 
@@ -654,7 +667,20 @@ fn record_markers(
             params![attempt, format!("round_{}", round.number)],
         )?;
         if round.start {
-            append_event(tx, attempt, "round_started", None)?;
+            // A new provider attempt can belong to the same interrupted round.
+            let retry: bool = tx.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt_id=a.id
+                    WHERE a.id=(SELECT max(id) FROM attempts WHERE id<?1
+                        AND run_id=(SELECT run_id FROM attempts WHERE id=?1))
+                    AND a.role='implement' AND a.status='recovered' AND e.name=?2
+                )",
+                params![attempt, format!("round_{}", round.number)],
+                |row| row.get(0),
+            )?;
+            if !retry {
+                append_event(tx, attempt, "round_started", None)?;
+            }
         }
     }
     if let Some(agent) = agent {
@@ -776,6 +802,17 @@ impl Store {
         name: &'static str,
         gate: &str,
     ) -> Result<(), StoreError> {
+        self.gate_checkpoint(run, name, gate, None)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn gate_checkpoint(
+        &self,
+        run: RunId,
+        name: &'static str,
+        gate: &str,
+        receipt: Option<(&str, &str)>,
+    ) -> Result<(), StoreError> {
         crate::safety::event();
         let summary = safe_summary(gate, &Redactor::for_process());
         // Gates on the approved base run before the first provider attempt.
@@ -800,6 +837,12 @@ impl Store {
         };
         let tx = self.connection.unchecked_transaction()?;
         append_event(&tx, attempt, name, summary.as_deref())?;
+        if let Some((key, hash)) = receipt {
+            tx.execute(
+                "UPDATE run_checkpoints SET receipts=json_set(receipts,?2,?3) WHERE run_id=?1",
+                params![run.get(), key, hash],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1350,14 +1393,7 @@ impl Store {
         self.run(id)?;
         let _workflow = self.lock_workflow(id)?;
         let _lock = self.lock_and_reconcile(id)?;
-        let state = self.state_dir()?;
-        let worker = crate::isolation::Worker::recover(state, id, config)?;
-        let resources = crate::workflow::slots::cleanup(self, id, None)?;
-        let cleaned = worker || resources;
-        let attempts = self.connection.execute(
-            "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
-            [id.get()],
-        )?;
+        let cleaned = self.clean_stopped(id, config)?;
         let phase = self.connection.execute(
             "UPDATE runs SET status = 'recovered' WHERE id = ?1
              AND (status IN ('implementing', 'checking', 'reviewing', 'interrupted') OR
@@ -1366,7 +1402,24 @@ impl Store {
                   )))",
             [id.get()],
         )?;
-        Ok(attempts.max(phase).max(usize::from(cleaned)))
+        Ok(cleaned.max(phase))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn clean_stopped(
+        &self,
+        id: RunId,
+        config: Option<&crate::isolation::WorkerConfig>,
+    ) -> Result<usize, StoreError> {
+        let state = self.state_dir()?;
+        let worker = crate::isolation::Worker::recover(state, id, config)?;
+        let resources = crate::workflow::slots::cleanup(self, id, None)?;
+        let cleaned = worker || resources;
+        let attempts = self.connection.execute(
+            "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
+            [id.get()],
+        )?;
+        Ok(attempts.max(usize::from(cleaned)))
     }
 
     /// Hold the run's local lease across the full workflow or publication.
@@ -1461,7 +1514,7 @@ impl Store {
     }
 
     #[cfg(unix)]
-    fn lock_and_reconcile(&self, id: RunId) -> Result<LocalLease, StoreError> {
+    pub(crate) fn lock_and_reconcile(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         let lock = LocalLease::open(&path.with_extension(format!("attempt-{}.lock", id.get())))?;
         self.connection.execute(

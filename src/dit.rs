@@ -309,12 +309,18 @@ impl Tracker<'_> {
             "issue",
             &["comment", &claim.issue_id, &evidence],
         )?;
+        #[cfg(unix)]
+        if let (Some(store), Some(tested)) = (local, tested) {
+            // A restart between the comment and the status change must not
+            // post the comment again.
+            self.save_review_receipt(store, &claim.issue_id, id, tested)?;
+        }
         let result = self
             .status(claim, status)
             .and_then(|()| self.release(claim));
         #[cfg(unix)]
         if let (Some(store), Some(tested)) = (local, tested) {
-            // Even a stop after the comment must leave a resumable receipt.
+            // The status and release can also change the history digest.
             self.save_review_receipt(store, &claim.issue_id, id, tested)?;
         }
         result
@@ -419,6 +425,9 @@ impl Tracker<'_> {
                     "issue",
                     &["comment", &claim.issue_id, &evidence],
                 )?;
+                if let Some(revision) = tested {
+                    self.save_review_receipt(store, &claim.issue_id, run, revision)?;
+                }
             }
             self.status(claim, status)
                 .and_then(|()| self.release(claim))
@@ -868,6 +877,17 @@ impl Tracker<'_> {
         if let Some(actor) = actor {
             child.arg(format!("--me={actor}"));
         }
+        // A tracker mutation is not a supervised process group. If the
+        // runner dies in this window the operator must verify it stopped.
+        #[cfg(unix)]
+        let _mutation = if crate::safety::processes::tracking_run()
+            && (command == "claim"
+                || command == "issue" && matches!(args.first().copied(), Some("comment" | "set")))
+        {
+            crate::safety::processes::reserve()?
+        } else {
+            None
+        };
         let output = child.arg(command).args(args).output()?;
         if !output.status.success() {
             return Err(DitError::Failed {

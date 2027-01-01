@@ -81,7 +81,12 @@ impl TechnicalPlan {
         if !text.trim_start().starts_with('{') {
             return Err(WorkflowError::InvalidPlan);
         }
-        let plan: Self = serde_json::from_str(text).map_err(|_| WorkflowError::InvalidPlan)?;
+        let plan: Self = serde_json::from_str(text).map_err(|_| {
+            serde_json::from_str(text)
+                .ok()
+                .and_then(|value| Self::slice_error(&value))
+                .map_or(WorkflowError::InvalidPlan, WorkflowError::InvalidSlice)
+        })?;
         scanner.check("technical plan", &plan.approach)?;
         if plan.approach.trim().is_empty()
             || plan.approach.len() > 4096
@@ -130,7 +135,11 @@ impl TechnicalPlan {
         }
         if !plan.slices.is_empty() {
             target
-                .ok_or(WorkflowError::InvalidPlan)?
+                .ok_or_else(|| {
+                    WorkflowError::InvalidSlice(
+                        "slice 1: slices require a change_size target".into(),
+                    )
+                })?
                 .validate(&plan, input)?;
         }
         Ok(plan)
@@ -279,6 +288,7 @@ impl Round<'_> {
         if let Some(target) = target {
             target.record(self, &proposal, original_task)?;
         }
+        super::resume::bind_plan(self.store, input.run)?;
         tx.commit().map_err(StoreError::from)?;
         if pending {
             return Err(WorkflowError::PlanPending);

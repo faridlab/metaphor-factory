@@ -47,6 +47,7 @@ fn task_hash(input: &Inputs<'_>, task: &str) -> Result<String, WorkflowError> {
         task,
         input.scope,
         input.environment,
+        &input.policy.flow.sha256,
     ))?))
 }
 
@@ -96,41 +97,69 @@ impl Target {
         input: &Inputs<'_>,
     ) -> Result<(), WorkflowError> {
         let mut covered = BTreeSet::new();
-        if plan.slices.len() < 2 || !visible(&plan.slices[0].behaviour) {
-            return Err(WorkflowError::InvalidPlan);
+        if plan.slices.len() < 2 {
+            return Err(WorkflowError::InvalidSlice(
+                "slice 1: a series requires at least two slices".into(),
+            ));
         }
         for (index, slice) in plan.slices.iter().enumerate() {
+            let invalid =
+                |rule: &str| WorkflowError::InvalidSlice(format!("slice {}: {rule}", index + 1));
             // A single integration order rules out cycles, gaps and forks.
-            if slice.after != (index > 0).then_some(index)
-                || slice.criteria.is_empty()
-                || slice.files.is_empty()
+            if slice.after != (index > 0).then_some(index) {
+                return Err(invalid(if index == 0 {
+                    "after must be null"
+                } else {
+                    "after must name the immediately preceding slice"
+                }));
+            }
+            if index == 0 && !visible(&slice.behaviour) {
+                return Err(invalid(
+                    "behaviour must describe a visible outcome beyond a single layer",
+                ));
+            }
+            if slice.criteria.is_empty() {
+                return Err(invalid("criteria must contain at least one criterion ID"));
+            }
+            if slice.files.is_empty()
                 || slice
                     .files
                     .iter()
                     .any(|p| !plan.files.iter().any(|f| f.as_os_str() == p.as_os_str()))
-                || slice.test_plan.is_empty()
-                || slice.test_plan.len() > 16
             {
-                return Err(WorkflowError::InvalidPlan);
+                return Err(invalid("files must be a nonempty subset of the plan files"));
             }
-            for text in [&slice.title, &slice.behaviour]
+            if !(1..=16).contains(&slice.test_plan.len()) {
+                return Err(invalid("test_plan must contain 1 to 16 checks"));
+            }
+            for (field, text) in [("title", &slice.title), ("behaviour", &slice.behaviour)]
                 .into_iter()
-                .chain(&slice.test_plan)
+                .chain(
+                    slice
+                        .test_plan
+                        .iter()
+                        .map(|check| ("test_plan entry", check)),
+                )
             {
                 input.scanner().check("slice plan", text)?;
                 if text.trim().is_empty() || text.len() > 1024 {
-                    return Err(WorkflowError::InvalidPlan);
+                    return Err(invalid(&format!(
+                        "{field} must contain nonblank text up to 1024 bytes"
+                    )));
                 }
             }
             for id in &slice.criteria {
                 if !self.criteria.contains_key(id) {
-                    return Err(WorkflowError::InvalidPlan);
+                    return Err(invalid("unknown criterion ID, use the supplied IDs"));
                 }
                 covered.insert(id);
             }
         }
-        if covered.len() != self.criteria.len() {
-            return Err(WorkflowError::InvalidPlan);
+        if let Some(id) = self.criteria.keys().find(|id| !covered.contains(*id)) {
+            return Err(WorkflowError::InvalidSlice(format!(
+                "slices 1-{}: uncovered criterion {id}",
+                plan.slices.len()
+            )));
         }
         Ok(())
     }

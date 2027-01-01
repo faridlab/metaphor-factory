@@ -2607,6 +2607,8 @@ fn technical_plan_owner_decisions() -> Result<()> {
             "layer",
             "missing",
             "uncovered",
+            "estimate",
+            "checks",
             "unsplit",
         ] {
             exercise_planner(case)?;
@@ -2633,11 +2635,13 @@ fn planning_fixture(case: &str) -> (serde_json::Value, serde_json::Value) {
         "risks":[],"test_plan":["check output"],"open_questions":[],"estimated_lines":5
     });
     match case {
-        "cycle" | "layer" | "missing" | "uncovered" | "unsplit" => {
+        "cycle" | "layer" | "missing" | "uncovered" | "estimate" | "checks" | "unsplit" => {
             policy["planning"] = json!({});
             policy["change_size"] = json!({"target":{"lines":500}});
             proposal = sliced_proposal();
             match case {
+                "estimate" => proposal["slices"][1]["estimated_lines"] = json!(-1),
+                "checks" => proposal["slices"][1]["test_plan"] = json!([]),
                 "cycle" => proposal["slices"][0]["after"] = json!(3),
                 "layer" => proposal["slices"][0]["behaviour"] = json!("Create a database table"),
                 "uncovered" => {
@@ -2685,7 +2689,31 @@ fn invalid_proposal(case: &str) -> bool {
             | "layer"
             | "missing"
             | "uncovered"
+            | "estimate"
+            | "checks"
     )
+}
+
+fn assert_plan_error(case: &str, error: &WorkflowError) {
+    let expected = match case {
+        "cycle" => "slice 1: after",
+        "missing" => "slice 1: unknown criterion",
+        "layer" => "slice 1: behaviour",
+        "uncovered" => "slices 1-3: uncovered criterion",
+        "estimate" => "slice 2: estimated_lines",
+        "checks" => "slice 2: test_plan",
+        _ => {
+            match case {
+                "scope" => assert!(matches!(error, WorkflowError::Worktree(
+                    metaphor_factory::worktree::WorktreeError::OutOfScope(file)) if file == Path::new("outside.txt"))),
+                "secret" => assert!(matches!(error, WorkflowError::Secret(_))),
+                "limit" => assert!(matches!(error, WorkflowError::Store(_))),
+                _ => assert!(matches!(error, WorkflowError::InvalidPlan)),
+            }
+            return;
+        }
+    };
+    assert!(error.to_string().contains(expected), "{error}");
 }
 
 fn exercise_planner(case: &str) -> Result<()> {
@@ -2765,21 +2793,17 @@ printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","ou
         Some("tools-disabled")
     );
     assert!(audit.slot.is_none() && audit.held_resources.is_empty());
-    assert!(result.is_err());
+    let Err(error) = result else {
+        panic!("expected the planner to stop before implementation for {case}");
+    };
     assert!(!root.join("artifacts/run-1.worker.json").exists());
     if invalid_proposal(case) {
-        match case {
-            "scope" => assert!(matches!(result, Err(WorkflowError::Worktree(
-                metaphor_factory::worktree::WorktreeError::OutOfScope(ref file))) if file == Path::new("outside.txt"))),
-            "secret" => assert!(matches!(result, Err(WorkflowError::Secret(_)))),
-            "limit" => assert!(matches!(result, Err(WorkflowError::Store(_)))),
-            _ => assert!(matches!(result, Err(WorkflowError::InvalidPlan))),
-        }
+        assert_plan_error(case, &error);
         assert_eq!(audit.limit_hold.is_some(), case == "limit");
         assert_eq!(audit.technical_plan.is_some(), case == "limit");
         return Ok(());
     }
-    assert!(matches!(result, Err(WorkflowError::PlanPending)));
+    assert!(matches!(error, WorkflowError::PlanPending));
     assert_eq!(store.queue_decisions()?[0].reason, "question");
     assert!(store.queued_requests()?.is_empty());
     if case == "unsplit" {

@@ -1,6 +1,6 @@
 # Approve a technical plan before implementation
 
-Omit `planning` for small tasks that can go straight to implementation. With the section present, Factory runs one planning call after any baseline gates and before the first implementation attempt. The `plan --policy` preview shows this step and its approval rules.
+In the default workflow, omit `planning` for small tasks that can go straight to implementation. A custom workflow can also have an unconditional `plan` step. When the step is active, Factory runs one planning call after any baseline gates and before the first implementation attempt. The `plan --policy` preview shows this step and its approval rules.
 
 The [example policy](planning-policy.json) asks for a decision when the plan estimates more than 150 changed lines or names a file under either sensitive prefix.
 
@@ -13,7 +13,7 @@ The [example policy](planning-policy.json) asks for a decision when the plan est
 }
 ```
 
-Use `"planning": {"always": true}` to review every plan. With `"planning": {}`, only open questions require a decision. Any matching rule or open question pauses the run.
+Use `"planning": {"always": true}` to review every plan. With `"planning": {}` and no size target, only open questions require a decision. Any matching rule or open question pauses the run.
 
 The size is the planner's **estimate** of additions plus deletions. Use named paths for a reliable match against proposed files. These are literal repository-relative prefixes like `write_paths`. For example, `src/auth` matches `src/auth/login.rs` and excludes `src/author.rs`. Globs are invalid. A planner can omit a file. Keep the actual write boundary in `write_paths`.
 
@@ -54,7 +54,7 @@ No size is a proven limit. Choose numbers that suit your reviewers. This example
 }
 ```
 
-Omit `change_size` to keep the existing workflow. Either control can stand alone. Within each, omit a dimension to leave it unbounded. A value exactly at the threshold passes. The target guides the planner when `planning` is enabled. The limit applies to actual changes even without planning. The existing `planning.above_lines` rule still applies independently.
+Omit `change_size` to keep the existing workflow. Either control can stand alone. Within each, omit a dimension to leave it unbounded. A value exactly at the threshold passes. The target guides the planner in any workflow with an active `plan` step. Without that step, a target alone produces only the result size report. The limit applies to actual changes even without planning. The existing `planning.above_lines` rule still applies independently.
 
 `run audit` and `console show` report the latest revision's size. Factory counts Git additions plus deletions from the approved base through all repairs. It uses Myers diff with the indent heuristic, rename detection, external diffs and text conversion disabled. Moving a file counts as deletion and addition. Binary files contribute a file and zero lines and appear in the binary list.
 
@@ -116,6 +116,8 @@ metaphor-factory run next-slice "$RUN" --base "$(git rev-parse HEAD)"
 # Or end the series here
 metaphor-factory run stop-series "$RUN"
 ```
+
+If a squash merge or rebase replaced the approved commit, Factory cannot recognise the slice as integrated. Both commands require that exact commit in the target history. First check that the local target branch is up to date. If the commit is still missing, review the integrated result against the approved plan and register a fresh run on the updated target for only the remaining work. Leave the old series in the audit history.
 
 Run the first command from the updated source checkout. It registers one linked run and prints its ID. Return the same DIT issue to pickable `todo` for the next dispatch. Use the new run ID and updated base with the usual `run execute` or `queue enqueue` command. Keep the task, policy, project, scope and environment unchanged. Factory reuses the approved plan and runs the checks and review again. There is no automatic continuation.
 

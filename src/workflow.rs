@@ -1,4 +1,4 @@
-//! The sequential MVP workflow for an explicitly scoped task.
+//! Sequential execution of the operator workflow for an explicitly scoped task.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -39,12 +39,17 @@ mod agents;
 mod browser;
 pub mod change_size;
 mod decisions;
+pub mod definition;
+use definition::Kind;
 mod hidden;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
 mod migrations;
 pub(crate) mod planning;
+pub mod proposal;
 mod repair;
+mod resume;
+pub use resume::resume;
 mod review_copy;
 mod review_passes;
 mod review_repair;
@@ -91,6 +96,7 @@ fn default_context_budget() -> usize {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyDocument {
+    workflow: Option<String>,
     version: u32,
     write_paths: Vec<PathBuf>,
     commit_subject: Option<String>,
@@ -184,6 +190,7 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 }
 
 pub struct Policy {
+    flow: definition::Program,
     document: PolicyDocument,
     agents: std::collections::BTreeMap<&'static str, crate::agent::Agent>,
     digest: String,
@@ -191,6 +198,7 @@ pub struct Policy {
     origin: Option<PathBuf>,
     hidden: Option<hidden::Suite>,
     resource_limits: ResourceLimits,
+    execution: Option<(String, [u8; 32])>,
 }
 
 impl Policy {
@@ -212,6 +220,23 @@ impl Policy {
     /// # Errors
     /// Returns an error if the policy cannot bound paths, runtime, attempts, and mandatory checks.
     pub fn decode(bytes: &[u8]) -> Result<Self, WorkflowError> {
+        Self::decode_with_workflows(bytes, &[])
+    }
+
+    /// Resolve an operator-selected workflow once before dispatch.
+    ///
+    /// # Errors
+    /// Rejects invalid policies, workflow definitions and pins.
+    pub fn decode_with_workflows(
+        bytes: &[u8],
+        imports: &[definition::Import],
+    ) -> Result<Self, WorkflowError> {
+        let mut document = Self::parse_policy(bytes)?;
+        let flow = definition::Program::resolve(&mut document, imports)?;
+        Ok(Self::bound(bytes, document, flow))
+    }
+
+    fn parse_policy(bytes: &[u8]) -> Result<PolicyDocument, WorkflowError> {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(WorkflowError::Policy);
         }
@@ -297,7 +322,12 @@ impl Policy {
             pool.validate()?;
         }
         document.validate_gates()?;
-        Ok(Self {
+        Ok(document)
+    }
+
+    fn bound(bytes: &[u8], document: PolicyDocument, flow: definition::Program) -> Self {
+        Self {
+            flow,
             document,
             agents: std::collections::BTreeMap::new(),
             digest: digest(bytes),
@@ -305,7 +335,8 @@ impl Policy {
             origin: None,
             hidden: None,
             resource_limits: ResourceLimits::default(),
-        })
+            execution: None,
+        }
     }
 
     /// Protect a policy stored inside the project from implementation changes.
@@ -313,6 +344,7 @@ impl Policy {
     /// # Errors
     /// Returns an error when the source or policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
+        self.flow.outside(source)?;
         if self
             .document
             .slot
@@ -367,6 +399,12 @@ impl Policy {
         self.document
             .integration
             .as_ref()
+            .filter(|_| {
+                self.flow
+                    .steps
+                    .iter()
+                    .any(|step| step.kind == Kind::Integrate)
+            })
             .map(|policy| (policy, self.digest.as_str()))
     }
 
@@ -596,7 +634,7 @@ impl Policy {
     /// # Errors
     /// Returns an error when the document is invalid or has no previous provider set.
     pub fn rollback_providers(bytes: &[u8]) -> Result<serde_json::Value, WorkflowError> {
-        Self::decode(bytes)?;
+        Self::parse_policy(bytes)?;
         let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
         let providers = document
             .get_mut("providers")
@@ -630,11 +668,12 @@ impl Policy {
 
     #[must_use]
     pub fn plan_with_environment(&self, check_shell: bool) -> Plan<'_> {
-        Plan::sequential(
+        Plan::from_workflow(
             &self.digest,
             &self.document.write_paths,
             self.document.timeout_seconds,
             crate::plan::Implementation {
+                flow: &self.flow,
                 attempts: self.document.attempts,
                 planning: self.document.planning.as_ref(),
                 change_size: self.document.change_size.as_ref(),
@@ -686,6 +725,7 @@ impl Inputs<'_> {
         if cancel.load(Ordering::Relaxed) {
             return Err(WorkflowError::Cancelled);
         }
+        self.policy.flow.outside(self.source)?;
         self.policy.validate_worker(self.worker)?;
         if self.policy.document.hidden_scenarios.is_some() {
             self.policy
@@ -715,6 +755,12 @@ pub struct ReviewReady {
 
 #[derive(Debug, Error)]
 pub enum WorkflowError {
+    #[error("invalid workflow: {0}")]
+    Definition(String, Box<serde_json::Value>),
+    #[error("workflow must be a regular UTF-8 file of at most 64 KiB")]
+    WorkflowFile,
+    #[error("{0}")]
+    Catalogue(&'static str),
     #[error(transparent)]
     Agent(#[from] crate::agent::AgentError),
     #[error(transparent)]
@@ -793,12 +839,16 @@ pub enum WorkflowError {
     PlanPending,
     #[error("invalid technical plan or planning rules")]
     InvalidPlan,
+    #[error("invalid technical plan, {0}")]
+    InvalidSlice(String),
     #[error("technical plan, inputs or approval changed. Register a fresh run")]
     StalePlan,
     #[error("review held: {0}")]
     ReviewHeld(String),
     #[error("the stored review does not match the current workflow inputs")]
     ReviewMismatch,
+    #[error("cannot resume: {0}")]
+    Resume(String),
     #[error("the run already started; register a new run to retry")]
     AlreadyStarted,
     #[error("retry budget exhausted: {0}")]
@@ -883,6 +933,7 @@ pub fn execute_queued(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dispatch {
+    Resume(bool),
     Direct,
     Queue,
 }
@@ -898,78 +949,110 @@ fn execute_with_dispatch(
 ) -> Result<ReviewReady, WorkflowError> {
     let _scope = safety::for_store(store)?;
     safety::check()?;
+    let _run_scope = safety::for_run(input.run);
     input.validate_start(cancel)?;
     input.policy.check_assignment(implementation, reviewer)?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let item = store.run(input.run)?;
     store.ensure_current(input.run)?;
-    if item.status != RunStatus::Registered {
-        return Err(WorkflowError::AlreadyStarted);
+    let resuming = matches!(dispatch, Dispatch::Resume(_));
+    if !resuming {
+        if item.status != RunStatus::Registered {
+            return Err(WorkflowError::AlreadyStarted);
+        }
+        store.check_workflow(input.run, input.policy)?;
     }
-    // A restart must leave the previous artifacts in place until cleanup succeeds.
+    let writer = RepositoryWriter::acquire(input.source)?;
+    let (claim, progress, archive) = match dispatch {
+        Dispatch::Resume(confirmed) => {
+            let mut restart = resume::check(store, input, item.status, confirmed)?;
+            restart.take_over(store, input, tracker)?;
+            if restart.reviewed {
+                return restart.publish(store, tracker, input, cancel);
+            }
+            (Some(restart.claim), restart.progress, restart.archive)
+        }
+        Dispatch::Direct | Dispatch::Queue => (None, None, false),
+    };
     store.ensure_resources_released(input.run)?;
     let revision_task = task_with_previous_findings(store, input)?;
     let revision_input = Inputs {
         task: revision_task.as_deref().unwrap_or(input.task),
         ..*input
     };
-    let writer = RepositoryWriter::acquire(input.source)?;
     crate::git::check_lfs(input.source, input.expected_base.as_str())
         .map_err(WorktreeError::from)?;
-    let claim = claim_for_dispatch(store, tracker, input.run, item.task.issue(), dispatch)?;
+    let claim = match claim {
+        Some(claim) => claim,
+        None => claim_for_dispatch(store, tracker, input.run, item.task.issue(), dispatch)?,
+    };
+    let start = StageStart {
+        writer,
+        progress,
+        archive,
+    };
     let repairs = input.policy.document.remediation.enabled();
     let mut pending = None;
-    let run = store
-        .bind_issue(input.run, claim.issue_id())
-        .and_then(|()| store.ensure_current(input.run))
-        .and_then(|()| {
-            if input.policy.document.metaphor_done {
-                store.require_completion(input.run)?;
-            }
-            Ok(())
-        })
-        .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
-        .map_err(WorkflowError::from)
-        .and_then(|()| {
-            safety::check()?;
-            let task = prepare_criteria(
+    let run = (|| {
+        if !resuming {
+            store.bind_issue(input.run, claim.issue_id())?;
+            store.ensure_current(input.run)?;
+            resume::start(store, input, &claim)?;
+        }
+        safety::check()?;
+        if resuming && input.worker.is_some() && !input.policy.requires_criteria() {
+            implementation.verify_worker_host(input.state_dir, tracker, cancel)?;
+        }
+        let task = prepare_criteria(
+            store,
+            tracker,
+            claim.issue_id(),
+            &revision_input,
+            implementation,
+            cancel,
+        )?;
+        let revision_input = Inputs {
+            task: task.as_deref().unwrap_or(revision_input.task),
+            ..revision_input
+        };
+        if let Some(worker) = input.worker {
+            pending = Some((worker, worker.record(input.state_dir, input.run)?));
+        }
+        let run = |cancel: &AtomicBool| {
+            let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
+            let verify_claim = || match tracker.verify_claim(&claim) {
+                // A temporary outage can delay publication without revoking a live claim.
+                Err(DitError::SharedGit("fetch")) if !repairs => Ok(()),
+                result => result,
+            };
+            stages(
                 store,
-                tracker,
-                claim.issue_id(),
                 &revision_input,
+                start,
                 implementation,
+                reviewer,
                 cancel,
-            )?;
-            let revision_input = Inputs {
-                task: task.as_deref().unwrap_or(revision_input.task),
-                ..revision_input
-            };
-            if let Some(worker) = input.worker {
-                pending = Some((worker, worker.record(input.state_dir, input.run)?));
-            }
-            let run = |cancel: &AtomicBool| {
-                let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
-                let verify_claim = || match tracker.verify_claim(&claim) {
-                    // A temporary outage can delay publication without revoking a live claim.
-                    Err(DitError::SharedGit("fetch")) if !repairs => Ok(()),
-                    result => result,
-                };
-                stages(
-                    store,
-                    &revision_input,
-                    writer,
-                    implementation,
-                    reviewer,
-                    cancel,
-                    &verify_claim,
-                )
-            };
-            match tracker {
-                Tracker::Shared(shared) => shared.with_renewal(&claim, cancel, run)?,
-                _ => run(cancel),
-            }
-        });
+                &verify_claim,
+            )
+        };
+        match tracker {
+            Tracker::Shared(shared) => shared.with_renewal(&claim, cancel, run)?,
+            _ => run(cancel),
+        }
+    })();
+    finish_dispatch(store, tracker, input, &claim, cancel, pending, run)
+}
+
+fn finish_dispatch(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    claim: &crate::dit::Claim,
+    cancel: &AtomicBool,
+    mut pending: Option<(&Worker, PathBuf)>,
+    run: Result<ReviewReady, WorkflowError>,
+) -> Result<ReviewReady, WorkflowError> {
     // A cancelled gate can outlive its container client. Keep the claim
     // until the worker confirms removal, even if the process group is gone.
     if (run.as_ref().is_err_and(WorkflowError::cancelled) || safety::check().is_err())
@@ -987,13 +1070,13 @@ fn execute_with_dispatch(
             .record_limit_hold(input.run, &error.to_string())
             .map_err(StoreError::from)?;
     }
-    let issue = item.task.issue();
-    let (status, result) = publish_result(store, tracker, input, &claim, issue, cancel, run);
+    let issue = store.run(input.run)?.task.issue();
+    let (status, result) = publish_result(store, tracker, input, claim, issue, cancel, run);
     let result = match pending {
         Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
         None => result,
     };
-    finish_run(store, input.run, &claim, status, result)
+    finish_run(store, input.run, claim, status, result)
 }
 
 fn finish_run(
@@ -1207,6 +1290,7 @@ fn claim_for_dispatch(
 ) -> Result<crate::dit::Claim, WorkflowError> {
     safety::check()?;
     let binding = match dispatch {
+        Dispatch::Resume(_) => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
             store.issue_binding(run)?
@@ -1257,7 +1341,8 @@ impl Store {
             let actor = self
                 .connection
                 .query_row(
-                    "SELECT actor FROM held_results WHERE run_id=?1",
+                    "SELECT actor FROM held_results WHERE run_id=?1
+                     UNION ALL SELECT actor FROM run_checkpoints WHERE run_id=?1 LIMIT 1",
                     [run.get()],
                     |row| row.get(0),
                 )
@@ -1351,6 +1436,27 @@ pub fn resume_review(
     }
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
+    let _run_scope = safety::for_run(input.run);
+    let status = store.run(input.run)?.status;
+    if matches!(status, RunStatus::Checking | RunStatus::Reviewing) {
+        let mut restart = resume::check(store, input, status, false)?;
+        if restart.needs_verification(store, input, tracker)? {
+            return Err(WorkflowError::Resume(
+                "gate verification required. Use run resume".into(),
+            ));
+        }
+        restart.take_over(store, input, tracker)?;
+    }
+    store.check_workflow(input.run, input.policy)?;
+    resume_review_locked(store, tracker, input, cancel)
+}
+
+fn resume_review_locked(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    cancel: &AtomicBool,
+) -> Result<Revision, WorkflowError> {
     store.ensure_current(input.run)?;
     store.ensure_resources_released(input.run)?;
     let item = store.run(input.run)?;
@@ -1523,10 +1629,16 @@ fn task_with_previous_findings(
     Ok(Some(task))
 }
 
+struct StageStart {
+    writer: RepositoryWriter,
+    progress: Option<resume::Saved>,
+    archive: bool,
+}
+
 fn stages(
     store: &Store,
     input: &Inputs<'_>,
-    writer: RepositoryWriter,
+    start: StageStart,
     implementation: &mut impl Adapter,
     reviewer: &mut impl Adapter,
     cancel: &AtomicBool,
@@ -1539,7 +1651,12 @@ fn stages(
         .gates
         .iter()
         .any(|gate| gate.baseline.is_some());
-    if store.restarting(input.run).map_err(StoreError::from)? {
+    let StageStart {
+        writer,
+        progress: saved,
+        archive,
+    } = start;
+    if saved.is_none() && (archive || store.restarting(input.run).map_err(StoreError::from)?) {
         // A direct retry must not disable planning or change the approved policy
         // before the baseline gates run again.
         if let Some(plan) = store.technical_plan(input.run).map_err(StoreError::from)?
@@ -1561,11 +1678,81 @@ fn stages(
             Some((store, input.run, input.source)),
         )
     };
-    if !baseline {
+    if !baseline && saved.is_none() {
         check_providers(implementation, reviewer)?;
     }
-    let checkout =
-        Worktree::allocate_with_writer(writer, &input.state_dir.join("worktrees"), input.run)?;
+    let checkout = prepare_checkout(store, input, writer, saved.as_ref(), archive)?;
+    let artifacts = prepare_artifacts(store, input, saved.as_ref())?;
+    slots::with_slot(store, input, cancel, |slot| {
+        let round = Round {
+            proposal: None,
+            slot,
+            store,
+            input,
+            checkout: &checkout,
+            cancel,
+            verify_claim,
+            number: input.policy.document.remediation.enabled().then_some(1),
+            history: review_repair::History::default(),
+            artifacts: &artifacts,
+        };
+        let task = if let Some((progress, _)) = &saved {
+            format!("{}{}", input.task, progress.baseline)
+        } else if baseline {
+            let task = round.baseline_task()?;
+            check_providers(implementation, reviewer)?;
+            task
+        } else {
+            input.task.to_owned()
+        };
+        let scoped = Inputs {
+            task: &task,
+            ..*input
+        };
+        let mut round = Round {
+            input: &scoped,
+            ..round
+        };
+        let progress = if let Some((mut step, history)) = saved {
+            step.resuming = true;
+            round.number = step.number;
+            round.history = history;
+            step
+        } else {
+            resume::Progress::initial(&round, task[input.task.len()..].to_owned())?
+        };
+        run_rounds(round, implementation, reviewer, progress, input.task)
+    })
+}
+
+fn prepare_checkout(
+    store: &Store,
+    input: &Inputs<'_>,
+    writer: RepositoryWriter,
+    saved: Option<&resume::Saved>,
+    archive: bool,
+) -> Result<Worktree, WorkflowError> {
+    let trees = input.state_dir.join("worktrees");
+    let checkout = if let Some((progress, _)) = saved {
+        if archive {
+            crate::clean::held_work(
+                store,
+                input.run,
+                input.source,
+                input.state_dir,
+                crate::clean::HeldWork::ArchiveTree,
+            )
+            .map_err(std::io::Error::other)?;
+            Worktree::allocate_at(writer, &trees, input.run, Some(progress.revision()))?
+        } else {
+            let path = trees
+                .canonicalize()?
+                .join(format!("run-{}", input.run.get()));
+            Worktree::reopen(writer, path, progress.revision())?
+        }
+    } else {
+        Worktree::allocate_with_writer(writer, &trees, input.run)?
+    };
     crate::clean::record_worktree(store, input.run, checkout.path())?;
     if checkout.base() != input.expected_base {
         return Err(WorkflowError::Base);
@@ -1574,10 +1761,22 @@ fn stages(
     for gate in &input.policy.document.gates {
         gate.verify_target(checkout.path(), input.orcargo)?;
     }
+    Ok(checkout)
+}
+
+fn prepare_artifacts(
+    store: &Store,
+    input: &Inputs<'_>,
+    saved: Option<&resume::Saved>,
+) -> Result<PathBuf, WorkflowError> {
     let artifacts = PathBuf::from(format!("artifacts/run-{}", input.run.get()));
     let artifact_dir = input.state_dir.join(&artifacts);
     fs::create_dir_all(input.state_dir.join("artifacts"))?;
-    fs::create_dir(&artifact_dir)?;
+    if let Some((progress, _)) = saved {
+        resume::prepare_artifacts(&artifact_dir, progress)?;
+    } else {
+        fs::create_dir(&artifact_dir)?;
+    }
     crate::clean::record_artifacts(store, input.run, &artifact_dir)?;
     let pending_plan = artifact_dir.join("plan.pending");
     let mut plan = input.policy.plan();
@@ -1595,38 +1794,7 @@ fn stages(
             &input.policy.digest,
         )?;
     }
-    slots::with_slot(store, input, cancel, |slot| {
-        let round = Round {
-            proposal: None,
-            slot,
-            store,
-            input,
-            checkout: &checkout,
-            cancel,
-            verify_claim,
-            number: input.policy.document.remediation.enabled().then_some(1),
-            history: review_repair::History::default(),
-            artifacts: &artifacts,
-        };
-        if baseline {
-            let task = round.baseline_task()?;
-            check_providers(implementation, reviewer)?;
-            let scoped = Inputs {
-                task: &task,
-                ..*input
-            };
-            return run_rounds(
-                Round {
-                    input: &scoped,
-                    ..round
-                },
-                implementation,
-                reviewer,
-                input.task,
-            );
-        }
-        run_rounds(round, implementation, reviewer, input.task)
-    })
+    Ok(artifacts)
 }
 
 fn implementation_task(store: &Store, input: &Inputs<'_>) -> Result<Option<String>, WorkflowError> {
@@ -1665,62 +1833,78 @@ fn implementation_task(store: &Store, input: &Inputs<'_>) -> Result<Option<Strin
     Ok(task)
 }
 
-fn run_rounds(
-    mut round: Round<'_>,
+fn implement_round(
+    round: &mut Round<'_>,
+    step: &mut resume::Progress,
+    project: &context::Context,
     implementation: &mut impl Adapter,
-    reviewer: &mut impl Adapter,
-    original_task: &str,
-) -> Result<ReviewReady, WorkflowError> {
-    round.proposal = round.plan(reviewer, original_task)?;
-    if let Some(plan) = &mut round.proposal
-        && !plan.slices.is_empty()
-    {
-        let task = plan.focus(round.store, round.input, original_task)?;
-        let scoped = Inputs {
-            task: &task,
-            ..*round.input
-        };
-        return implement_rounds(
-            Round {
-                input: &scoped,
-                ..round
-            },
-            implementation,
-            reviewer,
-        );
-    }
-    implement_rounds(round, implementation, reviewer)
+) -> Result<(PathBuf, Changes), WorkflowError> {
+    let repaired = step
+        .repair
+        .as_ref()
+        .map(|(repair, advice)| {
+            let suffix = match repair {
+                resume::Repair::Gate(feedback) => repair::prompt_suffix(
+                    round.input,
+                    step.number.ok_or(WorkflowError::Policy)?,
+                    &round.checkout.patch(&step.parent)?,
+                    &step.parent,
+                    feedback,
+                )?,
+                resume::Repair::Review => round
+                    .history
+                    .repair_prompt(round.input, step.parent.as_str())?,
+            };
+            round
+                .history
+                .repair_context(project, &suffix, advice.as_deref())
+        })
+        .transpose()?;
+    let directory = round.prepare_directory(repaired.as_ref(), step.resuming)?;
+    let changes = if let Some(done) = &step.implementation {
+        round.check_owner()?;
+        let changes = round.checkout.capture()?;
+        if changes.tested != done.tested {
+            return Err(WorkflowError::Resume("worktree revision changed".into()));
+        }
+        changes
+    } else {
+        let current = repaired.as_ref().unwrap_or(project);
+        let (changes, report) = round.implement(implementation, &current.prompt, &step.parent)?;
+        round.history.claim(round.input, report.output())?;
+        step.implemented(round, &changes.tested, &report)?;
+        changes
+    };
+    Ok((directory, changes))
 }
 
-fn implement_rounds(
-    mut round: Round<'_>,
-    implementation: &mut impl Adapter,
-    reviewer: &mut impl Adapter,
-) -> Result<ReviewReady, WorkflowError> {
-    let (input, checkout, store) = (round.input, round.checkout, round.store);
-    let mut gate_repairs = input.policy.document.remediation.gate_attempts;
-    let mut patches = BTreeSet::new();
-    let project = round.implementation_context()?;
-    let mut parent = checkout.base().clone();
-    let mut repaired = None;
-    let mut previous = None;
-    let mut trees = safety::Trees::default();
-    if round.number.is_some() {
-        trees.observe(checkout.path(), parent.as_str())?;
-    }
-    let mut protected = repair::definitions(input.policy, checkout.path());
-    loop {
-        let directory = round.prepare_directory(repaired.as_ref())?;
-        let current = repaired.as_ref().unwrap_or(&project);
-        let (changes, report) = round.implement(implementation, &current.prompt, &parent)?;
-        store.set_status(input.run, RunStatus::Checking)?;
-        if input.policy.document.remediation.review_rounds > 0 {
-            store.gate_event(input.run, "round_revision", changes.tested.as_str())?;
-        }
-        round.record_size(&changes)?;
-        let migration = migrations::GateRun::new(&round, &changes);
+struct Candidate {
+    directory: PathBuf,
+    changes: Changes,
+    assessment: Option<migrations::Assessment>,
+    dependencies: String,
+    patch: String,
+    records: Vec<GateRecord>,
+    evidence: Vec<Evidence>,
+}
+
+impl Candidate {
+    fn prepare(
+        round: &Round<'_>,
+        step: &mut resume::Progress,
+        directory: PathBuf,
+        changes: Changes,
+    ) -> Result<Self, WorkflowError> {
+        let (input, checkout) = (round.input, round.checkout);
+        let report = step
+            .implementation
+            .as_ref()
+            .ok_or(WorkflowError::ReviewMismatch)?;
+        // Fresh and restored implementations both pass through this point.
+        round.store.record_size(input, checkout.path(), &changes)?;
+        let migration = migrations::GateRun::new(round, &changes);
         let assessment = migration.check(&input.state_dir.join(&directory))?;
-        let dependencies = round.check_dependencies(&changes, &directory, report.id)?;
+        let dependencies = round.check_dependencies(&changes, &directory, report.attempt)?;
         let patch = checkout.patch(&changes.tested)?;
         input.scanner().patch(&patch)?;
         if round.number.is_some() {
@@ -1728,75 +1912,171 @@ fn implement_rounds(
                 input,
                 checkout,
                 &directory,
-                &parent,
+                &step.parent,
                 &changes,
-                &mut protected,
+                &mut step.protected,
                 &patch,
             )?;
             // Review repairs hold this run for unchanged or repeated diffs.
             // The watchdog checks Git tree cycles only after those local rules pass.
             if input.policy.document.remediation.review_rounds > 0
-                && !patches.insert(Sha256::digest(&patch))
+                && !step.patches.insert(Sha256::digest(&patch).into())
             {
                 return Err(WorkflowError::ReviewHeld(
                     "repair left the diff unchanged or repeated an earlier diff".into(),
                 ));
             }
-            trees.observe(checkout.path(), changes.tested.as_str())?;
-        } else if let Some(path) = changes.files.iter().find(|path| protected.contains(*path)) {
+            step.trees
+                .observe(checkout.path(), changes.tested.as_str())?;
+        } else if let Some(path) = changes
+            .files
+            .iter()
+            .find(|path| step.protected.contains(*path))
+        {
             return Err(WorkflowError::GateHeld(format!(
                 "protected check or policy changed: {}",
                 path.display()
             )));
         }
-        round.history.claim(input, report.output())?;
+
+        Ok(Self {
+            directory,
+            changes,
+            assessment,
+            dependencies,
+            patch,
+            records: Vec::new(),
+            evidence: Vec::new(),
+        })
+    }
+
+    fn gate_repair(
+        &self,
+        round: &Round<'_>,
+        step: &mut resume::Progress,
+        failure: GateRecord,
+    ) -> Result<(resume::Repair, Option<String>), WorkflowError> {
+        if step.gate_repairs == 0 {
+            return Err(WorkflowError::GateHeld(failure.name));
+        }
+        step.gate_repairs -= 1;
+        let signature = repair::signature(&failure, &self.patch);
+        if step.previous.as_ref() == Some(&signature) {
+            return Err(WorkflowError::GateHeld(format!(
+                "{} (repeated failure and unchanged diff)",
+                failure.name
+            )));
+        }
+        step.previous = Some(signature);
+        let suffix = resume::Repair::Gate(repair::feedback(&failure)?);
+        let checks = assess_checks(
+            round.store,
+            round.input,
+            round.checkout,
+            &self.changes,
+            &self.directory,
+            None,
+        )?;
+        let advice = review_repair::advice(&checks.reuse);
+
+        Ok((suffix, advice))
+    }
+}
+
+fn run_rounds(
+    mut round: Round<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+    mut step: resume::Progress,
+    original_task: &str,
+) -> Result<ReviewReady, WorkflowError> {
+    // The workflow validator requires planning before implementation. Apply
+    // the selected slice once, including when restoring a repair round.
+    let mut operations = round.input.policy.flow.steps.as_slice();
+    if let [
+        definition::Operation {
+            kind: Kind::Plan, ..
+        },
+        rest @ ..,
+    ] = operations
+    {
+        round.proposal = round.plan(reviewer, original_task)?;
+        operations = rest;
+    }
+    let task = round
+        .proposal
+        .as_mut()
+        .filter(|plan| !plan.slices.is_empty())
+        .map(|plan| plan.focus(round.store, round.input, original_task))
+        .transpose()?;
+    let scoped = Inputs {
+        task: task.as_deref().unwrap_or(round.input.task),
+        ..*round.input
+    };
+    let mut round = Round {
+        input: &scoped,
+        ..round
+    };
+    let project = round.implementation_context()?;
+    loop {
+        let mut candidate = None;
+        let mut outcome = None;
+        let mut repair = None;
+        for operation in operations {
+            match operation.kind {
+                Kind::Implement => {
+                    let (directory, changes) =
+                        implement_round(&mut round, &mut step, &project, implementation)?;
+                    candidate = Some(Candidate::prepare(&round, &mut step, directory, changes)?);
+                }
+                Kind::Gates => {
+                    let current = candidate.as_mut().ok_or(WorkflowError::Policy)?;
+                    if let Some(failure) = round.verify(current, operation)? {
+                        repair = Some(current.gate_repair(&round, &mut step, failure)?);
+                        break;
+                    }
+                }
+                Kind::Review => {
+                    let current = candidate.as_mut().ok_or(WorkflowError::Policy)?;
+                    let report = step
+                        .implementation
+                        .as_ref()
+                        .ok_or(WorkflowError::ReviewMismatch)?;
+                    let (ready, more) = round.review(
+                        (
+                            &current.changes,
+                            &current.dependencies,
+                            current.assessment.take(),
+                        ),
+                        reviewer,
+                        &current.records,
+                        std::mem::take(&mut current.evidence),
+                        &current.patch,
+                        &report.claims,
+                    )?;
+                    if more {
+                        let advice = review_repair::review_advice(&ready.review);
+                        round.history.begin(ready.review);
+                        repair = Some((resume::Repair::Review, advice));
+                        break;
+                    }
+                    outcome = Some(ready);
+                }
+                // Return to the dispatcher for publication after releasing the slot.
+                // Approval and integration each require a separate operator command.
+                Kind::Tracker => return outcome.ok_or(WorkflowError::ReviewMismatch),
+                Kind::Plan | Kind::Approval | Kind::Integrate => return Err(WorkflowError::Policy),
+            }
+        }
+        let changes = candidate.ok_or(WorkflowError::Policy)?.changes;
         let next = round.number.unwrap_or(1) + 1;
-        let (suffix, advice) = match round.verify(&migration, assessment.as_ref(), &directory)? {
-            Verification::Passed(records, evidence) => {
-                let (ready, more) = round.review(
-                    (&changes, &dependencies, assessment),
-                    reviewer,
-                    &records,
-                    evidence,
-                    &patch,
-                    report.output(),
-                )?;
-                if !more {
-                    return Ok(ready);
-                }
-                let suffix =
-                    review_repair::prompt_suffix(input, &ready.review, changes.tested.as_str())?;
-                let advice = review_repair::review_advice(&ready.review);
-                round.history.begin(ready.review);
-                (suffix, advice)
-            }
-            Verification::Failed(failure) => {
-                if gate_repairs == 0 {
-                    return Err(WorkflowError::GateHeld(failure.name));
-                }
-                gate_repairs -= 1;
-                let signature = repair::signature(&failure, &patch);
-                if previous.as_ref() == Some(&signature) {
-                    return Err(WorkflowError::GateHeld(format!(
-                        "{} (repeated failure and unchanged diff)",
-                        failure.name
-                    )));
-                }
-                previous = Some(signature);
-                let suffix = repair::prompt_suffix(input, next, &patch, &failure)?;
-                let checks = assess_checks(store, input, checkout, &changes, &directory, None)?;
-                let advice = review_repair::advice(&checks.reuse);
-                (suffix, advice)
-            }
-        };
-        parent = changes.tested;
+        step.parent = changes.tested;
         round.number = Some(next);
-        repaired = Some(
-            round
-                .history
-                .repair_context(&project, &suffix, advice.as_deref())?,
-        );
-        store.set_status(input.run, RunStatus::Implementing)?;
+        step.number = round.number;
+        step.resuming = false;
+        step.implementation = None;
+        step.repair = Some(repair.ok_or(WorkflowError::Policy)?);
+        step.save(&round)?;
     }
 }
 
@@ -1811,11 +2091,6 @@ struct Round<'a> {
     number: Option<u8>,
     history: review_repair::History,
     artifacts: &'a Path,
-}
-
-enum Verification {
-    Passed(Vec<GateRecord>, Vec<Evidence>),
-    Failed(Box<GateRecord>),
 }
 
 impl Round<'_> {
@@ -1924,11 +2199,14 @@ impl Round<'_> {
     fn prepare_directory(
         &self,
         repair: Option<&context::Context>,
+        resuming: bool,
     ) -> Result<PathBuf, WorkflowError> {
         safety::check()?;
         let directory = self.directory();
         let path = self.input.state_dir.join(&directory);
-        if self.number.is_some() {
+        if self.number.is_some()
+            && !(resuming && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()))
+        {
             fs::create_dir(&path)?;
         }
         if let Some(repair) = repair {
@@ -2102,6 +2380,7 @@ impl Round<'_> {
         gate: &Gate,
         revision: &Revision,
         artifact: &Path,
+        checkpoint: Option<(&str, &str)>,
     ) -> Result<GateRecord, WorkflowError> {
         let input = self.input;
         let execute = || {
@@ -2125,14 +2404,29 @@ impl Round<'_> {
                 self.cancel,
                 (input.worker, input.scanner(), self.slot),
             );
-            let finished = self
-                .store
-                .gate_event(input.run, "gate_finished", gate.name());
+            let result = result.and_then(|mut record| {
+                record.bind_policy(&input.policy.digest);
+                record.persist(&input.state_dir.join(artifact))?;
+                Ok(record)
+            });
+            let receipt = match (&result, checkpoint) {
+                (Ok(record), Some((key, slot))) if record.outcome == GateOutcome::Passed => Some((
+                    key,
+                    format!("{slot}:{}", digest(&serde_json::to_vec_pretty(record)?)),
+                )),
+                _ => None,
+            };
+            let finished = self.store.gate_checkpoint(
+                input.run,
+                "gate_finished",
+                gate.name(),
+                receipt.as_ref().map(|(key, value)| (*key, value.as_str())),
+            );
             let record = result?;
             finished?;
             Ok(record)
         };
-        let mut record = if self.slot.is_some() || !gate.resources().is_empty() {
+        let record = if self.slot.is_some() || !gate.resources().is_empty() {
             input.policy.resource_limits.run(
                 self.store,
                 input.run,
@@ -2143,8 +2437,6 @@ impl Round<'_> {
         } else {
             execute()?
         };
-        record.bind_policy(&input.policy.digest);
-        record.persist(&input.state_dir.join(artifact))?;
         if record.outcome != GateOutcome::Passed {
             safety::gate_failure(
                 &record.name,
@@ -2160,36 +2452,41 @@ impl Round<'_> {
 
     fn verify(
         &self,
-        migration: &migrations::GateRun<'_>,
-        plan: Option<&migrations::Assessment>,
-        artifacts: &Path,
-    ) -> Result<Verification, WorkflowError> {
-        let tested = &migration.changes.tested;
+        current: &mut Candidate,
+        operation: &definition::Operation,
+    ) -> Result<Option<GateRecord>, WorkflowError> {
+        let migration = migrations::GateRun::new(self, &current.changes);
+        let tested = &current.changes.tested;
         let Self {
             input, checkout, ..
         } = *self;
-        let mut records = Vec::new();
-        let mut evidence = Vec::new();
-        for (index, gate) in input.policy.document.gates.iter().enumerate() {
+        let artifacts = &current.directory;
+        let records = &mut current.records;
+        let evidence = &mut current.evidence;
+        for &index in &operation.gates {
+            let gate = &input.policy.document.gates[index];
             safety::check()?;
             if self.number.is_some() {
                 gate.verify_target(checkout.path(), input.orcargo)?;
             }
             let artifact = artifacts.join(format!("gate-{index}.json"));
-            let record = self.run_gate(gate, tested, &artifact)?;
+            let record = self.checked_gate(index, gate, tested, &artifact)?;
             if gate.baseline.is_some() {
                 self.record_comparison(&record)?;
             }
             if record.outcome != GateOutcome::Passed {
                 if self.number.is_some() && gate.repairable(&record, input.worker.is_some()) {
-                    return Ok(Verification::Failed(Box::new(record)));
+                    return Ok(Some(record));
                 }
                 return Err(WorkflowError::GateHeld(record.name));
             }
             evidence.push(record.evidence(artifact));
             records.push(record);
         }
-        if let Some(plan) = plan {
+        if !operation.remaining {
+            return Ok(None);
+        }
+        if let Some(plan) = &current.assessment {
             self.check_owner()?;
             let artifact = artifacts.join(format!("gate-{}.json", records.len()));
             let record = migration.verify(plan, &input.state_dir.join(&artifact))?;
@@ -2203,7 +2500,7 @@ impl Round<'_> {
                 settings.verify(self, migration.changes, &input.state_dir.join(&artifact))?
             {
                 if record.outcome == GateOutcome::Failed && self.number.is_some() {
-                    return Ok(Verification::Failed(Box::new(record)));
+                    return Ok(Some(record));
                 }
                 if record.outcome != GateOutcome::Passed {
                     return Err(WorkflowError::GateHeld(record.name));
@@ -2217,7 +2514,7 @@ impl Round<'_> {
             let artifact = artifacts.join(format!("gate-{}.json", records.len()));
             let record = suite.verify(self, tested, &input.state_dir.join(&artifact))?;
             if record.outcome == GateOutcome::Failed && self.number.is_some() {
-                return Ok(Verification::Failed(Box::new(record)));
+                return Ok(Some(record));
             }
             if record.outcome != GateOutcome::Passed {
                 return Err(WorkflowError::GateHeld(record.name));
@@ -2225,7 +2522,7 @@ impl Round<'_> {
             evidence.push(record.evidence(artifact));
             records.push(record);
         }
-        Ok(Verification::Passed(records, evidence))
+        Ok(None)
     }
 
     fn review(
@@ -2349,34 +2646,40 @@ impl Round<'_> {
             return Err(WorkflowError::Cancelled);
         }
         safety::check()?;
-        let details = self.store.save_review(
+        let root = input.state_dir.join(self.artifacts);
+        self.store.save_review(
             input.run,
             receipt,
             &review,
             input.policy.requires_pull_request(),
             stage,
-        )?;
-        write_record(
-            &directory.join("review-status.json"),
-            &serde_json::json!({"findings": review.findings.len()}),
-        )?;
-        write_private(&directory.join("review-details.json"), &details)?;
-        let root = input.state_dir.join(self.artifacts);
-        if stage == ReviewStage::Last {
-            // Existing consumers read the final receipts at the run root.
-            for name in [
-                "handoff.json",
-                "check-assessment.json",
-                "review-context.json",
-                "review-status.json",
-                "review-details.json",
-                "review-files.json",
-            ] {
-                if name != "review-files.json" || input.policy.review_with_files() {
-                    fs::hard_link(directory.join(name), root.join(name))?;
+            |details| {
+                let status = serde_json::to_vec_pretty(
+                    &serde_json::json!({"findings":review.findings.len()}),
+                )?;
+                write_bytes(&directory.join("review-status.json"), &status)
+                    .map_err(ApprovalError::Worktree)?;
+                write_bytes(&directory.join("review-details.json"), details)
+                    .map_err(ApprovalError::Worktree)?;
+                if stage == ReviewStage::Last {
+                    // Existing consumers read the final receipts at the run root.
+                    for name in [
+                        "handoff.json",
+                        "check-assessment.json",
+                        "review-context.json",
+                        "review-status.json",
+                        "review-details.json",
+                        "review-files.json",
+                    ] {
+                        if name != "review-files.json" || input.policy.review_with_files() {
+                            fs::hard_link(directory.join(name), root.join(name))
+                                .map_err(ApprovalError::Worktree)?;
+                        }
+                    }
                 }
-            }
-        }
+                Ok(())
+            },
+        )?;
         Ok((
             ReviewReady {
                 run: input.run,
@@ -2482,6 +2785,10 @@ fn write_record(path: &Path, record: &impl Serialize) -> Result<(), WorkflowErro
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), WorkflowError> {
+    Ok(write_bytes(path, bytes)?)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .write(true)

@@ -9,7 +9,7 @@ use std::process::Command;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
-use super::{Round, WorkflowError};
+use super::{Inputs, Round, WorkflowError};
 use crate::context::selection;
 use crate::git::{self, GitError};
 use crate::review::{Finding, RecordedFinding, ReportedFinding, Severity};
@@ -253,27 +253,31 @@ impl Store {
             )
             .optional()
     }
-}
 
-impl Round<'_> {
-    pub(super) fn record_size(&self, changes: &Changes) -> Result<(), WorkflowError> {
-        let Some(settings) = &self.input.policy.document.change_size else {
+    pub(super) fn record_size(
+        &self,
+        input: &Inputs<'_>,
+        root: &Path,
+        changes: &Changes,
+    ) -> Result<(), WorkflowError> {
+        let Some(settings) = &input.policy.document.change_size else {
             return Ok(());
         };
-        let report = Report::measure(self.checkout.path(), changes, settings)?;
+        let report = Report::measure(root, changes, settings)?;
         let json = serde_json::to_string(&report)?;
-        self.input.scanner().check("change size", &json)?;
-        self.store
-            .connection
+        input.scanner().check("change size", &json)?;
+        self.connection
             .execute(
                 "INSERT INTO change_sizes(run_id,report) VALUES(?1,?2)
              ON CONFLICT(run_id) DO UPDATE SET report=excluded.report",
-                (self.input.run.get(), json),
+                (input.run.get(), json),
             )
             .map_err(StoreError::from)?;
         Ok(())
     }
+}
 
+impl Round<'_> {
     pub(super) fn size_finding(&self, revision: &str) -> Result<Option<Finding>, WorkflowError> {
         let Some(limit) = self
             .input

@@ -478,10 +478,24 @@ pub(crate) fn blocker(id: &str, text: &str) -> RecordedFinding {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Claims {
     changed_files: BTreeSet<String>,
     gates_run: BTreeSet<String>,
+}
+
+// Retain only the two claim lists consumed by the reviewer.
+pub(crate) fn checkpoint_claims(
+    output: &str,
+    scanner: Scanner<'_>,
+) -> Result<String, WorkflowError> {
+    let Ok(claims) = serde_json::from_str::<Claims>(output) else {
+        return Ok(String::new());
+    };
+    for name in claims.changed_files.iter().chain(&claims.gates_run) {
+        scanner.check("implementation claim", name)?;
+    }
+    Ok(serde_json::to_string(&claims)?)
 }
 
 pub(crate) fn claim_findings(
