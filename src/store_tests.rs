@@ -447,6 +447,7 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
                 project: dir.path(),
                 selection: None,
                 round: None,
+                review_pass: None,
                 version: "fixture",
                 compatibility: false,
                 invocation: Ok(Invocation {

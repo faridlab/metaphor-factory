@@ -107,3 +107,49 @@ fn an_indented_continuation_is_part_of_the_criterion() {
     };
     assert_ne!(criteria("in order"), criteria("in reverse order"));
 }
+
+#[test]
+fn combining_passes_is_independent_of_which_proof_arrived_first() -> anyhow::Result<()> {
+    let pass = |proof| {
+        validate(
+            &Criteria::from([("a".to_owned(), "Return rows".to_owned())]),
+            vec![CriterionRow {
+                id: "a".to_owned(),
+                evidence: proof,
+            }],
+            &BTreeSet::from(["checks"]),
+            |_, _| Ok(true),
+        )
+    };
+    let code = || {
+        pass(Proof::Code {
+            file: "src/lib.rs".into(),
+            line: 1,
+        })
+    };
+    let gate = || {
+        pass(Proof::Gate {
+            gate: "checks".into(),
+        })
+    };
+    for (first, second) in [(code()?, gate()?), (gate()?, code()?)] {
+        let groups = GroupEvidence::from([(group_label(1, 2), first), (group_label(2, 2), second)]);
+        let result = combine_evidence(groups, pass(Proof::NotProven {})?)?;
+        assert!(matches!(&result["a"].evidence, Proof::Gate { gate } if gate == "checks"));
+        assert_eq!(result["a"].passes.len(), 3);
+        assert!(
+            result["a"]
+                .passes
+                .values()
+                .any(|proof| matches!(proof, Proof::Code { .. }))
+        );
+    }
+    let missing = GroupEvidence::from([(group_label(1, 2), gate()?)]);
+    assert!(combine_evidence(missing, gate()?).is_err());
+    let incomplete = GroupEvidence::from([
+        (group_label(1, 2), PassEvidence::new()),
+        (group_label(2, 2), gate()?),
+    ]);
+    assert!(combine_evidence(incomplete, gate()?).is_err());
+    Ok(())
+}

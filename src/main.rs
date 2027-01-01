@@ -63,13 +63,17 @@ enum Command {
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
+    #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Context {
+        #[cfg(unix)]
+        #[command(subcommand)]
+        action: Option<ContextCommand>,
         #[command(flatten)]
-        target: Target,
-        #[arg(long)]
-        run: RunId,
-        #[arg(long, value_enum)]
-        role: Role,
+        target: Option<Target>,
+        #[arg(long, required = true)]
+        run: Option<RunId>,
+        #[arg(long, value_enum, required = true)]
+        role: Option<Role>,
         #[arg(long, default_value = ".")]
         scope: PathBuf,
         #[arg(long)]
@@ -112,6 +116,24 @@ enum Command {
     Run {
         #[command(subcommand)]
         command: RunCommand,
+    },
+}
+
+#[cfg(unix)]
+#[derive(Subcommand)]
+enum ContextCommand {
+    /// Preview the implementation files, exclusions and byte counts for a task.
+    Explain {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long, default_value = "HEAD")]
+        base: String,
+        #[arg(long, default_value = ".")]
+        scope: PathBuf,
+        #[arg(long)]
+        task: PathBuf,
+        #[arg(long)]
+        policy: Option<PathBuf>,
     },
 }
 
@@ -290,17 +312,18 @@ fn main() -> anyhow::Result<()> {
             check_environment,
         } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            write_json(stdout, &policy.plan_with_environment(check_environment))
+            let mut plan = policy.plan_with_environment(check_environment);
+            if cli.config.try_exists()?
+                && let Some(worker) = config()?.unattended_worker
+            {
+                plan = plan.with_worker_limits(worker.limits());
+            }
+            write_json(stdout, &plan)
         }
         #[cfg(unix)]
         Command::CheckProviders { policy } => {
             let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            let cancel = execution::cancellation(false)?;
-            policy.check_providers(
-                &mut metaphor_factory::codex::Codex::default(),
-                &mut metaphor_factory::claude::Claude::default(),
-                &cancel,
-            )?;
+            execution::check_providers(&policy, &cli.config)?;
             write_json(stdout, &json!({"provider_check": "passed"}))
         }
         #[cfg(unix)]
@@ -324,40 +347,44 @@ fn main() -> anyhow::Result<()> {
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
         Command::Console { view } => console::run(view, &config()?, stdout),
+        #[cfg(unix)]
         Command::Context {
-            target,
-            run,
-            role,
-            scope,
-            with_metaphor_brief,
+            action:
+                Some(ContextCommand::Explain {
+                    root,
+                    base,
+                    scope,
+                    task,
+                    policy,
+                }),
+            ..
         } => {
-            let config = config()?;
-            let selected = target.resolve(&config)?;
-            let record = Store::open_for_read(&config.database_path())?.run(run)?;
-            let description = format!(
-                "DIT {} issue #{}",
-                record.task.tracker(),
-                record.task.issue()
-            );
-            let brief = if with_metaphor_brief {
-                Some(context::metaphor_brief(
-                    &selected.workspace_root,
-                    &target.project,
-                    record.task.tracker(),
-                    record.task.issue(),
-                )?)
-            } else {
-                None
+            let budget = match policy {
+                Some(path) => metaphor_factory::workflow::Policy::decode(&read_input(&path)?)?
+                    .context_budget(),
+                None => context::DEFAULT_BUDGET,
             };
-            let prepared = context::assemble(
-                &selected.project_root,
-                &scope,
-                role,
-                &description,
-                brief.as_deref(),
-            )?;
+            let task = String::from_utf8(read_input(&task)?)?;
+            let prepared = context::implementation(&root, &scope, &base, &task, None, budget)?;
             write_json(stdout, &prepared.snapshot)
         }
+        Command::Context {
+            target: Some(target),
+            run: Some(run),
+            role: Some(role),
+            scope,
+            with_metaphor_brief,
+            ..
+        } => describe_context(
+            &config()?,
+            &target,
+            run,
+            role,
+            &scope,
+            with_metaphor_brief,
+            stdout,
+        ),
+        Command::Context { .. } => anyhow::bail!("context requires a target, run and role"),
         #[cfg(unix)]
         Command::Queue { view } => queue_cli::run(view, &config()?, stdout),
         #[cfg(unix)]
@@ -372,6 +399,42 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+fn describe_context(
+    config: &Config,
+    target: &Target,
+    run: RunId,
+    role: Role,
+    scope: &std::path::Path,
+    with_metaphor_brief: bool,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let selected = target.resolve(config)?;
+    let record = Store::open_for_read(&config.database_path())?.run(run)?;
+    let description = format!(
+        "DIT {} issue #{}",
+        record.task.tracker(),
+        record.task.issue()
+    );
+    let brief = if with_metaphor_brief {
+        Some(context::metaphor_brief(
+            &selected.workspace_root,
+            &target.project,
+            record.task.tracker(),
+            record.task.issue(),
+        )?)
+    } else {
+        None
+    };
+    let prepared = context::assemble(
+        &selected.project_root,
+        scope,
+        role,
+        &description,
+        brief.as_deref(),
+    )?;
+    write_json(stdout, &prepared.snapshot)
+}
+
 #[cfg(unix)]
 fn access_check(
     config: &Config,
@@ -382,15 +445,20 @@ fn access_check(
     let worker = config.unattended_worker.as_ref().ok_or_else(|| anyhow::anyhow!(
                 "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
             ))?;
-    if let Some(path) = policy {
-        metaphor_factory::workflow::Policy::decode(&read_input(path)?)?.verify_worker()?;
-    }
-    worker.open()?;
+    let context = if let Some(path) = policy {
+        let policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+        policy.verify_worker()?;
+        policy.review_with_files()
+    } else {
+        false
+    };
+    let cancel = execution::cancellation(false)?;
+    worker.open_with_cancel(&cancel)?;
     if let Some(name) = tracker {
         metaphor_factory::codex::Codex::verified_host(
             config.state_dir(),
             &metaphor_factory::dit::Tracker::Registered(name),
-            &std::sync::atomic::AtomicBool::new(false),
+            &cancel,
         )?;
     }
     let needed = ["dedicated worktree", "scratch home"];
@@ -427,8 +495,8 @@ fn access_check(
                 "location": "host",
                 "cli": ["Claude sign-in", "provider network"],
                 "reviewer": ["supplied review context"],
-                "tools": [],
-                "blocked": ["file tools", "shell", "MCP", "browser"],
+                "tools": if context { vec!["Read","Grep","Glob"] } else { vec![] },
+                "blocked": [if context { "writes" } else { "file tools" }, "shell", "MCP", "browser"],
             },
         }),
     )

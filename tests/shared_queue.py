@@ -172,7 +172,7 @@ containers.mkdir()
 engine_mode = root / "engine-mode"
 engine_mode.write_text("normal")
 runtime.write_text(f"""#!{sys.executable}
-import os, sys, time
+import json, os, sys, time
 from pathlib import Path
 args = sys.argv[5:]
 containers = Path({str(containers)!r})
@@ -180,14 +180,23 @@ mode = Path({str(engine_mode)!r}).read_text()
 if mode == "hang-" + args[0]:
     time.sleep(30)
 if args[0] == "info":
-    print("linux")
-    print('["name=rootless"]')
+    if mode == "no-engine":
+        sys.exit(1)
+    print(json.dumps({{"OSType": "linux", "SecurityOptions": ["name=rootless"],
+                      "MemTotal": 4096 * 1024**2 - 1 if mode == "small-vm" else 8192 * 1024**2,
+                      "MemoryLimit": False, "CpuCfsQuota": False, "PidsLimit": False}}))
+elif args[0] == "inspect":
+    assert ".State.OOMKilled" in args[args.index("--format") + 1]
+    print("false")
 elif args[0] == "image":
+    if mode == "no-image":
+        sys.exit(1)
+    print("sha256:" + "0" * 64 if mode == "wrong-image" else args[-1])
     print("AWS_SECRET_ACCESS_KEY" if args[-1].endswith("2" * 64) else "PATH")
 elif args[0] == "ps":
-    if mode in ("fail", "fail-cleanup"):
-        sys.exit(1)
     selector = args[args.index("--filter") + 1]
+    if mode in ("fail", "fail-cleanup") and (containers.parent / selector).exists():
+        sys.exit(1)
     assert selector.startswith("label=metaphor.factory.worker=")
     for path in containers.iterdir():
         if selector == "label=" + path.read_text():
@@ -198,10 +207,28 @@ elif args[0] == "rm":
         (containers / container).unlink()
 elif args[0] == "run":
     assert "--network=none" in args and "--cap-drop=ALL" in args and "--read-only" in args
+    assert "--pull=never" in args
+    assert "--pids-limit=1024" in args and "--cpus=4" in args
+    assert "--memory=4096m" in args and "--memory-swap=4096m" in args
+    assert int(args[args.index("--user") + 1].split(":")[0]) > 0
     for key in ("OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         assert key not in os.environ
     mounts = [args[i+1] for i, arg in enumerate(args) if arg == "--mount"]
+    label = args[args.index("--label") + 1]
+    if not mounts:
+        assert args[args.index("--entrypoint") + 1] == "/bin/sh"
+        assert "--tmpfs" not in args and label.startswith("metaphor.factory.worker=")
+        print(4294967296)
+        print(0)
+        print("400000 100000")
+        print("max" if mode == "unlimited-pids" else 1024)
+        sys.exit(0)
+    assert "--rm" not in args
+    if mode in ("fail", "fail-cleanup"):
+        (containers.parent / ("label=" + label)).touch()
     assert all("dst=/work" in item and "bind-recursive=disabled" in item for item in mounts)
+    assert len(mounts) == 2 and mounts[0].endswith(",dst=/work")
+    assert mounts[1].endswith("/.git,dst=/work/.git,readonly")
     if mounts:
         os.chdir(next(field.removeprefix("src=") for field in mounts[0].split(",") if field.startswith("src=")))
     index = args.index("--entrypoint")
@@ -342,9 +369,31 @@ model_policy.write_text(json.dumps({**json.loads(policy.read_text()), "providers
     "implement": {"provider": "codex", "model": "fixture", "accepted_tool_version": "0.0.1"},
     "review": {"provider": "claude", "model": "fixture", "accepted_tool_version": "0.0.1"},
 }}}))
-local_id = enqueue(direct, 2, execution_policy=model_policy)
+container_policy = root / "container-policy.json"
+container_policy.write_text(json.dumps({**json.loads(model_policy.read_text()), "gate_isolation": "container"}))
+local_id = enqueue(direct, 2, execution_policy=container_policy)
 probe_mode.write_text("readable")
 before_calls = provider_calls.read_text()
+worker_settings = direct_config.read_text()
+custom = json.loads(worker_settings)
+custom["unattended_worker"]["limits"] = {"memory_mib": 7168, "cpus": 6, "processes": 1536}
+direct_config.write_text(json.dumps(custom))
+preview = obj(direct, "plan", "--policy", str(container_policy))
+assert all(value in preview["gate_guarantee"] for value in ("7168 MiB", "6 CPUs", "1536 processes"))
+for mode in ("no-config", "no-engine", "no-image", "wrong-image", "unlimited-pids", "small-vm"):
+    direct_config.write_text(json.dumps(local_settings) if mode == "no-config" else worker_settings)
+    engine_mode.write_text(mode)
+    refused = output(direct, "queue", "work", expected=1)
+    assert "Codex sandbox" not in refused.stderr
+    if mode == "unlimited-pids":
+        assert "pids.max" in refused.stderr and "max" in refused.stderr, refused.stderr
+    if mode == "small-vm":
+        assert "4096 MiB" in refused.stderr and "4095 MiB" in refused.stderr, refused.stderr
+    assert status(direct, local_id) == "registered"
+    assert obj(direct, "queue", "list")[0]["hold_reason"] == "isolation_required"
+    output(direct, "check-providers", "--policy", str(container_policy), expected=1)
+    assert provider_calls.read_text() == before_calls
+engine_mode.write_text("normal")
 assert "Codex sandbox" in output(direct, "queue", "work", expected=1).stderr
 assert provider_calls.read_text() == before_calls
 assert obj(direct, "run", "attempts", local_id) == []
@@ -353,6 +402,12 @@ probe_mode.write_text("denied")
 output(direct, "queue", "work")
 assert status(direct, local_id) == "awaiting_approval"
 check_gate(direct, local_id)
+for run_id in (direct_id, local_id):
+    evidence = direct[0] / "state" / "artifacts" / f"run-{run_id}"
+    assert json.loads((evidence / "plan.json").read_text())["gate_isolation"] == "container"
+    receipt = json.loads((evidence / "gate-0.json").read_text())
+    assert receipt["image_digest"] == "sha256:" + "1" * 64
+    assert receipt["limits"] == {"memory_mib": 4096, "cpus": 4, "processes": 1024}
 assert set(provider_calls.read_text().splitlines()) == {str(installed_codex), "claude"}
 print("Direct and queued runs held unsafe sandboxes before any calls, then used host sign-in and offline gates.")
 
@@ -1242,7 +1297,9 @@ assert status(publish, fresh) == status(publish, question) == "registered"
 # The scheduled pass sees both provider calls from the earlier manual pass.
 obj(publish, "queue", "pause", question)
 configure_queue(publish, decision_limits={"total": 8}, limits={"day": {"attempts": 2}})
+spied_path, env["PATH"] = env["PATH"], clean_path
 output(publish, "queue", "work", "--scheduled", "--intake", str(empty_catalog))
+env["PATH"] = spied_path
 assert status(publish, fresh) == "gate_held"
 assert obj(publish, "run", "attempts", fresh) == []
 assert "day" in obj(publish, "run", "audit", fresh)["limit_hold"]

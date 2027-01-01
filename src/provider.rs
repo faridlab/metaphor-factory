@@ -64,7 +64,7 @@ pub(crate) fn provider_process(program: &str, provider_keys: &[&str]) -> Command
     command
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) enum ProviderExecution {
     #[default]
     Host,
@@ -297,6 +297,10 @@ pub enum ProviderError {
     ProbeExecution(Box<ExecutionError>),
     #[error("could not identify the installed {0} provider")]
     ProbeFailed(&'static str),
+    #[error("the provider cannot enforce read-only context review")]
+    ReviewContext,
+    #[error("the reviewer attempted a forbidden operation")]
+    ReviewOperation,
     #[error("provider does not support role {0:?}")]
     UnsupportedRole(Role),
     #[error("provider reports that authentication is unavailable")]
@@ -341,6 +345,22 @@ pub enum ProviderError {
 }
 
 pub trait Adapter {
+    /// Create a separate adapter for a filtered, read-only review directory.
+    ///
+    /// # Errors
+    /// Returns an error when the adapter cannot enforce the required restrictions.
+    fn context_reviewer(&self) -> Result<Self, ProviderError>
+    where
+        Self: Sized,
+    {
+        Err(ProviderError::ReviewContext)
+    }
+
+    /// Drain confirmed file reads from the last review attempt.
+    fn take_review_reads(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Perform a deferred sandbox probe before any model calls.
     ///
     /// # Errors

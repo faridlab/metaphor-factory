@@ -24,6 +24,50 @@ use crate::{
 };
 
 pub(crate) type Criteria = BTreeMap<String, String>;
+pub(crate) type PassEvidence = BTreeMap<String, Criterion>;
+pub(crate) type GroupEvidence = BTreeMap<String, PassEvidence>;
+pub(crate) const SYNTHESIS: &str = "final synthesis";
+
+pub(crate) fn group_label(number: usize, count: usize) -> String {
+    format!("group {number} of {count}")
+}
+
+/// Combine only validated passes. Each group and the synthesis must cover the
+/// same requirements. Keep every pass under its attempt label. For display,
+/// `Proof` orders passing gates by name, then code by path and line, then
+/// `not_proven`. Thus any proof wins regardless of pass order. A single pass
+/// keeps the original receipt format without a redundant evidence table.
+pub(crate) fn combine_evidence(
+    mut groups: GroupEvidence,
+    mut synthesis: PassEvidence,
+) -> Result<PassEvidence, ApprovalError> {
+    if groups.is_empty() {
+        return Ok(synthesis);
+    }
+    for row in synthesis.values_mut() {
+        row.passes
+            .insert(SYNTHESIS.to_owned(), row.evidence.clone());
+    }
+    let count = groups.len();
+    for number in 1..=count {
+        let label = group_label(number, count);
+        let group = groups.remove(&label).ok_or(ApprovalError::CriteriaOutput)?;
+        if group.len() != synthesis.len() {
+            return Err(ApprovalError::CriteriaOutput);
+        }
+        for (id, row) in group {
+            let combined = synthesis
+                .get_mut(&id)
+                .filter(|saved| saved.text == row.text)
+                .ok_or(ApprovalError::CriteriaOutput)?;
+            if row.evidence < combined.evidence {
+                combined.evidence.clone_from(&row.evidence);
+            }
+            combined.passes.insert(label.clone(), row.evidence);
+        }
+    }
+    Ok(synthesis)
+}
 
 /// An ID is "ac-" followed by the lowercase SHA-256 of the trimmed UTF-8
 /// text. Keep case, punctuation and internal whitespace. The checkbox, source
@@ -190,7 +234,8 @@ impl Store {
         rows: Option<Vec<CriterionRow>>,
         passed: &BTreeSet<&str>,
         scanner: Scanner<'_>,
-    ) -> Result<BTreeMap<String, Criterion>, ApprovalError> {
+        group: Option<&str>,
+    ) -> Result<PassEvidence, ApprovalError> {
         let saved: Option<String> = self
             .connection
             .query_row(
@@ -218,7 +263,7 @@ impl Store {
                         let lines = match files.entry(file.to_owned()) {
                             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                             std::collections::btree_map::Entry::Vacant(entry) => {
-                                entry.insert(reviewed_lines(input, file)?)
+                                entry.insert(reviewed_lines(input, file, group)?)
                             }
                         };
                         Ok(lines.contains(&line))
@@ -257,7 +302,11 @@ impl Store {
     }
 }
 
-fn reviewed_lines(input: &ReviewInput<'_>, file: &str) -> Result<BTreeSet<u32>, ApprovalError> {
+fn reviewed_lines(
+    input: &ReviewInput<'_>,
+    file: &str,
+    group: Option<&str>,
+) -> Result<BTreeSet<u32>, ApprovalError> {
     let handoff = input.handoff.details();
     let path = Path::new(file);
     if input.reviewed_context.iter().any(|doc| doc.path == path) {
@@ -278,6 +327,8 @@ fn reviewed_lines(input: &ReviewInput<'_>, file: &str) -> Result<BTreeSet<u32>, 
             "diff",
             "--no-ext-diff",
             "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--no-textconv",
             "--submodule=short",
             "--no-renames",
@@ -287,6 +338,10 @@ fn reviewed_lines(input: &ReviewInput<'_>, file: &str) -> Result<BTreeSet<u32>, 
             file,
         ],
     )?;
+    // The handoff lists all changed files, but this pass saw only its own patch.
+    if group.is_some_and(|part| !part.contains(&hunks)) {
+        return Ok(BTreeSet::new());
+    }
     Ok(patch_lines(&hunks))
 }
 
@@ -334,6 +389,7 @@ fn validate(
         let row = Criterion {
             text: text.clone(),
             evidence: proof,
+            passes: BTreeMap::new(),
         };
         if !valid || evidence.insert(id, row).is_some() {
             return Err(ApprovalError::CriteriaOutput);

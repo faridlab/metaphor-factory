@@ -361,6 +361,7 @@ pub(crate) struct PreparedCall<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
     pub round: Option<u8>,
+    pub review_pass: Option<String>,
     pub version: &'a str,
     pub compatibility: bool,
     pub invocation: Result<crate::provider::Invocation, ExecutionError>,
@@ -371,6 +372,7 @@ pub(crate) struct AttemptOptions<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
     pub round: Option<u8>,
+    pub review_pass: Option<String>,
     pub verify_claim: &'a dyn Fn() -> Result<(), crate::dit::DitError>,
 }
 
@@ -464,6 +466,29 @@ struct Progress {
 
 #[cfg(unix)]
 impl Progress {
+    fn observe(
+        &mut self,
+        store: &Store,
+        attempt: i64,
+        request: &Request<'_>,
+        redactor: &Redactor,
+        event: supervisor::Observation<'_>,
+    ) -> Result<(), ExecutionError> {
+        let forbidden = request.role == crate::provider::Role::Review
+            && matches!(event.name, "editing" | "running_command");
+        if forbidden {
+            // Reserve the violation even after the routine progress budget is exhausted.
+            let path = event
+                .path
+                .and_then(|path| file_summary(request.checkout, path, redactor));
+            append_event(&store.connection, attempt, event.name, path.as_deref())
+                .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+            return Err(crate::provider::ProviderError::ReviewOperation.into());
+        }
+        self.record(store, attempt, request.checkout, redactor, event)
+            .map_err(|error| ExecutionError::Record(Box::new(error)))
+    }
+
     fn record(
         &mut self,
         store: &Store,
@@ -854,6 +879,7 @@ impl Store {
                 project: request.checkout,
                 selection,
                 round: None,
+                review_pass: None,
                 verify_claim: &|| Ok(()),
             },
         )
@@ -871,6 +897,7 @@ impl Store {
             project,
             selection,
             round,
+            review_pass,
             verify_claim,
         }: AttemptOptions<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
@@ -904,6 +931,7 @@ impl Store {
                 project,
                 selection,
                 round,
+                review_pass,
                 version: &version,
                 compatibility: false,
                 invocation,
@@ -923,6 +951,7 @@ impl Store {
             project,
             selection,
             round,
+            review_pass,
             version,
             compatibility,
             invocation,
@@ -970,6 +999,9 @@ impl Store {
                 params![attempt, format!("round_{round}")],
             )?;
         }
+        if let Some(pass) = review_pass {
+            append_event(&tx, attempt, "review_pass", Some(&pass))?;
+        }
         tx.execute(
             "INSERT INTO attempt_models (attempt_id, provider, tool_version, requested_model, effort, prompt_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -989,11 +1021,7 @@ impl Store {
                 cancel,
                 selection.filter(|_| compatibility),
                 &mut started,
-                |event| {
-                    progress
-                        .record(self, attempt, request.checkout, &redactor, event)
-                        .map_err(|error| ExecutionError::Record(Box::new(error)))
-                },
+                |event| progress.observe(self, attempt, request, &redactor, event),
             )
         });
         self.finish_attempt(

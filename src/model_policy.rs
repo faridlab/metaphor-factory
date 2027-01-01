@@ -164,6 +164,7 @@ impl ProviderPolicy {
                         project,
                         selection: Some(selection),
                         round: None,
+                        review_pass: None,
                         version: &selection.accepted_tool_version,
                         compatibility: true,
                         invocation: Ok(invocation),
