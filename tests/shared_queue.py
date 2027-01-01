@@ -166,16 +166,35 @@ fi
 # The unattended fixtures check real queue and approval behavior with an offline
 # command spy. The real container denial integration test lives in isolation_tests.rs.
 runtime = root / "fake-container-runtime"
+containers = root / "containers"
+containers.mkdir()
+engine_mode = root / "engine-mode"
+engine_mode.write_text("normal")
 runtime.write_text(f"""#!{sys.executable}
-import os, sys
+import os, sys, time
+from pathlib import Path
 args = sys.argv[5:]
+containers = Path({str(containers)!r})
+mode = Path({str(engine_mode)!r}).read_text()
+if mode == "hang-" + args[0]:
+    time.sleep(30)
 if args[0] == "info":
     print("linux")
     print('["name=rootless"]')
 elif args[0] == "image":
     print("AWS_SECRET_ACCESS_KEY" if args[-1].endswith("2" * 64) else "PATH")
 elif args[0] == "ps":
-    pass
+    if mode in ("fail", "fail-cleanup"):
+        sys.exit(1)
+    selector = args[args.index("--filter") + 1]
+    assert selector.startswith("label=metaphor.factory.worker=")
+    for path in containers.iterdir():
+        if selector == "label=" + path.read_text():
+            print(path.name)
+elif args[0] == "rm":
+    assert args[1] == "-f"
+    for container in args[2:]:
+        (containers / container).unlink()
 elif args[0] == "run":
     assert "--network=none" in args and "--cap-drop=ALL" in args and "--read-only" in args
     for key in ("OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
@@ -189,6 +208,14 @@ elif args[0] == "run":
     assert program not in ("codex", "claude")
     with open({str(gate_log)!r}, "a") as log:
         print(os.getcwd(), program, file=log)
+    if mode in ("pause", "fail"):
+        container = containers / ("a" * 64)
+        container.write_text(args[args.index("--label") + 1])
+        if mode == "fail":
+            sys.exit(1)
+        while container.exists() and Path({str(engine_mode)!r}).read_text() == "pause":
+            time.sleep(0.05)
+        sys.exit(0)
     environment = {{"PATH": {env['PATH']!r}, "XDG_CONFIG_HOME": {env['XDG_CONFIG_HOME']!r}}}
     os.execvpe(program, [program, *args[index+3:]], environment)
 else:
@@ -327,6 +354,71 @@ assert status(direct, local_id) == "awaiting_approval"
 check_gate(direct, local_id)
 assert set(provider_calls.read_text().splitlines()) == {str(installed_codex), "claude"}
 print("Direct and queued runs held unsafe sandboxes before any calls, then used host sign-in and offline gates.")
+
+def check_worker_recovery():
+    other = containers / ("b" * 64)
+    other.write_text("metaphor.factory.worker=" + "b" * 32)
+    ours = containers / ("a" * 64)
+    run_id = enqueue(direct, 3)
+    recover = ("run", "recover", run_id, "--confirmed-stopped")
+    engine_mode.write_text("pause")
+    with subprocess.Popen(cli(direct, "queue", "work"), env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as runner:
+        try:
+            for _ in range(200):
+                if ours.exists() and ours.read_text():
+                    break
+                assert runner.poll() is None, runner.communicate()
+                time.sleep(0.05)
+            else:
+                raise AssertionError("gate never started")
+            output(direct, *recover, expected=1)
+            assert ours.exists()
+        finally:
+            runner.kill()
+            runner.wait(timeout=5)
+            engine_mode.write_text("normal")
+    assert status(direct, run_id) == "checking"
+    obj(direct, "run", "recover", direct_id, "--confirmed-stopped")
+    assert ours.exists()
+    original = direct_config.read_text()
+    settings = json.loads(original)
+    settings["unattended_worker"]["socket"] += ".other"
+    try:
+        direct_config.write_text(json.dumps(settings))
+        assert "original engine socket" in output(direct, *recover, expected=1).stderr
+        assert status(direct, run_id) == "checking" and ours.exists()
+    finally:
+        direct_config.write_text(original)
+    engine_mode.write_text("hang-rm")
+    started = time.monotonic()
+    error = output(direct, *recover, expected=1).stderr
+    assert time.monotonic() - started < 10 and "timeout" in error and "rm" in error, error
+    assert status(direct, run_id) == "checking" and ours.exists()
+    engine_mode.write_text("normal")
+    assert obj(direct, *recover) == {"recovered": 1}
+    assert not ours.exists() and other.exists()
+    assert obj(direct, *recover) == {"recovered": 0}
+    assert status(direct, run_id) == "recovered"
+    failed = enqueue(direct, 4)
+    engine_mode.write_text("fail")
+    error = output(direct, "queue", "work", expected=1).stderr
+    assert "Check the fixture" in error and "cleanup" in error, error
+    assert status(direct, failed) == "gate_held" and ours.exists()
+    engine_mode.write_text("normal")
+    obj(direct, "run", "recover", failed, "--confirmed-stopped")
+    assert not ours.exists() and other.exists()
+    reviewed = enqueue(direct, 5)
+    engine_mode.write_text("fail-cleanup")
+    error = output(direct, "queue", "work", expected=1).stderr
+    assert "awaiting_approval" in error and "cleanup" in error, error
+    engine_mode.write_text("normal")
+    obj(direct, "run", "recover", reviewed, "--confirmed-stopped")
+    assert status(direct, reviewed) == "awaiting_approval" and other.exists()
+    other.unlink()
+
+check_worker_recovery()
+print("Recovery after a killed gate retried a stalled removal and spared the other worker.")
 
 first, second, third = [member(name) for name in ("first", "second", "third")]
 first_id, second_id, third_id = enqueue(first, 1), enqueue(second, 1), enqueue(third, 2)

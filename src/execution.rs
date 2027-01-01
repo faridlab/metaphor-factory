@@ -108,18 +108,14 @@ impl<'a> Prepared<'a> {
         } else {
             Codex::default()
         };
-        let result = execute(
+        Ok(execute(
             store,
             tracker,
             &inputs,
             &mut implementation,
             &mut Claude::default(),
             cancel,
-        );
-        if let Some(worker) = &worker {
-            worker.finish()?;
-        }
-        Ok(result?)
+        )?)
     }
 
     pub(crate) fn resume_review(

@@ -227,26 +227,48 @@ fn manage<T>(
     if let Err(outcome) = result {
         let group = i32::try_from(child.id()).map_err(io::Error::other)?;
         let group = Pid::from_raw(group);
-        let mut stopped = killpg(group, Signal::SIGKILL);
-        if stopped == Err(Errno::EPERM) && child.try_wait()?.is_some() {
-            // macOS can refuse a signal while the process group leader is a zombie.
-            // Reap it and check whether a remaining group still needs termination.
-            stopped = killpg(group, Signal::SIGKILL);
-        }
-        match stopped {
-            Ok(()) | Err(Errno::ESRCH) => {
-                child.wait()?;
-            }
-            Err(source) => {
-                return Err(ExecutionError::Cleanup {
-                    outcome: Box::new(outcome),
-                    source,
-                });
-            }
+        if let Err(source) = stop_group(&mut child, group, || killpg(group, Signal::SIGKILL)) {
+            return Err(ExecutionError::Cleanup {
+                outcome: Box::new(outcome),
+                source,
+            });
         }
         return Err(outcome);
     }
     result
+}
+
+fn stop_group(
+    child: &mut Child,
+    group: Pid,
+    mut stop: impl FnMut() -> nix::Result<()>,
+) -> nix::Result<()> {
+    let started = Instant::now();
+    let mut sent = false;
+    loop {
+        if !sent {
+            match stop() {
+                Ok(()) | Err(Errno::ESRCH) => sent = true,
+                Err(Errno::EPERM) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        // macOS can refuse a signal during exit, even just after reaping.
+        // A dead leader alone says nothing about the rest of its group.
+        let exit = child
+            .try_wait()
+            .map_err(|error| Errno::try_from(error).unwrap_or(Errno::EIO))?;
+        if exit.is_some() && (sent || killpg(group, None) == Err(Errno::ESRCH)) {
+            return Ok(());
+        }
+        if !sent && started.elapsed() >= Duration::from_secs(1) {
+            return Err(Errno::EPERM);
+        }
+        if started.elapsed() >= Duration::from_secs(3) {
+            return Err(Errno::ETIMEDOUT);
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 struct Pipe {
@@ -395,6 +417,56 @@ fn check_limit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leader_exits_during_a_refused_stop() -> anyhow::Result<()> {
+        let mut child = Command::new("sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let group = Pid::from_raw(child.id().try_into()?);
+        let mut input = child.stdin.take();
+        // Let the leader exit at the first signal. Even a retry can return EPERM.
+        let result = stop_group(&mut child, group, || {
+            drop(input.take());
+            Err(Errno::EPERM)
+        });
+        child.wait()?;
+        assert_eq!(result, Ok(()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_leader_that_never_exits_cannot_block_cleanup() -> anyhow::Result<()> {
+        let mut child = Command::new("sleep").arg("10").process_group(0).spawn()?;
+        let group = Pid::from_raw(child.id().try_into()?);
+        let result = stop_group(&mut child, group, || Ok(()));
+        child.kill()?;
+        child.wait()?;
+        assert_eq!(result, Err(Errno::ETIMEDOUT));
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_stop_still_reports_a_live_group_member() -> anyhow::Result<()> {
+        let mut leader = Command::new("sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let group = Pid::from_raw(leader.id().try_into()?);
+        let mut member = Command::new("sleep")
+            .arg("10")
+            .process_group(group.as_raw())
+            .spawn()?;
+        leader.wait()?;
+        let result = stop_group(&mut leader, group, || Err(Errno::EPERM));
+        member.kill()?;
+        member.wait()?;
+        assert_eq!(result, Err(Errno::EPERM));
+        Ok(())
+    }
 
     #[test]
     fn a_child_that_exits_first_needs_no_input() -> Result<(), io::Error> {

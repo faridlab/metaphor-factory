@@ -1,8 +1,9 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -13,8 +14,108 @@ use crate::{
     gates::Gate,
     handoff::{GateOutcome, Revision},
     provider::{Adapter, Request, Role},
+    run::{RunId, RunStatus, TaskRef},
+    store::Store,
     supervisor,
 };
+
+#[test]
+fn a_stalled_engine_probe_has_a_deadline() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let runtime = fixture.path().join("engine");
+    fs::write(&runtime, "#!/bin/sh\nexec /bin/sleep 30\n")?;
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
+    let config = WorkerConfig {
+        runtime,
+        socket: fixture.path().join("engine.sock"),
+        image: format!("sha256:{}", "1".repeat(64)),
+    };
+    let started = Instant::now();
+    let error = config.open().err().context("engine unexpectedly opened")?;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(error.to_string().contains("info") && error.to_string().contains("timeout"));
+    Ok(())
+}
+
+#[test]
+fn recovery_rejects_foreign_runs_and_partial_labels() -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let run = "1".parse()?;
+    let path = super::Worker::record_path(fixture.path(), run);
+    fs::create_dir(fixture.path().join("artifacts"))?;
+    let label = format!("metaphor.factory.worker={}", "a".repeat(32));
+    for (id, value) in [(2, label.as_str()), (1, "metaphor.factory.worker=")] {
+        let record = json!({"run": id, "socket": "/fixture.sock", "label": value});
+        fs::write(&path, serde_json::to_vec(&record)?)?;
+        assert!(matches!(
+            super::Worker::recover(fixture.path(), run, None),
+            Err(super::IsolationError::Record)
+        ));
+        assert!(path.exists());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an approved local container engine and offline synthetic provider image"]
+fn recovery_removes_only_the_recorded_worker() -> Result<()> {
+    let path = std::env::var_os("FACTORY_TEST_WORKER_CONFIG").context("worker config")?;
+    let config: WorkerConfig = serde_json::from_slice(&fs::read(path)?)?;
+    let fixture = tempfile::tempdir()?;
+    let db = fixture.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&db)?;
+    let run = store
+        .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+        .id;
+    store.set_status(run, RunStatus::Checking)?;
+    let worker = config.open()?;
+    let other = config.open()?;
+    worker.record(fixture.path(), run)?;
+    drop(store);
+    let result = verify_recovery(&db, run, &worker, &other);
+    let cleanup = worker.finish();
+    other.finish()?;
+    cleanup?;
+    result
+}
+
+fn verify_recovery(
+    db: &Path,
+    run: RunId,
+    worker: &super::Worker,
+    other: &super::Worker,
+) -> Result<()> {
+    for instance in [worker, other] {
+        let config = &instance.config;
+        let started = config.engine(
+            instance.client_config.path(),
+            "run",
+            &[
+                "--detach",
+                "--rm",
+                "--pull=never",
+                "--network=none",
+                "--label",
+                &instance.label,
+                "--entrypoint",
+                "/bin/sleep",
+                &config.image,
+                "60",
+            ],
+            Duration::from_secs(30),
+        )?;
+        anyhow::ensure!(started.status.success(), "could not start fixture");
+        anyhow::ensure!(instance.containers()?.len() == 1, "missing fixture");
+    }
+    let reopened = Store::open_for_write(db)?;
+    anyhow::ensure!(
+        reopened.confirm_stopped_with_worker(run, Some(&worker.config))? == 1,
+        "run was not recovered"
+    );
+    anyhow::ensure!(worker.containers()?.is_empty(), "worker survived recovery");
+    anyhow::ensure!(other.containers()?.len() == 1, "other worker was removed");
+    Ok(())
+}
 
 #[test]
 fn worker_command_drops_host_environment_and_limits_mounts() -> Result<()> {

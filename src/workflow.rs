@@ -309,6 +309,14 @@ pub enum WorkflowError {
     Exhausted(#[source] StoreError),
     #[error("mandatory quality gate did not pass: {0}")]
     GateHeld(String),
+    #[error("could not record the worker for recovery: {0}")]
+    WorkerRecord(#[from] IsolationError),
+    #[error("{outcome}. Worker cleanup failed: {cleanup}")]
+    WorkerCleanup {
+        outcome: String,
+        #[source]
+        cleanup: IsolationError,
+    },
     #[error("workflow failed: {run}. DIT update also failed: {tracker}")]
     TrackerUpdate { run: Box<Self>, tracker: DitError },
     #[error("could not store evidence: {0}")]
@@ -413,6 +421,7 @@ fn execute_with_dispatch(
     let writer = RepositoryWriter::acquire(input.source)?;
     let claim = claim_for_dispatch(store, tracker, input.run, item.task.issue(), dispatch)?;
     let repairs = input.policy.document.remediation.gate_attempts > 0;
+    let mut pending = None;
     let run = store
         .bind_issue(input.run, claim.issue_id())
         .and_then(|()| store.ensure_current(input.run))
@@ -425,6 +434,9 @@ fn execute_with_dispatch(
         .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
         .map_err(WorkflowError::from)
         .and_then(|()| {
+            if let Some(worker) = input.worker {
+                pending = Some((worker, worker.record(input.state_dir, input.run)?));
+            }
             let run = |cancel: &AtomicBool| {
                 // These are provider calls, so make them only for a claimed task.
                 input
@@ -466,7 +478,32 @@ fn execute_with_dispatch(
         }
         Ok(ready)
     });
-    store.set_status(input.run, final_status(&run, &recorded))?;
+    let status = final_status(&run, &recorded);
+    let result = store
+        .set_status(input.run, status)
+        .map_err(WorkflowError::from)
+        .and(workflow_result(run, recorded));
+    // Keep the workflow lease until cleanup finishes, including on a failed status write.
+    if let Some((worker, path)) = pending
+        && let Err(cleanup) = worker.finish_recorded(&path)
+    {
+        let outcome = result.as_ref().map_or_else(ToString::to_string, |ready| {
+            format!(
+                "run {} finished with status {} at {}",
+                input.run.get(),
+                status.as_str(),
+                ready.tested.as_str()
+            )
+        });
+        return Err(WorkflowError::WorkerCleanup { outcome, cleanup });
+    }
+    result
+}
+
+fn workflow_result(
+    run: Result<ReviewReady, WorkflowError>,
+    recorded: Result<(), DitError>,
+) -> Result<ReviewReady, WorkflowError> {
     match (run, recorded) {
         (Ok(ready), Ok(())) => Ok(ready),
         (Err(run), Ok(())) => Err(run),
