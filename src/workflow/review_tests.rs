@@ -1045,3 +1045,80 @@ fn owner_feedback_and_report_request_do_not_rank_files_or_decisions() -> anyhow:
     assert!(!tight.snapshot.layer_bytes.contains_key("decisions"));
     Ok(())
 }
+
+#[test]
+fn only_runner_reuse_findings_are_advisory_even_at_nit() -> anyhow::Result<()> {
+    use crate::review::{RecordedFinding, Severity};
+    let finding = serde_json::from_value(serde_json::json!({
+        "severity":"minor","category":"reuse","file":"src/a.rs","line":2,
+        "summary":"copy of src/b.rs:3 helper","failure_scenario":"drift","suggested_fix":"reuse"
+    }))?;
+    let mut row = RecordedFinding::from_report(finding, |_| true);
+    assert!(row.blocks(Severity::Minor));
+    row.id.insert_str(0, "reuse-");
+    assert!(!row.blocks(Severity::Nit));
+    let policy = |reason: &str| {
+        let document = serde_json::json!({
+            "version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],
+            "gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],
+            "intended_copies":[{"path":"src/a.rs","function":"helper","reason":reason}]
+        });
+        Policy::decode(document.to_string().as_bytes())
+    };
+    assert!(policy(" ").is_err());
+    assert!(policy("Independent protocol versions").is_ok());
+    Ok(())
+}
+
+#[test]
+fn open_patches_use_the_reviewed_round_and_same_repository_only() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::open_for_write(&root.path().join("state.sqlite3"))?;
+    for (id, project, status) in [
+        (1, "first", "checking"),
+        (2, "first", "awaiting_approval"),
+        (3, "other", "awaiting_approval"),
+        (4, "first", "approved"),
+        (5, "first", "changes_required"),
+        (6, "first", "awaiting_approval"),
+    ] {
+        let db = &store.connection;
+        db.execute(
+            "INSERT INTO runs(id,tracker,issue,status) VALUES (?1,'sample',?1,?2)",
+            (id, status),
+        )?;
+        db.execute(
+            "INSERT INTO run_retention(run_id,git_dir) VALUES (?1,?2)",
+            (id, format!("{project}/worktrees/run-{id}")),
+        )?;
+        db.execute(
+            "INSERT INTO attempts(id,run_id,role,status) VALUES (?1,?1,'review','completed')",
+            [id],
+        )?;
+        db.execute("INSERT INTO reviews(run_id,attempt_id,revision,environment,policy,worktree,findings) VALUES (?1,?1,'tip','local','policy','tree',0)",[id])?;
+        let dir = root.path().join(format!("artifacts/run-{id}"));
+        fs::create_dir_all(&dir)?;
+        if id == 2 {
+            db.execute(
+                "INSERT INTO attempt_events(attempt_id,name) VALUES (?1,'round_2')",
+                [id],
+            )?;
+            fs::create_dir(dir.join("round-2"))?;
+            fs::write(dir.join("round-2/changes.patch"), "reviewed")?;
+        }
+        if id == 6 {
+            symlink(
+                root.path().join("artifacts/run-2/changes.patch"),
+                dir.join("changes.patch"),
+            )?;
+        } else {
+            fs::write(dir.join("changes.patch"), "single")?;
+        }
+    }
+    let peers = review_repair::open_patches(&store, root.path(), RunId::new(1)?)?;
+    assert_eq!(
+        peers,
+        [(5, "single".to_owned()), (2, "reviewed".to_owned())]
+    );
+    Ok(())
+}

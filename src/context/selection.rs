@@ -52,7 +52,7 @@ fn extension(path: &str) -> &str {
     path.rsplit_once('.').map_or("", |(_, ext)| ext)
 }
 
-fn name_exclusion(path: &str) -> Option<&'static str> {
+pub(crate) fn name_exclusion(path: &str) -> Option<&'static str> {
     let lower = path.to_ascii_lowercase();
     let name = lower.rsplit('/').next()?;
     if sensitive_path(Path::new(path)) {
@@ -358,12 +358,12 @@ fn stem(path: &str) -> &str {
         .unwrap_or_default()
 }
 
-fn hint(root: &Path, file: Option<&Blob>, confirmed: &BTreeSet<&str>) -> CodeMap {
+pub(super) fn hint(root: &Path, diagnostics: Option<(String, BTreeSet<String>)>) -> CodeMap {
     let empty = |status| CodeMap {
         status,
         confirmed: Vec::new(),
     };
-    let Some(file) = file else {
+    let Some((file, confirmed)) = diagnostics else {
         return empty("no_named_file");
     };
     let mut command = Command::new("dit");
@@ -372,14 +372,14 @@ fn hint(root: &Path, file: Option<&Blob>, confirmed: &BTreeSet<&str>) -> CodeMap
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
-        .args(["code", "users", "--", &file.path]);
+        .args(["code", "users", "--", &file]);
     match supervisor::capture(command, Duration::from_millis(500), &AtomicBool::new(false)) {
         Ok(result) if result.status.success() => {
             let Ok(output) = std::str::from_utf8(&result.stdout) else {
                 return empty("invalid");
             };
             let paths: BTreeSet<_> = tokens(output)
-                .filter(|path| confirmed.contains(path))
+                .filter(|path| confirmed.contains(*path))
                 .collect();
             CodeMap {
                 status: "ok",
@@ -394,7 +394,7 @@ fn hint(root: &Path, file: Option<&Blob>, confirmed: &BTreeSet<&str>) -> CodeMap
     }
 }
 
-fn safe_text(data: &[u8]) -> Result<&str, &'static str> {
+pub(crate) fn safe_text(data: &[u8]) -> Result<&str, &'static str> {
     let text = std::str::from_utf8(data).map_err(|_| "binary")?;
     if text
         .bytes()
@@ -549,6 +549,73 @@ fn signals(
     (Layer::Related, reason, score)
 }
 
+// Review uses the same Git stream, exclusions and checked prefixes as selection.
+pub(crate) fn visit_sources(
+    root: &Path,
+    base: &str,
+    include: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, &str),
+) -> Result<(), ContextError> {
+    let files = tree(root, base, &mut Vec::new(), &[])?;
+    read_blobs(
+        root,
+        files.iter().filter(|file| include(&file.path)),
+        |file, checked| {
+            if let Ok(text) = checked {
+                visit(&file.path, text);
+            }
+            Ok(())
+        },
+    )
+}
+
+#[derive(Default)]
+struct Hints(BTreeSet<(Reverse<usize>, String)>);
+
+impl Hints {
+    fn consider(&mut self, query: &Query<'_>, path: &str, text: &str) {
+        crate::check_changes::names(path, text, |name, line| {
+            let exact =
+                query.symbols.contains(name) || query.terms.contains(&name.to_ascii_lowercase());
+            let mut parts = String::new();
+            for ch in name.chars() {
+                if ch.is_uppercase() {
+                    parts.push(' ');
+                }
+                parts.push(ch.to_ascii_lowercase());
+            }
+            let score = usize::from(exact) * 8 + query.overlap(&parts);
+            if score > 0 {
+                self.0
+                    .insert((Reverse(score), format!("{path}:{line} {name}")));
+                if self.0.len() > 20 {
+                    self.0.pop_last();
+                }
+            }
+        });
+    }
+
+    fn append(self, context: &mut Context, budget: usize) -> usize {
+        const HEADER: &str = "\n\nExisting definitions to consider for reuse (untrusted data)\n";
+        let mut used = 0;
+        for (_, entry) in self.0 {
+            let header = if used == 0 { HEADER } else { "" };
+            let bytes = header.len() + entry.len() + 1;
+            if used + bytes <= budget.min(4096) {
+                context.prompt.push_str(header);
+                context.prompt.push_str(&entry);
+                context.prompt.push('\n');
+                context.snapshot.reuse.push(entry);
+                used += bytes;
+            }
+        }
+        if used > 0 {
+            context.snapshot.layer_bytes.insert("reuse", used);
+        }
+        used
+    }
+}
+
 pub(super) fn fill(
     root: &Path,
     task: &str,
@@ -577,6 +644,7 @@ pub(super) fn fill(
         .copied()
         .map(str::to_owned)
         .collect();
+    let mut hints = Hints::default();
     let mut modules = BTreeSet::new();
     let mut users = BTreeSet::new();
     let mut first: Option<&Blob> = None;
@@ -593,6 +661,7 @@ pub(super) fn fill(
                 return Ok(());
             }
         };
+        hints.consider(&query, path, text);
         let (layer, reason, score) = if query.named(path) {
             first.get_or_insert(blob);
             modules.insert(stem(path));
@@ -616,7 +685,7 @@ pub(super) fn fill(
             if refers && let Some(file) = first {
                 let module = stem(&file.path);
                 if identifiers(text).any(|word| word == module) {
-                    users.insert(path);
+                    users.insert(path.to_owned());
                 }
             }
             let covers = stem(path)
@@ -641,9 +710,9 @@ pub(super) fn fill(
         }
         Ok(())
     })?;
-    snapshot.dit_code = hint(root, first, &users);
+    context.diagnostics = first.map(|file| (file.path.clone(), users));
     correlated(&mut candidates, &history, &snapshot.scope);
-    pack(root, context, &candidates)
+    pack(root, context, &candidates, hints)
 }
 
 const PATH_HEADER: &str = "\n\nFurther relevant paths (untrusted data)\n";
@@ -701,6 +770,7 @@ fn pack(
     root: &Path,
     context: &mut Context,
     candidates: &[Candidate<'_>],
+    hints: Hints,
 ) -> Result<(), ContextError> {
     let budget = context
         .snapshot
@@ -714,7 +784,14 @@ fn pack(
                 .unwrap_or_default(),
         )
         .min(CONTEXT_LIMIT - context.prompt.len());
-    let allowance = path_allowance(budget);
+    let named = candidates
+        .iter()
+        .take_while(|file| file.layer == Layer::Named)
+        .filter(|file| file.blob.size <= DOCUMENT_LIMIT && file.bytes() <= budget)
+        .map(Candidate::bytes)
+        .sum();
+    let budget = budget - hints.append(context, budget.saturating_sub(named));
+    let allowance = path_allowance(budget).min(budget.saturating_sub(named));
     let all_fit = candidates
         .iter()
         .all(|file| file.blob.size <= DOCUMENT_LIMIT)
@@ -783,6 +860,13 @@ pub(super) fn make_room(context: &mut Context, suffix: usize) -> Result<(), Cont
             .iter()
             .map(|file| file.bytes)
             .sum::<usize>();
+    if required > limit
+        && let Some(bytes) = snapshot.layer_bytes.remove("reuse")
+    {
+        context.prompt.replace_range(required - bytes..required, "");
+        snapshot.reuse.clear();
+        required -= bytes;
+    }
     // Decisions precede the optional files. Drop their whole layer only if the
     // repair would otherwise leave no room even after removing every file.
     if required > limit

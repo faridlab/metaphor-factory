@@ -2366,3 +2366,98 @@ fn check_round_disclosures(
     assert_eq!(&receipt["same_adapter_review"], last);
     Ok(())
 }
+
+#[test]
+fn reuse_advice_rides_an_existing_gate_repair_and_never_requests_a_review_repair() -> Result<()> {
+    with_fixture_tracker(
+        "reuse_advice_rides_an_existing_gate_repair_and_never_requests_a_review_repair",
+        || {
+            let fixture = tempfile::tempdir()?;
+            let root = fixture.path().canonicalize()?;
+            let source = root.join("source");
+            initialize_source(&source)?;
+            fs::create_dir(source.join(".dit"))?;
+            fs::write(source.join(".dit/config.yaml"), "")?;
+            fs::write(source.join("scenario"), "review")?;
+            fs::write(
+                source.join("shared.rs"),
+                r"fn weighted_total(values: &[i32]) -> i32 {
+    let mut result = 0;
+    for value in values {
+        if *value > 0 { result += value * 3; }
+        else { result -= value * 2; }
+        if result > 100 { return 100; }
+    }
+    result.clamp(0, 100)
+}
+",
+            )?;
+            command(&source, "git", &["add", "shared.rs"])?;
+            command(&source, "git", &["commit", "-qm", "Add shared code"])?;
+            let base = command(&source, "git", &["rev-parse", "HEAD"])?
+                .trim()
+                .to_owned()
+                .try_into()?;
+            let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+            let run = store
+                .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+                .id;
+            let policy = Policy::decode(&serde_json::to_vec(&json!({
+                "version":1,"write_paths":["added.rs"],"timeout_seconds":10,"attempts":1,
+                "context":{},"review":{"blocking_severity":"nit"},
+                "remediation":{"gate_attempts":1,"review_rounds":1},
+                "gates":[{"name":"marker","operation":{"kind":"native","program":"grep","args":["ready","added.rs"]}}]
+            }))?)?;
+            let ready = workflow::execute(
+                &store,
+                &Tracker::Checkout(&source),
+                &Inputs {
+                    run,
+                    source: &source,
+                    workspace_root: &root,
+                    expected_base: &base,
+                    scope: Path::new("."),
+                    state_dir: &root,
+                    environment: "fixture",
+                    task: "Calculate weighted total",
+                    brief: None,
+                    policy: &policy,
+                    orcargo: None,
+                    worker: None,
+                },
+                &mut FixtureProvider {
+                    script: r#"set -e
+prompt=$(cat)
+printf '%s' "$prompt" | grep -q 'shared.rs:1 weighted_total'
+if test -f added.rs; then
+    printf '%s' "$prompt" | grep -q 'give a reason'
+    echo '// ready' >> added.rs
+else
+    if printf '%s' "$prompt" | grep -q 'give a reason'; then exit 1; fi
+    sed s/weighted_total/batch_total/ shared.rs > added.rs
+fi
+printf '%s\n' '{"event":"started","session":"implement"}' '{"event":"completed","output":"separate protocol versions"}'
+"#,
+                    cancel_on_start: None,
+                },
+                &mut FixtureProvider {
+                    script: r#"set -e
+prompt=$(cat)
+for word in 'shared.rs:1 weighted_total' 'added.rs:1 batch_total' 'separate protocol versions'; do
+    printf '%s' "$prompt" | grep -q "$word"
+done
+printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","output":"{\"summary\":\"checked\",\"findings\":[]}"}'
+"#,
+                    cancel_on_start: None,
+                },
+                &AtomicBool::new(false),
+            )?;
+            assert!(!ready.review.blocks_approval());
+            assert!(
+                matches!(&ready.review.findings[..], [Finding::Structured(row)] if row.anchored && row.id.starts_with("reuse-"))
+            );
+            assert_eq!(store.attempts(run)?.len(), 3);
+            Ok(())
+        },
+    )
+}

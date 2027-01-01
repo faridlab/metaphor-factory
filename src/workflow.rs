@@ -101,6 +101,8 @@ struct PolicyDocument {
     #[serde(default)]
     secret_exceptions: Vec<Exception>,
     #[serde(default)]
+    intended_copies: Vec<check_changes::IntendedCopy>,
+    #[serde(default)]
     metaphor_done: bool,
     providers: Option<ProviderPolicy>,
     integration: Option<crate::integration::IntegrationPolicy>,
@@ -192,6 +194,7 @@ impl Policy {
             return Err(WorkflowError::ReviewLimit);
         }
         if document.version != 1
+            || document.intended_copies.iter().any(|copy| !copy.valid())
             || document
                 .context
                 .as_ref()
@@ -1483,12 +1486,7 @@ fn run_rounds(
     implementation: &mut impl Adapter,
     reviewer: &mut impl Adapter,
 ) -> Result<ReviewReady, WorkflowError> {
-    let Round {
-        input,
-        checkout,
-        store,
-        ..
-    } = round;
+    let (input, checkout, store) = (round.input, round.checkout, round.store);
     let mut gate_repairs = input.policy.document.remediation.gate_attempts;
     let mut patches = BTreeSet::new();
     let project = round.implementation_context()?;
@@ -1541,7 +1539,7 @@ fn run_rounds(
         }
         round.history.claim(input, report.output())?;
         let next = round.number.unwrap_or(1) + 1;
-        let suffix = match round.verify(&migration, assessment.as_ref(), &directory)? {
+        let (suffix, advice) = match round.verify(&migration, assessment.as_ref(), &directory)? {
             Verification::Passed(records, evidence) => {
                 let (ready, more) = round.review(
                     (&changes, &dependencies, assessment),
@@ -1556,8 +1554,9 @@ fn run_rounds(
                 }
                 let suffix =
                     review_repair::prompt_suffix(input, &ready.review, changes.tested.as_str())?;
+                let advice = review_repair::review_advice(&ready.review);
                 round.history.begin(ready.review);
-                suffix
+                (suffix, advice)
             }
             Verification::Failed(failure) => {
                 if gate_repairs == 0 {
@@ -1572,12 +1571,19 @@ fn run_rounds(
                     )));
                 }
                 previous = Some(signature);
-                repair::prompt_suffix(input, next, &patch, &failure)?
+                let suffix = repair::prompt_suffix(input, next, &patch, &failure)?;
+                let checks = assess_checks(store, input, checkout, &changes, &directory, None)?;
+                let advice = review_repair::advice(&checks.reuse);
+                (suffix, advice)
             }
         };
         parent = changes.tested;
         round.number = Some(next);
-        repaired = Some(project.repair(&suffix)?);
+        repaired = Some(
+            round
+                .history
+                .repair_context(&project, &suffix, advice.as_deref())?,
+        );
         store.set_status(input.run, RunStatus::Implementing)?;
     }
 }
@@ -1997,7 +2003,10 @@ impl Round<'_> {
         })?;
         let handoff_path = directory.join("handoff.json");
         write_record(&handoff_path, &handoff)?;
-        let mut checks = assess_checks(input, checkout, changes, &artifacts, migrations)?;
+        let mut checks = assess_checks(store, input, checkout, changes, &artifacts, migrations)?;
+        if self.number.is_none() {
+            write_private(&directory.join("changes.patch"), patch.as_bytes())?;
+        }
         let body = review_body(
             input,
             implementation,
@@ -2139,12 +2148,15 @@ fn review_body(
         instructions.push_str(dependencies);
         instructions.push_str("\n\n");
     }
+    // Fit reuse notes after grouping so they never trigger another provider call.
+    let reuse = std::mem::take(&mut checks.reuse);
     let body = format!(
         "{instructions}Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n",
         input.task,
         serde_json::to_string(handoff)?,
         serde_json::to_string(checks)?,
     );
+    checks.reuse = reuse;
     if body.len() > MAX_INPUT_BYTES {
         return Err(WorkflowError::Input);
     }
@@ -2160,14 +2172,22 @@ fn review_body(
 }
 
 fn assess_checks(
+    store: &Store,
     input: &Inputs<'_>,
     checkout: &Worktree,
     changes: &Changes,
     artifacts: &Path,
     migrations: Option<migrations::Assessment>,
 ) -> Result<check_changes::Assessment, WorkflowError> {
-    let mut checks = check_changes::assess(checkout.path(), &changes.base, &changes.tested)
-        .map_err(ApprovalError::from)?;
+    let peers = review_repair::open_patches(store, input.state_dir, input.run).unwrap_or_default();
+    let mut checks = check_changes::assess_reuse(
+        checkout.path(),
+        &changes.base,
+        &changes.tested,
+        &input.policy.document.intended_copies,
+        &peers,
+    )
+    .map_err(ApprovalError::from)?;
     if let Some(plan) = migrations {
         checks.findings.extend(plan.findings);
     }

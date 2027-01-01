@@ -398,3 +398,261 @@ fn rust_repair_cases(fixed: &str) -> Vec<(&'static str, String)> {
         ("several.rs", format!("{fixed}\n#[cfg(test)]\nmod more;\n")),
     ]
 }
+
+const TALLY: &str = r"fn tally(values: &[i32]) -> i32 {
+    let mut total = 0;
+    for value in values {
+        if *value > 10 {
+            total += value * 2;
+        } else {
+            total -= value;
+        }
+        if total < 0 {
+            total = 0;
+        }
+    }
+    total.clamp(0, 100)
+}
+";
+
+#[test]
+fn reuse_matches_only_new_production_functions_at_the_approved_base() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::write(root.join("shared.rs"), format!("// shared\n{TALLY}"))?;
+    fs::write(root.join("edited.rs"), "fn tally() {}\n")?;
+    let base = commit(root)?;
+    let renamed = TALLY
+        .replace("tally", "count")
+        .replace("value", "entry")
+        .replace("10", "25")
+        .replace("for ", "/* } */ for  ");
+    let variant = TALLY
+        .replace("tally", "bounded")
+        .replace("+= value", "-= value");
+    for (path, text) in [
+        ("exact.rs", TALLY.to_owned()),
+        ("edited.rs", TALLY.to_owned()),
+        ("new.rs", format!("// new\n{renamed}\n{variant}")),
+        ("output.gen.rs", renamed.clone()),
+        ("output.rs", format!("// @generated\n{renamed}")),
+        ("cases_tests.rs", renamed.clone()),
+        (
+            "inline.rs",
+            format!("#[cfg(test)]\nmod checks {{\n{renamed}\n}}"),
+        ),
+        (
+            "method.rs",
+            format!("impl Counter for Batch {{\n{renamed}\n}}"),
+        ),
+        ("single.rs", format!("#[test]\n{renamed}")),
+        ("tiny.rs", "fn first() -> u32 { 1 }".into()),
+    ] {
+        fs::write(root.join(path), text)?;
+    }
+    let tested = commit(root)?;
+    fs::write(root.join("shared.rs"), "dirty")?;
+    let check =
+        |allowed: &[super::IntendedCopy]| super::assess_reuse(root, &base, &tested, allowed, &[]);
+    let result = check(&[])?;
+    assert_eq!(result.reuse.len(), 3);
+    for (finding, expected) in result.reuse.iter().zip(["copy", "copy", "similar"]) {
+        assert_eq!(finding.severity, Severity::Minor);
+        assert!(finding.summary.contains(expected), "{}", finding.summary);
+        assert!(finding.summary.contains("shared.rs:2 tally"));
+    }
+    assert_eq!(result.reuse[1].file.as_deref(), Some(Path::new("new.rs")));
+    assert_eq!(result.reuse[1].line, Some(2));
+    assert!(result.protected_paths().next().is_none());
+    let allowed: Vec<super::IntendedCopy> = serde_json::from_str(
+        r#"[{"path":"new.rs","function":"bounded","reason":"Different accounting rules"}]"#,
+    )?;
+    let filtered = check(&allowed)?;
+    assert_eq!(filtered.reuse.len(), 2);
+    assert!(
+        filtered
+            .reuse
+            .iter()
+            .all(|f| !f.summary.contains("bounded"))
+    );
+    Ok(())
+}
+
+#[test]
+fn reuse_compares_complete_added_functions_in_local_hunks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::write(root.join("lib.rs"), "fn empty() {}")?;
+    let base = commit(root)?;
+    fs::write(root.join("new.rs"), TALLY)?;
+    let tested = commit(root)?;
+    let body = TALLY
+        .lines()
+        .map(|line| format!("+{line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let patch = format!(
+        "diff --git a/other.rs b/other.rs\n--- a/other.rs\n+++ b/other.rs\n@@ -24,1 +24,{} @@\n // existing\n{body}\n",
+        TALLY.lines().count() + 1
+    );
+    let peers = [(7, patch)];
+    let result = super::assess_reuse(root, &base, &tested, &[], &peers)?;
+    assert_eq!(result.reuse.len(), 1);
+    assert!(result.reuse[0].summary.contains("run 7"));
+    assert!(result.reuse[0].summary.contains("other.rs:25 tally"));
+    Ok(())
+}
+
+#[test]
+fn reuse_recognizes_named_script_functions_and_ignores_small_bodies() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::write(
+        root.join("shared.php"),
+        r"<?php
+function tally($values) {
+    $total = 0;
+    foreach ($values as $value) {
+        if ($value > 10) { $total += $value * 2; }
+        else { $total -= $value; }
+        if ($total < 0) { $total = 0; }
+    }
+    return min($total, 100);
+}
+function tiny() { return 1; }
+",
+    )?;
+    fs::write(
+        root.join("shared.tsx"),
+        r"export const tally = (values: number[]) => {
+    let total = 0;
+    for (const value of values) {
+        if (value > 10) { total += value * 2; }
+        else { total -= value; }
+        if (total < 0) { total = 0; }
+    }
+    return Math.min(total, 100);
+};
+function tiny() { return 1; }
+",
+    )?;
+    let base = commit(root)?;
+    for ext in ["php", "tsx"] {
+        fs::copy(
+            root.join(format!("shared.{ext}")),
+            root.join(format!("new.{ext}")),
+        )?;
+    }
+    let tested = commit(root)?;
+    let result = super::assess_reuse(root, &base, &tested, &[], &[])?;
+    assert_eq!(result.reuse.len(), 2);
+    for finding in result.reuse {
+        let path = finding.file.unwrap();
+        let expected = if path == Path::new("new.php") {
+            "shared.php:2 tally"
+        } else {
+            "shared.tsx:1 tally"
+        };
+        assert!(finding.summary.contains(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn reuse_skips_moves_and_generated_sources_but_finds_copies_in_the_same_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::write(root.join("shared.rs"), TALLY)?;
+    fs::write(
+        root.join("bindings.rs"),
+        format!("// Automatically generated\n{TALLY}"),
+    )?;
+    let base = commit(root)?;
+    let second = TALLY.replace("tally", "count");
+    fs::write(root.join("shared.rs"), &second)?;
+    let moved = commit(root)?;
+    assert!(
+        super::assess_reuse(root, &base, &moved, &[], &[])?
+            .reuse
+            .is_empty()
+    );
+    fs::write(root.join("shared.rs"), format!("{second}{TALLY}"))?;
+    let added = commit(root)?;
+    let checks = super::assess_reuse(root, &base, &added, &[], &[])?;
+    assert!(matches!(&checks.reuse[..], [f] if f.summary.contains("shared.rs:1 tally")));
+    Ok(())
+}
+
+#[test]
+#[ignore = "local measurement requiring first-parent merge history"]
+fn measure_reuse_history() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let merges = git::text(
+        root,
+        &[
+            "log",
+            "--first-parent",
+            "--merges",
+            "-30",
+            "--format=%H %P",
+            "HEAD",
+        ],
+    )?;
+    let mut count = 0;
+    for row in merges.lines() {
+        let mut fields = row.split_whitespace();
+        let tip: Revision = fields.next().unwrap().to_owned().try_into()?;
+        let base: Revision = fields.next().unwrap().to_owned().try_into()?;
+        let checks = super::assess_reuse(root, &base, &tip, &[], &[])?;
+        count += checks.reuse.len();
+        for item in checks.reuse {
+            eprintln!("{} {}", &tip.as_str()[..7], item.summary);
+        }
+    }
+    eprintln!("{count} matches over {} merges", merges.lines().count());
+    Ok(())
+}
+
+#[test]
+#[ignore = "local timing on a synthetic Git tree"]
+fn measure_reuse_on_four_thousand_files() -> Result<()> {
+    use std::time::Instant;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    for i in 0..4000 {
+        let op = if i == 3999 { "+=" } else { "-=" };
+        let body = TALLY
+            .replace("tally", &format!("tally_{i}"))
+            .replace("+=", op);
+        fs::write(
+            root.join(format!("batch_{i}.rs")),
+            format!("// synthetic\n{body}"),
+        )?;
+    }
+    let base = commit(root)?;
+    fs::write(root.join("added.rs"), TALLY)?;
+    let tested = commit(root)?;
+    for _ in 0..5 {
+        let start = Instant::now();
+        let context = crate::context::implementation(
+            root,
+            Path::new("."),
+            base.as_str(),
+            "compute tally",
+            None,
+            crate::context::DEFAULT_BUDGET,
+        )?;
+        let selection = start.elapsed();
+        assert_eq!(context.snapshot.reuse.len(), 20);
+        let start = Instant::now();
+        let result = super::assess_reuse(root, &base, &tested, &[], &[])?;
+        eprintln!("selection {selection:?}, comparison {:?}", start.elapsed());
+        assert!(matches!(&result.reuse[..],[item] if item.summary.contains("batch_3999.rs:2")));
+    }
+    Ok(())
+}

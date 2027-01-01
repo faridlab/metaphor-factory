@@ -90,7 +90,7 @@ The locked Rust suite covers foreign paths, stale revisions, failed gates, subpr
 
 Gate receipts record the redacted command, policy digest, start and finish in Unix milliseconds, elapsed milliseconds, and the failure reason when applicable. Each receipt references a private local log beside it. The log retains bounded excerpts of stdout and stderr. The console shows the last lines on failure. The runner masks recognized secret patterns and values of variables with credential-like names. Keep sensitive values out of gate arguments and output. Gate logs and local paths remain outside the audit export.
 
-The independent check assessment compares the approved base and tested revision and records its output in `check-assessment.json`. It lists changed existing test files and paths outside its supported coverage. Rust, TypeScript, PHP, snapshots, and selected check configuration are covered by source-pattern checks. Factory applies the same approval threshold to independent findings and provider findings. A possibly discarded error is a nit because its patterns also match ordinary code. It blocks approval only when `review.blocking_severity` is `nit`. Factory compares test names within each file and flags moves out of recognized test paths. A single missing name paired with a single new name is reported as a possible rename. Declaration counts still cover tests whose names Factory cannot read.
+The independent check assessment compares the approved base and tested revision and records its output in `check-assessment.json`. It lists changed existing test files and paths outside its supported coverage. Rust, TypeScript, PHP, snapshots, and selected check configuration are covered by source-pattern checks. Factory applies the same approval threshold to these checks and provider findings. Automatic reuse suggestions are always advisory. A possibly discarded error is a nit because its patterns also match ordinary code. It blocks approval only when `review.blocking_severity` is `nit`. Factory compares test names within each file and flags moves out of recognized test paths. A single missing name paired with a single new name is reported as a possible rename. Declaration counts still cover tests whose names Factory cannot read.
 
 Factory checks the size of `review-details.json` after adding independent findings, IDs and formatting. If the result exceeds 256 KiB, Factory refuses the review before recording it. The console and replacement runs use the same limit.
 
@@ -98,6 +98,42 @@ Pattern checks can flag intentional snapshot updates, option defaults that canno
 
 
 Record an owner decision with `run finding accept <run> <finding> --revision <sha> --operator <name> --reason <reason>`, or use `reject` for an inapplicable finding. Repeat a critical finding's summary with `--confirm-finding`. A decision applies to the exact review, revision and policy. Audit includes the reason and disposition. DIT approval evidence lists accepted findings by severity. Keep private material out of reasons. Use a separate DIT task for an accepted risk that needs follow-up.
+
+## Reuse suggestions
+
+When context selection is enabled, the implementer sees up to 20 matching definitions as `path:line name`. Exact names rank ahead of shared words. The `reuse` list in the implementation snapshot uses up to 4 KiB within the context budget. Factory reads the approved Git tree, including shared modules, without querying a code graph.
+
+After implementation, `check-assessment.json` records the strongest match for each new function, up to 20 matches from the first 256 eligible functions. Both locations appear in the review findings. A runner-generated `reuse-` ID is minor and never blocks approval, even at the nit threshold. Factory adds suggestions to existing review prompts when space permits. Only a repair already required by a gate or a blocking review asks the implementer to reuse code or explain the difference in its output. The reviewer checks that explanation. Similar syntax alone does not establish that two behaviors should be combined.
+
+For deliberate copies, add a top-level policy list. Each exception needs the exact destination path, function name and a nonblank reason.
+
+```json
+{
+  "intended_copies": [
+    {"path": "src/archive.rs", "function": "decode_record", "reason": "The archive format stays fixed across protocol upgrades."}
+  ]
+}
+```
+
+The comparison uses the same source extensions as the check scanner. It recognizes Rust functions and inherent methods, TypeScript functions and brace-bodied variable arrows in `.ts`, `.tsx`, `.mts` and `.cts`, and named PHP functions and methods. Plain JavaScript and Python files are outside that scanner. The context list also recognizes common named types. This is a lexical check. It can miss macros, complex signatures, regex or template syntax, nested declarations and definitions past the checked prefix of a large file. It does not compare arbitrary blocks, query scaffold generators or infer semantic equivalence. Recognized tests, Rust trait implementations, generated content and short bodies are excluded.
+
+Factory compares within each language. It drops comments and whitespace, replaces identifiers and literals with placeholders and keeps punctuation and control flow. Equal token sequences count as copies. Other bodies need at least 85% Dice overlap of four-token windows, counting multiplicity. Both bodies need 48 tokens. In a changed file, the original name and normalized body must survive, so moving a function or extracting its body from a wrapper usually produces no suggestion.
+
+Factory also considers up to eight stored patches of at most 1 MiB each among the latest 64 open reviews. It checks recorded Git worktree registrations for the same repository and uses the reviewed round of current runs awaiting approval or changes. It reads only local `changes.patch` artifacts. Missing patches, Git-quoted paths and functions split across hunks are skipped. The declaration must be added in the hunk. A partial patch can hide a generated header or an enclosing test or trait.
+
+### Calibration
+
+An offline text sample used the last 30 first-parent merges through `4734c22`, comparing formatted Rust bodies in `src` with each merge's first parent. At 24 tokens and 85% overlap, 28 pairs matched. At 48 tokens and 85%, 16 matched. Requiring the old body to survive reduced those counts to nine and one respectively. I judged the one remaining match unhelpful. Both functions map seven enum variants to different strings. Five examples from the 16 candidates follow.
+
+| Merge | New definition | Base definition | Result |
+| --- | --- | --- | --- |
+| `0cc288d` | `src/check_changes.rs:82 summary` | `src/queue.rs:39 as_str` | Copy, unrelated labels |
+| `0668c88` | `src/workflow/repair.rs:185 prompt_suffix` | `src/workflow/repair.rs:183 prompt` | Removed original |
+| `0cc288d` | `src/approval.rs:93 record_review_with_checks` | `src/approval.rs:80 record_review` | Original now delegates |
+| `0668c88` | `src/gates.rs:498 run_in_slot` | `src/gates.rs:463 run_with_worker` | Original now delegates |
+| `06f6225` | `src/approval.rs:257 approve_current` | `src/approval.rs:247 approve` | Original now delegates |
+
+The runner itself reports the same single match over those 30 merges. On 4,000 synthetic tracked files with one 52-token function each, a release build took 0.40 to 0.51 s to select context and 0.42 to 0.49 s to compare one new function, over five runs on an Apple silicon Mac. To repeat both measurements, run the tests with the filter `measure_reuse_` and the harness options `--ignored --nocapture --test-threads=1`.
 
 ## Context snapshots
 
@@ -117,7 +153,7 @@ Factory looks back at most 32 first-parent commits, excluding the root. It count
 
 Both forms exclude non-regular entries, unsafe paths, binary data, recognized generated and lock files, environment and key files, and content flagged by the secret scanner. Secret exceptions do not grant access to optional files. For large files, ranking uses the first 64 KiB through the next line ending. Factory checks the remaining content before listing a path. It excludes files if a scan chunk needs more than another 1 MiB to reach a line ending.
 
-For the first eligible named file, Factory gives `dit code users` 500 ms. The `dit_code` field records the outcome and only reports paths independently confirmed by a reference in the base tree. The index cannot change the ranking or hash. A preview uses the supplied task and policy. An actual run can have a different prompt if it includes a brief, previous findings, baseline results or repair instructions.
+Only the explicit `context explain` preview gives `dit code users` 500 ms for the first eligible named file. The `dit_code` field records the outcome and only reports paths independently confirmed by a reference in the base tree. The index cannot change the ranking or hash. A preview uses the supplied task and policy. An actual run can have a different prompt if it includes a brief, previous findings, baseline results or repair instructions.
 
 The ignored `replay_context_from_parents` test reads a JSON array from the file named by `FACTORY_CONTEXT_REPLAY`. Each object has a `commit` and the original `task` text. Run with `--ignored --nocapture` to see per-case paths and totals. Selection runs at each first parent before examining the diff. The report counts only changed paths that existed at that parent and separates full files, listed paths and misses. The replay measures coverage without a pass threshold. Ordinary fixture tests check the ranking signals and exclusions.
 
