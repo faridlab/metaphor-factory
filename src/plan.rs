@@ -29,6 +29,8 @@ pub struct Plan<'a> {
     context: Option<&'a crate::workflow::ContextPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     planning: Option<&'a crate::workflow::planning::Settings>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    agents: BTreeMap<&'static str, crate::context::AgentIdentity>,
     steps: Vec<Step<'a>>,
 }
 
@@ -248,6 +250,7 @@ impl<'a> Plan<'a> {
             slot: None,
             gate_resources: BTreeMap::new(),
             context: None,
+            agents: BTreeMap::new(),
             planning: implementation.planning,
             steps,
         }
@@ -266,7 +269,9 @@ impl<'a> Plan<'a> {
     pub(crate) fn with_context(
         mut self,
         context: Option<&'a crate::workflow::ContextPolicy>,
+        agents: BTreeMap<&'static str, crate::context::AgentIdentity>,
     ) -> Self {
+        self.agents = agents;
         self.context = context;
         self
     }

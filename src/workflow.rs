@@ -35,6 +35,7 @@ use crate::{
     worktree::{Changes, RepositoryWriter, Worktree, WorktreeError},
 };
 
+mod agents;
 mod browser;
 mod decisions;
 mod hidden;
@@ -111,6 +112,8 @@ struct PolicyDocument {
     intended_copies: Vec<check_changes::IntendedCopy>,
     #[serde(default)]
     metaphor_done: bool,
+    #[serde(default)]
+    agents: agents::Assignments,
     providers: Option<ProviderPolicy>,
     integration: Option<crate::integration::IntegrationPolicy>,
     #[serde(default)]
@@ -169,7 +172,7 @@ impl PolicyDocument {
     }
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
         let _ = write!(hex, "{byte:02x}");
@@ -179,6 +182,7 @@ fn digest(bytes: &[u8]) -> String {
 
 pub struct Policy {
     document: PolicyDocument,
+    agents: std::collections::BTreeMap<&'static str, crate::agent::Agent>,
     digest: String,
     project_path: Option<PathBuf>,
     origin: Option<PathBuf>,
@@ -189,6 +193,14 @@ pub struct Policy {
 impl Policy {
     #[must_use]
     pub fn review_with_files(&self) -> bool {
+        self.allows_review_files()
+            && self
+                .agents
+                .get("review")
+                .is_none_or(crate::agent::Agent::reads_files)
+    }
+
+    pub(crate) fn allows_review_files(&self) -> bool {
         self.document.review.mode == ReviewMode::Context
     }
 
@@ -284,6 +296,7 @@ impl Policy {
         document.validate_gates()?;
         Ok(Self {
             document,
+            agents: std::collections::BTreeMap::new(),
             digest: digest(bytes),
             project_path: None,
             origin: None,
@@ -409,7 +422,7 @@ impl Policy {
         &mut self,
         registry: &'a crate::registry::Registry,
     ) -> Result<[&'a crate::registry::Entry; 2], WorkflowError> {
-        registry.resolve(self.document.providers.as_mut())
+        self.resolve_with_agents(registry, &[])
     }
 
     fn provider_id(&self, role: Role) -> &str {
@@ -457,6 +470,14 @@ impl Policy {
             ));
         }
         for (role, adapter) in [(Role::Implement, implementation), (Role::Review, reviewer)] {
+            if self.bound_agent(role)?.is_some()
+                && role == Role::Review
+                && !self.review_with_files()
+                && adapter.provider().is_some()
+                && adapter.permission_profile(false) != "tools-disabled"
+            {
+                return Err(crate::agent::AgentError::Permission.into());
+            }
             let id = self.provider_id(role);
             if self
                 .model(role)
@@ -473,7 +494,7 @@ impl Policy {
         Ok(())
     }
 
-    fn model(&self, role: Role) -> Option<&ModelSelection> {
+    pub(crate) fn model(&self, role: Role) -> Option<&ModelSelection> {
         self.document
             .providers
             .as_ref()
@@ -634,7 +655,7 @@ impl Policy {
             self.document.remediation.gate_attempts,
             self.document.remediation.review_rounds,
         )
-        .with_context(self.document.context.as_ref())
+        .with_context(self.document.context.as_ref(), self.agent_identities())
     }
 }
 
@@ -690,6 +711,8 @@ pub struct ReviewReady {
 
 #[derive(Debug, Error)]
 pub enum WorkflowError {
+    #[error(transparent)]
+    Agent(#[from] crate::agent::AgentError),
     #[error(transparent)]
     Secret(#[from] ScanError),
     #[error(
@@ -1897,6 +1920,12 @@ impl Round<'_> {
         AttemptOptions {
             project: self.input.source,
             selection: self.input.policy.model(role),
+            agent: self
+                .input
+                .policy
+                .agents
+                .get(role.as_str())
+                .map(crate::agent::Agent::identity),
             round: self.number.map(|number| RoundMarker {
                 number,
                 start: first && self.input.policy.document.remediation.review_rounds > 0,
@@ -1986,7 +2015,7 @@ impl Round<'_> {
             checkout: checkout.path(),
             prompt,
         };
-        let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
+        let timeout = input.policy.agent_timeout(Role::Implement);
         let limit = input.policy.document.attempts;
         for attempt in 1..=limit {
             store.ensure_current(input.run)?;

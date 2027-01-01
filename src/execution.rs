@@ -46,7 +46,7 @@ impl<'a> Prepared<'a> {
             config,
             spec,
             selected,
-            providers: decoded.resolve_providers(&config.providers)?,
+            providers: decoded.resolve_with_agents(&config.providers, &config.agents)?,
             policy: decoded,
             policy_digest: Sha256::digest(&policy).into(),
             task: String::from_utf8(task)?,
@@ -68,6 +68,11 @@ impl<'a> Prepared<'a> {
         }
         if self.config.providers.is_explicit() {
             digest.update(Sha256::digest(serde_json::to_vec(&self.providers)?));
+        }
+        if self.policy.uses_agents() {
+            digest.update(Sha256::digest(serde_json::to_vec(
+                &self.policy.agent_identities(),
+            )?));
         }
         digest.update(Sha256::digest(&self.task));
         digest.update(Sha256::digest(target));
@@ -202,9 +207,12 @@ pub(crate) fn check_providers(policy: &mut Policy, config: &std::path::Path) -> 
     } else {
         None
     };
-    let registry = config.map(|config| config.providers).unwrap_or_default();
-    let [mut implementation, mut reviewer] =
-        policy.resolve_providers(&registry)?.map(Entry::install);
+    let defaults = metaphor_factory::registry::Registry::default();
+    let entries = match &config {
+        Some(cfg) => policy.resolve_with_agents(&cfg.providers, &cfg.agents)?,
+        None => policy.resolve_providers(&defaults)?,
+    };
+    let [mut implementation, mut reviewer] = entries.map(Entry::install);
     policy.check_providers_with_worker(
         &mut implementation,
         &mut reviewer,

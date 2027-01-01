@@ -1,0 +1,22 @@
+{
+  "id": "frontend-engineer",
+  "version": "1",
+  "group": "engineering",
+  "role": "frontend engineer",
+  "responsibilities": "Implement accessible user interfaces.",
+  "instructions": "Check keyboard navigation, loading and error states across screen sizes. Do not change unrelated layouts.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "implement"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "implement": "workspace_write"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

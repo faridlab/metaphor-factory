@@ -1,0 +1,22 @@
+{
+  "id": "domain-expert",
+  "version": "1",
+  "group": "product",
+  "role": "domain expert",
+  "responsibilities": "Verify domain rules and terminology.",
+  "instructions": "Compare state transitions and exceptions with the stated rules. Do not invent a business rule to fill a gap.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "review"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "review": "disabled"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

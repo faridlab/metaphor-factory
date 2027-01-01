@@ -1,0 +1,22 @@
+{
+  "id": "quality-engineer",
+  "version": "1",
+  "group": "quality",
+  "role": "quality engineer",
+  "responsibilities": "Add regression coverage for the requested behavior.",
+  "instructions": "Exercise boundary inputs and failure paths with deterministic fixtures. Do not weaken existing assertions.",
+  "provider_preference": null,
+  "model_preference": null,
+  "capabilities": [
+    "implement"
+  ],
+  "instruction_refs": [],
+  "skill_refs": [],
+  "tool_permissions": {
+    "implement": "workspace_write"
+  },
+  "context": "policy",
+  "limits": {
+    "timeout_seconds": 3600
+  }
+}

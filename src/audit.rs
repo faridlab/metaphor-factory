@@ -150,6 +150,8 @@ pub enum PublicationStatus {
 
 #[derive(Serialize)]
 pub struct AttemptAudit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::context::AgentIdentity>,
     pub project: Option<String>,
     pub provider: Option<String>,
     pub adapter: Option<String>,
@@ -582,6 +584,12 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
     } else {
         ("NULL", "NULL", "")
     };
+    let agent = if version >= TELEMETRY_VERSION {
+        "(SELECT d.summary FROM attempt_events e JOIN event_details d ON d.event_id = e.id
+          WHERE e.attempt_id = a.id AND e.name = 'agent')"
+    } else {
+        "NULL"
+    };
     // Workflow events can arrive long after the attempt, for example on resume.
     // They share its cursor but do not change the provider attempt's audit.
     let mut query = db.prepare(&format!(
@@ -591,7 +599,7 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
                  AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested')),
                 (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
                  WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-9]' ORDER BY e.id LIMIT 1),
-                {metadata}, {project}, {usage}
+                {metadata}, {project}, {agent}, {usage}
          FROM attempts a {joins} {join} WHERE a.run_id = ?1 ORDER BY a.id"
     ))?;
     query
@@ -605,7 +613,19 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
                 adapter: row.get(14)?,
                 permission_profile: row.get(15)?,
                 project: row.get(16)?,
-                usage: read_usage(row, 17)?,
+                agent: row
+                    .get::<_, Option<String>>(17)?
+                    .map(|value| {
+                        serde_json::from_str(&value).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                17,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })
+                    })
+                    .transpose()?,
+                usage: read_usage(row, 18)?,
                 role: row.get(1)?,
                 status: row.get(2)?,
                 started_at: row.get(3)?,

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+mod agent_cli;
 mod config;
 #[cfg(unix)]
 mod console;
@@ -58,6 +60,12 @@ enum Command {
         all: bool,
         #[arg(long)]
         operator: String,
+    },
+    /// List, inspect or validate operator agents.
+    #[cfg(unix)]
+    Agent {
+        #[command(subcommand)]
+        action: agent_cli::Action,
     },
     /// Validate the configuration file.
     CheckConfig,
@@ -398,6 +406,8 @@ fn main() -> anyhow::Result<()> {
         Command::AccessCheck { policy, tracker } => {
             access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
         }
+        #[cfg(unix)]
+        Command::Agent { action } => agent_cli::run(action, &cli.config, stdout),
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
@@ -444,10 +454,9 @@ fn main() -> anyhow::Result<()> {
             ..
         } => {
             let task = String::from_utf8(read_input(&task)?)?;
-            let mut prepared =
-                explain_context(policy.as_deref(), &root, &scope, &base, &task, config)?;
-            prepared.explain_code_map(&root);
-            write_json(stdout, &prepared.snapshot)
+            let snapshot =
+                explain_context(policy.as_deref(), &root, &scope, &base, &task, &cli.config)?;
+            write_json(stdout, &snapshot)
         }
         Command::Context {
             target: Some(target),
@@ -487,19 +496,28 @@ fn explain_context(
     scope: &std::path::Path,
     base: &str,
     task: &str,
-    config: impl FnOnce() -> Result<Config, config::ConfigError>,
-) -> anyhow::Result<context::Context> {
-    let Some(path) = policy else {
-        let budget = context::DEFAULT_BUDGET;
-        return Ok(context::implementation(
-            root, scope, base, task, None, budget,
-        )?);
+    config: &std::path::Path,
+) -> anyhow::Result<context::Snapshot> {
+    let mut monitor = None;
+    let mut prepared = if let Some(path) = policy {
+        let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+        if !policy.decision_sources().is_empty() || (policy.uses_agents() && config.try_exists()?) {
+            let config = Config::load(config)?;
+            monitor = Some(config.monitor());
+            policy.bind_decision_sources(&config.decision_sources)?;
+            if policy.uses_agents() {
+                policy.resolve_with_agents(&config.providers, &config.agents)?;
+            }
+        } else if policy.uses_agents() {
+            policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
+        }
+        policy.implementation_context(root, scope, base, task, None)?
+    } else {
+        context::implementation(root, scope, base, task, None, context::DEFAULT_BUDGET)?
     };
-    let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
-    if !policy.decision_sources().is_empty() {
-        policy.bind_decision_sources(&config()?.decision_sources)?;
-    }
-    Ok(policy.implementation_context(root, scope, base, task, None)?)
+    prepared.explain_code_map(root);
+    drop(monitor);
+    Ok(prepared.snapshot)
 }
 
 fn describe_context(
@@ -561,8 +579,11 @@ fn preview_plan(
         .try_exists()?
         .then(|| Config::load(config))
         .transpose()?;
-    let defaults = metaphor_factory::registry::Registry::default();
-    policy.resolve_providers(config.as_ref().map_or(&defaults, |cfg| &cfg.providers))?;
+    if let Some(cfg) = &config {
+        policy.resolve_with_agents(&cfg.providers, &cfg.agents)?;
+    } else {
+        policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
+    }
     let mut plan = policy.plan_with_environment(check_environment);
     if let Some(worker) = config.and_then(|cfg| cfg.unattended_worker) {
         if policy.uses_slot() {
@@ -587,7 +608,7 @@ fn access_check(
     let (context, implementation) = if let Some(path) = policy {
         let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
         policy.verify_worker()?;
-        let [entry, _] = policy.resolve_providers(&config.providers)?;
+        let [entry, _] = policy.resolve_with_agents(&config.providers, &config.agents)?;
         (policy.review_with_files(), entry)
     } else {
         let [entry, _] = config.providers.default_pair()?;

@@ -108,15 +108,10 @@ impl Policy {
         } else {
             self.context_budget()
         };
-        let mut result = context::implementation_with_feedback(
-            root,
-            scope,
-            base,
-            task,
-            expanded_task,
-            brief,
-            budget,
-        )?;
+        let mut source = context::Source::new(root, scope, base);
+        source.agent = self.bound_agent(crate::provider::Role::Implement)?;
+        let mut result =
+            context::implementation_with_feedback(&source, task, expanded_task, brief, budget)?;
         let Some(settings) = settings else {
             return Ok(result);
         };
