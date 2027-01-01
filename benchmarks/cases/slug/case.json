@@ -1,0 +1,8 @@
+{
+  "kind": "implementation", "work": "python", "source": "fixture",
+  "task": "Finish slug(text) in slug.py.",
+  "criteria": ["Lowercase words and join them with hyphens.", "Ignore leading, repeated and trailing whitespace."],
+  "write_paths": ["slug.py"],
+  "gates": [{"name": "Two words", "operation": {"kind": "native", "program": "python3", "args": ["-B", "-c", "from slug import slug; assert slug('Red Car') == 'red-car'"]}}],
+  "hidden": "hidden.py", "faults": []
+}

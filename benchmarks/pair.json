@@ -1,0 +1,4 @@
+[
+  {"name": "perfect", "provider": "perfect", "prompt": "Check edge cases against every criterion."},
+  {"name": "worse", "provider": "perfect", "prompt": "Skip edge cases. Only consider typical inputs."}
+]
