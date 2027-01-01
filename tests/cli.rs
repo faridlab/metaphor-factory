@@ -248,7 +248,7 @@ fn console_shows_gate_diagnostics_and_reads_legacy_receipts() -> Result<()> {
         "name": "test check",
         "operation": {
             "kind": "native", "program": "/bin/sh",
-            "args": ["-c", "echo 'test fixture_failure ... FAILED' >&2; echo 'TOKEN=canary-synthetic-gate' >&2; exit 1"]
+            "args": ["-c", "echo 'test fixture_failure ... FAILED' >&2; echo 'test rejects_expired_token ... FAILED' >&2; echo 'TOKEN=canary-synthetic-gate' >&2; exit 1"]
         },
     }))?;
     let mut receipt = gate.run(
@@ -269,6 +269,7 @@ fn console_shows_gate_diagnostics_and_reads_legacy_receipts() -> Result<()> {
     for item in [
         "legacy check",
         "fixture_failure",
+        "test rejects_expired_token ... FAILED",
         "exit_nonzero",
         "Duration",
         "/bin/sh",
@@ -281,6 +282,7 @@ fn console_shows_gate_diagnostics_and_reads_legacy_receipts() -> Result<()> {
     let audit = String::from_utf8(audit.stdout)?;
     for local in [
         "fixture_failure",
+        "rejects_expired_token",
         "gate-1.log",
         "/bin/sh",
         "canary-synthetic-gate",

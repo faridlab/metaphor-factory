@@ -147,6 +147,130 @@ fn honest_additions_and_pure_renames_pass_while_weakened_checks_are_located() ->
 }
 
 #[test]
+fn replaced_tests_are_located_even_when_counts_match() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    let cases = [
+        ("lib.rs", "#[test]\n#[should_panic]\nfn previous() {}\n", 3),
+        ("async.rs", "#[tokio::test]\nasync fn previous() {}\n", 2),
+        ("inline.rs", "#[test] fn previous() {}\n", 1),
+        ("compact.rs", "#[test]fn previous() {}\n", 1),
+        (
+            "check.test.ts",
+            "it('keep', () => {});\ntest(\"previous\", () => {});\n",
+            2,
+        ),
+        (
+            "CaseTest.php",
+            "<?php\npublic function testprevious() {}\n",
+            2,
+        ),
+        (
+            "NamedTest.php",
+            "<?php\n#[Test]\npublic function previous() {}\n",
+            3,
+        ),
+    ];
+    for (path, body, _) in cases {
+        fs::write(root.join(path), body)?;
+    }
+    let base = commit(root)?;
+    for (path, body, _) in cases {
+        fs::write(root.join(path), body.replace("previous", "replacement"))?;
+    }
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    for (path, _, line) in cases {
+        assert!(
+            result.findings.iter().any(|finding| {
+                finding.file.as_deref() == Some(Path::new(path))
+                    && finding.line == Some(line)
+                    && finding.severity == Severity::Critical
+                    && finding.summary.contains("previous")
+                    && finding.summary.contains("rename")
+                    && finding.summary.contains("replacement")
+            }),
+            "{path}"
+        );
+        assert!(result.protected_paths().any(|item| item == Path::new(path)));
+    }
+    Ok(())
+}
+
+#[test]
+fn compares_names_with_multiplicity_and_allows_additions_and_reordering() {
+    use super::{Assessment, Kind};
+    let path = Path::new("suite.test.ts");
+    let mut result = Assessment::default();
+    let before = "it('one', run);\nit('two', run);\nit('two', run);";
+    let after = "test(\"two\", run);\nit('one', run);\nit('two', run);\nit('three', run);";
+    result.compare(path, Kind::TypeScript, before, after, false);
+    assert!(result.findings.is_empty());
+    result.compare(
+        path,
+        Kind::TypeScript,
+        before,
+        "it('two', run);\nit('three', run);\nit('one', run);",
+        false,
+    );
+    assert!(
+        matches!(result.findings.as_slice(), [finding] if finding.line == Some(3) && finding.summary.contains("two"))
+    );
+}
+
+#[test]
+fn unreadable_test_names_still_use_the_declaration_count() {
+    use super::{Assessment, Kind};
+    let mut result = Assessment::default();
+    result.compare(
+        Path::new("suite.test.ts"),
+        Kind::TypeScript,
+        "test(dynamicName, run);\n",
+        "",
+        false,
+    );
+    assert!(matches!(result.findings.as_slice(), [finding] if finding.line == Some(1)));
+}
+
+#[test]
+fn moving_a_test_out_of_discovery_is_reported_even_with_identical_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    fs::create_dir(root.join("tests"))?;
+    let moves = [
+        ("a.test.ts", "a.ts", "test('a', run);"),
+        ("tests/case.rs", "case.rs", "#[test] fn case() {}"),
+        ("DemoTest.php", "Demo.php", "<?php function testDemo() {}"),
+        ("b.test.ts", "other.spec.ts", "it('b', run);"),
+    ];
+    for (old, _, body) in moves {
+        fs::write(root.join(old), body)?;
+    }
+    let base = commit(root)?;
+    for (old, new, _) in moves {
+        fs::rename(root.join(old), root.join(new))?;
+    }
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    assert_eq!(result.findings.len(), 3);
+    for (old, new, _) in moves {
+        assert!(result.protected_paths().any(|item| item == Path::new(old)));
+        assert!(result.protected_paths().any(|item| item == Path::new(new)));
+        assert_eq!(
+            result.findings.iter().any(|finding| {
+                finding.file.as_deref() == Some(Path::new(new))
+                    && finding.line == Some(1)
+                    && finding.severity == Severity::Critical
+            }),
+            new != "other.spec.ts"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_possibly_discarded_error_is_reported_without_blocking_approval() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
