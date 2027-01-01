@@ -218,6 +218,15 @@ pub(crate) fn current() -> Option<Control> {
     ACTIVE.with_borrow(Clone::clone)
 }
 
+/// The context for read-only work beside a run. It obeys the emergency stop.
+/// If the runner dies, no process of this work can hold back a resume.
+pub(crate) fn beside_run() -> Option<Control> {
+    current().map(|control| Control {
+        run: None,
+        ..control
+    })
+}
+
 pub(crate) fn install(control: Option<Control>) -> Scope {
     Scope(ACTIVE.replace(control), std::marker::PhantomData)
 }

@@ -292,7 +292,7 @@ impl Job {
         let (send, result) = mpsc::channel();
         let small = Arc::new(AtomicBool::new(false));
         let flag = small.clone();
-        let control = crate::safety::current();
+        let control = crate::safety::beside_run();
         let _ = std::thread::Builder::new()
             .name("health".into())
             .spawn(move || {
