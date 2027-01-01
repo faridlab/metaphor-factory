@@ -30,3 +30,13 @@ Pattern checks can flag intentional snapshot updates, option defaults that canno
 
 
 Record an owner decision with `run finding accept <run> <finding> --revision <sha> --operator <name> --reason <reason>`, or use `reject` for an inapplicable finding. Repeat a critical finding's summary with `--confirm-finding`. A decision applies to the exact review, revision and policy. Audit includes the reason and disposition. DIT approval evidence lists accepted findings by severity. Keep private material out of reasons. Use a separate DIT task for an accepted risk that needs follow-up.
+
+## Gate repairs
+
+With repairs enabled, each attempt has a round number recorded before the provider starts. Provider retries keep that number. The review belongs to the last passing round. The run retains its approved base throughout, so review and `console patch` cover the complete change. An interrupted implementation or verification still requires [operator recovery](recovery.md). Recovery never replays a round.
+
+Each `round-N` directory holds the committed revision and changed files in `changes.json`, the cumulative `changes.patch`, a check assessment against the base, and separate receipts and logs for the gates that ran. Repairs also record the assessment since the previous commit. If a repair touches a protected path, `protected-path.json` identifies it. Only the final passing receipts enter the handoff.
+
+The repair guard checks both sides of renames, existing tests and snapshots, recognized check configuration and weakening signals. It also protects a project-local execution policy and directly named gate programs and scripts. Detection is file-based. Editing production code in a file that contains tests can trigger a hold. Indirect commands and tests outside the assessment's coverage may escape detection. Task text and general write scope cannot grant an exception.
+
+The implementer receives at most the first and last 4 KiB of redacted gate output, marked as untrusted. The entire prompt must fit the existing 256 KiB limit. A repair with no edits gets an empty commit so the gates can run again. The runner holds if consecutive failures have the same gate name, exit code, normalized redacted log and byte-identical cumulative patch. It ignores receipt timestamps and elapsed time. In the log it masks integer `duration_ms=N` fields and durations in seconds or milliseconds after `failed in`, `finished in` or `completed in`. Line numbers, expected values, other numbers and the patch stay unchanged.

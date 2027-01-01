@@ -15,6 +15,11 @@ use crate::{
 #[derive(Default, Serialize)]
 pub(crate) struct Assessment {
     changed_existing_tests: BTreeSet<PathBuf>,
+    // Keep both sides of renames for the repair guard without changing review receipts.
+    #[serde(skip)]
+    pub(crate) touched: BTreeSet<PathBuf>,
+    #[serde(skip)]
+    protected: BTreeSet<PathBuf>,
     not_checked: BTreeSet<PathBuf>,
     pub(crate) findings: Vec<ReportedFinding>,
 }
@@ -129,42 +134,87 @@ pub(crate) fn assess(
             old
         };
         let path = Path::new(new);
-        let Some(kind) = kind(path).or_else(|| kind(Path::new(old))) else {
+        let original = Path::new(old);
+        result.touched.insert(original.to_owned());
+        result.touched.insert(path.to_owned());
+        if status != "A"
+            && (test_path(original)
+                || matches!(kind(original), Some(Kind::Configuration | Kind::Snapshot))
+                || matches!(
+                    original.file_name().and_then(|name| name.to_str()),
+                    Some("Makefile" | "metaphor.done.json" | "phpcs.xml" | "tsconfig.json")
+                ))
+        {
+            result.protected.insert(original.to_owned());
+        }
+        let Some(file_kind) = kind(path).or_else(|| kind(original)) else {
             result.not_checked.insert(path.to_owned());
             continue;
         };
         if status == "A" {
             let after = git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?;
-            result.compare_signals(path, false, &Signals::new(), &signals(kind, &after));
+            result.compare_signals(path, false, &Signals::new(), &signals(file_kind, &after));
             continue;
         }
         let before = git::text(root, &["show", &format!("{}:{old}", base.as_str())])?;
+        if old != new
+            && let Some(previous) = kind(original)
+            && before.lines().any(|line| test(previous, line.trim()))
+        {
+            result.protected.insert(original.to_owned());
+        }
         let after = if status == "D" {
             String::new()
         } else {
             git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?
         };
-        result.compare(path, kind, &before, &after, status == "D");
+        result.compare(path, file_kind, &before, &after, status == "D");
     }
     Ok(result)
 }
 
+fn known_test_path(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part.as_os_str().to_str(), Some("tests" | "__tests__")))
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                [".test.", ".spec.", "Test.php"]
+                    .iter()
+                    .any(|pattern| name.contains(pattern))
+            })
+}
+
+fn test_path(path: &Path) -> bool {
+    known_test_path(path)
+        || path.components().any(|part| part.as_os_str() == "test")
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.starts_with("test_") || name.contains("_test.") || name.contains("_tests.")
+            })
+}
+
 impl Assessment {
+    pub(crate) fn protected_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.changed_existing_tests
+            .iter()
+            .chain(&self.protected)
+            .chain(
+                self.findings
+                    .iter()
+                    .filter(|finding| finding.severity != Severity::Nit)
+                    .filter_map(|finding| finding.file.as_ref()),
+            )
+    }
+
     fn compare(&mut self, path: &Path, kind: Kind, before: &str, after: &str, deleted: bool) {
         let old = signals(kind, before);
         let new = signals(kind, after);
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        let test_file = old.contains_key(&Signal::Test)
-            || path
-                .components()
-                .any(|part| matches!(part.as_os_str().to_str(), Some("tests" | "__tests__")))
-            || [".test.", ".spec.", "Test.php"]
-                .iter()
-                .any(|name| file_name.contains(name))
-            || kind == Kind::Snapshot;
+        let test_file =
+            old.contains_key(&Signal::Test) || known_test_path(path) || kind == Kind::Snapshot;
         if test_file {
             self.changed_existing_tests.insert(path.to_owned());
         }

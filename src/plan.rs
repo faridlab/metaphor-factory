@@ -14,7 +14,16 @@ pub struct Plan<'a> {
     write_paths: &'a [PathBuf],
     timeout_seconds: u64,
     implementation_attempts: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remediation: Option<RepairPlan>,
     steps: Vec<Step<'a>>,
+}
+
+#[derive(Serialize)]
+struct RepairPlan {
+    gate_attempts: u8,
+    rounds: Vec<u8>,
+    on_repairable_failure: &'static str,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -93,8 +102,18 @@ impl<'a> Plan<'a> {
             write_paths,
             timeout_seconds,
             implementation_attempts,
+            remediation: None,
             steps,
         }
+    }
+
+    pub(crate) fn with_remediation(mut self, gate_attempts: u8) -> Self {
+        self.remediation = (gate_attempts > 0).then(|| RepairPlan {
+            gate_attempts,
+            rounds: (1..=gate_attempts + 1).collect(),
+            on_repairable_failure: "Repair in the same worktree and restart at gate-0. Review only the final passing revision.",
+        });
+        self
     }
 }
 

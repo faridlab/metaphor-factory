@@ -207,7 +207,7 @@ impl Worktree {
     /// # Errors
     /// Returns an error for out-of-scope paths, no changes, or a Git failure.
     pub fn commit(&self, allowed: &[PathBuf]) -> Result<Changes, WorktreeError> {
-        self.commit_with_subject(allowed, "Apply scoped Factory task")
+        self.commit_with_subject(allowed, "Apply scoped Factory task", &self.base)
     }
 
     /// Commit the approved paths with the operator's subject and capture the result.
@@ -218,8 +218,9 @@ impl Worktree {
         &self,
         allowed: &[PathBuf],
         subject: &str,
+        parent: &Revision,
     ) -> Result<Changes, WorktreeError> {
-        self.require_detached_head(&self.base)?;
+        self.require_detached_head(parent)?;
         let status = git::status(&self.path)?;
         let mut paths = Vec::new();
         for entry in status.split_terminator('\0') {
@@ -234,12 +235,16 @@ impl Worktree {
             }
             paths.push(path);
         }
-        if paths.is_empty() {
-            return Err(WorktreeError::NoChanges);
+        let empty = paths.is_empty();
+        if empty {
+            if parent == &self.base {
+                return Err(WorktreeError::NoChanges);
+            }
+        } else {
+            let mut args = vec!["add", "--"];
+            args.extend(paths);
+            git::output(&self.path, &args)?;
         }
-        let mut args = vec!["add", "--"];
-        args.extend(paths);
-        git::output(&self.path, &args)?;
         let staged = git::text(
             &self.path,
             &[
@@ -254,18 +259,24 @@ impl Worktree {
         for path in staged.split_terminator('\0') {
             approve_path(Path::new(path), allowed)?;
         }
-        self.require_detached_head(&self.base)?;
-        git::output(&self.path, &["commit", "-m", subject, "--"])?;
+        self.require_detached_head(parent)?;
+        // A no-op repair gets its own revision so the runner can check for a repeated failure.
+        let mut commit = vec!["commit", "-m", subject];
+        if empty {
+            commit.push("--allow-empty");
+        }
+        commit.push("--");
+        git::output(&self.path, &commit)?;
         let changes = self.capture()?;
         self.require_detached_head(&changes.tested)?;
         let parents = git::text(
             &self.path,
             &["show", "-s", "--format=%P", changes.tested.as_str()],
         )?;
-        if parents.trim() != self.base.as_str() {
+        if parents.trim() != parent.as_str() {
             return Err(WorktreeError::UnexpectedHead);
         }
-        if changes.files.is_empty() {
+        if changes.files.is_empty() && parent == &self.base {
             return Err(WorktreeError::NoChanges);
         }
         for path in &changes.files {

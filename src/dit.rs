@@ -229,7 +229,14 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
     ) -> Result<(), DitError> {
-        self.record_with_revision(claim, id, disposition, None)
+        self.record_with_revision(
+            claim,
+            id,
+            disposition,
+            None,
+            #[cfg(unix)]
+            false,
+        )
     }
 
     pub(crate) fn record_with_revision(
@@ -238,9 +245,14 @@ impl Tracker<'_> {
         id: RunId,
         disposition: Disposition,
         tested: Option<&crate::handoff::Revision>,
+        #[cfg(unix)] verify: bool,
     ) -> Result<(), DitError> {
         #[cfg(unix)]
         let _mutation = self.lock_mutation()?;
+        #[cfg(unix)]
+        if verify {
+            self.verify_claim(claim)?;
+        }
         let (message, status) = match disposition {
             Disposition::ReadyForReview => ("is ready for review", "review"),
             Disposition::Failed => ("did not pass its required steps", "todo"),
@@ -263,16 +275,34 @@ impl Tracker<'_> {
     }
 
     #[cfg(unix)]
+    pub(crate) fn verify_claim(&self, claim: &Claim) -> Result<(), DitError> {
+        if let Self::Shared(shared) = self {
+            return shared.verify_claim(claim);
+        }
+        let current = self.issue_context(&claim.issue_id)?;
+        if current.id != claim.issue_id
+            || current.status != "in_progress"
+            || current.claim.is_none_or(|lease| {
+                lease.state != "live" || lease.by.as_deref() != Some(claim.actor.as_str())
+            })
+        {
+            return Err(DitError::StaleClaim);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
     pub(crate) fn record_result(
         &self,
         claim: &Claim,
         id: RunId,
         disposition: Disposition,
         tested: Option<&crate::handoff::Revision>,
+        verify: bool,
     ) -> Result<(), DitError> {
         match self {
             Self::Shared(shared) => shared.record(claim, id, disposition, tested),
-            _ => self.record_with_revision(claim, id, disposition, tested),
+            _ => self.record_with_revision(claim, id, disposition, tested, verify),
         }
     }
 

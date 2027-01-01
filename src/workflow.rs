@@ -18,8 +18,8 @@ use crate::{
     context::{self, ContextError},
     dit::{Disposition, DitError, Tracker},
     gate_environment::GateEnvironment,
-    gates::{Gate, GateError, verify_revision},
-    handoff::{Draft, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
+    gates::{Gate, GateError, GateRecord, verify_revision},
+    handoff::{Draft, Evidence, GateOutcome, Handoff, HandoffError, ProviderName, Revision},
     integration::Mode,
     isolation::{IsolationError, Worker},
     model_policy::{ModelSelection, ProviderPolicy},
@@ -32,6 +32,15 @@ use crate::{
     worktree::{Changes, RepositoryWriter, Worktree, WorktreeError},
 };
 
+mod repair;
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Remediation {
+    #[serde(default)]
+    gate_attempts: u8,
+}
+
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
@@ -42,6 +51,8 @@ struct PolicyDocument {
     commit_subject: Option<String>,
     timeout_seconds: u64,
     attempts: u8,
+    #[serde(default)]
+    remediation: Remediation,
     gates: Vec<Gate>,
     #[serde(default)]
     metaphor_done: bool,
@@ -56,6 +67,7 @@ struct PolicyDocument {
 pub struct Policy {
     document: PolicyDocument,
     digest: String,
+    policy_path: Option<PathBuf>,
 }
 
 impl Policy {
@@ -68,6 +80,9 @@ impl Policy {
             return Err(WorkflowError::Policy);
         }
         let document: PolicyDocument = serde_json::from_slice(bytes)?;
+        if document.remediation.gate_attempts > 5 {
+            return Err(WorkflowError::RepairLimit);
+        }
         if document.version != 1
             || !(1..=3600).contains(&document.timeout_seconds)
             || !(1..=3).contains(&document.attempts)
@@ -113,7 +128,26 @@ impl Policy {
         for byte in Sha256::digest(bytes) {
             write!(digest, "{byte:02x}").map_err(|_| WorkflowError::Policy)?;
         }
-        Ok(Self { document, digest })
+        Ok(Self {
+            document,
+            digest,
+            policy_path: None,
+        })
+    }
+
+    /// Protect a policy stored inside the project from implementation changes.
+    ///
+    /// # Errors
+    /// Returns an error when an enabled repair policy cannot be located.
+    pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
+        if self.document.remediation.gate_attempts > 0 {
+            self.policy_path = policy
+                .canonicalize()?
+                .strip_prefix(source.canonicalize()?)
+                .ok()
+                .map(Path::to_owned);
+        }
+        Ok(())
     }
 
     /// Return the integration policy and digest of the tested execution policy.
@@ -211,6 +245,7 @@ impl Policy {
                 .then_some(&self.document.completion_environment_variables),
             check_shell,
         )
+        .with_remediation(self.document.remediation.gate_attempts)
     }
 }
 
@@ -244,6 +279,8 @@ pub enum WorkflowError {
         "workflow policy requires approved write paths, gates, a timeout and one to three attempts"
     )]
     Policy,
+    #[error("remediation.gate_attempts must be between zero and five")]
+    RepairLimit,
     #[error(
         "each model selection must use a valid identifier and the provider assigned to its role"
     )]
@@ -375,6 +412,7 @@ fn execute_with_dispatch(
     };
     let writer = RepositoryWriter::acquire(input.source)?;
     let claim = claim_for_dispatch(store, tracker, input.run, item.task.issue(), dispatch)?;
+    let repairs = input.policy.document.remediation.gate_attempts > 0;
     let run = store
         .bind_issue(input.run, claim.issue_id())
         .and_then(|()| store.ensure_current(input.run))
@@ -387,7 +425,7 @@ fn execute_with_dispatch(
         .and_then(|()| store.set_status(input.run, RunStatus::Implementing))
         .map_err(WorkflowError::from)
         .and_then(|()| {
-            let run = || {
+            let run = |cancel: &AtomicBool| {
                 // These are provider calls, so make them only for a claimed task.
                 input
                     .policy
@@ -399,11 +437,12 @@ fn execute_with_dispatch(
                     implementation,
                     reviewer,
                     cancel,
+                    &|| tracker.verify_claim(&claim),
                 )
             };
             match tracker {
-                Tracker::Shared(shared) => shared.with_renewal(&claim, cancel, run),
-                _ => run(),
+                Tracker::Shared(shared) => shared.with_renewal(&claim, cancel, repairs, run),
+                _ => run(cancel),
             }
         });
     let disposition = if run.is_ok() {
@@ -412,7 +451,7 @@ fn execute_with_dispatch(
         Disposition::Failed
     };
     let tested = run.as_ref().ok().map(|ready| &ready.tested);
-    let recorded = tracker.record_result(&claim, input.run, disposition, tested);
+    let recorded = tracker.record_result(&claim, input.run, disposition, tested, repairs);
     let run = run.and_then(|ready| {
         if recorded.is_ok() && input.policy.document.metaphor_done {
             store.set_status(input.run, RunStatus::Checking)?;
@@ -427,7 +466,23 @@ fn execute_with_dispatch(
         }
         Ok(ready)
     });
-    let status = match (&run, &recorded) {
+    store.set_status(input.run, final_status(&run, &recorded))?;
+    match (run, recorded) {
+        (Ok(ready), Ok(())) => Ok(ready),
+        (Err(run), Ok(())) => Err(run),
+        (Ok(_), Err(error)) => Err(error.into()),
+        (Err(run), Err(tracker)) => Err(WorkflowError::TrackerUpdate {
+            run: Box::new(run),
+            tracker,
+        }),
+    }
+}
+
+fn final_status(
+    run: &Result<ReviewReady, WorkflowError>,
+    recorded: &Result<(), DitError>,
+) -> RunStatus {
+    match (run, recorded) {
         (_, Err(_)) => RunStatus::TrackerHeld,
         (Ok(ready), Ok(())) if !ready.review.blocks_approval() => RunStatus::AwaitingApproval,
         (Ok(_), Ok(())) => RunStatus::ChangesRequired,
@@ -442,16 +497,6 @@ fn execute_with_dispatch(
         ) => RunStatus::Cancelled,
         (Err(WorkflowError::GateHeld(_)), Ok(())) => RunStatus::GateHeld,
         (Err(_), Ok(())) => RunStatus::Failed,
-    };
-    store.set_status(input.run, status)?;
-    match (run, recorded) {
-        (Ok(ready), Ok(())) => Ok(ready),
-        (Err(run), Ok(())) => Err(run),
-        (Ok(_), Err(error)) => Err(error.into()),
-        (Err(run), Err(tracker)) => Err(WorkflowError::TrackerUpdate {
-            run: Box::new(run),
-            tracker,
-        }),
     }
 }
 
@@ -638,6 +683,7 @@ fn stages(
     implementation: &mut impl Adapter,
     reviewer: &mut impl Adapter,
     cancel: &AtomicBool,
+    verify_claim: &dyn Fn() -> Result<(), DitError>,
 ) -> Result<ReviewReady, WorkflowError> {
     let checkout =
         Worktree::allocate_with_writer(writer, &input.state_dir.join("worktrees"), input.run)?;
@@ -671,182 +717,312 @@ fn stages(
         &artifact_dir.join("implementation-context.json"),
         &project.snapshot,
     )?;
-    implement(
+    let limit = input.policy.document.remediation.gate_attempts;
+    let mut round = Round {
         store,
         input,
-        &checkout,
-        implementation,
-        &project.prompt,
+        checkout: &checkout,
         cancel,
-    )?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(WorkflowError::Cancelled);
-    }
-    let allowed = &input.policy.document.write_paths;
-    let changes = match &input.policy.document.commit_subject {
-        Some(subject) => checkout.commit_with_subject(allowed, subject)?,
-        None => checkout.commit(allowed)?,
+        verify_claim,
+        number: (limit > 0).then_some(1),
+        artifacts: &artifacts,
     };
-    store.set_status(input.run, RunStatus::Checking)?;
-    verify_and_review(
-        store, input, &checkout, &changes, &artifacts, reviewer, cancel,
-    )
-}
-
-fn implement(
-    store: &Store,
-    input: &Inputs<'_>,
-    checkout: &Worktree,
-    adapter: &mut impl Adapter,
-    prompt: &str,
-    cancel: &AtomicBool,
-) -> Result<RecordedAttempt, WorkflowError> {
-    let request = Request {
-        role: Role::Implement,
-        checkout: checkout.path(),
-        prompt,
-    };
-    let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
-    let limit = input.policy.document.attempts;
-    for attempt in 1..=limit {
-        match store.execute_selected(
-            input.run,
-            adapter,
-            &request,
-            timeout,
-            cancel,
-            input.policy.model(Role::Implement),
-        ) {
-            Ok(result) => return Ok(result),
-            Err(StoreError::Execution(ExecutionError::Cancelled)) => {
-                return Err(WorkflowError::Cancelled);
+    let mut parent = checkout.base().clone();
+    let mut prompt = project.prompt.clone();
+    let mut previous = None;
+    let mut protected = repair::definitions(input.policy, checkout.path());
+    loop {
+        let directory = round.directory();
+        if round.number.is_some() {
+            fs::create_dir(input.state_dir.join(&directory))?;
+        }
+        let changes = round.implement(implementation, &prompt, &parent)?;
+        store.set_status(input.run, RunStatus::Checking)?;
+        let patch = if round.number.is_some() {
+            repair::record(
+                input,
+                &checkout,
+                &directory,
+                &parent,
+                &changes,
+                &mut protected,
+            )?
+        } else {
+            String::new()
+        };
+        match round.verify(&changes.tested, &directory)? {
+            Verification::Passed(records, evidence) => {
+                return round.review(&changes, reviewer, &records, evidence);
             }
-            Err(
-                error @ StoreError::Execution(
-                    ExecutionError::TimedOut | ExecutionError::Protocol(ProviderError::Failed),
-                ),
-            ) => {
-                if attempt == limit || input.worker.is_some() {
-                    return Err(WorkflowError::Exhausted(error));
+            Verification::Failed(failure) => {
+                let Some(number) = round.number.filter(|number| *number <= limit) else {
+                    return Err(WorkflowError::GateHeld(failure.name));
+                };
+                let signature = repair::signature(&failure, &patch);
+                if previous.as_ref() == Some(&signature) {
+                    return Err(WorkflowError::GateHeld(format!(
+                        "{} (repeated failure and unchanged diff)",
+                        failure.name
+                    )));
                 }
-                if !checkout
-                    .capture()
-                    .is_ok_and(|changes| &changes.tested == checkout.base())
-                {
-                    return Err(error.into());
-                }
+                previous = Some(signature);
+                parent = changes.tested;
+                round.number = Some(number + 1);
+                prompt = repair::prompt(input, &project.prompt, number + 1, &patch, &failure)?;
+                store.set_status(input.run, RunStatus::Implementing)?;
             }
-            Err(error) => return Err(error.into()),
         }
     }
-    Err(WorkflowError::Policy)
 }
 
-fn verify_and_review(
-    store: &Store,
-    input: &Inputs<'_>,
-    checkout: &Worktree,
-    changes: &Changes,
-    artifacts: &Path,
-    reviewer: &mut impl Adapter,
-    cancel: &AtomicBool,
-) -> Result<ReviewReady, WorkflowError> {
-    let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
-    let mut records = Vec::new();
-    let mut evidence = Vec::new();
-    for (index, gate) in input.policy.document.gates.iter().enumerate() {
-        let artifact = artifacts.join(format!("gate-{index}.json"));
-        let mut record = gate.run_with_worker(
-            checkout.path(),
-            &changes.tested,
-            input.environment,
-            timeout,
-            cancel,
-            input.worker,
-        )?;
-        record.bind_policy(&input.policy.digest);
-        record.persist(&input.state_dir.join(&artifact))?;
-        if record.cancelled() {
+struct Round<'a> {
+    store: &'a Store,
+    input: &'a Inputs<'a>,
+    checkout: &'a Worktree,
+    cancel: &'a AtomicBool,
+    verify_claim: &'a dyn Fn() -> Result<(), DitError>,
+    number: Option<u8>,
+    artifacts: &'a Path,
+}
+
+enum Verification {
+    Passed(Vec<GateRecord>, Vec<Evidence>),
+    Failed(Box<GateRecord>),
+}
+
+impl Round<'_> {
+    fn directory(&self) -> PathBuf {
+        self.number.map_or_else(
+            || self.artifacts.to_owned(),
+            |n| self.artifacts.join(format!("round-{n}")),
+        )
+    }
+
+    fn check_owner(&self) -> Result<(), WorkflowError> {
+        if self.cancel.load(Ordering::Relaxed) {
             return Err(WorkflowError::Cancelled);
         }
-        if record.outcome != GateOutcome::Passed {
-            return Err(WorkflowError::GateHeld(record.name));
+        if self.number.is_some() {
+            self.store.ensure_current(self.input.run)?;
+            (self.verify_claim)()?;
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(WorkflowError::Cancelled);
+            }
         }
-        evidence.push(record.evidence(artifact));
-        records.push(record);
+        Ok(())
     }
-    let handoff = Handoff::try_from(Draft {
-        version: 1,
-        run_id: input.run.get(),
-        source: ProviderName::Codex,
-        reviewer: ProviderName::Claude,
-        base: changes.base.clone(),
-        tested: changes.tested.clone(),
-        environment: input.environment.to_owned(),
-        changed_files: changes.files.clone(),
-        evidence,
-        remaining_work: Vec::new(),
-    })?;
-    let handoff_path = input.state_dir.join(artifacts).join("handoff.json");
-    write_record(&handoff_path, &handoff)?;
-    let patch = checkout.patch(&changes.tested)?;
-    let checks = assess_checks(input, checkout, changes, artifacts)?;
-    let body = format!(
-        "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n{patch}",
-        input.task,
-        serde_json::to_string(&handoff)?,
-        serde_json::to_string(&checks)?,
-    );
-    if body.len() > MAX_INPUT_BYTES {
-        return Err(WorkflowError::Input);
+
+    fn implement(
+        &self,
+        adapter: &mut impl Adapter,
+        prompt: &str,
+        parent: &Revision,
+    ) -> Result<Changes, WorkflowError> {
+        let policy = &self.input.policy.document;
+        self.invoke(adapter, prompt, parent)?;
+        self.check_owner()?;
+        let subject = policy
+            .commit_subject
+            .as_deref()
+            .unwrap_or("Apply scoped Factory task");
+        Ok(self
+            .checkout
+            .commit_with_subject(&policy.write_paths, subject, parent)?)
     }
-    let review = context::assemble(checkout.path(), input.scope, Role::Review, &body, None)?;
-    write_record(
-        &input.state_dir.join(artifacts).join("review-context.json"),
-        &review.snapshot,
-    )?;
-    store.set_status(input.run, RunStatus::Reviewing)?;
-    let result = store.execute_selected(
-        input.run,
-        reviewer,
-        &Request {
-            role: Role::Review,
+
+    fn invoke(
+        &self,
+        adapter: &mut impl Adapter,
+        prompt: &str,
+        parent: &Revision,
+    ) -> Result<RecordedAttempt, WorkflowError> {
+        let Self {
+            store,
+            input,
+            checkout,
+            cancel,
+            ..
+        } = *self;
+        let request = Request {
+            role: Role::Implement,
             checkout: checkout.path(),
-            prompt: &review.prompt,
-        },
-        timeout,
-        cancel,
-        input.policy.model(Role::Review),
-    )?;
-    let review = store.record_review_with_checks(
-        input.run,
-        &ReviewInput {
-            checkout: checkout.path(),
-            policy: &input.policy.digest,
-            handoff: &handoff,
-            gates: &records,
-            result: &result,
-            blocking_severity: input.policy.document.review.blocking_severity,
-            reviewed_context: &review.snapshot.instructions,
-        },
-        checks,
-        input.policy.requires_pull_request(),
-    )?;
-    write_record(
-        &input.state_dir.join(artifacts).join("review-status.json"),
-        &serde_json::json!({"findings": review.findings.len()}),
-    )?;
-    write_record(
-        &input.state_dir.join(artifacts).join("review-details.json"),
-        &review,
-    )?;
-    Ok(ReviewReady {
-        run: input.run,
-        tested: changes.tested.clone(),
-        worktree: checkout.path().to_path_buf(),
-        handoff: handoff_path,
-        review,
-    })
+            prompt,
+        };
+        let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
+        let limit = input.policy.document.attempts;
+        for attempt in 1..=limit {
+            if self.number.is_some() {
+                self.check_owner()?;
+                verify_revision(checkout.path(), parent)?;
+            }
+            match store.execute_round(
+                input.run,
+                adapter,
+                &request,
+                timeout,
+                cancel,
+                (input.policy.model(Role::Implement), self.number),
+            ) {
+                Ok(result) => return Ok(result),
+                Err(StoreError::Execution(ExecutionError::Cancelled)) => {
+                    return Err(WorkflowError::Cancelled);
+                }
+                Err(
+                    error @ StoreError::Execution(
+                        ExecutionError::TimedOut | ExecutionError::Protocol(ProviderError::Failed),
+                    ),
+                ) => {
+                    if attempt == limit || input.worker.is_some() {
+                        return Err(WorkflowError::Exhausted(error));
+                    }
+                    if !checkout
+                        .capture()
+                        .is_ok_and(|changes| &changes.tested == parent)
+                    {
+                        return Err(error.into());
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(WorkflowError::Policy)
+    }
+
+    fn verify(&self, tested: &Revision, artifacts: &Path) -> Result<Verification, WorkflowError> {
+        let Self {
+            input,
+            checkout,
+            cancel,
+            ..
+        } = *self;
+        let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
+        let mut records = Vec::new();
+        let mut evidence = Vec::new();
+        for (index, gate) in input.policy.document.gates.iter().enumerate() {
+            if self.number.is_some() {
+                gate.verify_target(checkout.path(), input.orcargo)?;
+            }
+            let artifact = artifacts.join(format!("gate-{index}.json"));
+            let mut record = gate.run_with_worker(
+                checkout.path(),
+                tested,
+                input.environment,
+                timeout,
+                cancel,
+                input.worker,
+            )?;
+            record.bind_policy(&input.policy.digest);
+            record.persist(&input.state_dir.join(&artifact))?;
+            if record.cancelled() {
+                return Err(WorkflowError::Cancelled);
+            }
+            if record.outcome != GateOutcome::Passed {
+                if self.number.is_some() && gate.repairable(&record, input.worker.is_some()) {
+                    return Ok(Verification::Failed(Box::new(record)));
+                }
+                return Err(WorkflowError::GateHeld(record.name));
+            }
+            evidence.push(record.evidence(artifact));
+            records.push(record);
+        }
+        Ok(Verification::Passed(records, evidence))
+    }
+
+    fn review(
+        &self,
+        changes: &Changes,
+        reviewer: &mut impl Adapter,
+        records: &[GateRecord],
+        evidence: Vec<Evidence>,
+    ) -> Result<ReviewReady, WorkflowError> {
+        let Self {
+            store,
+            input,
+            checkout,
+            artifacts,
+            cancel,
+            ..
+        } = *self;
+        let timeout = Duration::from_secs(input.policy.document.timeout_seconds);
+        if self.number.is_some() {
+            self.check_owner()?;
+        }
+        let handoff = Handoff::try_from(Draft {
+            version: 1,
+            run_id: input.run.get(),
+            source: ProviderName::Codex,
+            reviewer: ProviderName::Claude,
+            base: changes.base.clone(),
+            tested: changes.tested.clone(),
+            environment: input.environment.to_owned(),
+            changed_files: changes.files.clone(),
+            evidence,
+            remaining_work: Vec::new(),
+        })?;
+        let handoff_path = input.state_dir.join(artifacts).join("handoff.json");
+        write_record(&handoff_path, &handoff)?;
+        let patch = checkout.patch(&changes.tested)?;
+        let checks = assess_checks(input, checkout, changes, artifacts)?;
+        let body = format!(
+            "Acceptance criteria:\n{}\n\nValidated handoff:\n{}\n\nRead test and check changes first.\nIndependent check assessment:\n{}\n\nGit patch:\n{patch}",
+            input.task,
+            serde_json::to_string(&handoff)?,
+            serde_json::to_string(&checks)?,
+        );
+        if body.len() > MAX_INPUT_BYTES {
+            return Err(WorkflowError::Input);
+        }
+        let review = context::assemble(checkout.path(), input.scope, Role::Review, &body, None)?;
+        write_record(
+            &input.state_dir.join(artifacts).join("review-context.json"),
+            &review.snapshot,
+        )?;
+        store.set_status(input.run, RunStatus::Reviewing)?;
+        let result = store.execute_round(
+            input.run,
+            reviewer,
+            &Request {
+                role: Role::Review,
+                checkout: checkout.path(),
+                prompt: &review.prompt,
+            },
+            timeout,
+            cancel,
+            (input.policy.model(Role::Review), self.number),
+        )?;
+        if self.number.is_some() {
+            self.check_owner()?;
+        }
+        let review = store.record_review_with_checks(
+            input.run,
+            &ReviewInput {
+                checkout: checkout.path(),
+                policy: &input.policy.digest,
+                handoff: &handoff,
+                gates: records,
+                result: &result,
+                blocking_severity: input.policy.document.review.blocking_severity,
+                reviewed_context: &review.snapshot.instructions,
+            },
+            checks,
+            input.policy.requires_pull_request(),
+        )?;
+        write_record(
+            &input.state_dir.join(artifacts).join("review-status.json"),
+            &serde_json::json!({"findings": review.findings.len()}),
+        )?;
+        write_record(
+            &input.state_dir.join(artifacts).join("review-details.json"),
+            &review,
+        )?;
+        Ok(ReviewReady {
+            run: input.run,
+            tested: changes.tested.clone(),
+            worktree: checkout.path().to_path_buf(),
+            handoff: handoff_path,
+            review,
+        })
+    }
 }
 
 fn assess_checks(
@@ -868,14 +1044,16 @@ fn assess_checks(
 }
 
 fn write_record(path: &Path, record: &impl Serialize) -> Result<(), WorkflowError> {
-    use std::os::unix::fs::OpenOptionsExt;
+    write_private(path, &serde_json::to_vec_pretty(record)?)
+}
 
-    let bytes = serde_json::to_vec_pretty(record)?;
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), WorkflowError> {
+    use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)?
-        .write_all(&bytes)?;
+        .write_all(bytes)?;
     Ok(())
 }

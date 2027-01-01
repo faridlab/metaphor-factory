@@ -30,11 +30,13 @@ impl<'a> Prepared<'a> {
     pub(crate) fn read(spec: &'a ExecutionSpec, config: &'a Config) -> anyhow::Result<Self> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
+        let mut decoded = Policy::decode(&policy)?;
+        decoded.bind_path(&selected.project_root, &spec.policy)?;
         Ok(Self {
             config,
             spec,
             selected,
-            policy: Policy::decode(&policy)?,
+            policy: decoded,
             policy_digest: Sha256::digest(&policy).into(),
             task: String::from_utf8(read_input(&spec.task)?)?,
             base: spec.base.clone().try_into()?,

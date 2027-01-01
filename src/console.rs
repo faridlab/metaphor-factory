@@ -207,6 +207,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         let duration = attempt
             .duration_seconds
             .map_or_else(|| "in progress".to_owned(), |seconds| format!("{seconds}s"));
+        if let Some(round) = attempt.round {
+            write!(out, "Round {round}  ")?;
+        }
         writeln!(
             out,
             "Attempt {}  {}  {}  {}  {} events",
@@ -243,6 +246,14 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
     }
     let artifacts = directory(config, id);
     if artifacts.try_exists()? {
+        if let Some(last) = audit
+            .attempts
+            .iter()
+            .filter_map(|attempt| attempt.round)
+            .max()
+        {
+            round_receipts(&artifacts, last, out)?;
+        }
         gate_receipts(&artifacts, out)?;
         if artifacts.join("plan.json").try_exists()? {
             writeln!(out, "Execution plan  console plan {}", id.get())?;
@@ -322,6 +333,29 @@ fn show_findings(review: &Findings, out: &mut impl Write) -> anyhow::Result<()> 
         if let Finding::Legacy(message) = finding {
             writeln!(out, "  - {}", printable(message))?;
         }
+    }
+    Ok(())
+}
+
+fn round_receipts(artifacts: &Path, last: u8, out: &mut impl Write) -> anyhow::Result<()> {
+    for round in 1..=last {
+        let dir = artifacts.join(format!("round-{round}"));
+        writeln!(out, "Round {round}")?;
+        let changes = dir.join("changes.json");
+        if changes.try_exists()? {
+            let details: serde_json::Value = serde_json::from_slice(&read_input(&changes)?)?;
+            writeln!(
+                out,
+                "  Revision  {}",
+                printable(details["tested"].as_str().unwrap_or_default())
+            )?;
+        }
+        let protected = dir.join("protected-path.json");
+        if protected.try_exists()? {
+            let path: String = serde_json::from_slice(&read_input(&protected)?)?;
+            writeln!(out, "  Protected path changed  {}", printable(&path))?;
+        }
+        gate_receipts(&dir, out)?;
     }
     Ok(())
 }
@@ -420,16 +454,20 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
         .state_dir()
         .join("worktrees")
         .join(format!("run-{}", id.get()));
-    let result = Command::new("git")
-        .args([
-            "--no-pager",
-            "show",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            details.tested.as_str(),
-            "--",
-        ])
+    let mut git = Command::new("git");
+    let cumulative = directory(config, id).join("round-1").try_exists()?;
+    git.args([
+        "--no-pager",
+        if cumulative { "diff" } else { "show" },
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+    ]);
+    if cumulative {
+        git.args(["--no-renames", details.base.as_str()]);
+    }
+    let result = git
+        .args([details.tested.as_str(), "--"])
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")

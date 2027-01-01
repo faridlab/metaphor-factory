@@ -39,6 +39,8 @@ pub struct AttemptAudit {
     pub finished_at: Option<String>,
     pub duration_seconds: Option<i64>,
     pub event_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -162,7 +164,9 @@ impl Store {
             let mut query = db.prepare(&format!(
                 "SELECT a.id, {role}, a.status, a.started_at, a.finished_at,
                         MAX(0, unixepoch(a.finished_at) - unixepoch(a.started_at)),
-                        (SELECT COUNT(*) FROM attempt_events e WHERE e.attempt_id = a.id)
+                        (SELECT COUNT(*) FROM attempt_events e WHERE e.attempt_id = a.id),
+                        (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
+                         WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-6]' ORDER BY e.id LIMIT 1)
                  FROM attempts a WHERE a.run_id = ?1 ORDER BY a.id"
             ))?;
             report.attempts = query
@@ -175,6 +179,7 @@ impl Store {
                         finished_at: row.get(4)?,
                         duration_seconds: row.get(5)?,
                         event_count: row.get(6)?,
+                        round: row.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;

@@ -194,6 +194,10 @@ impl GateRecord {
         }
     }
 
+    pub(crate) fn redacted_log(&self) -> &str {
+        &self.log
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.diagnostics
             .as_ref()
@@ -277,6 +281,53 @@ pub enum GateError {
 impl Gate {
     pub(crate) fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn repairable(&self, record: &GateRecord, isolated: bool) -> bool {
+        // Container engines reserve these exits for a failure to start the check.
+        if isolated && matches!(record.exit_code, Some(125..=127)) {
+            return false;
+        }
+        record.outcome == GateOutcome::Failed
+            && record.exit_code.is_some_and(|code| code != 0)
+            && record
+                .diagnostics
+                .as_ref()
+                .and_then(|data| data.failure_reason)
+                == Some(GateFailure::ExitNonzero)
+            && self.verify_worker().is_ok()
+    }
+
+    pub(crate) fn definition_paths(&self) -> Vec<&Path> {
+        match &self.operation {
+            Operation::Orcargo { config, .. } => vec![config],
+            Operation::Native { program, args } => {
+                let mut paths = vec![Path::new(program)];
+                for pair in args.windows(2) {
+                    if pair[0] == "--config" {
+                        paths.push(Path::new(&pair[1]));
+                    }
+                }
+                paths.extend(
+                    args.iter()
+                        .filter_map(|arg| arg.strip_prefix("--config=").map(Path::new)),
+                );
+                let executable = Path::new(program)
+                    .file_name()
+                    .and_then(|name| name.to_str());
+                if matches!(
+                    executable,
+                    Some("sh" | "bash" | "zsh" | "python" | "python3" | "node" | "php" | "ruby")
+                ) && !args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "-c" | "-e" | "-m"))
+                    && let Some(script) = args.iter().find(|arg| !arg.starts_with('-'))
+                {
+                    paths.push(Path::new(script));
+                }
+                paths
+            }
+        }
     }
 
     pub(crate) fn step_kind(&self) -> crate::plan::StepKind {
