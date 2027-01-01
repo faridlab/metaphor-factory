@@ -31,6 +31,8 @@ On Linux use a command. On macOS a command is also available. Replace the exampl
 
 The second example is the value of `notifications`. Factory launches the executable directly from `/` with an empty environment. It passes the arguments literally and writes the message to standard input until EOF. Exit zero means success. Factory discards standard output and standard error. A command runs with the operator's permissions. Get the owner's approval before forwarding anything to an outside service. Keep credentials in the delivery tool, outside Factory, its arguments and configuration.
 
+For a pinned program with a versioned JSON protocol, see [notification extensions](program-extensions.md). This channel uses the same outbox. It requires the supervisor to be running and cannot deliver during an emergency stop.
+
 ## Delivery and inspection
 
 Run these commands from the directory containing the operator's `factory.json`. With another file, add `--config "$CONFIG"` after `metaphor-factory`, including when following a command in a notice.

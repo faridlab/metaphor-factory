@@ -955,7 +955,7 @@ impl Tracker<'_> {
     }
 
     #[cfg(unix)]
-    fn lock_mutation(&self) -> Result<crate::store::LocalLease, DitError> {
+    pub(crate) fn lock_mutation(&self) -> Result<crate::store::LocalLease, DitError> {
         let path = match self {
             Self::Checkout(path) => (*path).to_owned(),
             Self::Registered(_) | Self::Shared(_) => self.workspace_location()?.1,

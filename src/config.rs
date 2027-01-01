@@ -19,6 +19,9 @@ pub(crate) struct Config {
     allowed_git_filters: std::collections::BTreeSet<String>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) fault_sources: BTreeMap<String, metaphor_factory::faults::Source>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) preview: Option<metaphor_factory::preview::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -92,6 +95,9 @@ pub(crate) enum ConfigError {
     )]
     Notifications,
     #[cfg(unix)]
+    #[error("invalid fault source or configuration inside Git")]
+    FaultSource,
+    #[cfg(unix)]
     #[error("invalid operator preview configuration: {0}")]
     Preview(#[source] anyhow::Error),
     #[cfg(unix)]
@@ -123,6 +129,14 @@ impl Config {
         }
         if config.state_dir.as_os_str().is_empty() {
             return Err(ConfigError::EmptyStateDir);
+        }
+        #[cfg(unix)]
+        if config
+            .fault_sources
+            .iter()
+            .any(|(name, source)| !source.valid(&path, name))
+        {
+            return Err(ConfigError::FaultSource);
         }
         #[cfg(unix)]
         if let Some(settings) = &config.preview {
@@ -161,6 +175,12 @@ impl Config {
         config.state_dir = parent.join(config.state_dir);
         #[cfg(unix)]
         std::mem::take(&mut config.extensions).bind(&path, &mut config.providers)?;
+        #[cfg(unix)]
+        if let Some(settings) = &mut config.notifications
+            && !settings.bind_extension(&config.providers)
+        {
+            return Err(ConfigError::Notifications);
+        }
         #[cfg(unix)]
         for workflow in &mut config.workflows {
             workflow.path = parent.join(&workflow.path);

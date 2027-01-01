@@ -372,7 +372,7 @@ impl Scenario {
 
 // Stream the tested blobs directly, bypassing checkout filters, ignored build
 // products and Git links. Refuse trees that cannot be reproduced as regular files.
-fn populate(
+pub(crate) fn populate(
     source: &Path,
     tested: &Revision,
     root: &Path,

@@ -45,6 +45,7 @@ impl Policy {
     ) -> Result<[&'a Entry; 2], WorkflowError> {
         self.require_route()?;
         if !self.uses_agents() {
+            self.bind_programs(registry)?;
             return registry.resolve(self.document.providers.as_mut());
         }
         self.agents.clear();
@@ -57,6 +58,7 @@ impl Policy {
         catalogue: &Catalogue,
     ) -> Result<[&'a Entry; 2], WorkflowError> {
         self.require_route()?;
+        self.bind_programs(registry)?;
         let entries = registry.resolve(self.document.providers.as_mut())?;
         let mut bound = BTreeMap::new();
         let mut errors = Vec::new();
@@ -114,6 +116,20 @@ impl Policy {
         self.document.extensions.as_ref()
     }
 
+    fn bind_programs(&mut self, registry: &Registry) -> Result<(), WorkflowError> {
+        for gate in &mut self.document.gates {
+            gate.bind_extension(registry)?;
+        }
+        Ok(())
+    }
+
+    fn programs(&self) -> impl Iterator<Item = (&str, &crate::extensions::program::Program)> {
+        self.document
+            .gates
+            .iter()
+            .filter_map(|gate| Some((gate.name(), gate.program()?)))
+    }
+
     fn grants(&self) -> impl Iterator<Item = (&'static str, &crate::extensions::Grant)> {
         self.agents
             .iter()
@@ -122,7 +138,12 @@ impl Policy {
     }
 
     pub(super) fn extension_plan(&self) -> BTreeMap<&'static str, serde_json::Value> {
-        self.grants().map(|(role, g)| (role, g.plan())).collect()
+        let mut plan: BTreeMap<_, _> = self.grants().map(|(role, g)| (role, g.plan())).collect();
+        let gates: BTreeMap<_, _> = self.programs().map(|(name, p)| (name, p.plan())).collect();
+        if !gates.is_empty() {
+            plan.insert("gates", serde_json::json!(gates));
+        }
+        plan
     }
 
     /// Bind queued and resumed work to the effective operator registrations.
@@ -131,6 +152,12 @@ impl Policy {
     /// Rejects paths that cannot be encoded in the fingerprint.
     pub fn extension_digest(&self) -> Result<Option<String>, serde_json::Error> {
         let selected: BTreeMap<_, _> = self.grants().collect();
+        let programs: BTreeMap<_, _> = self.programs().collect();
+        if !programs.is_empty() {
+            return Ok(Some(super::digest(&serde_json::to_vec(&(
+                selected, programs,
+            ))?)));
+        }
         if selected.is_empty() {
             return Ok(None);
         }
@@ -142,6 +169,14 @@ impl Policy {
     /// # Errors
     /// Rejects a different project or a changed skill.
     pub fn verify_extensions(&self, source: &std::path::Path) -> Result<(), WorkflowError> {
+        if self
+            .document
+            .gates
+            .iter()
+            .any(|gate| gate.is_extension() && gate.program().is_none())
+        {
+            return Err(crate::gates::GateError::Extension.into());
+        }
         for (_, grant) in self.grants() {
             grant.verify_project(source)?;
             grant.guidance()?;

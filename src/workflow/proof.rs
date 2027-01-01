@@ -109,7 +109,8 @@ impl Proof {
             tested,
             outcome,
         )?;
-        (record.environment == input.environment
+        (gate.matches_extension(&record)
+            && record.environment == input.environment
             && record.image_digest.as_deref()
                 == input.worker.map(crate::isolation::Worker::image_digest))
         .then_some(record)
