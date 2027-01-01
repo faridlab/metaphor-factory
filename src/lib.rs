@@ -34,12 +34,16 @@ pub mod gates;
 mod git;
 pub mod handoff;
 #[cfg(unix)]
+pub mod health;
+#[cfg(unix)]
 pub mod integration;
 #[cfg(unix)]
 pub mod isolation;
 #[cfg(unix)]
 pub mod limits;
 pub mod model_policy;
+#[cfg(unix)]
+pub mod notify;
 #[cfg(unix)]
 pub mod overlap;
 #[cfg(unix)]

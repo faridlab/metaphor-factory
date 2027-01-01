@@ -30,6 +30,7 @@ pub enum Disposition<'a> {
     NeedsInput(&'a str),
     ReadyForReview,
     PlanPending,
+    NotReproduced,
     Failed,
     OwnerStopped,
 }
@@ -43,6 +44,10 @@ impl Disposition<'_> {
         let (message, status) = match self {
             Self::ReadyForReview => ("is ready for review", "review"),
             Self::NeedsInput(message) => (message, "todo"),
+            Self::NotReproduced => (
+                "could not reproduce the fault. Please provide a failing example and exact reproduction steps. See the evidence in the run audit",
+                "todo",
+            ),
             Self::PlanPending => ("needs owner approval of the technical plan", "todo"),
             Self::OwnerStopped => ("was stopped by the owner", "todo"),
             Self::Failed => ("did not pass its required steps", "todo"),
@@ -168,6 +173,8 @@ pub(crate) struct IssueIdentity {
     pub(crate) status: String,
     #[serde(default)]
     priority: serde_json::Value,
+    #[serde(default)]
+    labels: serde_json::Value,
     pub(crate) claim: Option<ClaimMetadata>,
 }
 
@@ -430,6 +437,8 @@ impl Tracker<'_> {
             Disposition::ReadyForReview
         } else if let Some(comment) = question {
             Disposition::NeedsInput(comment)
+        } else if store.not_reproduced(run)? {
+            Disposition::NotReproduced
         } else {
             Disposition::OwnerStopped
         };
@@ -604,6 +613,10 @@ impl Tracker<'_> {
             approval.policy,
             key
         );
+        if let Some(comment) = &approval.bugfix {
+            evidence.push(' ');
+            evidence.push_str(comment);
+        }
         if !approval.accepted_findings.is_empty() {
             use std::fmt::Write as _;
             evidence.push_str(" Accepted findings by severity:");
@@ -739,6 +752,41 @@ impl Tracker<'_> {
             body["text"].as_str().ok_or(DitError::IncompleteCriteria)?,
             &acceptance,
         ))
+    }
+
+    /// Check a repair label against the bound issue before taking a claim.
+    ///
+    /// # Errors
+    /// Returns an error if the current issue identity or its metadata cannot be read.
+    #[cfg(unix)]
+    pub fn has_repair_label(
+        &self,
+        number: NonZeroU32,
+        reference: &str,
+        label: &str,
+    ) -> Result<bool, DitError> {
+        if let Self::Shared(shared) = self {
+            shared.refresh()?;
+        }
+        let current = self.issue_context(reference)?;
+        if current.id != reference || current.number != Some(number) {
+            return Err(DitError::IssueIdentity);
+        }
+        if current.status != "todo" {
+            return Ok(false);
+        }
+        if let Some(labels) = current.labels.as_array() {
+            return Ok(labels.iter().any(|item| item == label));
+        }
+        // Older pages omit labels. Only read the field in the issue header.
+        let output = self.invoke(None, "issue", &["show", reference])?;
+        let detail = std::str::from_utf8(&output).map_err(|_| DitError::IssueIdentity)?;
+        Ok(detail
+            .lines()
+            .take_while(|line| !line.trim().is_empty())
+            .take(5)
+            .find_map(|line| line.trim_start().strip_prefix("labels:"))
+            .is_some_and(|labels| labels.split(',').any(|item| item.trim() == label)))
     }
 
     /// Verify a priority exception against the current tracker snapshot.

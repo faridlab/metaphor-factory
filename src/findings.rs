@@ -168,6 +168,7 @@ impl Key {
 
 #[derive(Default)]
 struct History {
+    summaries: Vec<FindingSummary>,
     groups: BTreeMap<Key, Matches>,
     reviews: BTreeMap<String, BTreeSet<(String, i64)>>,
     findings_left_out: usize,
@@ -179,7 +180,33 @@ pub struct Report {
     pub findings_left_out: usize,
 }
 
-fn history(db: &Connection, version: u32) -> Result<History> {
+pub struct FindingSummary {
+    pub id: String,
+    pub severity: String,
+    pub title: String,
+}
+
+fn invalid_finding(
+    tracker: &str,
+    issue: NonZeroU32,
+    category: &str,
+    title: &str,
+    finding: &str,
+) -> bool {
+    TaskRef::new(tracker.to_owned(), issue).is_err()
+        || category.len() > 96
+        || category.chars().any(char::is_control)
+        || finding.is_empty()
+        || finding.len() > 96
+        || !finding
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || [tracker, category, title, finding]
+            .into_iter()
+            .any(|field| Scanner::default().check("review finding", field).is_err())
+}
+
+fn history(db: &Connection, version: u32, attempt: Option<i64>) -> Result<History> {
     let mut history = History::default();
     if version < 7 {
         return Ok(history);
@@ -201,10 +228,10 @@ fn history(db: &Connection, version: u32) -> Result<History> {
          LEFT JOIN queue_entries q ON q.run_id=r.id
          LEFT JOIN review_findings f ON f.attempt_id=a.id
          LEFT JOIN reviews v ON v.attempt_id=a.id
-         WHERE a.role='review' AND a.status='completed' AND (v.run_id IS NOT NULL OR f.id IS NOT NULL)
+         WHERE (?1 IS NULL OR a.id=?1) AND a.role='review' AND a.status='completed' AND (v.run_id IS NOT NULL OR f.id IS NOT NULL)
          ORDER BY day, r.id, a.id, f.id"
     ))?;
-    let mut rows = query.query([])?;
+    let mut rows = query.query([attempt])?;
     while let Some(row) = rows.next()? {
         let tracker: String = row.get(0)?;
         let run = row.get(2)?;
@@ -230,19 +257,16 @@ fn history(db: &Connection, version: u32) -> Result<History> {
             history.findings_left_out += 1;
             continue;
         };
-        if TaskRef::new(tracker.clone(), issue).is_err()
-            || category.len() > 96
-            || category.chars().any(char::is_control)
-            || finding.is_empty()
-            || finding.len() > 96
-            || !finding
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            || [&tracker, &category, &title, &finding]
-                .into_iter()
-                .any(|field| Scanner::default().check("review finding", field).is_err())
-        {
+        if invalid_finding(&tracker, issue, &category, &title, &finding) {
             history.findings_left_out += 1;
+            continue;
+        }
+        if attempt.is_some() {
+            history.summaries.push(FindingSummary {
+                id: finding,
+                severity,
+                title,
+            });
             continue;
         }
         let Some(cause) = normalized_cause(&title) else {
@@ -305,13 +329,26 @@ fn compare(
 }
 
 impl Store {
+    /// Read the non-rejected findings that pass the history secret and field checks.
+    ///
+    /// # Errors
+    /// Returns an error if the review cannot be read.
+    pub fn review_summaries(&self, attempt: i64) -> Result<Vec<FindingSummary>> {
+        Ok(history(
+            &self.connection,
+            schema_version(&self.connection)?,
+            Some(attempt),
+        )?
+        .summaries)
+    }
+
     /// Read repeated groups or, with a window, recorded rules with no recent match.
     /// # Errors
     /// Returns an error for unreadable history or an invalid window.
     pub fn repeated_findings(&self, inactive_days: Option<NonZeroU32>) -> Result<Report> {
         let db = self.connection.unchecked_transaction()?;
         let version = schema_version(&db)?;
-        let history = history(&db, version)?;
+        let history = history(&db, version, None)?;
         let cutoff = inactive_days
             .map(|days| {
                 db.query_row("SELECT date('now', ?1)", [format!("-{days} days")], |row| {

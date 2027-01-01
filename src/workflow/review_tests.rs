@@ -348,12 +348,17 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
         };
         let result = round
             .review(
-                (&changes, "new direct dependency example@1.0.0", None),
+                (
+                    &changes,
+                    "new direct dependency example@1.0.0",
+                    None,
+                    crate::health::Job::start(checkout.path(), &changes),
+                ),
                 &mut reviewer,
                 &[gate],
                 vec![evidence],
                 &checkout.patch(&changes.tested)?,
-                "",
+                ("", None),
             )
             .map(|(ready, _)| ready);
         let attempts = store.attempts(run)?;
@@ -627,12 +632,17 @@ fn criteria_review_with_suffix(
     patch.push_str(suffix);
     let result = round
         .review(
-            (&changes, "new direct dependency example@1.0.0", None),
+            (
+                &changes,
+                "new direct dependency example@1.0.0",
+                None,
+                crate::health::Job::start(checkout.path(), &changes),
+            ),
             &mut reviewer,
             &[gate],
             vec![evidence],
             &patch,
-            r#"{"changed_files":[],"gates_run":[]}"#,
+            (r#"{"changed_files":[],"gates_run":[]}"#, None),
         )
         .map(|(ready, _)| ready);
     if matches!(&result, Err(WorkflowError::Secret(_))) {
@@ -810,12 +820,17 @@ fn review_reselects_on_the_real_patch_and_checks_decision_citations() -> anyhow:
     let evidence = gate.evidence(artifacts.join("gate.json"));
     let mut reviewer = OfflineReviewer::default();
     let (ready, _) = round.review(
-        (&changes, "new direct dependency example@1.0.0", None),
+        (
+            &changes,
+            "new direct dependency example@1.0.0",
+            None,
+            crate::health::Job::start(checkout.path(), &changes),
+        ),
         &mut reviewer,
         &[gate],
         vec![evidence],
         &checkout.patch(&changes.tested)?,
-        implementation,
+        (implementation, None),
     )?;
     let prompts = reviewer.prompts.borrow();
     assert!(prompts.len() >= 3);

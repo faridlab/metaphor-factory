@@ -152,7 +152,7 @@ impl Document {
             } else if !kinds.insert(s.kind) {
                 errors.push(Problem::new(&s.id, "duplicate step kind"));
             }
-            if matches!(s.kind, Kind::Implement | Kind::Plan) {
+            if matches!(s.kind, Kind::Implement | Kind::Plan | Kind::Reproduce) {
                 if self.inputs.task != "text" {
                     errors.push(Problem::new(&s.id, "task input must be text"));
                 }
@@ -179,8 +179,53 @@ impl Document {
                 errors.push(Problem::new(kind.name(), "missing mandatory step"));
             }
         }
+        if kinds.contains(&Kind::Reproduce)
+            || kinds.contains(&Kind::Prove)
+            || policy.is_some_and(|p| p.bugfix.is_some())
+        {
+            for kind in [Kind::Reproduce, Kind::Prove] {
+                if !kinds.contains(&kind) {
+                    errors.push(Problem::new(kind.name(), "missing mandatory step"));
+                }
+            }
+            if kinds.contains(&Kind::Plan) {
+                errors.push(Problem::new(
+                    "plan",
+                    "reproduction must be the first provider step",
+                ));
+            }
+            if let Some(policy) = policy {
+                Self::validate_proof(policy, &named, &mut errors);
+            }
+        }
         self.paths(&ids, &mut errors);
         errors
+    }
+
+    fn validate_proof(
+        policy: &PolicyDocument,
+        named: &BTreeSet<&String>,
+        errors: &mut Vec<Problem>,
+    ) {
+        if let Some(settings) = &policy.bugfix {
+            if !settings.valid_paths(policy) {
+                errors.push(Problem::new(
+                    "reproduce",
+                    "bugfix.test_paths must be nonempty relative paths within write_paths",
+                ));
+            }
+            if settings.index(policy).is_none() || named.contains(&settings.gate) {
+                errors.push(Problem::new(
+                    "prove",
+                    "expected a native bugfix gate without a baseline and a matching runner, used only by prove",
+                ));
+            }
+        } else {
+            errors.push(Problem::new(
+                "reproduce",
+                "policy requires bugfix.test_paths, gate and runner",
+            ));
+        }
     }
 
     fn paths(&self, ids: &BTreeMap<&str, usize>, errors: &mut Vec<Problem>) {
@@ -248,11 +293,17 @@ impl Document {
 
 impl Step {
     fn must_precede(&self, next: &Self) -> bool {
-        use Kind::{Approval, Gates, Implement, Integrate, Plan, Review, Tracker};
+        use Kind::{
+            Approval, Gates, Implement, Integrate, Plan, Prove, Reproduce, Review, Tracker,
+        };
         match next.kind {
-            Plan => false,
-            Implement => self.kind == Plan,
-            Gates => self.kind == Implement || (next.gate.is_none() && self.gate.is_some()),
+            Plan | Reproduce => false,
+            Implement => matches!(self.kind, Plan | Reproduce),
+            Prove => self.kind == Implement,
+            Gates => {
+                matches!(self.kind, Implement | Prove)
+                    || (next.gate.is_none() && self.gate.is_some())
+            }
             Review => self.kind == Gates,
             Tracker => self.kind == Review,
             Approval => matches!(self.kind, Gates | Review | Tracker),
@@ -265,6 +316,8 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Plan => "plan",
+            Self::Reproduce => "reproduce",
+            Self::Prove => "prove",
             Self::Implement => "implement",
             Self::Gates => "gates",
             Self::Review => "review",

@@ -8,3 +8,4 @@ replaces it and change only the status line of the old one.
 | [0001 · Local runner with DIT as the task owner](0001-local-runner.md) | Accepted 2026-12-30 |
 | [0002 · Installed provider CLIs as child processes](0002-provider-clis.md) | Accepted 2026-12-30 |
 | [0003 · Checks in containers, signed-in providers in a host sandbox](0003-execution-boundaries.md) | Accepted 2026-12-31 |
+| [0004 · Serve the operator console from the Factory binary](0004-local-console.md) | Accepted 2027-01-01 |

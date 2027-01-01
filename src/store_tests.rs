@@ -687,6 +687,28 @@ fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Resu
 }
 
 #[test]
+fn health_upgrade_preserves_version_25_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let db = Store::open_for_write(&path)?;
+    let run = db
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    db.connection.execute_batch(
+        "DROP TABLE health_runs; DROP TABLE health_weeks; DROP TABLE health_samples; PRAGMA user_version=25;",
+    )?;
+    drop(db);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, 34);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded
+        .connection
+        .prepare("SELECT revision FROM health_samples")?;
+    Ok(())
+}
+
+#[test]
 fn versions_25_and_28_upgrade_without_losing_runs_or_checkpoints() -> anyhow::Result<()> {
     for version in [25, 28] {
         let dir = tempfile::tempdir()?;

@@ -9,8 +9,11 @@ use super::{Kind, ReportedFinding, Revision, Severity, definitions::definitions,
 use crate::context::selection::{name_exclusion, safe_text, visit_sources};
 use crate::secret_scan::hunk_start;
 
-const MIN_TOKENS: usize = 48;
-const SIMILAR: usize = 85;
+mod index;
+pub(crate) use index::{WINDOW_LIMIT, indexed_pairs};
+
+pub(crate) const MIN_TOKENS: usize = 48;
+pub(crate) const SIMILAR: usize = 85;
 // Reserve a rank above 100% window overlap for ordered equality.
 const COPY: usize = 101;
 const MAX_NEW: usize = 256;
@@ -35,12 +38,13 @@ impl IntendedCopy {
     }
 }
 
-struct Function {
-    kind: Kind,
-    path: String,
-    name: String,
-    line: u32,
-    body: Vec<u8>,
+pub(crate) struct Function {
+    pub(crate) kind: Kind,
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) line: u32,
+    pub(crate) end: u32,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Function {
@@ -48,7 +52,7 @@ impl Function {
         format!("{}:{} {}", self.path, self.line, self.name)
     }
 
-    fn grams(&self) -> Vec<u32> {
+    pub(crate) fn grams(&self) -> Vec<u32> {
         let mut grams: Vec<_> = self
             .body
             .windows(4)
@@ -59,7 +63,7 @@ impl Function {
     }
 }
 
-fn functions(path: &str, text: &str) -> Vec<Function> {
+pub(crate) fn functions(path: &str, text: &str) -> Vec<Function> {
     let Some(kind) = source_kind(path) else {
         return Vec::new();
     };
@@ -71,6 +75,7 @@ fn functions(path: &str, text: &str) -> Vec<Function> {
                 kind,
                 path: path.into(),
                 line: def.line,
+                end: def.end,
                 name: def.name.into(),
                 body,
             })
@@ -80,7 +85,7 @@ fn functions(path: &str, text: &str) -> Vec<Function> {
 
 // Dice overlap counts repeated four-token sequences only as often as both
 // bodies contain them. Equality still requires the full sequence in order.
-fn similarity(left: &[u32], right: &[u32]) -> usize {
+pub(crate) fn similarity(left: &[u32], right: &[u32]) -> usize {
     let (mut i, mut j, mut shared) = (0, 0, 0);
     while i < left.len() && j < right.len() {
         match left[i].cmp(&right[j]) {
@@ -103,6 +108,14 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn new(function: Function) -> Self {
+        Self {
+            grams: function.grams(),
+            function,
+            best: None,
+        }
+    }
+
     fn consider(&mut self, other: &Function, grams: &mut Option<Vec<u32>>, source: &str) {
         let a = self.grams.len();
         let b = other.body.len() - 3;
@@ -190,11 +203,7 @@ impl Comparison {
                     .iter()
                     .any(|item| item.path == Path::new(path) && item.function == f.name)
             {
-                self.added.push(Candidate {
-                    grams: f.grams(),
-                    function: f,
-                    best: None,
-                });
+                self.added.push(Candidate::new(f));
             }
         }
     }

@@ -8,6 +8,14 @@ use serde::Serialize;
 use crate::run::{Run, RunId, RunStatus};
 use crate::store::{Store, StoreError, TELEMETRY_VERSION, schema_version};
 
+pub struct RunEntry {
+    pub id: RunId,
+    pub project: Option<(String, String)>,
+    pub hold_reason: Option<String>,
+    pub recorded_status: RunStatus,
+    pub attempted: bool,
+}
+
 #[derive(Serialize)]
 pub struct RunAudit {
     pub version: u32,
@@ -35,6 +43,8 @@ pub struct RunAudit {
     pub baseline: Vec<BaselineAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub technical_plan: Option<PlanAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<serde_json::Value>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<crate::workflow::questions::Wait>,
@@ -44,6 +54,9 @@ pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<crate::workflow::slices::Slice>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bugfix: Option<serde_json::Value>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -486,6 +499,19 @@ impl RunAudit {
     }
 
     fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
+        if version >= crate::store::HEALTH_VERSION
+            && let Some(review) = &self.review
+        {
+            self.health = store
+                .connection
+                .query_row(
+                    "SELECT note FROM health_runs WHERE run_id=?1 AND revision=?2 AND note IS NOT NULL",
+                    (self.run.id.get(), &review.revision),
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str(&raw).ok());
+        }
         if version >= crate::store::LIMITS_VERSION {
             self.read_limits(store)?;
         }
@@ -784,12 +810,19 @@ impl Store {
             rounds: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
             technical_plan: self.technical_plan(id)?,
+            health: None,
             #[cfg(unix)]
             questions: self.question_waits(id)?,
             #[cfg(unix)]
             change_size: self.change_size(id)?,
             #[cfg(unix)]
             slice: self.slice(id)?,
+            #[cfg(unix)]
+            bugfix: if version >= crate::store::CHECKPOINT_VERSION {
+                self.bugfix_audit(id)?
+            } else {
+                None
+            },
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]
@@ -906,11 +939,55 @@ impl Store {
     /// # Errors
     /// Returns an error if the database cannot be read.
     pub fn recent_runs(&self, limit: u8) -> Result<Vec<RunId>, StoreError> {
-        let mut query = self
-            .connection
-            .prepare("SELECT id FROM runs ORDER BY id DESC LIMIT ?1")?;
-        let rows = query.query_map([limit], |row| row.get(0))?;
-        rows.map(|row| Ok(RunId::new(row?)?)).collect()
+        self.run_page(None, Some(limit))
+            .map(|rows| rows.into_iter().map(|row| row.id).collect())
+    }
+
+    /// List recorded targets and run IDs, newest first. Pass the last ID for the next page.
+    /// Use the audit for the effective status, which can depend on attempts and approvals.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn run_page(
+        &self,
+        before: Option<RunId>,
+        limit: Option<u8>,
+    ) -> Result<Vec<RunEntry>, StoreError> {
+        let version = schema_version(&self.connection)?;
+        #[cfg(unix)]
+        let (target, joins, hold) = if version >= crate::store::CONTROL_VERSION {
+            (
+                crate::queue::TARGET_COLUMNS,
+                "LEFT JOIN queue_entries q ON q.run_id=r.id LEFT JOIN run_controls x ON x.run_id=r.id",
+                "q.hold_reason",
+            )
+        } else {
+            ("NULL,NULL", "", "NULL")
+        };
+        #[cfg(not(unix))]
+        let (target, joins, hold) = ("NULL,NULL", "", "NULL");
+        let attempted = if version >= 2 {
+            "EXISTS(SELECT 1 FROM attempts WHERE run_id=r.id)"
+        } else {
+            "0"
+        };
+        let mut query = self.connection.prepare(&format!(
+            "SELECT r.id, {target}, {hold}, r.status, {attempted}
+             FROM runs r {joins} WHERE (?1 IS NULL OR r.id < ?1)
+             ORDER BY r.id DESC LIMIT ?2"
+        ))?;
+        let mut rows = query.query((before.map(RunId::get), limit.map_or(-1, i64::from)))?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            entries.push(RunEntry {
+                id: RunId::new(row.get(0)?)?,
+                project: row.get::<_, Option<String>>(1)?.zip(row.get(2)?),
+                hold_reason: row.get(3)?,
+                recorded_status: row.get::<_, String>(4)?.parse()?,
+                attempted: row.get(5)?,
+            });
+        }
+        Ok(entries)
     }
 
     /// Read up to 64 events after the last displayed cursor.

@@ -161,6 +161,10 @@ If a review leaves blocking findings, return the DIT issue to the ready queue an
 
 With `--complete-issue`, Factory records the local approval and a pending DIT publication together. A repeated approval command can resume publication using the same receipt if DIT is temporarily unavailable. `run audit` and `console show` report whether DIT publication is pending or complete.
 
+### Code health
+
+Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. The [health guide](docs/health.md) covers versioned measurements, weekly trends, repair proposals and optional per-project queue limits.
+
 ### Repeated review findings
 
 ```sh
@@ -218,6 +222,8 @@ metaphor-factory queue decisions
 ```
 
 One local worker processes a pass in registration order by default. Set `queue work --jobs 2` to allow two independent runs to overlap. The worker fills each slot as it becomes available. Runs that share a Git repository are scheduled separately, including linked worktrees. The worker keeps one slot for runs with an Orcargo environment, and each run keeps implementation, gates, and review in order. It leaves reviewed revisions in `queue decisions` and continues to the next ready issue. Run `queue work --watch` to pick up new entries automatically and retry holds when conditions change. Watch mode polls every 15 seconds by default. Use `--every` to set the interval and Ctrl-C to stop. A single pass remains the default. Use `run approve` or `console approve` with the exact revision reported by the decision view.
+
+Enable [owner notifications](docs/notifications.md) in the operator configuration to hear about pending approvals, holds and failures. Delivery is off by default. Use `notify list` to inspect the outbox. Approvals still require the local CLI.
 
 ### Estimate overlap before dispatch
 
@@ -432,6 +438,15 @@ For a Codex successor that checks DIT between interactive sessions, see the [loc
 
 ## Local operator console
 
+Run `metaphor-factory console serve` and open the printed URL on the same machine. Keep that one-use URL private.
+The browser receives a session cookie and redirects to the dashboard. Use Refresh to read new evidence. The
+[web console](docs/decisions/0004-local-console.md) shows owner decisions first, then running, blocked and recent
+work. Run details show recorded events, gate baselines, review findings and reported usage. Copy the displayed
+commands into a terminal in the original working directory to inspect local evidence or open other tools.
+
+The server binds to `127.0.0.1` on a system-selected port. Use `console serve --port 8080` to select a port.
+Ctrl-C or a Factory safety stop ends the session. Restart the command for a fresh URL.
+
 ```sh
 metaphor-factory console
 metaphor-factory console show "$RUN"
@@ -450,6 +465,40 @@ Use `console execute` with the same arguments as `run execute` to display redact
 ### Choose a workflow
 
 Factory orders the steps of a software change. It provides no workflow library for applications. Policies default to [`feature.v1`](workflows/feature.v1.json). To select another workflow, set its ID in the policy’s `workflow` field. Pin imports outside Git checkouts by `path`, `version` and `sha256` in the operator configuration’s `workflows` array. Use `workflow list`, `workflow show feature.v1` and `workflow check` to inspect them. Preview a candidate with `plan --policy policy.json --workflow candidate.json`. Resuming requires the exact original bytes.
+
+### Prove a bug fix
+
+Select [`bugfix.v1`](workflows/bugfix.v1.json) and name one native gate without a baseline. Include the test paths in the allowed write scope. The following policy runs one Rust integration test.
+
+```json
+{
+  "version": 1,
+  "workflow": "bugfix.v1",
+  "write_paths": ["src", "tests/regression.rs"],
+  "timeout_seconds": 120,
+  "attempts": 1,
+  "remediation": {"gate_attempts": 1},
+  "bugfix": {
+    "test_paths": ["tests/regression.rs"],
+    "gate": "regression",
+    "runner": {"kind": "cargo_test", "test": "handles_empty_input"}
+  },
+  "gates": [{
+    "name": "regression",
+    "operation": {
+      "kind": "native",
+      "program": "cargo",
+      "args": ["test", "--locked", "--test", "regression", "handles_empty_input", "--", "--exact"]
+    }
+  }]
+}
+```
+
+The first implementation call may add only new regular test files. Factory runs the gate on the base plus that test commit. A passing test goes back for replacement within the shared `remediation.gate_attempts` budget. If the budget runs out or the provider cannot reproduce the fault, the run stops as `not_reproduced` and asks the reporter for an example. The fix call can start only after a confirmed failure. It must preserve the tests. Factory reruns the same gate on the fixed revision before the remaining gates and independent review. This workflow uses one attempt per call and does not use a separate planning call.
+
+For Cargo, use the standard output with one named test, a matching summary and a single `Running` line that identifies the new test file. For a different native runner, use a rule such as `{"kind":"expected_text","failed":"empty input assertion failed","passed":"empty input assertion passed"}`. Choose two distinct, exact output lines that only the executed assertion can produce. A matching line must occur once and agree with the exit status. Output that looks like a setup failure, such as “not found” or “timed out”, is inconclusive for this kind of rule. Inconclusive results, including truncated output, timeouts and empty test selections, stop the run as unproven.
+
+The final `bugfix.json` receipt and `run audit` include the base, test and fixed revisions, matched results, receipt paths and scanned report. The gate’s `reuse_on_resume` setting applies to both proofs. Approval verifies the receipts and logs. The existing DIT approval comment includes the root cause, fix and prevention.
 
 ### Choose agents for implementation and review
 

@@ -1,0 +1,47 @@
+:root {
+  color-scheme: light dark;
+  --paper: #f5f7f8; --panel: #fff; --ink: #142c37; --muted: #485e69;
+  --line: #d3dfe2; --link: #006555; --tint: #dcefe9; --focus: #b34100;
+  font: 100%/1.5 system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #10191f; --panel: #17242c; --ink: #ebf3f6; --muted: #b1c2cb;
+    --line: #364b56; --link: #80e4c6; --tint: #173e39; --focus: #ffba83;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--paper); color: var(--ink); overflow-wrap: anywhere }
+header { background: var(--panel); border-bottom: 1px solid var(--line) }
+header div, main { max-width: 72rem; margin: auto; padding: 1rem clamp(1rem, 4vw, 3rem) }
+header div, nav, .bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem }
+header div, .bar { justify-content: space-between }
+strong { letter-spacing: -.03em; font-size: 1.15rem }
+a { color: var(--link); text-underline-offset: .2em; font-weight: 600 }
+a:hover { text-decoration-thickness: .15em }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px }
+.skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+nav a, .bar a { padding: .45rem .65rem; border-radius: .4rem; font-size: .925rem; text-decoration: none }
+nav a:hover, [aria-current], .bar a { background: var(--tint) }
+main { padding-bottom: 4rem }
+h1 { font-size: clamp(1.65rem, 3vw, 2rem); letter-spacing: -.04em; margin: .5rem 0 }
+h2 { font-size: 1.1rem; margin: 1.6rem 0 .5rem; letter-spacing: -.02em }
+small, p, th, td::before { color: var(--muted) }
+p { margin: .45rem 0 }
+small { display: block; font-size: .85rem }
+table { background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; border-spacing: 0; width: 100%; font-size: .925rem; font-variant-numeric: tabular-nums; margin-bottom: .8rem }
+th, td { text-align: left; padding: .65rem .9rem; vertical-align: top }
+td { border-top: 1px solid var(--line); max-width: 24rem }
+th, td::before { font-weight: 600; font-size: .84rem }
+tbody tr:hover, tbody tr:focus-within { background: var(--tint) }
+code { display: inline-block; max-width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .75rem; color: var(--ink); white-space: pre-wrap }
+@media (max-width: 42rem) {
+  nav a { padding: .45rem .5rem }
+  table, tbody, tr { display: block }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  tr { padding: .5rem .75rem }
+  tr + tr { border-top: 1px solid var(--line) }
+  td { display: grid; grid-template-columns: 32% minmax(0,1fr); gap: 0 .5rem; padding: .22rem 0; border: 0; max-width: none }
+  td::before { content: attr(data-label) }
+  td small { grid-column: 2 }
+}
