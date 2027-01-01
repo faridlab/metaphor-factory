@@ -106,6 +106,9 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
 
 fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
     writeln!(out, "Metaphor Factory")?;
+    if let Some(message) = metaphor_factory::safety::reason(config.state_dir()) {
+        writeln!(out, "Factory stopped: {}", printable(&message))?;
+    }
     let database = config.database_path();
     if database.try_exists()? {
         let store = Store::open_for_read(&database)?;

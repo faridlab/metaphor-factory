@@ -145,7 +145,8 @@ fn totals(
     let mut query = db.prepare(
         "SELECT a.run_id = current_run.id, r.tracker = current_run.tracker AND r.issue = current_run.issue,
                 u.project IS ?2, unixepoch(a.started_at), unixepoch(a.finished_at),
-                u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds
+                u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds,
+                a.status='cancelled' AND EXISTS(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.name='owner_stopped')
          FROM attempts a JOIN runs r ON r.id=a.run_id JOIN runs current_run ON current_run.id=?1
          LEFT JOIN attempt_usage u ON u.attempt_id=a.id
          LEFT JOIN attempt_timeouts t ON t.attempt_id=a.id
@@ -191,7 +192,9 @@ fn totals(
             if start < from {
                 continue;
             }
-            total.attempts += 1;
+            if !row.get::<_, bool>(9)? {
+                total.attempts += 1;
+            }
             total.missing_tokens |= input.is_none() || output.is_none();
             total.missing_cost |= cost.is_none();
             for count in [input, output].into_iter().flatten() {

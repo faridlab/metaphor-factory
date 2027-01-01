@@ -465,16 +465,22 @@ impl Store {
     /// # Errors
     /// Returns an error if the queue cannot be read.
     pub fn queued_requests(&self) -> Result<Vec<QueueRequest>, StoreError> {
-        let mut query = self.connection.prepare(
+        let held = if schema_version(&self.connection)? >= crate::store::SAFETY_VERSION {
+            "EXISTS (SELECT 1 FROM held_results h WHERE h.run_id=q.run_id)"
+        } else {
+            "0"
+        };
+        let mut query = self.connection.prepare(&format!(
             "SELECT q.run_id, q.request, q.dispatched, q.issue_id
              FROM queue_entries q JOIN runs r ON r.id = q.run_id
              WHERE (q.dispatched = 0 AND r.status = 'registered' AND COALESCE(q.hold_reason, '') NOT IN ('operator_paused','question','exception')) OR (
-                q.dispatched = 1 AND r.status IN ('reviewing', 'checking', 'tracker_held')
+                q.dispatched = 1 AND r.status IN ('reviewing', 'checking', 'tracker_held','cancelled')
                 AND q.hold_reason IS NOT 'dit_claim_lost'
-                AND json_valid(q.request) AND json_type(q.request, '$.shared') = 'object'
-                AND (r.status = 'tracker_held' OR EXISTS (SELECT 1 FROM reviews WHERE run_id = q.run_id))
+                AND ({held} OR (
+                  r.status!='cancelled' AND json_valid(q.request) AND json_type(q.request, '$.shared') = 'object'
+                  AND (r.status = 'tracker_held' OR EXISTS (SELECT 1 FROM reviews WHERE run_id = q.run_id))))
              ) ORDER BY q.run_id",
-        )?;
+        ))?;
         let rows = query.query_map([], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
@@ -497,11 +503,61 @@ impl Store {
         Ok(requests)
     }
 
-    /// A shared dispatch held without a review can only publish its failure.
+    /// Check whether publication was deferred by a Factory stop.
+    ///
+    /// # Errors
+    /// Returns an error if the local record cannot be read.
+    pub fn held_result(&self, id: RunId) -> Result<bool, StoreError> {
+        Ok(
+            schema_version(&self.connection)? >= crate::store::SAFETY_VERSION
+                && self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM held_results WHERE run_id=?1)",
+                    [id.get()],
+                    |row| row.get(0),
+                )?,
+        )
+    }
+
+    pub(crate) fn hold_result(
+        &self,
+        id: RunId,
+        claim: &crate::dit::Claim,
+        status: RunStatus,
+    ) -> Result<(), StoreError> {
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO held_results(run_id,actor,status) VALUES(?1,?2,?3)",
+            params![id.get(), claim.actor, status.as_str()],
+        )?;
+        if status == RunStatus::Cancelled {
+            tx.execute("INSERT INTO run_controls(run_id,cancel_operator,requested_at,closed) VALUES(?1,'owner',CURRENT_TIMESTAMP,1)
+                ON CONFLICT(run_id) DO UPDATE SET cancel_operator='owner',requested_at=CURRENT_TIMESTAMP,closed=1",[id.get()])?;
+        }
+        self.set_status(id, status)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn finish_result(&self, id: RunId, status: RunStatus) -> Result<(), StoreError> {
+        let tx = self.connection.unchecked_transaction()?;
+        self.set_status(id, status)?;
+        tx.execute("DELETE FROM held_results WHERE run_id=?1", [id.get()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// A dispatch held without a review can only publish its failure or cancellation.
     ///
     /// # Errors
     /// Returns an error if the queue or the run cannot be read.
     pub fn pending_failure(&self, id: RunId) -> Result<bool, StoreError> {
+        if self.held_result(id)? {
+            return Ok(self.connection.query_row(
+                "SELECT status='cancelled' FROM held_results WHERE run_id=?1",
+                [id.get()],
+                |row| row.get(0),
+            )?);
+        }
         Ok(self.connection.query_row(
             "SELECT EXISTS (
                 SELECT 1 FROM queue_entries q JOIN runs r ON r.id = q.run_id

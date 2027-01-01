@@ -44,6 +44,8 @@ pub mod queue;
 pub mod review;
 pub mod run;
 #[cfg(unix)]
+pub mod safety;
+#[cfg(unix)]
 mod secret_scan;
 pub mod store;
 #[cfg(unix)]

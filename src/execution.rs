@@ -129,15 +129,15 @@ impl<'a> Prepared<'a> {
         &self,
         store: &Store,
         run: RunId,
-        shared: &metaphor_factory::shared_dit::SharedTracker,
+        tracker: &Tracker<'_>,
         cancel: &AtomicBool,
     ) -> anyhow::Result<Revision> {
         if self.config.unattended_worker.is_some() || self.policy.requires_container() {
             self.policy.verify_worker()?;
         }
-        Ok(workflow::resume_shared_review(
+        Ok(workflow::resume_review(
             store,
-            shared,
+            tracker,
             &self.inputs(run, None, None),
             cancel,
         )?)
@@ -167,10 +167,15 @@ impl<'a> Prepared<'a> {
 }
 
 pub(crate) fn check_providers(policy: &Policy, config: &std::path::Path) -> anyhow::Result<()> {
+    let config = (policy.requires_container() || config.try_exists()?)
+        .then(|| Config::load(config))
+        .transpose()?;
+    let _scope = config.as_ref().map(Config::monitor);
+    metaphor_factory::safety::check()?;
     let cancel = cancellation(false)?;
     let worker = if policy.requires_container() {
-        Config::load(config)?
-            .unattended_worker
+        config
+            .and_then(|cfg| cfg.unattended_worker)
             .map(|cfg| cfg.open_with_cancel(&cancel))
             .transpose()?
     } else {

@@ -184,6 +184,27 @@ def notify(outcome):
         )
 
 
+def stop_reason(args, factory):
+    # Ask the same reader as dispatch before touching Git, a snapshot or the pass budget.
+    try:
+        if not args.config or not json.loads(args.config.read_text()).get("state_dir"):
+            return None
+        status = subprocess.run(
+            [args.factory, "--config", str(args.config.resolve()), "queue", "status"],
+            cwd=factory, check=True, capture_output=True, timeout=10,
+        )
+        return json.loads(status.stdout).get("stop_reason")
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return "cannot read Factory stop state"
+
+
+def stopped(state, reason):
+    # Drop the previous snapshot so the next tick can publish held results.
+    result = {"outcome": "stopped", "stop_reason": reason}
+    write_json(state / "latest.json", result)
+    return result
+
+
 def tick(args, factory, tracker, state):
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (state / "worker.lock").open("a") as lease:
@@ -191,6 +212,9 @@ def tick(args, factory, tracker, state):
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"outcome": "busy"}
+        reason = stop_reason(args, factory)
+        if reason:
+            return stopped(state, reason)
         try:
             current = snapshot(args, factory, tracker)
         except (OSError, subprocess.SubprocessError) as error:
@@ -208,6 +232,9 @@ def tick(args, factory, tracker, state):
             except (OSError, subprocess.SubprocessError) as error:
                 (state / "last-run.log").write_text(str(error) + "\n")
                 outcome = "failed"
+        reason = stop_reason(args, factory)
+        if reason:
+            return stopped(state, reason)
         result = {"snapshot": current, "outcome": outcome,
                   "completed_at": datetime.now(timezone.utc).isoformat()}
         write_json(state / "latest.json", result)
@@ -267,7 +294,9 @@ def main():
     if args.mode == "prepare":
         result = prepare(args, state)
     elif args.mode == "status":
-        result = latest(state) or {"outcome": "no_runs"}
+        reason = stop_reason(args, factory)
+        result = ({"outcome": "stopped", "stop_reason": reason} if reason
+                  else latest(state) or {"outcome": "no_runs"})
     else:
         result = tick(args, factory, tracker, state)
     print(json.dumps(result))

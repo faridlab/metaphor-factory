@@ -120,6 +120,7 @@ pub(crate) fn import(
     let _intake = store.lock_intake()?;
     let mut failures = 0;
     for entry in catalog.entries {
+        metaphor_factory::safety::check()?;
         let issue = entry.issue.get();
         match entry.import(directory, config, store) {
             Ok((run, enqueued)) => {

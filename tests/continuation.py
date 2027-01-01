@@ -38,6 +38,11 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
         f"#!{sys.executable}\n"
         "import os, pathlib, sys, time\n"
         "assert sys.argv[1::2][:1] == ['--config']\n"
+        "if sys.argv[-1] == 'status':\n"
+        "    import json\n"
+        "    flag = pathlib.Path(sys.argv[2]).parent / 'worker' / 'stop-all'\n"
+        "    print(json.dumps({'stop_reason': flag.read_text() if flag.exists() else None}))\n"
+        "    sys.exit(0)\n"
         "assert sys.argv[3:9] == ['queue', 'work', '--scheduled', '--jobs', '1', '--intake']\n"
         "assert os.environ['DIT_ME'] == 'factory-continuation'\n"
         "print('Fixture checked', end='', flush=True)\n"
@@ -71,6 +76,17 @@ with tempfile.TemporaryDirectory(prefix="factory-continuation-") as directory:
     config.write_text("{}")
     catalog.write_text("{}")
     options.extend(["--config", str(config), "--catalog", str(catalog), "--daily-limit", "20"])
+    config.write_text(json.dumps({"version": 1, "state_dir": "worker"}))
+    (root / "worker").mkdir()
+    flag = root / "worker" / "stop-all"
+    flag.write_text("owner drill")
+    assert call("tick") == {"outcome": "stopped", "stop_reason": "owner drill"}
+    assert json.loads((state / "latest.json").read_text()) == call("status")
+    unknown = run("tick", executable=root / "absent")
+    assert json.loads(unknown.stdout)["outcome"] == "stopped"
+    assert not counter.exists() and not (state / "budget.json").exists()
+    flag.unlink()
+    config.write_text("{}")
     prepared = call("prepare")
     with Path(prepared["plist"]).open("rb") as source:
         plist = plistlib.load(source)
