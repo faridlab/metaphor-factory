@@ -121,7 +121,7 @@ impl Store {
         if version < 6 {
             return Ok(Vec::new());
         }
-        let controls = if version >= 10 {
+        let controls = if version >= crate::store::CONTROL_VERSION {
             "run_controls"
         } else {
             "(SELECT NULL run_id, NULL workspace, NULL project, NULL conflict_at, NULL waiting_since)"
@@ -325,12 +325,14 @@ impl Store {
     /// # Errors
     /// Returns an error if worker state cannot be read.
     pub fn queue_stopped(&self) -> Result<bool, StoreError> {
-        Ok(schema_version(&self.connection)? >= 10
-            && self
-                .connection
-                .query_row("SELECT EXISTS(SELECT 1 FROM queue_stop)", [], |row| {
-                    row.get(0)
-                })?)
+        Ok(
+            schema_version(&self.connection)? >= crate::store::CONTROL_VERSION
+                && self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM queue_stop)",
+                    [],
+                    |row| row.get(0),
+                )?,
+        )
     }
 
     /// Enqueue one registered run with a stable DIT identity and an immutable request.

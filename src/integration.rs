@@ -13,6 +13,7 @@ use crate::{
     git::{self, GitError},
     handoff::{Draft, Revision},
     run::RunId,
+    secret_scan::{ScanError, Scanner},
     store::{Store, StoreError},
 };
 
@@ -41,6 +42,8 @@ pub struct IntegrationPolicy {
 
 #[derive(Debug, Error)]
 pub enum IntegrationError {
+    #[error(transparent)]
+    Secret(#[from] ScanError),
     #[error("run has no current approval for its integration policy")]
     Approval,
     #[error(
@@ -85,7 +88,7 @@ pub enum IntegrationError {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct IntegrationReceipt {
     pub branch: String,
     pub revision: Revision,
@@ -232,8 +235,19 @@ impl Store {
             shared.verify_approval(self.run(run)?.task.issue(), &approved.revision)?;
         }
         let branch = policy.branch(run, &approved)?;
+        let scanner = execution_policy.scanner(self.state_dir()?);
+        if policy.mode != Mode::LocalBranch {
+            let rounds = self
+                .attempts(run)?
+                .last()
+                .and_then(|attempt| attempt.round)
+                .unwrap_or(1);
+            scan_delivery(&approved, rounds, scanner, artifacts)?;
+        }
         let body = if policy.mode == Mode::PullRequest {
-            Some(pull_request_body(artifacts, run, &approved, digest)?)
+            let body = pull_request_body(artifacts, run, &approved, digest)?;
+            scanner.check("pull request", &body)?;
+            Some(body)
         } else {
             None
         };
@@ -470,6 +484,41 @@ fn create_local_branch(approved: &ApprovedRun, reference: &str) -> Result<(), In
         &approved.worktree,
         &["update-ref", reference, approved.revision.as_str(), &zero],
     )?;
+    Ok(())
+}
+
+// Every implementation round makes one commit, even for a no-op repair.
+// Scan each one because Git also sends changes undone in a later round.
+fn scan_delivery(
+    approved: &ApprovedRun,
+    rounds: u8,
+    scanner: Scanner<'_>,
+    artifacts: &Path,
+) -> Result<(), IntegrationError> {
+    let patch = git::output(
+        &approved.worktree,
+        &[
+            "log",
+            "--first-parent",
+            &format!("--max-count={rounds}"),
+            "--format=%B",
+            "-p",
+            "--text",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--submodule=short",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            approved.revision.as_str(),
+            "--",
+        ],
+    )?;
+    if let Err(error) = scanner.patch(&String::from_utf8_lossy(&patch)) {
+        error.incident(artifacts, approved.revision.as_str())?;
+        return Err(error.into());
+    }
     Ok(())
 }
 

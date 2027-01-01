@@ -6,6 +6,8 @@ pub mod audit;
 #[cfg(unix)]
 mod check_changes;
 pub mod claude;
+#[cfg(unix)]
+pub mod clean;
 pub mod codex;
 #[cfg(unix)]
 mod completion;
@@ -35,6 +37,8 @@ pub mod provider;
 pub mod queue;
 pub mod review;
 pub mod run;
+#[cfg(unix)]
+mod secret_scan;
 pub mod store;
 #[cfg(unix)]
 pub mod supervisor;

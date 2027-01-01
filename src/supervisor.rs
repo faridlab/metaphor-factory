@@ -128,15 +128,32 @@ pub fn execute(
     mut observe: impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
     manage(invocation, cancel, false, |child, pipe, _| {
+        supervise(child, pipe, adapter, None, timeout, cancel, &mut observe)
+    })
+}
+
+// Only synthetic checks inspect stderr. Keep a bounded prefix in memory and
+// pass the failing event to the classifier before discarding both streams.
+pub(crate) fn check_model(
+    adapter: &mut dyn Adapter,
+    invocation: Invocation,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    selection: &crate::model_policy::ModelSelection,
+) -> Result<(), ExecutionError> {
+    manage(invocation, cancel, true, |child, pipe, errors| {
+        let mut diagnostic = Vec::new();
         supervise(
             child,
             pipe,
             adapter,
-            Instant::now(),
+            errors.map(|source| (source, &mut diagnostic)),
             timeout,
             cancel,
-            &mut observe,
+            &mut |_, _| Ok(()),
         )
+        .map(|_| ())
+        .map_err(|error| selection.compatibility_error(error, &pipe.line, &diagnostic))
     })
 }
 
@@ -461,18 +478,33 @@ fn supervise(
     child: &mut Child,
     pipe: &mut Pipe,
     adapter: &mut (impl Adapter + ?Sized),
-    started: Instant,
+    mut errors: Option<(&mut UnixStream, &mut Vec<u8>)>,
     timeout: Duration,
     cancel: &AtomicBool,
     observe: &mut impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
+    let started = Instant::now();
     let mut stream = Stream::default();
     loop {
         check_limit(started, timeout, cancel)?;
         pipe.send()?;
-        if pipe.receive(adapter, &mut stream, observe)?
-            && let Some(exit) = group_exit(child, cancel)?
-        {
+        let received = pipe.receive(adapter, &mut stream, observe);
+        if let Some((source, diagnostic)) = &mut errors {
+            let mut bytes = [0; 8192];
+            match source.read(&mut bytes) {
+                Ok(size) => {
+                    let keep = size.min(16_384_usize.saturating_sub(diagnostic.len()));
+                    diagnostic.extend_from_slice(&bytes[..keep]);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if received? && let Some(exit) = group_exit(child, cancel)? {
             if pipe.input.is_some() {
                 return Err(ExecutionError::IncompleteInput);
             }

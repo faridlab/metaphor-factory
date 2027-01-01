@@ -8,6 +8,7 @@ The MVP decision and implementation scope are tracked in DIT issue #2.
 
 See [installation and upgrades](docs/install.md) for the packaged runner and terminal console.
 See [roadmap assessments](docs/roadmap-assessments.md) for decisions on optional capabilities after the local release.
+See [decision records](docs/decisions/README.md) for the accepted architecture decisions.
 
 ## Local run history
 
@@ -86,6 +87,9 @@ metaphor-factory plan --policy policy.json
 
 The versioned JSON plan shows the write scope, timeout, implementation attempt limit and ordered dependencies from implementation through human approval. Gate steps show names and kinds. Run the preview before selecting a target or registering a DIT issue.
 
+Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
+Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
+
 To allow up to two repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 keeps the original single round. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
 
 Only a mandatory native check that ran and exited unsuccessfully can trigger a repair. Host-dependent checks, unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
@@ -103,6 +107,8 @@ metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR
 ```
 
 Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
+
+Set `retention_days` in `factory.json` to enable cleanup. `metaphor-factory clean` reports the recorded paths it can remove and estimates the bytes they occupy. Use `clean --apply` to remove them. Cleanup considers cancelled runs, runs explicitly superseded by a replacement, and approved runs with completed integration. A worktree must be detached, clean including ignored files, and have its revision reachable from a local branch. Audit history, handoff, reviews and receipts are retained. Gate and completion logs named by their receipts can expire with the run.
 
 Set `review.blocking_severity` to `critical`, `major`, `minor`, or `nit` to choose the lowest blocking severity. The default is `minor`. The console shows all findings grouped by severity and marks locations outside the reviewed patch or supplied context as unanchored.
 
@@ -233,5 +239,7 @@ Use `console execute` with the same arguments as `run execute` to display redact
 The optional policy field `providers.current` contains `implement` and `review` profiles. Each profile names `provider` (`codex` for implementation and `claude` for review), `model`, `accepted_tool_version`, and optional `effort`. Prefer a provider's versioned model ID where available. A provider can still change a moving alias.
 
 Test a candidate on the synthetic fixture with `metaphor-factory check-providers --policy candidate.json` before approving the policy. The check makes a provider call for each model. Explicit profiles also get an isolated compatibility check before implementation, and tool version drift holds the run. Keep the previous accepted pair in `providers.previous`. `metaphor-factory rollback-providers --policy policy.json` prints the policy with that pair active for operator review and reapproval.
+
+Set `providers.compatibility_timeout_seconds` to allow 1 to 3600 seconds per synthetic call. The default is 120 seconds. Runs probe the installed tools each time and reuse successful checks for 15 minutes in the same state database. Changing a provider, executable, accepted tool version, model or effort requires a new check for that profile. Factory records new checks only after both profiles pass. The standalone `check-providers` command always runs both checks on a successful validation.
 
 `run attempts` shows the provider, tool version, requested and reported model, effort, and prompt version, with `unknown` for unavailable values. A mismatch is flagged when both identifiers are available and differ.

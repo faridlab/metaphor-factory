@@ -245,6 +245,15 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
     }
     let artifacts = directory(config, id);
     if artifacts.try_exists()? {
+        for gate in &audit.baseline {
+            let fixed = if gate.fixed { " (fixed)" } else { "" };
+            writeln!(
+                out,
+                "Baseline  {}  {}{fixed}",
+                printable(&gate.name),
+                printable(&gate.outcome)
+            )?;
+        }
         if let Some(last) = audit
             .attempts
             .iter()
@@ -420,10 +429,18 @@ fn show_gate_output(receipt: &Path, name: &Path, out: &mut impl Write) -> anyhow
             && name.extension().is_some_and(|extension| extension == "log")
     });
     anyhow::ensure!(valid_name, "invalid gate output artifact name");
-    let log = std::fs::OpenOptions::new()
+    let log = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(receipt.with_file_name(name))?;
+        .open(receipt.with_file_name(name))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            writeln!(out, "  Gate output unavailable.")?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
     anyhow::ensure!(
         log.metadata()?.is_file(),
         "gate output is not a regular file"
