@@ -304,7 +304,10 @@ impl SharedTracker {
         receipt: &crate::integration::IntegrationReceipt,
         complete: bool,
     ) -> Result<(), DitError> {
-        self.update(|tracker| tracker.publish_integration(issue, receipt, complete))
+        self.update(|snapshot| {
+            self.require_review(snapshot, &receipt.issue, &receipt.revision)?;
+            snapshot.publish_integration(issue, receipt, complete)
+        })
     }
 
     fn update(

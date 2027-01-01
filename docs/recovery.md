@@ -6,7 +6,11 @@ DIT #29 · Recovery of the local runner and a disposable environment
 
 Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its provider or gate processes have stopped. `run recover` clears the history hold after that confirmation. It does not stop processes.
 
-Recovery also accounts for an interrupted check or review phase. An active Factory workflow holds a local run lease. Recovery returns an error while the lease is held. If approval is recorded and DIT publication is pending, retry the original `run approve --complete-issue` command for that revision and operator. The publication receipt lets the runner recognize a previously recorded DIT comment.
+Recovery also accounts for an interrupted check or review phase. An active Factory workflow holds a local run lease. Recovery returns an error while the lease is held.
+
+If `run audit` shows pending DIT publication, repeat `run approve` with the original revision and operator. The receipt lets Factory recognize an existing DIT comment. For pull requests, omit `--complete-issue` and retry `run integrate` after publication succeeds. For other modes, repeat the original `--complete-issue` flag.
+
+If `integration-required.json` is unreadable or mismatched, restore the original marker before retrying approval. New reviews also record the pull request requirement in SQLite, so approval can proceed if the file is missing. Include the marker when restoring older runs that recorded the requirement only in this file.
 
 ```sh
 metaphor-factory --config "$CONFIG" run show "$RUN"
