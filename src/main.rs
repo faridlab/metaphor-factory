@@ -69,6 +69,16 @@ enum Command {
         #[arg(long)]
         tracker: Option<String>,
     },
+    /// Record one disclosed example in the owner's scenario directory.
+    #[cfg(unix)]
+    MarkVisible {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        version: u32,
+    },
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
     Plan {
@@ -390,6 +400,8 @@ fn main() -> anyhow::Result<()> {
         }
         Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
         #[cfg(unix)]
+        Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
+        #[cfg(unix)]
         Command::Plan {
             policy,
             check_environment,
@@ -524,6 +536,17 @@ fn describe_context(
         brief.as_deref(),
     )?;
     write_json(stdout, &prepared.snapshot)
+}
+
+#[cfg(unix)]
+fn mark_visible(
+    file: &std::path::Path,
+    id: &str,
+    version: u32,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    metaphor_factory::workflow::mark_visible(file, id, version)?;
+    write_json(stdout, &json!({"marked_visible":true}))
 }
 
 #[cfg(unix)]

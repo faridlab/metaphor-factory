@@ -104,7 +104,21 @@ impl Adapter for Codex {
         cancel: &AtomicBool,
     ) -> Result<(), crate::isolation::IsolationError> {
         if matches!(self.execution, ProviderExecution::Host) {
-            self.verify_executable(state, tracker, cancel)?;
+            self.verify_executable(state, tracker, cancel, None)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn verify_hidden(
+        &mut self,
+        state: &std::path::Path,
+        tracker: &crate::dit::Tracker<'_>,
+        cancel: &AtomicBool,
+        file: &std::path::Path,
+    ) -> Result<(), crate::isolation::IsolationError> {
+        if matches!(self.execution, ProviderExecution::Host) {
+            self.verify_executable(state, tracker, cancel, Some(file))?;
         }
         Ok(())
     }

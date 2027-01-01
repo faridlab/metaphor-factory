@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    gate_diagnostics::{GateCheck, StdoutKind},
+    gate_diagnostics::{GateCheck, Output, Redactor, StdoutKind},
     gate_environment::GateEnvironment,
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
@@ -120,8 +120,23 @@ pub struct GateRecord {
     pub diagnostics: Option<GateDiagnostics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<HiddenEvidence>,
     #[serde(skip)]
     log: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct HiddenEvidence {
+    pub scenarios: Vec<ScenarioResult>,
+    pub details: PathBuf,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct ScenarioResult {
+    pub criterion: String,
+    pub version: u32,
+    pub passed: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -165,6 +180,7 @@ pub enum GateFailure {
     InvalidReport,
     Migration,
     Browser,
+    Hidden,
     RequiredCheckMissing,
     StaleRevision,
     Execution,
@@ -197,7 +213,9 @@ impl GateRecord {
             environment: environment.into(),
             outcome: match failure_reason {
                 None => GateOutcome::Passed,
-                Some(GateFailure::Migration | GateFailure::Browser) => GateOutcome::Failed,
+                Some(GateFailure::Migration | GateFailure::Browser | GateFailure::Hidden) => {
+                    GateOutcome::Failed
+                }
                 Some(_) => GateOutcome::Unavailable,
             },
             exit_code: None,
@@ -206,6 +224,7 @@ impl GateRecord {
             environment_variables: Vec::new(),
             orcargo: None,
             browser: None,
+            hidden: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
                 command: vec![name.into()],
@@ -247,6 +266,7 @@ impl GateRecord {
             environment_variables: Vec::new(),
             orcargo,
             browser: None,
+            hidden: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
                 command: check.command,
@@ -361,7 +381,102 @@ pub enum GateError {
     Encode(#[from] serde_json::Error),
 }
 
+struct PreparedGate<'a> {
+    command: Command,
+    container: Option<(&'a Worker, String)>,
+    environment_variables: Vec<String>,
+}
+
+pub(crate) struct PrivateResult {
+    pub code: Option<i32>,
+    pub stdout: Output<'static>,
+    pub stderr: Output<'static>,
+    pub failure: Option<GateFailure>,
+}
+
 impl Gate {
+    pub(crate) fn scenario(program: &str) -> Self {
+        Self {
+            name: "hidden".into(),
+            operation: Operation::Native {
+                program: program.to_owned(),
+                args: Vec::new(),
+            },
+            baseline: None,
+            environment_variables: GateEnvironment::default(),
+            resources: Vec::new(),
+        }
+    }
+
+    // The caller checks the original revision around the disposable copy.
+    // Never convert these streams into a GateCheck or a public diagnostic.
+    pub(crate) fn run_private(
+        &self,
+        root: &Path,
+        stdin: &str,
+        worker: Option<&Worker>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<PrivateResult, GateError> {
+        let PreparedGate {
+            mut command,
+            container,
+            ..
+        } = self.prepare(root, worker, None)?;
+        if container.is_none() {
+            for key in [
+                "HOME",
+                "TMPDIR",
+                "TMP",
+                "TEMP",
+                "XDG_CACHE_HOME",
+                "XDG_RUNTIME_DIR",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+            ] {
+                command.env(key, root);
+            }
+        }
+        let mut stdout = Output::private();
+        let mut stderr = Output::private();
+        let status = crate::supervisor::capture_gate(
+            crate::provider::Invocation {
+                command,
+                stdin: stdin.as_bytes().to_vec(),
+            },
+            timeout,
+            cancel,
+            &Redactor::for_process(),
+            &mut stdout,
+            &mut stderr,
+        );
+        let code = status
+            .as_ref()
+            .ok()
+            .and_then(std::process::ExitStatus::code);
+        let mut failure = status.as_ref().err().map(GateFailure::from);
+        if let Some((worker, name)) = container {
+            if status.is_err() {
+                worker.finish()?;
+            } else {
+                match worker.oom_killed(&name) {
+                    Ok(true) => failure = Some(GateFailure::MemoryLimit),
+                    Ok(false) if !matches!(code, Some(125..=127)) => {}
+                    _ => failure = Some(GateFailure::Execution),
+                }
+            }
+        }
+        if let Err(error @ ExecutionError::Cleanup { .. }) = status {
+            return Err(error.into());
+        }
+        Ok(PrivateResult {
+            code,
+            stdout,
+            stderr,
+            failure,
+        })
+    }
+
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
@@ -575,19 +690,11 @@ impl Gate {
         scanner.check("gate name", &self.name)?;
         scanner.check("gate environment", environment)?;
         verify_revision(root, revision)?;
-        let mut command = self.command(root)?;
-        let container = worker
-            .map(|worker| Worker::gate_name().map(|name| (worker, name)))
-            .transpose()?;
-        let environment_variables = if let Some((worker, name)) = &container {
-            self.verify_worker()?;
-            command = worker.command(&command, Some(root), MountAccess::Gate(name))?;
-            Vec::new()
-        } else if let Some(slot) = slot {
-            self.environment_variables.apply_slot(&mut command, slot)
-        } else {
-            self.environment_variables.apply(&mut command)
-        };
+        let PreparedGate {
+            command,
+            container,
+            environment_variables,
+        } = self.prepare(root, worker, slot)?;
         let stdout = match &self.operation {
             Operation::Native { .. } => StdoutKind::Diagnostic,
             Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
@@ -691,6 +798,32 @@ impl Gate {
                 }
             },
         }
+    }
+
+    fn prepare<'a>(
+        &self,
+        root: &Path,
+        worker: Option<&'a Worker>,
+        slot: Option<&crate::workflow::slots::Slot>,
+    ) -> Result<PreparedGate<'a>, GateError> {
+        let mut command = self.command(root)?;
+        let container = worker
+            .map(|worker| Worker::gate_name().map(|name| (worker, name)))
+            .transpose()?;
+        let environment_variables = if let Some((worker, name)) = &container {
+            self.verify_worker()?;
+            command = worker.command(&command, Some(root), MountAccess::Gate(name))?;
+            Vec::new()
+        } else if let Some(slot) = slot {
+            self.environment_variables.apply_slot(&mut command, slot)
+        } else {
+            self.environment_variables.apply(&mut command)
+        };
+        Ok(PreparedGate {
+            command,
+            container,
+            environment_variables,
+        })
     }
 
     fn command(&self, root: &Path) -> Result<Command, GateError> {

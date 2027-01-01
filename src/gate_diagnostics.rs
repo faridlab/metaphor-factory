@@ -39,6 +39,13 @@ pub(crate) struct Output<'a> {
 }
 
 impl Output<'_> {
+    pub(crate) fn private() -> Self {
+        Self {
+            report: Some(ReportBuffer::default()),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn read(
         &mut self,
         input: &mut impl Read,
@@ -56,6 +63,10 @@ impl Output<'_> {
                     let (head, rest) = bytes.split_at(room.min(bytes.len()));
                     report.bytes.extend_from_slice(head);
                     report.overflow |= !rest.is_empty();
+                    // Private streams never enter the diagnostic excerpt or scanner.
+                    if self.scan.is_none() {
+                        return Ok(ReadState::Progress);
+                    }
                 }
                 for part in bytes.split_inclusive(|byte| *byte == b'\n') {
                     self.append_bytes(part);
@@ -583,7 +594,10 @@ impl<'a> GateCheck<'a> {
             ..Output::default()
         };
         let status = crate::supervisor::capture_gate(
-            command,
+            crate::provider::Invocation {
+                command,
+                stdin: Vec::new(),
+            },
             timeout,
             cancel,
             &redactor,

@@ -35,6 +35,13 @@ impl<'a> Prepared<'a> {
         decoded.set_resource_limits(&config.resource_limits)?;
         decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
+        let task = read_input(&spec.task)?;
+        if decoded
+            .scenario_digest()
+            .is_some_and(|digest| digest == digest_hex(&Sha256::digest(&task)))
+        {
+            return Err(workflow::WorkflowError::HiddenPolicy.into());
+        }
         Ok(Self {
             config,
             spec,
@@ -42,7 +49,7 @@ impl<'a> Prepared<'a> {
             providers: decoded.resolve_providers(&config.providers)?,
             policy: decoded,
             policy_digest: Sha256::digest(&policy).into(),
-            task: String::from_utf8(read_input(&spec.task)?)?,
+            task: String::from_utf8(task)?,
             base: spec.base.clone().try_into()?,
         })
     }
@@ -56,6 +63,9 @@ impl<'a> Prepared<'a> {
         let target = serde_json::to_vec(&self.selected)?;
         let mut digest = Sha256::new();
         digest.update(self.policy_digest);
+        if let Some(scenarios) = self.policy.scenario_digest() {
+            digest.update(scenarios);
+        }
         if self.config.providers.is_explicit() {
             digest.update(Sha256::digest(serde_json::to_vec(&self.providers)?));
         }
