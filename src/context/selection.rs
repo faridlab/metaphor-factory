@@ -384,7 +384,7 @@ fn hint(root: &Path, file: Option<&Blob>, confirmed: &BTreeSet<&str>) -> CodeMap
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
         .args(["code", "users", "--", &file.path]);
-    match supervisor::capture(command, Duration::from_millis(500), &AtomicBool::new(false)) {
+    match supervisor::capture(command, Duration::from_secs(2), &AtomicBool::new(false)) {
         Ok(result) if result.status.success() => {
             let Ok(output) = std::str::from_utf8(&result.stdout) else {
                 return empty("invalid");
