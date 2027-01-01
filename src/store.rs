@@ -23,8 +23,11 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-pub(crate) const TELEMETRY_VERSION: u32 = 10;
-const SCHEMA_VERSION: u32 = TELEMETRY_VERSION;
+const SCHEMA_VERSION: u32 = 13;
+pub(crate) const CHECKS_VERSION: u32 = 10;
+pub(crate) const RETENTION_VERSION: u32 = 11;
+pub(crate) const CONTROL_VERSION: u32 = 12;
+pub(crate) const TELEMETRY_VERSION: u32 = 13;
 const ATTEMPT_MODELS_SCHEMA: &str = "CREATE TABLE attempt_models (
     attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
     provider TEXT NOT NULL,
@@ -73,6 +76,59 @@ const FINDING_DECISIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS finding_decis
     FOREIGN KEY (attempt_id, finding_id) REFERENCES review_findings(attempt_id, id)
 ) STRICT;";
 
+const CHECKS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS gate_baselines (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    name TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('passed','failed','unavailable')),
+    tested TEXT,
+    after_change TEXT CHECK(after_change IN ('passed','failed','unavailable')),
+    PRIMARY KEY (run_id, name)
+) STRICT;
+CREATE TABLE IF NOT EXISTS provider_checks (
+    profile BLOB PRIMARY KEY,
+    checked_at INTEGER NOT NULL
+) STRICT;";
+const RETENTION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_retention (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    changed_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    worktree TEXT,
+    git_dir TEXT,
+    worktree_identity TEXT,
+    artifacts_identity TEXT
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS run_retention_status AFTER UPDATE OF status ON runs
+WHEN new.status <> old.status BEGIN
+    INSERT INTO run_retention (run_id) VALUES (new.id)
+    ON CONFLICT(run_id) DO UPDATE SET changed_at = unixepoch();
+END;
+CREATE TRIGGER IF NOT EXISTS run_retention_replacement AFTER INSERT ON run_coordination
+WHEN new.predecessor IS NOT NULL BEGIN
+    INSERT INTO run_retention (run_id) VALUES (new.predecessor)
+    ON CONFLICT(run_id) DO UPDATE SET changed_at = unixepoch();
+END;
+INSERT OR IGNORE INTO run_retention (run_id)
+    SELECT predecessor FROM run_coordination WHERE predecessor IS NOT NULL;";
+
+const CONTROL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_controls (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    workspace TEXT,
+    project TEXT,
+    waiting_since TEXT,
+    conflict_at TEXT,
+    override_operator TEXT,
+    override_at TEXT,
+    cancel_operator TEXT,
+    requested_at TEXT,
+    closed INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE IF NOT EXISTS queue_stop (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    operator TEXT NOT NULL,
+    requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    immediate INTEGER NOT NULL
+) STRICT;";
+
 // Keep the original event IDs as immutable cursors, including across upgrades.
 // The trigger covers both workflow completion and later finding decisions.
 const TELEMETRY_SCHEMA: &str = "
@@ -100,11 +156,14 @@ BEGIN
     AND (SELECT count(*) FROM attempt_events WHERE attempt_id = reviews.attempt_id) < 768;
 END;";
 
-const ADDED_TABLES: [(u32, &str); 5] = [
+const ADDED_TABLES: [(u32, &str); 8] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
     (9, FINDING_DECISIONS_SCHEMA),
+    (CHECKS_VERSION, CHECKS_SCHEMA),
+    (RETENTION_VERSION, RETENTION_SCHEMA),
+    (CONTROL_VERSION, CONTROL_SCHEMA),
     (TELEMETRY_VERSION, TELEMETRY_SCHEMA),
 ];
 
@@ -151,6 +210,14 @@ pub enum StoreError {
     QueueManaged(i64),
     #[error("run {0} is not available for dispatch")]
     QueueUnavailable(i64),
+    #[error("run {0} is no longer cancellable")]
+    NotRunning(i64),
+    #[error(
+        "worker gone for run {0}. Check its processes before run recover {0} --confirmed-stopped"
+    )]
+    WorkerGone(i64),
+    #[error("queue stopped. Use queue start to allow new dispatches")]
+    QueueStopped,
     #[error("run {0} is paused by the operator")]
     QueuePaused(i64),
     #[error("run {0} is not an undispatched queue entry")]
@@ -163,7 +230,7 @@ pub enum StoreError {
 pub struct Store {
     pub(crate) connection: Connection,
     #[cfg(unix)]
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 #[cfg(unix)]
@@ -396,15 +463,27 @@ impl Store {
         gate: &str,
     ) -> Result<(), StoreError> {
         let summary = safe_summary(gate, &Redactor::for_process());
-        let attempt = self.connection.query_row(
-            "SELECT id FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
-            [run.get()],
-            |row| row.get(0),
-        )?;
+        // Gates on the approved base run before the first provider attempt.
+        let Some(attempt) = self
+            .connection
+            .query_row(
+                "SELECT id FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
+                [run.get()],
+                |row| row.get(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
         let tx = self.connection.unchecked_transaction()?;
         append_event(&tx, attempt, name, summary.as_deref())?;
         tx.commit()?;
         Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn state_dir(&self) -> Result<&Path, StoreError> {
+        self.path.parent().ok_or(StoreError::MissingParent)
     }
 
     /// Open the database and apply pending schema migrations.
@@ -517,7 +596,17 @@ impl Store {
     /// # Errors
     /// Returns an error if the database cannot be read or its version is unsupported.
     pub fn open_for_read(path: &Path) -> Result<Self, StoreError> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Self::open_read_only(path, OpenFlags::empty())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn open_for_cleanup(path: &Path) -> Result<Self, StoreError> {
+        Self::open_read_only(path, OpenFlags::SQLITE_OPEN_NOFOLLOW)
+    }
+
+    fn open_read_only(path: &Path, options: OpenFlags) -> Result<Self, StoreError> {
+        let connection =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | options)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version = schema_version(&connection)?;
         if !(1..=SCHEMA_VERSION).contains(&version) {
@@ -675,6 +764,7 @@ impl Store {
         cancel: &AtomicBool,
         selection: Option<&ModelSelection>,
     ) -> Result<RecordedAttempt, StoreError> {
+        let _watch = supervisor::watch_run(self, id, cancel)?;
         self.execute_round(
             id,
             adapter,
@@ -814,7 +904,7 @@ impl Store {
         self.run(id)?;
         let _workflow = self.lock_workflow(id)?;
         let _lock = self.lock_and_reconcile(id)?;
-        let state = self.path.parent().ok_or(StoreError::MissingParent)?;
+        let state = self.state_dir()?;
         let cleaned = crate::isolation::Worker::recover(state, id, config)?;
         let attempts = self.connection.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
@@ -822,7 +912,7 @@ impl Store {
         )?;
         let phase = self.connection.execute(
             "UPDATE runs SET status = 'recovered' WHERE id = ?1
-             AND (status IN ('implementing', 'checking', 'reviewing') OR
+             AND (status IN ('implementing', 'checking', 'reviewing', 'interrupted') OR
                   (status = 'registered' AND EXISTS (
                      SELECT 1 FROM queue_entries WHERE run_id = ?1 AND dispatched = 1
                   )))",
@@ -839,6 +929,25 @@ impl Store {
     pub fn lock_workflow(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         LocalLease::open(&db.with_extension(format!("run-{}.lock", id.get())))
+    }
+
+    /// Check an existing workflow lease without creating or following a lock file.
+    #[cfg(unix)]
+    pub(crate) fn lock_existing_workflow(&self, id: RunId) -> Result<LocalLease, StoreError> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(self.path.with_extension(format!("run-{}.lock", id.get())))
+            .map_err(StoreError::OpenLock)?;
+        if !file.metadata().map_err(StoreError::OpenLock)?.is_file() {
+            return Err(StoreError::OpenLock(std::io::Error::other(
+                "workflow lease is not a regular file",
+            )));
+        }
+        file.try_lock().map_err(StoreError::Lock)?;
+        Ok(LocalLease(file))
     }
 
     /// Hold the local worker lease for one queue pass.
@@ -858,7 +967,12 @@ impl Store {
     #[cfg(unix)]
     pub fn queue_worker_active(&self) -> Result<bool, StoreError> {
         let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
-        let lock = match File::open(db.with_extension("queue.lock")) {
+        Self::lease_active(&db.with_extension("queue.lock"))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn lease_active(path: &Path) -> Result<bool, StoreError> {
+        let lock = match File::open(path) {
             Ok(lock) => lock,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(StoreError::OpenLock(error)),

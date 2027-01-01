@@ -2,9 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(unix)]
-use crate::provider::Adapter;
 use crate::provider::{ProviderError, Role};
+#[cfg(unix)]
+use crate::{
+    provider::{Adapter, Invocation, Request},
+    store::{Store, StoreError},
+    supervisor::{self, ExecutionError},
+    workflow::WorkflowError,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,6 +83,12 @@ impl ProviderSet {
 pub(crate) struct ProviderPolicy {
     pub(crate) current: ProviderSet,
     pub(crate) previous: Option<ProviderSet>,
+    #[serde(default = "compatibility_timeout")]
+    pub(crate) compatibility_timeout_seconds: u64,
+}
+
+fn compatibility_timeout() -> u64 {
+    120
 }
 
 impl ProviderPolicy {
@@ -93,57 +104,216 @@ impl ProviderPolicy {
         timeout: std::time::Duration,
         cancel: &std::sync::atomic::AtomicBool,
         verify_claim: &dyn Fn() -> Result<(), crate::dit::DitError>,
-    ) -> Result<(), crate::workflow::WorkflowError> {
-        use crate::provider::Request;
-        use crate::supervisor::{ExecutionError, execute};
-        use crate::workflow::WorkflowError::ProviderCompatibility;
+        store: Option<&Store>,
+    ) -> Result<(), WorkflowError> {
+        use WorkflowError::ProviderCompatibility;
 
         for (adapter, role) in [
             (implementer as &dyn Adapter, Role::Implement),
             (reviewer as &dyn Adapter, Role::Review),
         ] {
+            let selection = self.current.selection(role);
             let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel)
                 .map_err(ProviderCompatibility)?;
             capabilities
                 .require(role)
-                .and_then(|()| {
-                    self.current
-                        .selection(role)
-                        .check_version(&capabilities.version)
-                })
-                .map_err(|error| ProviderCompatibility(error.into()))?;
+                .and_then(|()| selection.check_version(&capabilities.version))
+                .map_err(|error| match error {
+                    ProviderError::AuthenticationUnavailable => {
+                        ProviderCompatibility(selection.failure("sign-in required"))
+                    }
+                    other => ProviderCompatibility(other.into()),
+                })?;
         }
         let fixture = tempfile::tempdir()?;
-        let preflight = |role, selection: &ModelSelection, adapter: &mut dyn Adapter| {
+        let mut passed = Vec::new();
+        for (adapter, role) in [
+            (implementer as &mut dyn Adapter, Role::Implement),
+            (reviewer as &mut dyn Adapter, Role::Review),
+        ] {
+            verify_claim()?;
+            let selection = self.current.selection(role);
             let request = Request {
                 role,
                 checkout: fixture.path(),
                 prompt: "This is a synthetic model compatibility check. Do not use tools. Return an affirmative response. When a review schema is present, use an empty findings array.",
             };
-            let invocation = adapter.prepare_probed(&request, Some(selection), true)?;
-            execute(
+            let invocation = adapter
+                .prepare_probed(&request, Some(selection), true)
+                .map_err(|error| ProviderCompatibility(error.into()))?;
+            let key = store.and_then(|_| selection.cache_key(adapter, &invocation));
+            if let (Some(db), Some(profile)) = (store, &key)
+                && cached(db, profile)?
+            {
+                continue;
+            }
+            supervisor::check_model(
                 adapter,
                 invocation,
-                std::time::Duration::from_secs(30),
+                std::time::Duration::from_secs(self.compatibility_timeout_seconds),
                 cancel,
-                |_, _| Ok(()),
+                selection,
             )
-            .map_err(|error| match error {
-                ExecutionError::Cancelled | ExecutionError::Cleanup { .. } => error,
-                _ => ProviderError::ModelUnavailable {
-                    provider: selection.provider.as_str(),
-                    model: selection.model.clone(),
-                }
-                .into(),
-            })?;
-            Ok::<(), ExecutionError>(())
-        };
-        verify_claim()?;
-        preflight(Role::Implement, &self.current.implement, implementer)
             .map_err(ProviderCompatibility)?;
-        verify_claim()?;
-        preflight(Role::Review, &self.current.review, reviewer).map_err(ProviderCompatibility)
+            passed.extend(key);
+        }
+        if let Some(db) = store
+            && !passed.is_empty()
+        {
+            verify_claim()?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(WorkflowError::Cancelled);
+            }
+            remember(db, &passed)?;
+        }
+        Ok(())
     }
+}
+
+#[cfg(unix)]
+impl ModelSelection {
+    fn cache_key(&self, adapter: &dyn Adapter, invocation: &Invocation) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::MetadataExt;
+        use std::path::Path;
+
+        if adapter.provider() != Some(self.provider) {
+            return None;
+        }
+        let command = &invocation.command;
+        let program = Path::new(command.get_program());
+        let path = if program.is_absolute() {
+            program.to_path_buf()
+        } else if program.components().count() > 1 {
+            command.get_current_dir()?.join(program)
+        } else {
+            let search = command.get_envs().find(|(key, _)| *key == "PATH")?.1?;
+            let directory = command.get_current_dir()?;
+            std::env::split_paths(search)
+                .map(|dir| directory.join(dir).join(program))
+                .find(|path| {
+                    path.metadata()
+                        .is_ok_and(|info| info.is_file() && info.mode() & 0o111 != 0)
+                })?
+        };
+        let executable = path.canonicalize().ok()?;
+        let info = executable.metadata().ok()?;
+        // The accepted version was just matched against a fresh probe. Include
+        // the file identity too so replacing a CLI in place invalidates a hit.
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(self).ok()?);
+        digest.update(executable.as_os_str().as_encoded_bytes());
+        digest.update(info.dev().to_le_bytes());
+        digest.update(info.ino().to_le_bytes());
+        digest.update(info.ctime().to_le_bytes());
+        digest.update(info.ctime_nsec().to_le_bytes());
+        Some(digest.finalize().into())
+    }
+
+    fn failure(&self, reason: &'static str) -> ExecutionError {
+        ProviderError::Compatibility {
+            provider: self.provider.as_str(),
+            model: self.model.clone(),
+            reason,
+        }
+        .into()
+    }
+
+    pub(crate) fn compatibility_error(
+        &self,
+        error: ExecutionError,
+        event: &[u8],
+        stderr: &[u8],
+    ) -> ExecutionError {
+        if matches!(
+            error,
+            ExecutionError::Cancelled
+                | ExecutionError::Cleanup { .. }
+                | ExecutionError::TimedOut
+                | ExecutionError::Protocol(
+                    ProviderError::ModelUnavailable { .. }
+                        | ProviderError::AuthenticationUnavailable,
+                )
+        ) {
+            return error;
+        }
+        let diagnostic = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(event),
+            String::from_utf8_lossy(stderr)
+        )
+        .to_ascii_lowercase()
+        .replace('_', " ");
+        let has = |patterns: &[&str]| patterns.iter().any(|pattern| diagnostic.contains(*pattern));
+        let reason = if has(&[
+            "not logged in",
+            "not authenticated",
+            "sign in",
+            "sign-in",
+            "unauthorized",
+            "authentication",
+            "invalid api key",
+            "run /login",
+            "login required",
+        ]) {
+            "sign-in required"
+        } else if has(&[
+            "rate limit",
+            "too many requests",
+            "usage limit",
+            "quota exceeded",
+        ]) {
+            "rate limit reached"
+        } else if has(&[
+            "unknown model",
+            "model not found",
+            "invalid model",
+            "unsupported model",
+            "model is not supported",
+        ]) || (diagnostic.contains("model")
+            && has(&["does not exist", "not available for", "is not supported"]))
+        {
+            return ProviderError::ModelUnavailable {
+                provider: self.provider.as_str(),
+                model: self.model.clone(),
+            }
+            .into();
+        } else {
+            "provider failure"
+        };
+        self.failure(reason)
+    }
+}
+
+#[cfg(unix)]
+const CHECK_LIFETIME_SECONDS: i64 = 900;
+
+#[cfg(unix)]
+fn cached(store: &Store, key: &[u8]) -> Result<bool, StoreError> {
+    Ok(store.connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM provider_checks WHERE profile = ?1
+         AND unixepoch() - checked_at BETWEEN 0 AND ?2 - 1)",
+        (key, CHECK_LIFETIME_SECONDS),
+        |row| row.get(0),
+    )?)
+}
+
+#[cfg(unix)]
+fn remember(store: &Store, passed: &[[u8; 32]]) -> Result<(), StoreError> {
+    // Commit only after both roles have succeeded. Hits never renew their own lifetime.
+    let tx = store.connection.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM provider_checks WHERE checked_at <= unixepoch() - ?1 OR checked_at > unixepoch()",
+        [CHECK_LIFETIME_SECONDS],
+    )?;
+    for key in passed {
+        tx.execute(
+            "INSERT OR REPLACE INTO provider_checks (profile, checked_at) VALUES (?1, unixepoch())",
+            [key.as_slice()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 pub(crate) fn safe_identifier(value: &str) -> Option<&str> {
@@ -151,6 +321,13 @@ pub(crate) fn safe_identifier(value: &str) -> Option<&str> {
 }
 
 fn identifier(value: &str) -> bool {
+    #[cfg(unix)]
+    if crate::secret_scan::Scanner::default()
+        .check("provider identifier", value)
+        .is_err()
+    {
+        return false;
+    }
     !value.is_empty()
         && !value.starts_with('-')
         && value.len() <= 128

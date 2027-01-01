@@ -101,6 +101,13 @@ enum Command {
         #[command(subcommand)]
         view: queue_cli::View,
     },
+    /// Preview retention cleanup of finished Factory runs.
+    #[cfg(unix)]
+    Clean {
+        /// Remove the paths selected by the retention policy.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Work with the local run history.
     Run {
         #[command(subcommand)]
@@ -158,6 +165,13 @@ enum RunCommand {
     /// Implement and review one approved task in a dedicated worktree.
     #[cfg(unix)]
     Execute(ExecuteArgs),
+    /// Ask the active worker to stop this run.
+    #[cfg(unix)]
+    Cancel {
+        id: RunId,
+        #[arg(long)]
+        operator: Option<String>,
+    },
     /// Clear a restart hold after checking that the earlier provider processes stopped.
     #[cfg(unix)]
     Recover {
@@ -328,6 +342,14 @@ fn main() -> anyhow::Result<()> {
         }
         #[cfg(unix)]
         Command::Queue { view } => queue_cli::run(view, &config()?, stdout),
+        #[cfg(unix)]
+        Command::Clean { apply } => {
+            let config = config()?;
+            write_json(
+                stdout,
+                &metaphor_factory::clean::run(config.state_dir(), config.retention_days, apply)?,
+            )
+        }
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
 }
@@ -434,6 +456,13 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         #[cfg(unix)]
         RunCommand::Finding { decision } => decide_finding(decision, config, stdout),
         #[cfg(unix)]
+        RunCommand::Cancel { id, operator } => {
+            let operator = queue_cli::operator_name(operator)?;
+            let store = Store::open_for_write(&config.database_path())?;
+            store.request_cancel(id, &operator)?;
+            write_json(stdout, &json!({"run_id": id, "status": "cancelling"}))
+        }
+        #[cfg(unix)]
         RunCommand::Recover {
             id,
             confirmed_stopped,
@@ -511,6 +540,11 @@ fn execute_workflow(
     let prepared = execution::Prepared::read(&args.spec, config)?;
     let store = Store::open_for_write(&config.database_path())?;
     let cancel = execution::cancellation(terminal)?;
+    store.record_target(
+        args.id,
+        &args.spec.target.workspace,
+        &args.spec.target.project,
+    )?;
     let result = prepared.execute(&store, args.id, &cancel, None)?;
     write_json(stdout, &result)
 }
@@ -620,8 +654,16 @@ fn integrate(
         Some(queue_cli::ApprovalTarget::Shared(shared)) => Some(shared),
         _ => None,
     };
-    let receipt =
-        store.integrate_with_tracker(id, &document, &integration_artifacts(config, id), shared)?;
+    let result =
+        store.integrate_with_tracker(id, &document, &integration_artifacts(config, id), shared);
+    if matches!(
+        result,
+        Err(metaphor_factory::integration::IntegrationError::Conflict)
+    ) {
+        store.integration_conflict(id, true)?;
+    }
+    let receipt = result?;
+    store.integration_conflict(id, false)?;
     if let Some(pr) = &receipt.pull_request {
         let task = store.run(id)?.task;
         let tracker = match &target {

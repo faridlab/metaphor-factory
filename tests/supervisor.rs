@@ -412,3 +412,117 @@ fn record_fixture_findings(
     };
     Ok(store.record_review(run, &receipt)?)
 }
+
+#[test]
+fn another_terminal_cancels_only_the_requested_provider_group() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    fs::write(&config, r#"{"version":1,"state_dir":"."}"#)?;
+    let db = dir.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&db)?;
+    let run = store.register(TaskRef::new("fixture".into(), 1.try_into()?)?)?;
+    let signal = AtomicBool::new(false);
+    let mut adapter = OfflineProvider {
+        script: "cat >/dev/null; sleep 20 & echo $$ $! > pids; wait",
+        cancel_after_start: None,
+    };
+    let pids = dir.path().join("pids");
+    let started = std::thread::scope(|scope| -> anyhow::Result<_> {
+        let terminal = scope.spawn(|| -> anyhow::Result<_> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !pids.exists() {
+                anyhow::ensure!(
+                    std::time::Instant::now() < deadline,
+                    "provider never started"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let start = std::time::Instant::now();
+            let result = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+                .arg("--config")
+                .arg(&config)
+                .args(["run", "cancel", "1", "--operator", "owner"])
+                .output()?;
+            anyhow::ensure!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&result.stdout)?["status"],
+                "cancelling"
+            );
+            Ok(start)
+        });
+        let outcome = store.execute(
+            run.id,
+            &mut adapter,
+            &fixture_request(dir.path()),
+            Duration::from_secs(7),
+            &signal,
+        );
+        let start = terminal.join().expect("terminal panicked")?;
+        assert!(matches!(
+            outcome,
+            Err(StoreError::Execution(ExecutionError::Cancelled))
+        ));
+        Ok(start)
+    })?;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!signal.load(Ordering::Relaxed));
+    let processes = fs::read_to_string(pids)?;
+    assert_eq!(processes.split_whitespace().count(), 2);
+    for pid in processes.split_whitespace() {
+        assert_eq!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid.parse()?), None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+    }
+    let audit = serde_json::to_value(store.audit(run.id)?)?;
+    assert_eq!(audit["run"]["status"], "cancelled");
+    assert!(!audit.to_string().contains("owner"));
+    assert!(audit["cancel_requested_at"].is_string());
+    let operator: String = rusqlite::Connection::open(&db)?.query_row(
+        "SELECT cancel_operator FROM run_controls WHERE run_id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(operator, "owner");
+    Ok(())
+}
+
+#[test]
+fn migration_preserves_a_stale_run_and_refuses_to_cancel_it() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&db)?;
+    store.register(TaskRef::new("fixture".into(), 1.try_into()?)?)?;
+    drop(store);
+    let previous = rusqlite::Connection::open(&db)?;
+    previous.execute_batch(
+        "DROP TABLE run_controls; DROP TABLE queue_stop;
+        UPDATE runs SET status='checking'; PRAGMA user_version=9;",
+    )?;
+    drop(previous);
+    let id = "1".parse()?;
+    assert_eq!(
+        Store::open_for_read(&db)?.audit(id)?.run.status.as_str(),
+        "checking"
+    );
+    let store = Store::open_for_write(&db)?;
+    assert!(
+        store
+            .request_cancel(id, "owner")
+            .unwrap_err()
+            .to_string()
+            .contains("run recover")
+    );
+    assert_eq!(store.run(id)?.status.as_str(), "checking");
+    let lease = store.lock_workflow(id)?;
+    store.request_cancel(id, "owner")?;
+    assert_eq!(store.audit(id)?.run.status.as_str(), "cancelling");
+    drop(lease);
+    assert_eq!(store.audit(id)?.run.status.as_str(), "interrupted");
+    assert_eq!(store.confirm_stopped(id)?, 1);
+    Ok(())
+}

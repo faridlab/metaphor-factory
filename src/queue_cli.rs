@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use metaphor_factory::{
-    audit::PublicationStatus,
     dit::{DitError, Tracker},
     gates::GateError,
     handoff::Revision,
     isolation::IsolationError,
-    queue::{QueueHold, QueueItem, QueueRequest},
+    queue::{Decision, QueueHold, QueueRequest},
     run::{RunId, RunStatus},
     shared_dit::{SharedConfig, SharedTracker},
     store::{Store, StoreError},
@@ -28,6 +27,66 @@ use metaphor_factory::{
 
 use crate::execution::{Prepared, cancellation};
 use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct DecisionLimits {
+    total: NonZeroUsize,
+    per_project: NonZeroUsize,
+}
+
+impl Default for DecisionLimits {
+    fn default() -> Self {
+        let three = NonZeroUsize::new(3).expect("three is positive");
+        Self {
+            total: three,
+            per_project: three,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Blockers {
+    total: NonZeroUsize,
+    per_project: NonZeroUsize,
+    total_reached: bool,
+    blocking_runs: Vec<RunId>,
+}
+
+type Project = (String, String);
+
+impl DecisionLimits {
+    fn full(&self, decisions: &[Decision], project: Option<&Project>) -> bool {
+        decisions.len() >= self.total.get()
+            || project.is_some_and(|target| {
+                decisions
+                    .iter()
+                    .filter(|decision| decision.project.as_ref() == Some(target))
+                    .count()
+                    >= self.per_project.get()
+            })
+    }
+
+    fn blockers(&self, decisions: &[Decision]) -> Option<Blockers> {
+        let blocking_runs: Vec<_> = decisions
+            .iter()
+            .filter(|decision| self.full(decisions, decision.project.as_ref()))
+            .map(|decision| decision.item.run.id)
+            .collect();
+        (!blocking_runs.is_empty()).then_some(Blockers {
+            total: self.total,
+            per_project: self.per_project,
+            total_reached: decisions.len() >= self.total.get(),
+            blocking_runs,
+        })
+    }
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum WaitReason {
+    Question,
+    Exception,
+}
 
 #[derive(Subcommand)]
 pub(crate) enum View {
@@ -54,7 +113,23 @@ pub(crate) enum View {
         /// Run one serial pass for the continuation supervisor.
         #[arg(long, requires = "intake", conflicts_with = "watch")]
         scheduled: bool,
+        /// Run only this verified P0 despite the decision limit, for this pass.
+        #[arg(long, requires = "operator", conflicts_with_all = ["scheduled", "watch", "intake"])]
+        allow_p0: Option<RunId>,
+        #[arg(long, requires = "allow_p0")]
+        operator: Option<String>,
     },
+    /// Stop new dispatches until queue start, optionally cancelling running jobs.
+    Stop {
+        #[arg(long)]
+        now: bool,
+        #[arg(long)]
+        operator: Option<String>,
+    },
+    /// Allow queue workers to dispatch again.
+    Start,
+    /// Hold a queued run for an owner decision until queue resume.
+    Wait { id: RunId, reason: WaitReason },
     /// Pause an undispatched queued run.
     Pause { id: RunId },
     /// Resume a paused queued run.
@@ -63,7 +138,7 @@ pub(crate) enum View {
     Status,
     /// Display queue entries and their current state.
     List,
-    /// Display revisions awaiting approval, requested changes, or DIT publication.
+    /// Show owner decisions by risk and age, with estimated review time.
     Decisions,
 }
 
@@ -109,6 +184,17 @@ impl SharedRequest {
     }
 }
 
+pub(crate) fn operator_name(name: Option<String>) -> anyhow::Result<String> {
+    let name = name
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_default();
+    anyhow::ensure!(
+        !name.trim().is_empty() && !name.chars().any(char::is_control),
+        "supply an operator name with --operator"
+    );
+    Ok(name)
+}
+
 pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match view {
         View::Enqueue(args) => enqueue(args, config, stdout),
@@ -128,6 +214,8 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
             every,
             intake,
             scheduled,
+            allow_p0,
+            operator,
         } => {
             anyhow::ensure!(
                 !scheduled || jobs == 1,
@@ -146,8 +234,31 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
                 usize::from(jobs),
                 interval,
                 intake.as_deref(),
+                allow_p0.zip(operator.as_deref()),
                 stdout,
             )
+        }
+        View::Stop { now, operator } => {
+            let store = Store::open_for_write(&config.database_path())?;
+            let missing = store.stop_queue(&operator_name(operator)?, now)?;
+            write_json(
+                stdout,
+                &json!({"stopped": true, "now": now, "worker_active": store.queue_worker_active()?}),
+            )?;
+            anyhow::ensure!(
+                missing.is_empty(),
+                "worker gone for runs {missing:?}. Verify processes before run recover <id> --confirmed-stopped"
+            );
+            Ok(())
+        }
+        View::Start => {
+            Store::open_for_write(&config.database_path())?.start_queue()?;
+            write_json(stdout, &json!({"stopped": false}))
+        }
+        View::Wait { id, reason } => {
+            let store = Store::open_for_write(&config.database_path())?;
+            store.wait_for_owner(id, matches!(reason, WaitReason::Exception))?;
+            write_json(stdout, &json!({"run_id": id, "waiting": true}))
         }
         View::Pause { id } | View::Resume { id } => {
             let paused = matches!(view, View::Pause { .. });
@@ -158,15 +269,15 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
         View::Status => status(config, stdout),
         View::List | View::Decisions => {
             let path = config.database_path();
-            let mut entries = if path.try_exists()? {
-                Store::open_for_read(&path)?.queue_items()?
-            } else {
-                Vec::new()
-            };
-            if matches!(view, View::Decisions) {
-                entries.retain(needs_decision);
+            if !path.try_exists()? {
+                return write_json(stdout, &json!([]));
             }
-            write_json(stdout, &entries)
+            let store = Store::open_for_read(&path)?;
+            if matches!(view, View::Decisions) {
+                write_json(stdout, &store.queue_decisions()?)
+            } else {
+                write_json(stdout, &store.queue_items()?)
+            }
         }
     }
 }
@@ -174,19 +285,15 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
 #[derive(Default, Serialize)]
 struct Status {
     worker_active: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stopped: bool,
     running: usize,
     pending: usize,
     paused: usize,
     held: usize,
     decisions: usize,
-}
-
-fn needs_decision(item: &QueueItem) -> bool {
-    item.current
-        && (matches!(
-            item.run.status,
-            RunStatus::AwaitingApproval | RunStatus::ChangesRequired
-        ) || matches!(item.dit_publication, Some(PublicationStatus::Pending)))
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decision_limit: Option<Blockers>,
 }
 
 fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -194,6 +301,10 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     let mut summary = Status::default();
     if path.try_exists()? {
         let store = Store::open_for_read(&path)?;
+        let decisions = store.queue_decisions()?;
+        summary.decisions = decisions.len();
+        summary.decision_limit = config.decision_limits.blockers(&decisions);
+        summary.stopped = store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
         for item in store.queue_items()?.into_iter().filter(|item| item.current) {
             match (
@@ -203,11 +314,17 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
             ) {
                 (false, None, _) => summary.pending += 1,
                 (false, Some("operator_paused"), _) => summary.paused += 1,
-                (true, _, RunStatus::Implementing | RunStatus::Checking | RunStatus::Reviewing)
-                    if summary.worker_active =>
-                {
+                (
+                    true,
+                    _,
+                    RunStatus::Implementing
+                    | RunStatus::Checking
+                    | RunStatus::Reviewing
+                    | RunStatus::Cancelling,
+                ) if summary.worker_active => {
                     summary.running += 1;
                 }
+                (false, Some("question" | "exception"), _) => {}
                 (false, Some(_), _)
                 | (
                     true,
@@ -218,11 +335,11 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
                     | RunStatus::Reviewing
                     | RunStatus::TrackerHeld
                     | RunStatus::GateHeld
+                    | RunStatus::Cancelling
                     | RunStatus::Interrupted,
                 ) => {
                     summary.held += 1;
                 }
-                _ if needs_decision(&item) => summary.decisions += 1,
                 _ => {}
             }
         }
@@ -281,6 +398,7 @@ pub(crate) fn identify_issue(
 #[derive(Default)]
 struct Resources {
     repository: Option<PathBuf>,
+    project: Option<Project>,
     orcargo: bool,
 }
 
@@ -290,12 +408,14 @@ impl Resources {
             .ok()
             .and_then(|request| {
                 let selected = request.spec.target.resolve(config).ok()?;
+                let repository =
+                    metaphor_factory::worktree::common_directory(&selected.project_root).ok();
+                let orcargo = selected.orcargo_target().is_some();
+                let target = request.spec.target;
                 Some(Self {
-                    repository: metaphor_factory::worktree::common_directory(
-                        &selected.project_root,
-                    )
-                    .ok(),
-                    orcargo: selected.orcargo_target().is_some(),
+                    repository,
+                    orcargo,
+                    project: Some((target.workspace, target.project)),
                 })
             });
         selected.unwrap_or_default()
@@ -315,12 +435,16 @@ fn work(
     jobs: usize,
     interval: Option<Duration>,
     intake: Option<&Path>,
+    priority: Option<(RunId, &str)>,
     mut stdout: impl Write,
 ) -> anyhow::Result<()> {
     let store = Store::open_for_write(&config.database_path())?;
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
     loop {
+        if store.queue_stopped()? {
+            return Ok(());
+        }
         let intake_failures = match intake {
             Some(catalog) => {
                 match crate::intake::import(catalog, config, &store, &mut stdout, false) {
@@ -336,7 +460,7 @@ fn work(
             }
             None => 0,
         };
-        let failures = work_pass(config, &store, jobs, &cancel, &mut stdout)?;
+        let failures = work_pass(config, &store, jobs, &cancel, priority, &mut stdout)?;
         if interval.is_none() {
             anyhow::ensure!(
                 intake_failures == 0,
@@ -353,6 +477,9 @@ fn work(
         };
         let deadline = Instant::now() + interval;
         while !cancel.load(Ordering::Relaxed) {
+            if store.queue_stopped()? {
+                return Ok(());
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
@@ -370,6 +497,7 @@ fn work_pass(
     store: &Store,
     jobs: usize,
     cancel: &AtomicBool,
+    priority: Option<(RunId, &str)>,
     mut stdout: impl Write,
 ) -> anyhow::Result<usize> {
     let path = config.database_path();
@@ -382,6 +510,18 @@ fn work_pass(
         })
         .collect::<VecDeque<_>>();
 
+    if let Some((id, operator)) = priority {
+        pending.retain(|(entry, _)| entry.run.get() == id.get() && !entry.resume_publication);
+        anyhow::ensure!(
+            !pending.is_empty(),
+            "P0 exception requires a pending queue entry"
+        );
+        anyhow::ensure!(
+            !operator.trim().is_empty() && !operator.chars().any(char::is_control),
+            "invalid operator"
+        );
+    }
+
     thread::scope(|scope| -> anyhow::Result<usize> {
         let mut active: Vec<(RunId, Resources)> = Vec::new();
         let mut failures = 0;
@@ -389,10 +529,21 @@ fn work_pass(
         loop {
             while active.len() < jobs
                 && !cancel.load(Ordering::Relaxed)
-                && let Some(index) = pending.iter().position(|(_, resource)| {
-                    !active.iter().any(|(_, busy)| resource.conflicts(busy))
-                })
+                && !store.queue_stopped()?
+                && !pending.is_empty()
             {
+                let decisions = store.queue_decisions()?;
+                let Some(index) = pending.iter().position(|(entry, resource)| {
+                    !active.iter().any(|(_, busy)| resource.conflicts(busy))
+                        && (entry.resume_publication
+                            || entry.repair
+                            || priority.is_some()
+                            || !config
+                                .decision_limits
+                                .full(&decisions, resource.project.as_ref()))
+                }) else {
+                    break;
+                };
                 let Some((entry, resources)) = pending.remove(index) else {
                     break;
                 };
@@ -403,7 +554,13 @@ fn work_pass(
                 scope.spawn(move || {
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let store = Store::open_for_write(path)?;
-                        dispatch(config, &store, &entry, cancel)
+                        dispatch(
+                            config,
+                            &store,
+                            &entry,
+                            cancel,
+                            priority.map(|(_, operator)| operator),
+                        )
                     }))
                     .unwrap_or_else(|_| Err(anyhow::anyhow!("queue worker thread stopped")));
                     let _ = sender.send((id, result));
@@ -451,6 +608,7 @@ fn dispatch(
     store: &Store,
     entry: &QueueRequest,
     cancel: &AtomicBool,
+    override_operator: Option<&str>,
 ) -> anyhow::Result<serde_json::Value> {
     let id = entry.run;
     let request: Request = serde_json::from_str(&entry.request)?;
@@ -498,7 +656,24 @@ fn dispatch(
     let tracker = shared
         .as_ref()
         .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
-    match prepared.execute(store, id, cancel, Some(&tracker)) {
+    if let Some(operator) = override_operator {
+        anyhow::ensure!(
+            tracker.is_p0(record.task.issue(), &entry.issue)?,
+            "decision limit override requires a todo P0 issue"
+        );
+        store.record_override(id, operator)?;
+    }
+    let result = prepared.execute(store, id, cancel, Some(&tracker));
+    execution_result(store, entry, result)
+}
+
+fn execution_result(
+    store: &Store,
+    entry: &QueueRequest,
+    result: anyhow::Result<metaphor_factory::workflow::ReviewReady>,
+) -> anyhow::Result<serde_json::Value> {
+    let id = entry.run;
+    match result {
         Ok(ready) => Ok(json!({
             "run_id": id,
             "status": store.run(id)?.status,
@@ -537,6 +712,14 @@ fn dispatch(
             ) =>
         {
             Ok(json!({ "run_id": id, "status": QueueHold::OperatorPaused }))
+        }
+        Err(error)
+            if matches!(
+                error.downcast_ref::<WorkflowError>(),
+                Some(WorkflowError::Store(StoreError::QueueStopped))
+            ) =>
+        {
+            Ok(json!({"run_id": id, "status": "queue_stopped"}))
         }
         Err(error) if error.downcast_ref::<IsolationError>().is_some() => {
             hold(store, entry, QueueHold::IsolationRequired)?;

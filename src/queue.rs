@@ -10,7 +10,9 @@ use crate::store::{Store, StoreError, schema_version};
 pub struct QueueRequest {
     pub run: RunId,
     pub request: String,
+    pub issue: String,
     pub resume_publication: bool,
+    pub repair: bool,
 }
 
 #[derive(Serialize)]
@@ -50,7 +52,289 @@ impl QueueHold {
     }
 }
 
+#[derive(Serialize)]
+pub struct Decision {
+    #[serde(flatten)]
+    pub item: QueueItem,
+    pub project: Option<(String, String)>,
+    pub reason: &'static str,
+    pub risk: &'static str,
+    pub waiting_since: Option<String>,
+    pub estimated_review_minutes: u32,
+}
+
 impl Store {
+    /// Remember the execution target for a direct run, which has no queue request.
+    ///
+    /// # Errors
+    /// Returns an error if the target cannot be saved.
+    pub fn record_target(
+        &self,
+        id: RunId,
+        workspace: &str,
+        project: &str,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO run_controls(run_id, workspace, project)
+             SELECT id, ?2, ?3 FROM runs WHERE id = ?1 AND status = 'registered'
+             ON CONFLICT(run_id) DO UPDATE SET workspace = excluded.workspace, project = excluded.project",
+            params![id.get(), workspace, project])?;
+        Ok(())
+    }
+
+    /// Record the operator's single-pass exception without granting future dispatches.
+    ///
+    /// # Errors
+    /// Returns an error if the exception cannot be recorded.
+    pub fn record_override(&self, id: RunId, operator: &str) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO run_controls(run_id, override_operator, override_at)
+             VALUES (?1, ?2, CURRENT_TIMESTAMP)
+             ON CONFLICT(run_id) DO UPDATE SET override_operator = excluded.override_operator,
+             override_at = excluded.override_at",
+            params![id.get(), operator],
+        )?;
+        Ok(())
+    }
+
+    /// Keep a delivery conflict open until integration succeeds.
+    ///
+    /// # Errors
+    /// Returns an error if the conflict cannot be recorded.
+    pub fn integration_conflict(&self, id: RunId, open: bool) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO run_controls(run_id, conflict_at)
+             VALUES (?1, CASE WHEN ?2 THEN CURRENT_TIMESTAMP END)
+             ON CONFLICT(run_id) DO UPDATE SET conflict_at =
+                CASE WHEN ?2 THEN COALESCE(conflict_at, CURRENT_TIMESTAMP) END",
+            params![id.get(), open],
+        )?;
+        Ok(())
+    }
+
+    /// Read current owner decisions in risk order, oldest first at each risk.
+    ///
+    /// # Errors
+    /// Returns an error if the queue or review history cannot be read.
+    pub fn queue_decisions(&self) -> Result<Vec<Decision>, StoreError> {
+        let version = schema_version(&self.connection)?;
+        if version < 6 {
+            return Ok(Vec::new());
+        }
+        let controls = if version >= crate::store::CONTROL_VERSION {
+            "run_controls"
+        } else {
+            "(SELECT NULL run_id, NULL workspace, NULL project, NULL conflict_at, NULL waiting_since)"
+        };
+        let severity = if version >= 7 {
+            "EXISTS (SELECT 1 FROM review_findings f WHERE f.attempt_id = v.attempt_id
+                AND f.severity IN ('critical','major'))"
+        } else {
+            "0"
+        };
+        let mut query = self.connection.prepare(&format!(
+            "SELECT r.id, COALESCE(q.dispatched, 1), q.hold_reason, x.conflict_at IS NOT NULL,
+                CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.workspace') ELSE x.workspace END,
+                CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.project') ELSE x.project END,
+                COALESCE(x.conflict_at, x.waiting_since, a.finished_at, a.started_at),
+                {severity}
+             FROM runs r LEFT JOIN queue_entries q ON q.run_id = r.id
+             LEFT JOIN run_coordination c ON c.run_id = r.id
+             LEFT JOIN reviews v ON v.run_id = r.id
+             LEFT JOIN attempts a ON a.id = v.attempt_id
+             LEFT JOIN {controls} x ON x.run_id = r.id
+             LEFT JOIN approvals approved ON approved.run_id = r.id AND approved.attempt_id = v.attempt_id
+             WHERE (approved.attempt_id IS NULL AND
+                (r.status IN ('awaiting_approval', 'changes_required')
+                  OR (r.status = 'registered' AND v.attempt_id IS NOT NULL)))
+                OR (c.publication_key IS NOT NULL AND c.published_at IS NULL)
+                OR q.hold_reason IN ('question','exception') OR x.conflict_at IS NOT NULL"
+        ))?;
+        let mut rows = query.query([])?;
+        let mut decisions = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = RunId::new(row.get(0)?)?;
+            match self.ensure_current(id) {
+                Err(StoreError::Superseded(_)) => continue,
+                result => result?,
+            }
+            let audit = self.audit(id)?;
+            let hold_reason: Option<String> = row.get(2)?;
+            let reason = if row.get::<_, bool>(3)? {
+                "integration_conflict"
+            } else if matches!(audit.dit_publication, Some(PublicationStatus::Pending)) {
+                "publication"
+            } else {
+                match (hold_reason.as_deref(), audit.run.status) {
+                    (Some("question"), _) => "question",
+                    (Some("exception"), _) => "exception",
+                    (_, RunStatus::AwaitingApproval) => "approval",
+                    (_, RunStatus::ChangesRequired) => "changes_required",
+                    _ => continue,
+                }
+            };
+            let risk = if row.get::<_, bool>(7)?
+                || matches!(reason, "integration_conflict" | "exception")
+            {
+                "high"
+            } else if matches!(reason, "changes_required" | "question") {
+                "medium"
+            } else {
+                "low"
+            };
+            let findings = audit.review.as_ref().map_or(0, |review| review.findings);
+            decisions.push(Decision {
+                item: QueueItem {
+                    run: audit.run,
+                    dispatched: row.get(1)?,
+                    current: true,
+                    pending_failure: false,
+                    hold_reason,
+                    tested_revision: audit.review.map(|review| review.revision),
+                    dit_publication: audit.dit_publication,
+                },
+                project: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),
+                waiting_since: row.get(6)?,
+                reason,
+                risk,
+                estimated_review_minutes: 5_u32.saturating_add(findings.saturating_mul(2)),
+            });
+        }
+        decisions.sort_by(|a, b| {
+            let rank = |decision: &Decision| match decision.risk {
+                "high" => 0,
+                "medium" => 1,
+                _ => 2,
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.waiting_since.cmp(&b.waiting_since))
+                .then_with(|| a.item.run.id.get().cmp(&b.item.run.id.get()))
+        });
+        Ok(decisions)
+    }
+}
+
+impl Store {
+    pub(crate) fn active_run(&self, id: RunId) -> Result<bool, StoreError> {
+        let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
+        for kind in ["run", "attempt"] {
+            if Self::lease_active(&db.with_extension(format!("{kind}-{}.lock", id.get())))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Ask the worker holding this run to stop its own process group.
+    ///
+    /// # Errors
+    /// Returns an error for inactive runs or unavailable state.
+    pub fn request_cancel(&self, id: RunId, operator: &str) -> Result<(), StoreError> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let item = self.run(id)?;
+        let running = matches!(
+            item.status,
+            RunStatus::Implementing | RunStatus::Checking | RunStatus::Reviewing
+        ) || (item.status == RunStatus::Registered
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE run_id = ?1 AND status = 'running')
+                    OR EXISTS(SELECT 1 FROM queue_entries WHERE run_id = ?1 AND dispatched = 1)",
+                [id.get()],
+                |row| row.get::<_, bool>(0),
+            )?);
+        if !running && item.status != RunStatus::Interrupted {
+            return Err(StoreError::NotRunning(id.get()));
+        }
+        if !running || !self.active_run(id)? {
+            return Err(StoreError::WorkerGone(id.get()));
+        }
+        let updated = tx.execute(
+            "INSERT INTO run_controls(run_id, cancel_operator, requested_at)
+             VALUES (?1, ?2, CURRENT_TIMESTAMP)
+             ON CONFLICT(run_id) DO UPDATE SET
+               cancel_operator = COALESCE(cancel_operator, excluded.cancel_operator),
+               requested_at = COALESCE(requested_at, excluded.requested_at)
+             WHERE closed = 0",
+            params![id.get(), operator],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotRunning(id.get()));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn cancel_requested(&self, id: RunId) -> Result<bool, StoreError> {
+        Ok(self.connection.prepare(
+            "SELECT EXISTS(SELECT 1 FROM run_controls WHERE run_id = ?1 AND requested_at IS NOT NULL)"
+        )?.query_row([id.get()], |row| row.get(0))?)
+    }
+
+    // Serialize the final check with requests from other terminals.
+    pub(crate) fn close_cancellation(&self, id: RunId) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "INSERT INTO run_controls(run_id, closed) VALUES (?1, 1)
+             ON CONFLICT(run_id) DO UPDATE SET closed = 1 RETURNING requested_at IS NOT NULL",
+            [id.get()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Stop dispatch across passes. Optionally request cancellation of every live queued run.
+    ///
+    /// # Errors
+    /// Returns an error if the stop or cancellation requests cannot be saved.
+    pub fn stop_queue(&self, operator: &str, now: bool) -> Result<Vec<i64>, StoreError> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO queue_stop(singleton, operator, immediate) VALUES (1, ?1, ?2)",
+            params![operator, now],
+        )?;
+        let mut missing = Vec::new();
+        if now {
+            let mut query = self.connection.prepare(
+                "SELECT q.run_id FROM queue_entries q JOIN runs r ON r.id = q.run_id
+                    WHERE q.dispatched = 1 AND r.status IN
+                    ('registered', 'implementing', 'checking', 'reviewing', 'interrupted')",
+            )?;
+            let runs = query
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in runs {
+                match self.request_cancel(RunId::new(id)?, operator) {
+                    Ok(()) | Err(StoreError::NotRunning(_)) => {}
+                    Err(StoreError::WorkerGone(_)) => missing.push(id),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Allow future worker passes without changing individual pauses.
+    ///
+    /// # Errors
+    /// Returns an error when the stop cannot be cleared.
+    pub fn start_queue(&self) -> Result<(), StoreError> {
+        self.connection.execute("DELETE FROM queue_stop", [])?;
+        Ok(())
+    }
+
+    /// Read the persistent dispatch stop.
+    ///
+    /// # Errors
+    /// Returns an error if worker state cannot be read.
+    pub fn queue_stopped(&self) -> Result<bool, StoreError> {
+        Ok(
+            schema_version(&self.connection)? >= crate::store::CONTROL_VERSION
+                && self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM queue_stop)",
+                    [],
+                    |row| row.get(0),
+                )?,
+        )
+    }
+
     /// Enqueue one registered run with a stable DIT identity and an immutable request.
     ///
     /// # Errors
@@ -178,25 +462,29 @@ impl Store {
     /// Returns an error if the queue cannot be read.
     pub fn queued_requests(&self) -> Result<Vec<QueueRequest>, StoreError> {
         let mut query = self.connection.prepare(
-            "SELECT q.run_id, q.request, q.dispatched
+            "SELECT q.run_id, q.request, q.dispatched, q.issue_id
              FROM queue_entries q JOIN runs r ON r.id = q.run_id
-             WHERE (q.dispatched = 0 AND r.status = 'registered' AND q.hold_reason IS NOT 'operator_paused') OR (
+             WHERE (q.dispatched = 0 AND r.status = 'registered' AND COALESCE(q.hold_reason, '') NOT IN ('operator_paused','question','exception')) OR (
                 q.dispatched = 1 AND r.status IN ('reviewing', 'checking', 'tracker_held')
                 AND q.hold_reason IS NOT 'dit_claim_lost'
                 AND json_valid(q.request) AND json_type(q.request, '$.shared') = 'object'
                 AND (r.status = 'tracker_held' OR EXISTS (SELECT 1 FROM reviews WHERE run_id = q.run_id))
              ) ORDER BY q.run_id",
         )?;
-        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
         let mut requests = Vec::new();
         for row in rows {
-            let (id, request, resume_publication) = row?;
+            let (id, request, resume_publication, issue) = row?;
             let run = RunId::new(id)?;
             match self.ensure_current(run) {
                 Ok(()) => requests.push(QueueRequest {
                     run,
                     request,
+                    issue,
                     resume_publication,
+                    repair: self.predecessor(run)?.is_some(),
                 }),
                 Err(StoreError::Superseded(_)) => {}
                 Err(error) => return Err(error),
@@ -285,7 +573,7 @@ impl Store {
     pub fn hold_queued(&self, run: RunId, reason: QueueHold) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE queue_entries SET hold_reason = ?2
-             WHERE run_id = ?1 AND dispatched = 0 AND hold_reason IS NOT 'operator_paused'",
+             WHERE run_id = ?1 AND dispatched = 0 AND COALESCE(hold_reason, '') NOT IN ('operator_paused','question','exception')",
             params![run.get(), reason.as_str()],
         )?;
         Ok(())
@@ -296,19 +584,39 @@ impl Store {
     /// # Errors
     /// Returns an error if the run is already dispatched or another operation owns its lease.
     pub fn set_queue_paused(&self, run: RunId, paused: bool) -> Result<(), StoreError> {
+        self.set_hold(run, paused.then_some("operator_paused"))
+    }
+
+    /// Hold a queued run for an owner response until explicitly resumed.
+    ///
+    /// # Errors
+    /// Returns an error if this run cannot be paused.
+    pub fn wait_for_owner(&self, run: RunId, exception: bool) -> Result<(), StoreError> {
+        self.set_hold(run, Some(if exception { "exception" } else { "question" }))
+    }
+
+    fn set_hold(&self, run: RunId, reason: Option<&str>) -> Result<(), StoreError> {
         let _lease = self.lock_workflow(run)?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         self.ensure_current(run)?;
-        let updated = self.connection.execute(
+        let updated = tx.execute(
             "UPDATE queue_entries SET hold_reason = CASE
-                WHEN ?2 THEN 'operator_paused'
-                WHEN hold_reason = 'operator_paused' THEN NULL
+                WHEN ?2 IS NOT NULL THEN ?2
+                WHEN hold_reason IN ('operator_paused','question','exception') THEN NULL
                 ELSE hold_reason END
              WHERE run_id = ?1 AND dispatched = 0",
-            params![run.get(), paused],
+            params![run.get(), reason],
         )?;
         if updated == 0 {
             return Err(StoreError::QueuePauseUnavailable(run.get()));
         }
+        tx.execute(
+            "INSERT INTO run_controls(run_id, waiting_since)
+             VALUES (?1, CASE WHEN ?2 IN ('question','exception') THEN CURRENT_TIMESTAMP END)
+             ON CONFLICT(run_id) DO UPDATE SET waiting_since = excluded.waiting_since",
+            params![run.get(), reason],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -329,7 +637,8 @@ impl Store {
             .connection
             .query_row(
                 "UPDATE queue_entries SET dispatched = 1, hold_reason = NULL
-             WHERE run_id = ?1 AND dispatched = 0 AND hold_reason IS NOT 'operator_paused'
+             WHERE run_id = ?1 AND dispatched = 0 AND COALESCE(hold_reason, '') NOT IN ('operator_paused','question','exception')
+             AND NOT EXISTS (SELECT 1 FROM queue_stop)
              RETURNING issue_id",
                 [run.get()],
                 |row| row.get(0),
@@ -338,9 +647,12 @@ impl Store {
         if let Some(issue) = reserved {
             return Ok(issue);
         }
+        if self.queue_stopped()? {
+            return Err(StoreError::QueueStopped);
+        }
         let paused: bool = self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM queue_entries
-             WHERE run_id = ?1 AND dispatched = 0 AND hold_reason = 'operator_paused')",
+             WHERE run_id = ?1 AND dispatched = 0 AND hold_reason IN ('operator_paused','question','exception'))",
             [run.get()],
             |row| row.get(0),
         )?;
@@ -352,10 +664,16 @@ impl Store {
     }
 
     pub(crate) fn defer_unclaimed(&self, run: RunId, reason: &str) -> Result<(), StoreError> {
-        self.connection.execute(
-            "UPDATE queue_entries SET dispatched = 0, hold_reason = ?2 WHERE run_id = ?1",
-            params![run.get(), reason],
-        )?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        if self.cancel_requested(run)? {
+            self.set_status(run, RunStatus::Cancelled)?;
+        } else {
+            tx.execute(
+                "UPDATE queue_entries SET dispatched = 0, hold_reason = ?2 WHERE run_id = ?1",
+                params![run.get(), reason],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }

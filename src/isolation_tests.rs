@@ -267,7 +267,7 @@ fn verify_boundary(worker: &super::Worker, root: &Path) -> Result<()> {
         "test",
         Duration::from_secs(30),
         &cancel,
-        Some(worker),
+        (Some(worker), crate::secret_scan::Scanner::default()),
     )?;
     assert!(receipt.outcome == GateOutcome::Passed);
     for name in protected {
