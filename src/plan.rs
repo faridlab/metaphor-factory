@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::gate_environment::{EnvironmentPlan, GateEnvironment};
 use crate::gates::{Baseline, Gate};
 use crate::isolation::{GateIsolation, GateLimits};
+use crate::workflow::definition::{Kind, Program};
 use crate::workflow::slots::{Pool, SlotPlan};
 
 #[derive(Serialize)]
@@ -15,6 +16,8 @@ pub struct Plan<'a> {
     version: u32,
     gate_isolation: GateIsolation,
     gate_guarantee: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workflow: Option<&'a serde_json::Value>,
     policy: &'a str,
     write_paths: &'a [PathBuf],
     timeout_seconds: u64,
@@ -29,6 +32,8 @@ pub struct Plan<'a> {
     context: Option<&'a crate::workflow::ContextPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     planning: Option<&'a crate::workflow::planning::Settings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_size: Option<&'a crate::workflow::change_size::Settings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agents: BTreeMap<&'static str, crate::context::AgentIdentity>,
     steps: Vec<Step<'a>>,
@@ -60,6 +65,8 @@ pub(crate) enum StepKind {
     Review,
     CompletionCheck,
     HumanApproval,
+    Tracker,
+    Integrate,
 }
 
 #[derive(Serialize)]
@@ -97,6 +104,8 @@ impl GateIsolation {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Implementation<'a> {
+    pub change_size: Option<&'a crate::workflow::change_size::Settings>,
+    pub flow: &'a Program,
     pub planning: Option<&'a crate::workflow::planning::Settings>,
     pub attempts: u8,
     pub dependency_review: bool,
@@ -106,20 +115,10 @@ pub(crate) struct Implementation<'a> {
 }
 
 impl Implementation<'_> {
-    fn append_steps(self, steps: &mut Vec<Step<'_>>) {
-        if self.planning.is_some() {
-            append(
-                steps,
-                "plan".into(),
-                StepKind::Plan,
-                "Plan with Claude and apply owner approval rules",
-                None,
-                None,
-            );
-        }
+    fn implement(self, steps: &mut Vec<Step<'_>>, id: String) {
         append(
             steps,
-            "implement".to_owned(),
+            id,
             StepKind::Implement,
             "Implement with Codex",
             None,
@@ -146,10 +145,43 @@ impl Implementation<'_> {
             );
         }
     }
+
+    fn extra_gates(self, steps: &mut Vec<Step<'_>>) {
+        if self.migrations {
+            append(
+                steps,
+                "migrations".into(),
+                StepKind::MigrationGate,
+                "Prove changed migrations on empty and populated databases",
+                None,
+                None,
+            );
+        }
+        if self.browser {
+            append(
+                steps,
+                "browser".into(),
+                StepKind::BrowserGate,
+                "Walk changed interface paths in a private browser",
+                None,
+                None,
+            );
+        }
+        if let Some(description) = self.hidden {
+            append(
+                steps,
+                "hidden".into(),
+                StepKind::HiddenGate,
+                description,
+                None,
+                None,
+            );
+        }
+    }
 }
 
 impl<'a> Plan<'a> {
-    pub(crate) fn sequential(
+    pub(crate) fn from_workflow(
         policy: &'a str,
         write_paths: &'a [PathBuf],
         timeout_seconds: u64,
@@ -158,88 +190,79 @@ impl<'a> Plan<'a> {
         completion: Option<&'a GateEnvironment>,
         check_shell: bool,
     ) -> Self {
-        let mut steps = Vec::new();
-        for (index, gate) in gates.iter().enumerate() {
-            if let Some(mode) = gate.baseline {
-                append(
+        let mut steps = baseline_steps(gates, check_shell);
+        let workflow = implementation.flow.identity.as_ref();
+        for step in &implementation.flow.steps {
+            let id = step.id.clone();
+            match step.kind {
+                Kind::Plan => append(
                     &mut steps,
-                    format!("baseline-{index}"),
-                    gate.step_kind(),
-                    gate.name(),
-                    Some(gate.environment_variables().plan(check_shell)),
-                    Some(mode),
-                );
+                    id,
+                    StepKind::Plan,
+                    "Plan with Claude and apply owner approval rules",
+                    None,
+                    None,
+                ),
+                Kind::Implement => implementation.implement(&mut steps, id),
+                Kind::Gates => {
+                    for &index in &step.gates {
+                        let gate = &gates[index];
+                        let gate_id = if step.remaining {
+                            format!("gate-{index}")
+                        } else {
+                            id.clone()
+                        };
+                        append_gate(&mut steps, gate_id, gate, check_shell, None);
+                    }
+                    if step.remaining {
+                        implementation.extra_gates(&mut steps);
+                    }
+                }
+                Kind::Review => append(
+                    &mut steps,
+                    id,
+                    StepKind::Review,
+                    "Review with Claude",
+                    None,
+                    None,
+                ),
+                Kind::Tracker => {
+                    if workflow.is_some() {
+                        append(
+                            &mut steps,
+                            id,
+                            StepKind::Tracker,
+                            "Publish the review to DIT",
+                            None,
+                            None,
+                        );
+                    }
+                    if let Some(completion) = completion {
+                        append_completion(&mut steps, completion, check_shell);
+                    }
+                }
+                Kind::Approval => append(
+                    &mut steps,
+                    id,
+                    StepKind::HumanApproval,
+                    "Approve the tested revision",
+                    None,
+                    None,
+                ),
+                Kind::Integrate if workflow.is_some() => append(
+                    &mut steps,
+                    id,
+                    StepKind::Integrate,
+                    "Integrate the approved revision",
+                    None,
+                    None,
+                ),
+                Kind::Integrate => {}
             }
         }
-        implementation.append_steps(&mut steps);
-        for (index, gate) in gates.iter().enumerate() {
-            append(
-                &mut steps,
-                format!("gate-{index}"),
-                gate.step_kind(),
-                gate.name(),
-                Some(gate.environment_variables().plan(check_shell)),
-                None,
-            );
-        }
-        if implementation.migrations {
-            append(
-                &mut steps,
-                "migrations".into(),
-                StepKind::MigrationGate,
-                "Prove changed migrations on empty and populated databases",
-                None,
-                None,
-            );
-        }
-        if implementation.browser {
-            append(
-                &mut steps,
-                "browser".into(),
-                StepKind::BrowserGate,
-                "Walk changed interface paths in a private browser",
-                None,
-                None,
-            );
-        }
-        if let Some(description) = implementation.hidden {
-            append(
-                &mut steps,
-                "hidden".into(),
-                StepKind::HiddenGate,
-                description,
-                None,
-                None,
-            );
-        }
-        append(
-            &mut steps,
-            "review".to_owned(),
-            StepKind::Review,
-            "Review with Claude",
-            None,
-            None,
-        );
-        if let Some(completion) = completion {
-            append(
-                &mut steps,
-                "completion".to_owned(),
-                StepKind::CompletionCheck,
-                "Metaphor completion",
-                Some(completion.plan(check_shell)),
-                None,
-            );
-        }
-        append(
-            &mut steps,
-            "approve".to_owned(),
-            StepKind::HumanApproval,
-            "Approve the tested revision",
-            None,
-            None,
-        );
         Self {
             version: 1,
+            workflow,
             gate_isolation: GateIsolation::TrustedLocal,
             gate_guarantee: GateIsolation::TrustedLocal.guarantee(None),
             policy,
@@ -252,6 +275,7 @@ impl<'a> Plan<'a> {
             context: None,
             agents: BTreeMap::new(),
             planning: implementation.planning,
+            change_size: implementation.change_size,
             steps,
         }
     }
@@ -298,7 +322,9 @@ impl<'a> Plan<'a> {
             review_rounds: (review_rounds > 0).then_some(review_rounds),
             max_implementation_attempts: (review_rounds > 0).then_some(maximum * self.implementation_attempts),
             rounds: (1..=maximum).collect(),
-            on_repairable_failure: if review_rounds > 0 {
+            on_repairable_failure: if self.workflow.is_some() {
+                "Repair in the same worktree. Repeat all gates in workflow order and review each passing revision."
+            } else if review_rounds > 0 {
                 "Repair failed gates or blocking findings in the same worktree. Restart at gate-0 and review each passing revision. Gate repairs share one budget."
             } else {
                 "Repair in the same worktree and restart at gate-0. Review only the final passing revision."
@@ -324,4 +350,52 @@ fn append<'a>(
         baseline,
         environment,
     });
+}
+
+fn baseline_steps(gates: &[Gate], check_shell: bool) -> Vec<Step<'_>> {
+    let mut steps = Vec::new();
+    for (index, gate) in gates.iter().enumerate() {
+        if let Some(mode) = gate.baseline {
+            append_gate(
+                &mut steps,
+                format!("baseline-{index}"),
+                gate,
+                check_shell,
+                Some(mode),
+            );
+        }
+    }
+    steps
+}
+
+fn append_completion<'a>(
+    steps: &mut Vec<Step<'a>>,
+    completion: &'a GateEnvironment,
+    check_shell: bool,
+) {
+    append(
+        steps,
+        "completion".to_owned(),
+        StepKind::CompletionCheck,
+        "Metaphor completion",
+        Some(completion.plan(check_shell)),
+        None,
+    );
+}
+
+fn append_gate<'a>(
+    steps: &mut Vec<Step<'a>>,
+    id: String,
+    gate: &'a Gate,
+    check_shell: bool,
+    baseline: Option<Baseline>,
+) {
+    append(
+        steps,
+        id,
+        gate.step_kind(),
+        gate.name(),
+        Some(gate.environment_variables().plan(check_shell)),
+        baseline,
+    );
 }

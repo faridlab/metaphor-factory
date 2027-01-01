@@ -36,6 +36,22 @@ impl GateEnvironment {
         })
     }
 
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut values: Vec<_> = std::env::vars_os()
+            .filter(|(name, _)| name.to_str().is_some_and(|key| self.allowed(key)))
+            .collect();
+        values.sort_unstable();
+        let mut hash = Sha256::new();
+        for (name, value) in values {
+            hash.update(name.as_encoded_bytes());
+            hash.update([0]);
+            hash.update(value.as_encoded_bytes());
+            hash.update([0]);
+        }
+        hash.finalize().into()
+    }
+
     pub(crate) fn apply(&self, command: &mut Command) -> Vec<String> {
         let present: Vec<_> = std::env::vars_os()
             .filter(|(key, _)| key.to_str().is_some_and(|key| self.allowed(key)))

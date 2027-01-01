@@ -149,7 +149,7 @@ pub struct Context {
     pub snapshot: Snapshot,
     pub prompt: String,
     #[cfg(unix)]
-    diagnostics: Option<(String, std::collections::BTreeSet<String>)>,
+    diagnostics: Option<selection::Diagnostics>,
 }
 
 /// Load the brief for exactly one issue and app from the existing Metaphor CLI.
@@ -312,7 +312,7 @@ impl<'a> Source<'a> {
     }
 }
 
-fn commit(root: &Path, base: &str) -> Result<String, ContextError> {
+pub(crate) fn commit(root: &Path, base: &str) -> Result<String, ContextError> {
     Ok(git::text(
         root,
         &[

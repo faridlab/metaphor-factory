@@ -360,6 +360,7 @@ fn manage<T>(
         (None, Stdio::null())
     };
     crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
+    let mut marker = crate::safety::processes::reserve()?;
     let mut child = invocation
         .command
         .stdin(Stdio::from(OwnedFd::from(child_input)))
@@ -370,9 +371,9 @@ fn manage<T>(
     // Dropping the invocation closes the parent's duplicate child-side descriptors.
     let mut pipe = Pipe::new(input, output, invocation.stdin);
     drop(invocation.command);
-    let record = crate::safety::processes::record(child.id());
+    let record = crate::safety::processes::identify(&mut marker, child.id());
     let result = match &record {
-        Ok(_) => run(&mut child, &mut pipe, errors.as_mut()),
+        Ok(()) => run(&mut child, &mut pipe, errors.as_mut()),
         Err(error) => Err(ExecutionError::Io(io::Error::other(error.to_string()))),
     };
     if let Err(outcome) = result {
@@ -384,6 +385,9 @@ fn manage<T>(
         let group = i32::try_from(child.id()).map_err(io::Error::other)?;
         let group = Pid::from_raw(group);
         if let Err(source) = stop_group(&mut child, group, || killpg(group, Signal::SIGKILL)) {
+            if let Some(file) = &mut marker {
+                file.disable_cleanup(true);
+            }
             return Err(ExecutionError::Cleanup {
                 outcome: Box::new(outcome),
                 source,
@@ -610,15 +614,19 @@ pub(crate) fn service<T>(
 ) -> Result<T, ExecutionError> {
     crate::safety::event();
     check_cancel(cancel)?;
+    let mut marker = crate::safety::processes::reserve()?;
     let mut child = command.stderr(Stdio::null()).process_group(0).spawn()?;
     drop(command);
-    let record = crate::safety::processes::record(child.id());
+    let record = crate::safety::processes::identify(&mut marker, child.id());
     let result = match &record {
-        Ok(_) => run(&mut child),
+        Ok(()) => run(&mut child),
         Err(error) => Err(ExecutionError::Io(io::Error::other(error.to_string()))),
     };
     let group = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
     if let Err(source) = stop_group(&mut child, group, || killpg(group, Signal::SIGKILL)) {
+        if let Some(file) = &mut marker {
+            file.disable_cleanup(true);
+        }
         return Err(ExecutionError::Cleanup {
             outcome: Box::new(
                 result

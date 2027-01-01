@@ -1,0 +1,788 @@
+//! Only committed rounds and receipts can cross a runner restart.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Adapter, Dispatch, Gate, GateOutcome, GateRecord, Inputs, Policy, ReviewReady, Revision, Round,
+    RunId, RunStatus, Store, StoreError, Tracker, Worker, WorkflowError, digest, review_repair,
+    safety,
+};
+use crate::dit::Claim;
+
+/// Continue an interrupted dispatch under its original claim.
+///
+/// # Errors
+/// Refuses live processes, changed inputs, missing evidence and lost ownership.
+pub fn resume(
+    store: &Store,
+    tracker: &Tracker<'_>,
+    input: &Inputs<'_>,
+    implementation: &mut impl Adapter,
+    reviewer: &mut impl Adapter,
+    cancel: &AtomicBool,
+    confirmed_stopped: bool,
+) -> Result<ReviewReady, WorkflowError> {
+    super::execute_with_dispatch(
+        store,
+        tracker,
+        input,
+        implementation,
+        reviewer,
+        cancel,
+        Dispatch::Resume(confirmed_stopped),
+    )
+}
+
+impl Policy {
+    /// Bind the CLI request and the resolved environment to this execution.
+    pub fn bind_execution(&mut self, request: String, fingerprint: [u8; 32]) {
+        self.execution = Some((request, fingerprint));
+    }
+}
+
+impl Store {
+    // A plan decision, postponed tracker update or integration can reopen a
+    // run without going through the interrupted-provider checks below.
+    pub(crate) fn check_workflow(&self, run: RunId, policy: &Policy) -> Result<(), WorkflowError> {
+        let saved: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT inputs FROM run_checkpoints WHERE run_id=?1",
+                [run.get()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)?;
+        if let Some(saved) = saved {
+            let inputs: serde_json::Value = serde_json::from_str(&saved)?;
+            if inputs["workflow definition"] != policy.flow.text
+                || inputs["workflow sha256"] != policy.flow.sha256
+            {
+                return Err(WorkflowError::Resume("workflow definition changed".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the original direct command's paths without exposing them in the audit.
+    ///
+    /// # Errors
+    /// Returns an error if there is no command to resume.
+    pub fn resume_request(&self, run: RunId) -> Result<String, WorkflowError> {
+        self.connection
+            .query_row(
+                "SELECT request FROM run_checkpoints WHERE run_id=?1 AND request IS NOT NULL",
+                [run.get()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)?
+            .ok_or_else(|| WorkflowError::Resume("missing execution checkpoint".into()))
+    }
+}
+
+// A linked run uses its root's approved plan. Hash the document itself as
+// well as its receipt so a stale stored digest cannot conceal an edit.
+fn plan_binding(store: &Store, id: RunId) -> Result<(Option<i64>, Option<String>), WorkflowError> {
+    let link = store.slice(id).map_err(StoreError::from)?;
+    let root = link
+        .as_ref()
+        .map_or(Ok(id), |s| RunId::new(s.root))
+        .map_err(StoreError::from)?;
+    let position = link
+        .as_ref()
+        .map(|s| i64::try_from(s.position))
+        .transpose()
+        .map_err(|_| WorkflowError::StalePlan)?;
+    let Some(plan) = store.technical_plan(root).map_err(StoreError::from)? else {
+        return Ok((position, None));
+    };
+    let hash = digest(&serde_json::to_vec(&(
+        root,
+        &plan,
+        &plan.document,
+        &plan.context_hash,
+        &plan.approved_binding,
+        &plan.operator,
+        link.as_ref().map(|s| (s.previous, s.stopped)),
+    ))?);
+    Ok((position, Some(hash)))
+}
+
+// The first dispatch can create a plan after writing the initial checkpoint.
+// Save the binding in the same transaction as the plan and slice rows.
+pub(super) fn bind_plan(store: &Store, id: RunId) -> Result<(), WorkflowError> {
+    let (position, plan) = plan_binding(store, id)?;
+    store
+        .connection
+        .execute(
+            r#"UPDATE run_checkpoints SET inputs=json_set(inputs,
+            '$."slice position"', ?2, '$."technical plan"', ?3) WHERE run_id=?1"#,
+            params![id.get(), position, plan],
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, WorkflowError> {
+    let (position, plan) = plan_binding(store, input.run)?;
+    let policy = input.policy;
+    let env: Vec<_> = policy
+        .document
+        .gates
+        .iter()
+        .map(|g| g.environment_variables().fingerprint())
+        .collect();
+    let orcargo = input
+        .orcargo
+        .map(|(file, target)| Ok::<_, std::io::Error>((file, target, digest(&fs::read(file)?))))
+        .transpose()?;
+    Ok(serde_json::json!({
+        "policy digest": policy.digest,
+        "slice position": position,
+        "technical plan": plan,
+        "workflow definition": policy.flow.text,
+        "workflow sha256": policy.flow.sha256,
+        "base revision": input.expected_base,
+        "source worktree": input.source.canonicalize()?,
+        "workspace": input.workspace_root.canonicalize()?,
+        "scope": input.scope,
+        "task digest": digest(input.task.as_bytes()),
+        "brief digest": input.brief.map(|s|digest(s.as_bytes())),
+        "environment": input.environment,
+        "gate environment": digest(&serde_json::to_vec(&env)?),
+        "completion environment": policy.document.completion_environment_variables.fingerprint(),
+        "worker image": input.worker.map(Worker::image_digest),
+        "worker limits": input.worker.map(Worker::limits),
+        "scenario digest": policy.scenario_digest(),
+        "orcargo target": orcargo,
+        "resolved environment or providers": policy.execution.as_ref().map(|(_,hash)|hash),
+    }))
+}
+
+pub(super) fn start(store: &Store, input: &Inputs<'_>, claim: &Claim) -> Result<(), WorkflowError> {
+    let inputs = bindings(store, input)?;
+    let request = input
+        .policy
+        .execution
+        .as_ref()
+        .map(|(s, _)| s)
+        .filter(|s| !s.is_empty());
+    let tx = store
+        .connection
+        .unchecked_transaction()
+        .map_err(StoreError::from)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO run_checkpoints(run_id,actor,runner,inputs,request)
+        VALUES(?1,?2,?3,?4,?5)",
+        params![
+            input.run.get(),
+            claim.actor,
+            safety::processes::runner(),
+            inputs.to_string(),
+            request
+        ],
+    )
+    .map_err(StoreError::from)?;
+    if input.policy.document.metaphor_done {
+        store.require_completion(input.run)?;
+    }
+    store.set_status(input.run, RunStatus::Implementing)?;
+    tx.commit().map_err(StoreError::from)?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Implementation {
+    pub attempt: i64,
+    pub tested: Revision,
+    pub claims: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Repair {
+    Gate(String),
+    Review,
+}
+
+// These guardrails must survive a crash in a repair just as they survive a
+// normal loop iteration. Never persist a provider session or a whole prompt.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Progress {
+    #[serde(skip)]
+    pub resuming: bool,
+    pub number: Option<u8>,
+    pub parent: Revision,
+    pub implementation: Option<Implementation>,
+    pub gate_repairs: u8,
+    pub previous: Option<(String, Option<i32>, String, [u8; 32])>,
+    pub protected: BTreeSet<PathBuf>,
+    pub patches: BTreeSet<[u8; 32]>,
+    pub trees: safety::Trees,
+    pub repair: Option<(Repair, Option<String>)>,
+    pub baseline: String,
+}
+
+pub(super) type Saved = (Progress, review_repair::History);
+
+impl Progress {
+    pub fn revision(&self) -> &Revision {
+        self.implementation
+            .as_ref()
+            .map_or(&self.parent, |i| &i.tested)
+    }
+
+    pub fn save(&self, round: &Round<'_>) -> Result<(), WorkflowError> {
+        let id = round.input.run;
+        let payload = serde_json::to_string(&(self, &round.history))?;
+        let tx = round
+            .store
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from)?;
+        tx.execute(
+            "UPDATE run_checkpoints SET progress=?2,receipts='{}' WHERE run_id=?1",
+            params![id.get(), payload],
+        )
+        .map_err(StoreError::from)?;
+        let status = if let Some(done) = &self.implementation {
+            if round.input.policy.document.remediation.review_rounds > 0 {
+                crate::store::append_event(
+                    &tx,
+                    done.attempt,
+                    "round_revision",
+                    Some(done.tested.as_str()),
+                )
+                .map_err(StoreError::from)?;
+            }
+            RunStatus::Checking
+        } else {
+            RunStatus::Implementing
+        };
+        round.store.set_status(id, status)?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+}
+
+pub(super) struct Restart {
+    pub claim: Claim,
+    pub progress: Option<Saved>,
+    pub reviewed: bool,
+    pub archive: bool,
+}
+
+fn check_tree(
+    store: &Store,
+    input: &Inputs<'_>,
+    step: &Progress,
+    provider: bool,
+) -> Result<(), WorkflowError> {
+    let id = input.run;
+    crate::clean::held_work(
+        store,
+        id,
+        input.source,
+        input.state_dir,
+        crate::clean::HeldWork::Verify,
+    )
+    .map_err(|e| WorkflowError::Resume(e.to_string()))?;
+    if let Some(done) = &step.implementation {
+        let valid: bool = store
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE run_id=?1 AND id=?2
+                AND status='completed' AND role='implement')",
+                params![id.get(), done.attempt],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)?;
+        if !valid {
+            return Err(WorkflowError::Resume(
+                "implementation attempt changed".into(),
+            ));
+        }
+    }
+    let path = input.state_dir.join(format!("worktrees/run-{}", id.get()));
+    let git = |args: &[&str]| crate::git::text(&path, args).map_err(super::WorktreeError::from);
+    let head = git(&["rev-parse", "HEAD"])?;
+    if head.trim() != step.revision().as_str() {
+        return Err(WorkflowError::Resume(format!(
+            "worktree revision changed from {} to {}",
+            step.revision().as_str(),
+            head.trim()
+        )));
+    }
+    if git(&["rev-parse", "--abbrev-ref", "HEAD"])?.trim() != "HEAD" {
+        return Err(WorkflowError::Resume(
+            "worktree HEAD is no longer detached".into(),
+        ));
+    }
+    if crate::worktree::common_directory(input.source)? != crate::worktree::common_directory(&path)?
+    {
+        return Err(WorkflowError::Resume("worktree repository changed".into()));
+    }
+    if !provider
+        && !crate::git::is_clean(&path, &[step.revision().as_str()])
+            .map_err(super::WorktreeError::from)?
+    {
+        return Err(WorkflowError::Resume(
+            "worktree contains uncommitted changes".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check(
+    store: &Store,
+    input: &Inputs<'_>,
+    status: RunStatus,
+    confirmed: bool,
+) -> Result<Restart, WorkflowError> {
+    let id = input.run;
+    if !matches!(
+        status,
+        RunStatus::Implementing
+            | RunStatus::Checking
+            | RunStatus::Reviewing
+            | RunStatus::Interrupted
+    ) {
+        return Err(WorkflowError::Resume(format!(
+            "run status is {}",
+            status.as_str()
+        )));
+    }
+    if store.cancel_requested(id)? {
+        return Err(WorkflowError::Cancelled);
+    }
+    let (actor, runner, inputs, progress, reviewed, provider) = store.connection.query_row(
+        "SELECT actor,runner,inputs,progress,EXISTS(SELECT 1 FROM reviews WHERE run_id=?1),
+                EXISTS(SELECT 1 FROM attempts WHERE run_id=?1 AND status IN ('running','interrupted')
+                       AND role IN ('implement','review','plan'))
+         FROM run_checkpoints WHERE run_id=?1",
+        [id.get()],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, bool>(5)?,
+            ))
+        },
+    ).optional().map_err(StoreError::from)?
+        .ok_or_else(|| WorkflowError::Resume("missing checkpoint".into()))?;
+    if status == RunStatus::Interrupted && !confirmed {
+        return Err(WorkflowError::Resume(
+            "cleanup was not confirmed. Check processes and retry with --confirmed-stopped".into(),
+        ));
+    }
+    safety::processes::check_stopped(input.state_dir, id, runner.as_deref(), confirmed)
+        .map_err(|e| WorkflowError::Resume(e.to_string()))?;
+    let saved: serde_json::Value = serde_json::from_str(&inputs)?;
+    if saved["policy digest"] != input.policy.digest {
+        return Err(WorkflowError::Resume("policy digest changed".into()));
+    }
+    let now = bindings(store, input)?;
+    for (field, value) in now.as_object().ok_or(WorkflowError::Policy)? {
+        if field != "resolved environment or providers" && saved[field] != *value {
+            return Err(WorkflowError::Resume(format!("{field} changed")));
+        }
+    }
+    if saved["resolved environment or providers"] != now["resolved environment or providers"] {
+        return Err(WorkflowError::Resume(
+            "resolved environment or providers changed".into(),
+        ));
+    }
+    let head = crate::git::text(input.source, &["rev-parse", "HEAD"])
+        .map_err(super::WorktreeError::from)?;
+    if head.trim() != input.expected_base.as_str() {
+        return Err(WorkflowError::Resume(format!(
+            "source revision changed from {} to {}",
+            input.expected_base.as_str(),
+            head.trim()
+        )));
+    }
+    let progress: Option<Saved> = progress.as_deref().map(serde_json::from_str).transpose()?;
+    let claim = Claim {
+        actor,
+        issue_id: store.issue_binding(id)?.ok_or(StoreError::IssueBinding)?,
+    };
+    let archive = progress.is_none() || provider;
+    if (reviewed || matches!(status, RunStatus::Checking | RunStatus::Reviewing))
+        && progress
+            .as_ref()
+            .is_none_or(|(step, _)| step.implementation.is_none())
+    {
+        return Err(WorkflowError::Resume(
+            "missing implementation revision".into(),
+        ));
+    }
+    if let Some((step, _)) = &progress {
+        check_tree(store, input, step, provider)?;
+    }
+    Ok(Restart {
+        claim,
+        progress,
+        reviewed,
+        archive,
+    })
+}
+
+impl Restart {
+    // Publication (and any subsequent completion check) already has its own
+    // receipt. Before that boundary a new verification invalidates the review.
+    pub(super) fn needs_verification(
+        &self,
+        store: &Store,
+        input: &Inputs<'_>,
+        tracker: &Tracker<'_>,
+    ) -> Result<bool, WorkflowError> {
+        if !self.reviewed {
+            return Ok(true);
+        }
+        let id = input.run.get();
+        let (step, _) = self
+            .progress
+            .as_ref()
+            .ok_or(WorkflowError::ReviewMismatch)?;
+        if store
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_reviews WHERE run_id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(StoreError::from)?
+        {
+            return Ok(false);
+        }
+        if let Tracker::Shared(shared) = tracker {
+            match shared.verify_approval(store.run(input.run)?.task.issue(), step.revision()) {
+                Ok(()) => return Ok(false),
+                Err(super::DitError::StaleClaim) => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let policy = &input.policy.document;
+        if policy.slot.is_some()
+            || policy.browser.is_some()
+            || policy.migrations.is_some()
+            || policy.hidden_scenarios.is_some()
+        {
+            return Ok(true);
+        }
+        let mut folder = input.state_dir.join(format!("artifacts/run-{id}"));
+        if let Some(number) = step.number {
+            folder.push(format!("round-{number}"));
+        }
+        for (index, gate) in policy.gates.iter().enumerate() {
+            if !gate.reusable() {
+                return Ok(true);
+            }
+            let path = folder.join(format!("gate-{index}.json"));
+            if cached(
+                store,
+                input,
+                gate,
+                step.revision(),
+                &path,
+                &format!("$.g{index}"),
+                &digest(b"null"),
+            )?
+            .is_none()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn take_over(
+        &mut self,
+        store: &Store,
+        input: &Inputs<'_>,
+        tracker: &Tracker<'_>,
+    ) -> Result<(), WorkflowError> {
+        let verify = self.needs_verification(store, input, tracker)?;
+        if verify {
+            tracker.verify_claim(&self.claim)?;
+        } else if input.policy.document.change_size.is_some() {
+            // A completed review can go straight to publication without preparing a candidate.
+            let (step, _) = self
+                .progress
+                .as_ref()
+                .ok_or(WorkflowError::ReviewMismatch)?;
+            let path = input
+                .state_dir
+                .join(format!("worktrees/run-{}", input.run.get()));
+            let changes =
+                super::Changes::between(&path, input.expected_base, step.revision().clone())?;
+            store.record_size(input, &path, &changes)?;
+        }
+        let _attempt = store.lock_and_reconcile(input.run)?;
+        store.clean_stopped(input.run, safety::worker_config().as_deref())?;
+        let tx = store
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from)?;
+        let id = input.run.get();
+        let implemented = self
+            .progress
+            .as_ref()
+            .is_some_and(|(step, _)| step.implementation.is_some());
+        let status = if implemented {
+            RunStatus::Checking
+        } else {
+            RunStatus::Implementing
+        };
+        store.set_status(input.run, status)?;
+        if verify && self.reviewed {
+            tx.execute("DELETE FROM reviews WHERE run_id=?1", [id])
+                .map_err(StoreError::from)?;
+            tx.execute(
+                "UPDATE run_acceptance SET attempt_id=NULL,evidence=NULL WHERE run_id=?1",
+                [id],
+            )
+            .map_err(StoreError::from)?;
+            tx.execute("UPDATE run_controls SET closed=0 WHERE run_id=?1", [id])
+                .map_err(StoreError::from)?;
+            self.reviewed = false;
+        }
+        tx.execute(
+            "UPDATE run_checkpoints SET runner=?2 WHERE run_id=?1",
+            params![id, safety::processes::runner()],
+        )
+        .map_err(StoreError::from)?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(())
+    }
+}
+
+// Move incomplete output out of the way of create_new writes. Keep earlier
+// rounds and the receipt/log pairs in place for the audit and handoff.
+pub(super) fn prepare_artifacts(root: &Path, progress: &Progress) -> Result<(), WorkflowError> {
+    let archive = tempfile::Builder::new()
+        .prefix("interrupted-")
+        .tempdir_in(root)?
+        .keep();
+    for folder in [
+        Some(root.to_owned()),
+        progress.number.map(|n| root.join(format!("round-{n}"))),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !folder.try_exists()? {
+            continue;
+        }
+        if !fs::symlink_metadata(&folder)?.is_dir() {
+            return Err(WorkflowError::Resume("round directory changed".into()));
+        }
+        let destination = if folder == root {
+            archive.clone()
+        } else {
+            let p = archive.join("round");
+            fs::create_dir(&p)?;
+            p
+        };
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let text = name.to_string_lossy();
+            if text.starts_with("interrupted-")
+                || text.starts_with("round-")
+                || text == "baseline"
+                || (text.starts_with("gate-")
+                    && matches!(
+                        Path::new(&name).extension().and_then(|s| s.to_str()),
+                        Some("json" | "log")
+                    ))
+            {
+                continue;
+            }
+            fs::rename(entry.path(), destination.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+fn cached(
+    store: &Store,
+    input: &Inputs<'_>,
+    gate: &Gate,
+    tested: &Revision,
+    path: &Path,
+    key: &str,
+    slot: &str,
+) -> Result<Option<GateRecord>, WorkflowError> {
+    let prior: Option<String> = store
+        .connection
+        .query_row(
+            "SELECT json_extract(receipts,?2) FROM run_checkpoints WHERE run_id=?1",
+            params![input.run.get(), key],
+            |r| r.get(0),
+        )
+        .map_err(StoreError::from)?;
+    if let Some(prior) = prior {
+        let Ok(bytes) = crate::clean::read_evidence(input.state_dir, path) else {
+            return Ok(None);
+        };
+        if prior == format!("{slot}:{}", digest(&bytes)) {
+            let record: GateRecord = serde_json::from_slice(&bytes)?;
+            if record.name == gate.name()
+                && record.bound_to(&input.policy.digest)
+                && record.revision == *tested
+                && record.outcome == GateOutcome::Passed
+                && record.environment == input.environment
+                && record.image_digest.as_deref() == input.worker.map(Worker::image_digest)
+            {
+                return Ok(Some(record));
+            }
+        }
+    }
+    Ok(None)
+}
+
+impl Round<'_> {
+    pub(super) fn checked_gate(
+        &self,
+        index: usize,
+        gate: &Gate,
+        tested: &Revision,
+        artifact: &Path,
+    ) -> Result<GateRecord, WorkflowError> {
+        if !gate.reusable() {
+            return self.run_gate(gate, tested, artifact, None);
+        }
+        let run = self.input.run.get();
+        let key = format!("$.g{index}");
+        let path = self.input.state_dir.join(artifact);
+        let slot = digest(&serde_json::to_vec(&self.slot)?);
+        if let Some(record) = cached(self.store, self.input, gate, tested, &path, &key, &slot)? {
+            return Ok(record);
+        }
+        self.store
+            .connection
+            .execute(
+                "UPDATE run_checkpoints SET receipts=json_remove(receipts,?2) WHERE run_id=?1",
+                params![run, key],
+            )
+            .map_err(StoreError::from)?;
+        self.run_gate(gate, tested, artifact, Some((&key, &slot)))
+    }
+}
+
+impl Progress {
+    pub fn initial(round: &Round<'_>, baseline: String) -> Result<Self, WorkflowError> {
+        let parent = round.checkout.base().clone();
+        let mut trees = safety::Trees::default();
+        if round.number.is_some() {
+            trees.observe(round.checkout.path(), parent.as_str())?;
+        }
+        let step = Self {
+            resuming: false,
+            parent,
+            trees,
+            baseline,
+            number: round.number,
+            protected: super::repair::definitions(round.input.policy, round.checkout.path()),
+            gate_repairs: round.input.policy.document.remediation.gate_attempts,
+            repair: None,
+            implementation: None,
+            previous: None,
+            patches: BTreeSet::new(),
+        };
+        step.save(round)?;
+        Ok(step)
+    }
+
+    pub fn implemented(
+        &mut self,
+        round: &Round<'_>,
+        tested: &Revision,
+        report: &super::RecordedAttempt,
+    ) -> Result<(), WorkflowError> {
+        let claims = if round.input.policy.requires_criteria() {
+            crate::acceptance::checkpoint_claims(report.output(), round.input.scanner())?
+        } else {
+            String::new()
+        };
+        self.implementation = Some(Implementation {
+            attempt: report.id,
+            tested: tested.clone(),
+            claims,
+        });
+        self.save(round)
+    }
+}
+
+impl Restart {
+    pub fn publish(
+        &self,
+        store: &Store,
+        tracker: &Tracker<'_>,
+        input: &Inputs<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<ReviewReady, WorkflowError> {
+        let root = input
+            .state_dir
+            .join(format!("artifacts/run-{}", input.run.get()));
+        let bytes = crate::clean::read_evidence(input.state_dir, &root.join("review-details.json"))
+            .map_err(std::io::Error::other)?;
+        let mismatch: Option<String> = store
+            .connection
+            .query_row(
+                "SELECT CASE
+                    WHEN c.review_digest IS NOT ?2 THEN 'review details'
+                    WHEN r.worktree IS NOT t.worktree THEN 'review worktree'
+                    WHEN r.revision IS NOT ?3 THEN 'review revision'
+                    WHEN r.policy IS NOT ?4 THEN 'review policy digest'
+                    WHEN r.environment IS NOT ?5 THEN 'review environment'
+                 END FROM run_checkpoints c JOIN reviews r USING(run_id)
+                 JOIN run_retention t USING(run_id) WHERE c.run_id=?1",
+                params![
+                    input.run.get(),
+                    digest(&bytes),
+                    self.progress
+                        .as_ref()
+                        .ok_or(WorkflowError::ReviewMismatch)?
+                        .0
+                        .revision()
+                        .as_str(),
+                    input.policy.digest,
+                    input.environment
+                ],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)?;
+        if let Some(field) = mismatch {
+            return Err(WorkflowError::Resume(format!("{field} changed")));
+        }
+        let review = serde_json::from_slice(&bytes)?;
+        let tested = super::resume_review_locked(store, tracker, input, cancel)?;
+        Ok(ReviewReady {
+            run: input.run,
+            tested,
+            review,
+            worktree: input
+                .state_dir
+                .join(format!("worktrees/run-{}", input.run.get())),
+            handoff: root.join("handoff.json"),
+            draft_decision_for_owner: self
+                .progress
+                .as_ref()
+                .and_then(|(_, history)| history.owner_note()),
+            // Publishing the saved review above already recorded its health.
+            health: None,
+            measurement: None,
+        })
+    }
+}

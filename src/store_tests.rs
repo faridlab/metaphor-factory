@@ -118,7 +118,10 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
             .id;
         let db = &store.connection;
         assert_eq!(schema_version(db)?, 30);
-        db.execute_batch("DROP TABLE technical_plans;")?;
+        db.execute_batch(
+            "DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets;
+                          DROP TABLE run_checkpoints; DROP TABLE technical_plans;",
+        )?;
         db.execute_batch("DROP TABLE overlap_overrides; DROP TABLE overlap_estimates; DROP TABLE criterion_gates; DROP TABLE local_reviews;")?;
         if version < 21 {
             db.execute_batch("DROP TABLE migration_databases;")?;
@@ -162,6 +165,9 @@ fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> 
         upgraded
             .connection
             .prepare("SELECT gates FROM criterion_gates")?;
+        upgraded
+            .connection
+            .prepare("SELECT progress, receipts, review_digest FROM run_checkpoints")?;
         upgraded
             .connection
             .prepare("SELECT digest FROM local_reviews")?;
@@ -699,5 +705,46 @@ fn health_upgrade_preserves_version_25_audit() -> anyhow::Result<()> {
     upgraded
         .connection
         .prepare("SELECT revision FROM health_samples")?;
+    Ok(())
+}
+
+#[test]
+fn versions_25_and_28_upgrade_without_losing_runs_or_checkpoints() -> anyhow::Result<()> {
+    for version in [25, 28] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let run = store
+            .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
+            .id;
+        let db = &store.connection;
+        db.execute_batch(
+            "DROP TABLE change_sizes; DROP TABLE slice_runs; DROP TABLE plan_targets;",
+        )?;
+        if version == 25 {
+            db.execute_batch("DROP TABLE run_checkpoints;")?;
+        } else {
+            db.execute("INSERT INTO run_checkpoints(run_id,actor,inputs,request) VALUES(?1,'owner','{}','saved')",
+                [run.get()])?;
+        }
+        db.pragma_update(None, "user_version", version)?;
+        drop(store);
+        assert!(
+            Store::open_for_read(&path)?
+                .audit(run)?
+                .change_size
+                .is_none()
+        );
+        let upgraded = Store::open_for_write(&path)?;
+        assert_eq!(schema_version(&upgraded.connection)?, 30);
+        let after = upgraded.audit(run)?;
+        assert!(after.change_size.is_none() && after.slice.is_none());
+        upgraded
+            .connection
+            .prepare("SELECT progress, receipts, review_digest FROM run_checkpoints")?;
+        if version == 28 {
+            assert_eq!(upgraded.resume_request(run)?, "saved");
+        }
+    }
     Ok(())
 }

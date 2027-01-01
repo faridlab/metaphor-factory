@@ -6,14 +6,17 @@ use std::path::Path;
 use super::{Inputs, Policy, WorkflowError};
 use crate::review::{Finding, Findings, Resolution, ResolutionStatus, ReviewOutput, Severity};
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct History {
     previous: Option<Findings>,
     repairs: u8,
     survived: BTreeSet<String>,
+    // Never copy raw implementer replies into the checkpoint.
+    #[serde(skip)]
     claims: Vec<String>,
     drafts: Vec<String>,
     requested_reuse: bool,
+    #[serde(skip)]
     gate_reason: Option<String>,
 }
 
@@ -47,6 +50,18 @@ impl History {
             }
         }
         notes
+    }
+
+    pub(super) fn repair_prompt(
+        &self,
+        input: &Inputs<'_>,
+        revision: &str,
+    ) -> Result<String, WorkflowError> {
+        let review = self
+            .previous
+            .as_ref()
+            .ok_or(WorkflowError::ReviewMismatch)?;
+        prompt_suffix(input, review, revision)
     }
 
     pub(super) fn following_up(&self) -> bool {

@@ -196,6 +196,62 @@ pub(crate) struct TechnicalPlan {
     pub(crate) test_plan: Vec<String>,
     pub(crate) open_questions: Vec<String>,
     pub(crate) estimated_lines: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) slices: Vec<PlanSlice>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanSlice {
+    pub(crate) title: String,
+    pub(crate) criteria: Vec<String>,
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) estimated_lines: u32,
+    pub(crate) behaviour: String,
+    pub(crate) test_plan: Vec<String>,
+    pub(crate) after: Option<usize>,
+}
+
+impl TechnicalPlan {
+    // Only diagnose failed decodes. Never print untrusted values or keys, or
+    // replace the original strict decoder (which also catches duplicate keys).
+    pub(crate) fn slice_error(plan: &serde_json::Value) -> Option<String> {
+        let slices = plan.get("slices")?;
+        let Some(items) = slices.as_array() else {
+            return Some("slices must be an array".into());
+        };
+        for (index, item) in items.iter().enumerate() {
+            if PlanSlice::deserialize(item).is_ok() {
+                continue;
+            }
+            let strings = |field: &str| {
+                item[field]
+                    .as_array()
+                    .is_some_and(|list| list.iter().all(serde_json::Value::is_string))
+            };
+            let rule = if !item.is_object() {
+                "expected an object"
+            } else if !item["title"].is_string() {
+                "title must be a string"
+            } else if !strings("criteria") {
+                "criteria must be an array of IDs"
+            } else if !strings("files") {
+                "files must be an array of paths"
+            } else if u32::deserialize(&item["estimated_lines"]).is_err() {
+                "estimated_lines must be a nonnegative 32-bit integer"
+            } else if !item["behaviour"].is_string() {
+                "behaviour must be a string"
+            } else if !strings("test_plan") {
+                "test_plan must be an array of checks"
+            } else if Option::<usize>::deserialize(&item["after"]).is_err() {
+                "after must be null or a slice number"
+            } else {
+                "unexpected field"
+            };
+            return Some(format!("slice {}: {rule}", index + 1));
+        }
+        None
+    }
 }
 
 pub struct Request<'a> {
@@ -340,6 +396,8 @@ pub enum ProviderError {
     Malformed(#[from] serde_json::Error),
     #[error("missing or invalid provider event field: {0}")]
     InvalidField(&'static str),
+    #[error("invalid technical plan, {0}")]
+    InvalidSlice(String),
     #[error("{error}")]
     InvalidCompletion {
         usage: Box<Usage>,

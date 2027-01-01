@@ -65,6 +65,8 @@ pub enum ApprovalError {
     CriteriaOutput,
     #[error("an unproven criterion requires explicit acceptance with a reason")]
     CriterionDecision,
+    #[error("a change above the size limit requires explicit acceptance with a reason")]
+    SizeDecision,
     #[error(transparent)]
     Tracker(#[from] crate::dit::DitError),
     #[error("the latest attempt is not a successful review")]
@@ -153,7 +155,7 @@ impl Store {
         }
         let review =
             self.evaluate_review(run, input, checks, scanner, GroupEvidence::new(), report)?;
-        self.save_review(run, input, &review, false, ReviewStage::Only)?;
+        self.save_review(run, input, &review, false, ReviewStage::Only, |_| Ok(()))?;
         Ok(review)
     }
 
@@ -236,7 +238,8 @@ impl Store {
         review: &Findings,
         requires_pull_request: bool,
         stage: ReviewStage,
-    ) -> Result<Vec<u8>, ApprovalError> {
+        write_details: impl FnOnce(&[u8]) -> Result<(), ApprovalError>,
+    ) -> Result<(), ApprovalError> {
         let handoff = input.handoff.details();
         let checkout = input
             .checkout
@@ -254,6 +257,8 @@ impl Store {
         if details.len() > crate::workflow::MAX_INPUT_BYTES {
             return Err(ApprovalError::FindingsSize);
         }
+        // A committed review must already have its complete evidence on disk.
+        write_details(&details)?;
         let tx = self.connection.unchecked_transaction()?;
         if stage != ReviewStage::Only {
             let summary =
@@ -275,6 +280,10 @@ impl Store {
             if changed == 0 {
                 return Err(ApprovalError::ReviewReplaced);
             }
+            tx.execute(
+                "UPDATE run_checkpoints SET review_digest=?2 WHERE run_id=?1",
+                params![run.get(), crate::workflow::digest(&details)],
+            )?;
             if !review.criteria.is_empty() {
                 tx.execute(
                     "UPDATE run_acceptance SET attempt_id=?2, evidence=?3 WHERE run_id=?1",
@@ -294,7 +303,7 @@ impl Store {
         }
         record_findings(&tx, attempt, review)?;
         tx.commit()?;
-        Ok(details)
+        Ok(())
     }
 
     fn review_attempt(&self, run: RunId, result: &RecordedAttempt) -> Result<i64, ApprovalError> {

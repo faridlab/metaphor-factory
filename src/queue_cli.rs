@@ -462,6 +462,57 @@ fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) fn resume(
+    config: &Config,
+    id: RunId,
+    confirmed: bool,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let store =
+        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
+    store.check_schedule()?;
+    let cancel = cancellation(false)?;
+    let result = if let Some(request) = store.queue_request(id)? {
+        let _queue = store.lock_queue()?;
+        anyhow::ensure!(!store.queue_stopped()?, "queue is stopped");
+        let request: Request = serde_json::from_str(&request)?;
+        require_shared_config(config, &request)?;
+        let record = store.run(id)?;
+        let name = record.task.tracker();
+        anyhow::ensure!(
+            Tracker::Registered(name)
+                .workspace_location()?
+                .1
+                .canonicalize()?
+                == request.tracker_path,
+            "tracker path changed"
+        );
+        let shared = request
+            .shared
+            .as_ref()
+            .map(|s| s.open(name, id))
+            .transpose()?;
+        let tracker = shared
+            .as_ref()
+            .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
+        Prepared::read(&request.spec, config)?.execute(
+            &store,
+            id,
+            &cancel,
+            Some(&tracker),
+            Some(confirmed),
+        )?
+    } else {
+        anyhow::ensure!(
+            config.shared_dit.is_none(),
+            "shared DIT configuration changed"
+        );
+        let spec: ExecutionSpec = serde_json::from_str(&store.resume_request(id)?)?;
+        Prepared::read(&spec, config)?.execute(&store, id, &cancel, None, Some(confirmed))?
+    };
+    write_json(stdout, &result)
+}
+
 fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     args.spec.policy = args.spec.policy.canonicalize()?;
     args.spec.task = args.spec.task.canonicalize()?;
@@ -872,9 +923,15 @@ fn dispatch(
         _ => return hold(store, entry, QueueHold::InputsUnavailable),
     };
     if entry.resume_publication {
-        let result = prepared
-            .resume_review(store, id, &tracker, cancel)
-            .map(Some);
+        let result = if matches!(record.status, RunStatus::Checking | RunStatus::Reviewing) {
+            prepared
+                .execute(store, id, cancel, Some(&tracker), Some(false))
+                .map(|ready| Some(ready.tested))
+        } else {
+            prepared
+                .resume_review(store, id, &tracker, cancel)
+                .map(Some)
+        };
         return publication_result(store, entry, result);
     }
     if let Some(operator) = override_operator {
@@ -884,7 +941,7 @@ fn dispatch(
         );
         store.record_override(id, operator)?;
     }
-    let result = prepared.execute(store, id, cancel, Some(&tracker));
+    let result = prepared.execute(store, id, cancel, Some(&tracker), None);
     if let Err(error) = &result {
         if matches!(
             error.downcast_ref::<WorkflowError>(),

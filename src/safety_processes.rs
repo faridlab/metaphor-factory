@@ -15,7 +15,7 @@ use tempfile::NamedTempFile;
 use crate::isolation::{Worker, WorkerConfig};
 use crate::run::RunId;
 
-fn identity(pid: i32) -> io::Result<Option<String>> {
+fn process(pid: i32) -> io::Result<Option<String>> {
     if pid <= 1 {
         return Ok(None);
     }
@@ -41,7 +41,7 @@ fn identity(pid: i32) -> io::Result<Option<String>> {
     let mut fields = line.split_whitespace();
     let id = pid.to_string();
     if fields.next() != Some(id.as_str())
-        || fields.next() != Some(id.as_str())
+        || fields.next().and_then(|s| s.parse::<i32>().ok()).is_none()
         || fields.next().is_none()
     {
         return Ok(None);
@@ -49,11 +49,26 @@ fn identity(pid: i32) -> io::Result<Option<String>> {
     Ok(Some(line))
 }
 
-pub(crate) fn record(pid: u32) -> io::Result<Option<NamedTempFile>> {
+fn identity(pid: i32) -> io::Result<Option<String>> {
+    Ok(process(pid)?.filter(|line| group(line) == Some(pid)))
+}
+
+fn group(record: &str) -> Option<i32> {
+    record.split_whitespace().nth(1)?.parse().ok()
+}
+
+pub(crate) fn runner() -> Option<String> {
+    process(i32::try_from(std::process::id()).ok()?).ok()?
+}
+
+pub(crate) fn tracking_run() -> bool {
+    super::current().is_some_and(|c| c.run.is_some())
+}
+
+// Reserve a marker before spawn. A crash before ps can identify the child
+// leaves an empty marker and requires an operator to check that group.
+pub(crate) fn reserve() -> io::Result<Option<NamedTempFile>> {
     let Some(control) = super::current() else {
-        return Ok(None);
-    };
-    let Some(identity) = identity(i32::try_from(pid).map_err(io::Error::other)?)? else {
         return Ok(None);
     };
     let directory = control.state.join("groups");
@@ -61,11 +76,104 @@ pub(crate) fn record(pid: u32) -> io::Result<Option<NamedTempFile>> {
     if !fs::symlink_metadata(&directory)?.is_dir() {
         return Err(io::Error::other("invalid Factory group directory"));
     }
-    let mut file = tempfile::Builder::new()
-        .prefix("group-")
-        .tempfile_in(directory)?;
-    file.write_all(identity.as_bytes())?;
-    Ok(Some(file))
+    let prefix = control.run.map_or_else(
+        || "group-".to_owned(),
+        |id| format!("group-run-{}-", id.get()),
+    );
+    Ok(Some(
+        tempfile::Builder::new()
+            .prefix(&prefix)
+            .tempfile_in(directory)?,
+    ))
+}
+
+pub(crate) fn identify(file: &mut Option<NamedTempFile>, pid: u32) -> io::Result<()> {
+    if let Some(file) = file
+        && let Some(identity) = identity(i32::try_from(pid).map_err(io::Error::other)?)?
+    {
+        file.write_all(identity.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn record(pid: u32) -> io::Result<Option<NamedTempFile>> {
+    let mut file = reserve()?;
+    identify(&mut file, pid)?;
+    Ok(file)
+}
+
+fn stopped(saved: &str, child: bool) -> Option<bool> {
+    let pid = saved.split_whitespace().next()?.parse::<i32>().ok()?;
+    let group_id = group(saved)?;
+    if pid <= 1 || group_id <= 0 || child && group_id != pid || saved.split_whitespace().count() < 7
+    {
+        return None;
+    }
+    let live = process(pid).ok()?;
+    if let Some(record) = &live {
+        if record.split_whitespace().eq(saved.split_whitespace()) {
+            return Some(false);
+        }
+        // Moving to another group does not terminate the original process.
+        if group(record) != Some(group_id)
+            && record
+                .split_whitespace()
+                .skip(2)
+                .eq(saved.split_whitespace().skip(2))
+        {
+            return Some(false);
+        }
+    }
+    // A missing leader alone says nothing about surviving descendants.
+    let absent = nix::sys::signal::kill(Pid::from_raw(pid), None) == Err(Errno::ESRCH);
+    if child && killpg(Pid::from_raw(group_id), None) != Err(Errno::ESRCH) {
+        return if absent { Some(false) } else { None };
+    }
+    (absent || live.is_some()).then_some(true)
+}
+
+pub(crate) fn check_stopped(
+    state: &Path,
+    run: RunId,
+    runner: Option<&str>,
+    confirmed: bool,
+) -> io::Result<()> {
+    let check = |label: &str, saved: Option<&str>, child| match saved
+        .and_then(|s| stopped(s, child))
+    {
+        Some(true) => Ok(()),
+        Some(false) => Err(io::Error::other(format!("earlier {label} is still alive"))),
+        None if confirmed => Ok(()),
+        None => Err(io::Error::other(format!(
+            "cannot verify {label} PID, start time and group. Check processes and retry with --confirmed-stopped"
+        ))),
+    };
+    check("runner", runner, false)?;
+    let groups = state.join("groups");
+    if !groups.try_exists()? {
+        return Ok(());
+    }
+    if !fs::symlink_metadata(&groups)?.is_dir() {
+        return Err(io::Error::other("invalid Factory group directory"));
+    }
+    let prefix = format!("group-run-{}-", run.get());
+    let mut ended = Vec::new();
+    for entry in fs::read_dir(groups)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::other("invalid process group marker"));
+            }
+            let saved = fs::read_to_string(entry.path())?;
+            check("process group", Some(&saved), true)?;
+            ended.push(entry.path());
+        }
+    }
+    for path in ended {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn stop_group(path: &Path) -> anyhow::Result<()> {

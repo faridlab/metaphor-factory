@@ -207,3 +207,19 @@ fn a_group_waiting_for_collection_does_not_fail_the_stop() -> anyhow::Result<()>
     anyhow::ensure!(record?.is_some(), "no process identity");
     result
 }
+
+#[test]
+fn resume_distinguishes_a_live_runner_from_an_unknown_identity() -> anyhow::Result<()> {
+    let state = tempfile::tempdir()?;
+    let id = RunId::new(1)?;
+    let identity = processes::runner().ok_or_else(|| anyhow::anyhow!("missing runner identity"))?;
+    for confirmed in [false, true] {
+        let err =
+            processes::check_stopped(state.path(), id, Some(&identity), confirmed).unwrap_err();
+        assert!(err.to_string().contains("runner is still alive"));
+    }
+    let err = processes::check_stopped(state.path(), id, None, false).unwrap_err();
+    assert!(err.to_string().contains("--confirmed-stopped"));
+    processes::check_stopped(state.path(), id, None, true)?;
+    Ok(())
+}

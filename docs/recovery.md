@@ -6,6 +6,25 @@ DIT #29 · Recovery of the local runner and a disposable environment
 
 Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its host provider and gate processes have stopped. Recovery cannot stop host processes.
 
+## Continue the same run
+
+For a runner crash or host restart, try the original run ID first. Keep the same state directory, configuration, task, policy, environment and repository. Factory reads the saved direct command or queue entry.
+
+```sh
+metaphor-factory --config "$CONFIG" run resume "$RUN"
+metaphor-factory --config "$CONFIG" run audit "$RUN"
+```
+
+Factory checks the workflow lease, runner PID, start time and process group, and recorded child groups. A live process blocks the restart. If identity is uncertain, inspect the host and workers before adding `--confirmed-stopped` to `run resume`. This flag cannot override a live process, a safety stop, a cancellation, a lost claim or changed inputs. Restore any changed inputs before retrying. The queue can retry interrupted review publication only when it can establish that the old processes stopped.
+
+Factory checks the original detached worktree and revision. For a [sliced plan](planning.md), the slice position and the original approved plan must still match the checkpoint. The runner restores the same slice and its checks. With `change_size` enabled, it measures the restored revision again against the original base. An interrupted provider attempt stays in the audit as recovered. Factory moves its checkout, including uncommitted edits, into a `run-<id>-held-*` directory and starts a new attempt at the saved commit. It never continues a provider session. Outside a provider call, uncommitted edits block resumption.
+
+During verification, a native gate runs again by default. Add `"reuse_on_resume": true` to a gate only if its passing result remains valid across restarts. Factory checks the receipt, revision, policy digest, environment, worker image and slot before reuse. Orcargo, migration, browser and hidden checks always run again during verification. Repeating verification discards any unpublished review. After publication, Factory can finish the completion check or use its existing receipt for the reviewed revision.
+
+## Clear a hold without continuing
+
+Use `run recover` if you want to close the interruption or the run predates checkpoints. This clears the hold and leaves the run in its history. It cannot be resumed afterward.
+
 For [local run slots](run-slots.md), inspect `run audit <id>` for `slot` and `held_resources`. A slot with `recovery_required` stays reserved until cleanup succeeds. After confirming all earlier processes have stopped, use `run recover <id> --confirmed-stopped`. This releases the stopped gate's permits and retries pending removal before clearing the hold. Keep the original policy at its original path. Factory checks its digest before launching the removal command. Restore the policy or repair the external cleanup program if necessary, then retry. If a folder has been replaced or linked elsewhere, inspect its ownership before restoring the original directory. Retention leaves the run alone while resources remain recorded.
 
 For isolated runs, keep `artifacts/run-<id>.worker.json` in the state directory. Before clearing the hold, `run recover` uses the configured engine on the original socket to remove only containers with the label in that file. Each cleanup command has a four-second timeout. If cleanup fails, restore engine access and retry recovery. Factory deletes the file after successful cleanup. For older runs without a recorded label, check for leftover containers manually before reusing the checkout.
@@ -28,13 +47,13 @@ metaphor-factory --config "$CONFIG" run attempts "$RUN"
 dit -W "$TRACKER" issue show "#$ISSUE"
 ```
 
-For an interrupted task with no completed approval, check the worktree and claim before requeuing it. Release your own claim or coordinate with its owner. Return the issue to `todo`, check `dit ready`, and register a new run for the same tracker and issue. The new run gets fresh worktree and artifact paths. Use the archived history to explain the earlier interruption.
+After clearing a hold on a task with no completed approval, check the worktree and claim before requeuing it. Release your own claim or coordinate with its owner. Return the issue to `todo`, check `dit ready`, and register a new run for the same tracker and issue. The new run gets fresh worktree and artifact paths. Use the archived history to explain the earlier interruption.
 
 ## Validate configuration and the database
 
 Keep a copy of the valid version 1 configuration at its original relative location or adjust its relative paths for the copy. Run `check-config` before resuming. An unsupported configuration version is rejected. The drill restored the known-good version 1 file. Only version 1 is currently supported.
 
-Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. The first write upgrades older databases to schema 19. Versions 15 through 19 add provider limits, run slots, repeated findings, dependency holds and provider profiles, in that order. Verify the run's DIT reference and the database before and after migration.
+Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. The first write upgrades older databases to schema 29. Schema 28 adds run checkpoints and schema 29 adds size reports, planning targets and linked slices. Versions 15 through 19 add provider limits, run slots, repeated findings, dependency holds and provider profiles, in that order. Verify the run's DIT reference and the database before and after migration.
 
 ```sh
 sqlite3 "$COPY" 'PRAGMA user_version; PRAGMA integrity_check; PRAGMA foreign_key_check;'

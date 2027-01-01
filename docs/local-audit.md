@@ -147,15 +147,66 @@ Factory reads optional files from the approved Git tree. The prompt marks file b
 - `listed` gives a ranked path and reason for each additional file the implementer can open in the checkout. It contains no file content. Files over 64 KiB and files that do not fit in full can appear here. The list uses at most one eighth of the available allowance, capped at 4 KiB, including its heading. The `paths` layer reports its actual size. Repairs can move files from full content to this list.
 - `excluded` records filtered entries and candidates that fit in neither form. The selector can miss relevant files. It does not inventory unrelated files in the snapshot.
 
-Task paths and file names take priority, including explicitly named documents. Other source and test files come before documents. Within each group, Factory reserves shares for related files (50%), linked decisions (20%), handoffs (15%) and recent changes (15%), then fills spare room in rank order. Exact identifiers, matching file names, module references and test names carry more weight than general word overlap. The score counts at most five distinct identifiers and four shared prose terms. Matching a word does not establish a dependency.
+Task paths and file names take priority, including explicitly named documents. Other source and test files come before documents. Within each group, Factory reserves shares for related files (50%), linked decisions (20%), handoffs (15%) and recent changes (15%), then fills spare room in rank order. Each matching word in the file name adds four points. The body adds one point per distinct matching word, up to four. A word in both places earns both scores. Factory also counts how many eligible files contain each word in either place. The four rarest matches each earn one extra point per halving of that frequency, up to six points each. A single body word can qualify a file on its own when it occurs in at most one eighth of eligible files. The score also includes up to five distinct identifiers, references to named modules and the best matching definition from the reuse scan. Matching a word does not establish a dependency.
 
 Factory looks back at most 32 first-parent commits, excluding the root. It counts commits shared with named files or, when none are named, the top three related code candidates. Changes touching over 100 paths do not count toward this signal. The five most recent changes also supply candidates. Renames count as separate paths. Factory prefers the most recently changed handoff in that window and breaks ties by path. If none changed in the window, it falls back to path order.
 
 Both forms exclude non-regular entries, unsafe paths, binary data, recognized generated and lock files, environment and key files, and content flagged by the secret scanner. Secret exceptions do not grant access to optional files. For large files, ranking uses the first 64 KiB through the next line ending. Factory checks the remaining content before listing a path. It excludes files if a scan chunk needs more than another 1 MiB to reach a line ending.
 
+With selection enabled, `context explain` warns on standard error if fewer than three files match the task. It counts files with a matching name, keyword, identifier or definition before using history or applying the budget. A low count is a reason to give a more specific path or symbol. The warning leaves the JSON and prompt unchanged.
+
 Only the explicit `context explain` preview gives `dit code users` two seconds for the first eligible named file. The `dit_code` field records the outcome and only reports paths independently confirmed by a reference in the base tree. The index cannot change the ranking or hash. A preview uses the supplied task and policy. An actual run can have a different prompt if it includes a brief, previous findings, baseline results or repair instructions.
 
-The ignored `replay_context_from_parents` test reads a JSON array from the file named by `FACTORY_CONTEXT_REPLAY`. Each object has a `commit` and the original `task` text. Run with `--ignored --nocapture` to see per-case paths and totals. Selection runs at each first parent before examining the diff. The report counts only changed paths that existed at that parent and separates full files, listed paths and misses. The replay measures coverage without a pass threshold. Ordinary fixture tests check the ranking signals and exclusions.
+### Measuring file selection
+
+Run the ignored `replay_context_from_parents` test separately for each local repository. Set `FACTORY_CONTEXT_ROOT` to its root. The default is the Factory checkout. Set `FACTORY_CONTEXT_REPLAY` to a local JSON file containing an array of objects with string fields `commit` and `task`. Use the original task text where available. Keep private inputs outside the repository.
+
+Freeze the input before tuning. The test resolves each commit, rejects duplicates and sorts by full Git object ID. The first half goes to tuning, including the middle entry for an odd count. The rest stay held out. By default the test runs only tuning cases. After fixing the ranking rules, set `FACTORY_CONTEXT_HALF=held-out` for a separate run with the same file. Only `FACTORY_CONTEXT_PATHS=1` enables local path output. Leave it unset for a shareable summary. Never share the input or a verbose test log.
+
+This script reproduces a public sample from the 20 most recent non-merge commits at a fixed revision. It uses commit subjects as a proxy for tasks. Run it in the Factory checkout.
+
+```sh
+export FACTORY_CONTEXT_REPLAY="$(mktemp)"
+python3 - <<'PYTHON'
+import json, os, subprocess
+
+base = "7a9067c6a8cb7bd0f753a8f8942a4722344da56b"
+log = subprocess.check_output(
+    ["git", "log", "--no-merges", "-20", "--format=%H %s", base], text=True
+)
+cases = [dict(zip(("commit", "task"), line.split(" ", 1))) for line in log.splitlines()]
+with open(os.environ["FACTORY_CONTEXT_REPLAY"], "w") as output:
+    json.dump(cases, output)
+PYTHON
+```
+
+Use identical inputs, build profile and host for both rankings. Run the following test filters in release mode with `--locked --offline` and the harness options `--ignored --nocapture --test-threads=1`.
+
+- `--test context replay_context_from_parents` measures selection at the first parent before reading the change. The public sample has 108 existing changed paths across ten tuning cases and 126 across ten held-out cases. These counts check the input. They give no measure of ranking quality on their own.
+- `--lib measure_reuse_on_four_thousand_files` times five selections on the same synthetic workload described above. Compare the selection times separately from the comparison times.
+
+Recall at 20 and 40 divides the number of changed paths shown within the cutoff by all changed paths present at the first parent, summed across cases. Deletions count. Added files do not. A rename counts on its old side. Full files and listed paths share one ranking. Definitions alone do not count as shown. The report also gives full and listed hits across the entire prompt, total selection time and the slowest selection in milliseconds.
+
+The pooled fractions give every changed path equal weight. The percentages `mean@20` and `mean@40` give each case equal weight by averaging its individual recall. Cases with no existing changed paths have undefined recall and are left out of both means. The report gives the number of contributing cases as `scored` and shows `n/a` if none qualify.
+
+Each miss at 40 gets one label, in order of precedence. Factory checks for generated files, tests, migrations, translations, then changes together with a hit at 40 in the preceding 32 first-parent changes of at most 100 paths each. Remaining misses are classified as excluded, no shared word or other. The word check compares the task against the path and parent body using words of at least three characters. These categories are clues, and a past change may include unrelated edits.
+
+#### Measured recall and limits
+
+Each repository contributed 10 to 20 commits per half. The tasks were commit subjects. Results may differ with full ticket text. The ranking was fixed before the single held-out run. The small repository had about 130 files, the web application about 350 and the service about 3,800.
+
+| Half | Repository | Recall@20 old | New | Recall@40 old | New | Mean@20 old | New | Mean@40 old | New |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tuning | Small | 53/108 | 45/108 | 74/108 | 75/108 | 42.4% | 36.5% | 56.8% | 65.0% |
+| Tuning | Web application | 33/67 | 40/67 | 40/67 | 48/67 | 49.9% | 61.6% | 61.8% | 74.3% |
+| Tuning | Service | 49/285 | 45/285 | 62/285 | 71/285 | 36.3% | 31.4% | 39.9% | 44.3% |
+| Held-out | Small | 61/126 | 63/126 | 83/126 | 89/126 | 58.6% | 57.3% | 71.3% | 74.4% |
+| Held-out | Web application | 23/46 | 24/46 | 26/46 | 29/46 | 47.7% | 43.0% | 52.5% | 54.8% |
+| Held-out | Service | 35/168 | 56/168 | 57/168 | 68/168 | 26.3% | 47.7% | 43.8% | 55.6% |
+
+Both measures at 40 improved in all three repositories on both halves. The first 40 files still missed 100 of 168 existing changed paths in the held-out service cases. Pooled recall at 20 fell in two of three repositories during tuning. Mean recall at 20 fell in two of three on the held-out half, even though pooled recall at 20 rose in all three. A few large changes can dominate the pooled result.
+
+Selection time changed little. On the largest repository it took about 0.5 seconds per task and at most 0.7 seconds in these runs.
 
 ### Decisions and standards
 

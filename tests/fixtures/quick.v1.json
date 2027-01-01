@@ -1,0 +1,15 @@
+{
+  "id": "quick.v1",
+  "version": "1",
+  "inputs": {"task": "text", "base": "revision"},
+  "limits": {"timeout_seconds": 15},
+  "steps": [
+    {"id": "edit", "kind": "implement", "after": []},
+    {"id": "smoke", "kind": "gates", "gate": "two", "after": ["edit"]},
+    {"id": "rest", "kind": "gates", "after": ["smoke"]},
+    {"id": "inspect", "kind": "review", "after": ["rest"]},
+    {"id": "publish", "kind": "tracker", "after": ["inspect"]},
+    {"id": "sign", "kind": "approval", "after": ["publish"]}
+  ],
+  "outputs": ["handoff", "review"]
+}

@@ -63,6 +63,8 @@ pub struct Decision {
     pub project: Option<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub technical_plan: Option<crate::audit::PlanAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_size: Option<crate::workflow::change_size::Report>,
     pub reason: &'static str,
     pub risk: &'static str,
     pub waiting_since: Option<String>,
@@ -237,6 +239,7 @@ impl Store {
                 },
                 project: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),
                 technical_plan: pending_plan,
+                change_size: audit.change_size,
                 waiting_since: row.get(6)?,
                 reason,
                 risk,
