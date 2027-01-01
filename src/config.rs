@@ -16,6 +16,9 @@ pub(crate) struct Config {
     state_dir: PathBuf,
     #[cfg(unix)]
     #[serde(default)]
+    allowed_git_filters: std::collections::BTreeSet<String>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) watchdog: metaphor_factory::safety::Watchdog,
     #[cfg(unix)]
     #[serde(default)]
@@ -107,6 +110,7 @@ impl Config {
             &self.watchdog,
             self.unattended_worker.as_ref(),
         )
+        .with_git_filters(&self.allowed_git_filters)
     }
 
     #[cfg(unix)]
