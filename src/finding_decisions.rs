@@ -89,6 +89,7 @@ impl Store {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
         ).optional()?.ok_or(ApprovalError::FindingUnavailable)?;
+        self.require_final_review(run, attempt)?;
         verify_checkout(Path::new(&checkout), input.revision.as_str())?;
         if input.finding.starts_with("ac-") && matches!(input.disposition, Disposition::Reject) {
             return Err(ApprovalError::CriterionDecision);

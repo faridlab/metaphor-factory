@@ -34,7 +34,7 @@ For an interrupted task with no completed approval, check the worktree and claim
 
 Keep a copy of the valid version 1 configuration at its original relative location or adjust its relative paths for the copy. Run `check-config` before resuming. An unsupported configuration version is rejected. The drill restored the known-good version 1 file. Only version 1 is currently supported.
 
-Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. The first write upgrades older databases to schema 18. Versions 15 through 18 add provider limits, run slots, repeated findings and dependency holds, in that order. Verify the run's DIT reference and the database before and after migration.
+Use SQLite's backup facility on the original database and validate the copy in a separate state directory. Prefer the runner's normal write entry points for schema migration. The first write upgrades older databases to schema 19. Versions 15 through 19 add provider limits, run slots, repeated findings, dependency holds and provider profiles, in that order. Verify the run's DIT reference and the database before and after migration.
 
 ```sh
 sqlite3 "$COPY" 'PRAGMA user_version; PRAGMA integrity_check; PRAGMA foreign_key_check;'

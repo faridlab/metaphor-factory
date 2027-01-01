@@ -28,7 +28,8 @@ pub(crate) const LIMITS_VERSION: u32 = 15;
 pub(crate) const SLOT_VERSION: u32 = 16;
 pub(crate) const FINDINGS_VERSION: u32 = 17;
 pub(crate) const DEPENDENCY_VERSION: u32 = 18;
-const SCHEMA_VERSION: u32 = DEPENDENCY_VERSION;
+pub(crate) const PROFILES_VERSION: u32 = 19;
+const SCHEMA_VERSION: u32 = PROFILES_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -245,7 +246,13 @@ const DEPENDENCY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS dependency_holds (
     proposal BLOB CHECK(length(proposal) = 32)
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 13] = [
+const PROFILES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS attempt_profiles (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id),
+    adapter TEXT NOT NULL,
+    permission_profile TEXT NOT NULL
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 14] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -259,6 +266,7 @@ const ADDED_TABLES: [(u32, &str); 13] = [
     (SLOT_VERSION, SLOT_SCHEMA),
     (FINDINGS_VERSION, FINDINGS_SCHEMA),
     (DEPENDENCY_VERSION, DEPENDENCY_SCHEMA),
+    (PROFILES_VERSION, PROFILES_SCHEMA),
 ];
 
 #[derive(Debug, Error)]
@@ -376,6 +384,22 @@ impl Drop for LocalLease {
     }
 }
 
+pub(crate) fn attempt_metadata(version: u32) -> (&'static str, &'static str) {
+    if version >= PROFILES_VERSION {
+        ("m.provider, m.tool_version, m.requested_model, m.reported_model, m.effort, m.prompt_version,
+          COALESCE(p.adapter, m.provider), p.permission_profile",
+         "LEFT JOIN attempt_models m ON m.attempt_id = a.id
+          LEFT JOIN attempt_profiles p ON p.attempt_id = a.id")
+    } else if version >= 8 {
+        (
+            "m.provider, m.tool_version, m.requested_model, m.reported_model, m.effort, m.prompt_version, m.provider, NULL",
+            "LEFT JOIN attempt_models m ON m.attempt_id = a.id",
+        )
+    } else {
+        ("NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL", "")
+    }
+}
+
 #[derive(Serialize)]
 pub struct Attempt {
     pub id: i64,
@@ -386,6 +410,8 @@ pub struct Attempt {
     pub round: Option<u8>,
     pub events: Vec<String>,
     pub provider: String,
+    pub adapter: String,
+    pub permission_profile: String,
     pub tool_version: String,
     pub requested_model: String,
     pub reported_model: String,
@@ -410,12 +436,18 @@ impl RecordedAttempt {
 }
 
 #[cfg(unix)]
+pub(crate) struct RoundMarker {
+    pub number: u8,
+    pub start: bool,
+}
+
+#[cfg(unix)]
 pub(crate) struct PreparedCall<'a> {
     pub id: RunId,
     pub request: &'a Request<'a>,
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
-    pub round: Option<u8>,
+    pub round: Option<RoundMarker>,
     pub review_pass: Option<String>,
     pub version: &'a str,
     pub compatibility: bool,
@@ -426,7 +458,7 @@ pub(crate) struct PreparedCall<'a> {
 pub(crate) struct AttemptOptions<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
-    pub round: Option<u8>,
+    pub round: Option<RoundMarker>,
     pub review_pass: Option<String>,
     pub verify_claim: &'a dyn Fn() -> Result<(), crate::dit::DitError>,
 }
@@ -573,7 +605,7 @@ impl Progress {
         append_event(&tx, attempt, event.name, current.1.as_deref())?;
         if event.name == "rate_limited" && !self.rate_limited {
             let provider: String = tx.query_row(
-                "SELECT provider FROM attempt_models WHERE attempt_id=?1",
+                "SELECT adapter FROM attempt_profiles WHERE attempt_id=?1",
                 [attempt],
                 |row| row.get(0),
             )?;
@@ -843,16 +875,11 @@ impl Store {
         if version == 1 {
             return Ok(Vec::new());
         }
-        let query = if version >= 8 {
-            "SELECT a.id, a.status, a.started_at, a.finished_at,
-             m.provider, m.tool_version, m.requested_model, m.reported_model, m.effort, m.prompt_version
-             FROM attempts a LEFT JOIN attempt_models m ON m.attempt_id = a.id
-             WHERE a.run_id = ?1 ORDER BY a.id"
-        } else {
-            "SELECT id, status, started_at, finished_at, NULL, NULL, NULL, NULL, NULL, NULL
-             FROM attempts WHERE run_id = ?1 ORDER BY id"
-        };
-        let mut attempts = self.connection.prepare(query)?;
+        let (metadata, joins) = attempt_metadata(version);
+        let mut attempts = self.connection.prepare(&format!(
+            "SELECT a.id, a.status, a.started_at, a.finished_at, {metadata}
+             FROM attempts a {joins} WHERE a.run_id = ?1 ORDER BY a.id"
+        ))?;
         let mut events = self
             .connection
             .prepare("SELECT name FROM attempt_events WHERE attempt_id = ?1
@@ -888,6 +915,8 @@ impl Store {
                 reported_model,
                 effort: text(8)?,
                 prompt_version: text(9)?,
+                adapter: text(10)?,
+                permission_profile: text(11)?,
                 model_mismatch,
                 usage: crate::audit::attempt_usage(&self.connection, version, attempt_id)?,
             });
@@ -967,9 +996,7 @@ impl Store {
         }: AttemptOptions<'_>,
     ) -> Result<RecordedAttempt, StoreError> {
         let _lock = self.lock_attempt(id)?;
-        let provider = adapter
-            .provider()
-            .map_or("unknown", crate::model_policy::Provider::as_str);
+        let provider = adapter.adapter_name();
         self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
         let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel);
         // A claim can change hands during a slow sign-in probe.
@@ -1026,14 +1053,12 @@ impl Store {
         let tool_version = safe_identifier(version)
             .filter(|value| safe_label(value, &redactor))
             .unwrap_or("unknown");
-        let provider = adapter
-            .provider()
-            .map_or("unknown", crate::model_policy::Provider::as_str);
+        let provider = adapter.provider_id();
         let hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
         let project_id: String =
             self.connection
                 .query_row("SELECT lower(hex(?1))", [hash.as_slice()], |row| row.get(0))?;
-        let tx = self.admission(id, &project_id, provider)?;
+        let tx = self.admission(id, &project_id, adapter)?;
         let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
             params![
@@ -1061,8 +1086,11 @@ impl Store {
         if let Some(round) = round {
             tx.execute(
                 "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
-                params![attempt, format!("round_{round}")],
+                params![attempt, format!("round_{}", round.number)],
             )?;
+            if round.start {
+                append_event(&tx, attempt, "round_started", None)?;
+            }
         }
         if let Some(pass) = review_pass {
             append_event(&tx, attempt, "review_pass", Some(&pass))?;
@@ -1074,6 +1102,11 @@ impl Store {
                 tool_version, selection.map_or("unknown", |profile| profile.model.as_str()),
                 selection.and_then(|profile| profile.effort.as_deref()).unwrap_or("unknown"),
                 crate::context::PROMPT_VERSION],
+        )?;
+        tx.execute(
+            "INSERT INTO attempt_profiles (attempt_id, adapter, permission_profile) VALUES (?1, ?2, ?3)",
+            params![attempt, adapter.adapter_name(),
+                adapter.permission_profile(compatibility)],
         )?;
         tx.commit()?;
         let mut started = false;
@@ -1092,7 +1125,7 @@ impl Store {
         self.finish_attempt(
             id,
             attempt,
-            provider,
+            adapter,
             started,
             progress.rate_limited,
             &outcome,
@@ -1108,13 +1141,15 @@ impl Store {
         &self,
         id: RunId,
         attempt: i64,
-        provider: &str,
+        adapter: &dyn Adapter,
         started: bool,
         rate_limited: bool,
         outcome: &Result<Completion, ExecutionError>,
     ) -> Result<(), StoreError> {
+        let provider = adapter.adapter_name();
+        let metered = !self.limits.is_empty() || adapter.extra_limits().is_some();
         let status = match outcome {
-            _ if !started && !self.limits.is_empty() => "not_started",
+            _ if !started && metered => "not_started",
             Ok(_) => "completed",
             Err(ExecutionError::TimedOut) => "timed_out",
             Err(ExecutionError::Cancelled) => "cancelled",
@@ -1129,8 +1164,8 @@ impl Store {
             "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![status, attempt],
         )?;
-        if started && !self.limits.is_empty() {
-            self.note_missing_usage(&finished, id, attempt)?;
+        if started && metered {
+            self.note_missing_usage(&finished, id, attempt, adapter.extra_limits())?;
         }
         if outcome.is_ok() && !rate_limited {
             finished.execute(

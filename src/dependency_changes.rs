@@ -108,6 +108,7 @@ impl Report {
             }.into(),
         };
         Findings {
+            same_adapter_review: None,
             summary: "Dependency hold before gates. This revision has not passed review.".into(),
             findings: vec![Finding::Structured(RecordedFinding::from_report(
                 finding,

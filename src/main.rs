@@ -318,11 +318,11 @@ fn main() -> anyhow::Result<()> {
         Command::Plan {
             policy,
             check_environment,
-        } => preview(&policy, check_environment, &cli.config, stdout),
+        } => preview_plan(&policy, &cli.config, check_environment, stdout),
         #[cfg(unix)]
         Command::CheckProviders { policy } => {
-            let policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
-            execution::check_providers(&policy, &cli.config)?;
+            let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(&policy)?)?;
+            execution::check_providers(&mut policy, &cli.config)?;
             write_json(stdout, &json!({"provider_check": "passed"}))
         }
         #[cfg(unix)]
@@ -400,26 +400,6 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-#[cfg(unix)]
-fn preview(
-    policy: &std::path::Path,
-    check_environment: bool,
-    config: &std::path::Path,
-    stdout: impl Write,
-) -> anyhow::Result<()> {
-    let policy = metaphor_factory::workflow::Policy::decode(&read_input(policy)?)?;
-    let mut plan = policy.plan_with_environment(check_environment);
-    if config.try_exists()?
-        && let Some(worker) = Config::load(config)?.unattended_worker
-    {
-        if policy.uses_slot() {
-            policy.verify_worker()?;
-        }
-        plan = plan.with_worker_limits(worker.limits());
-    }
-    write_json(stdout, &plan)
-}
-
 fn describe_context(
     config: &Config,
     target: &Target,
@@ -457,6 +437,30 @@ fn describe_context(
 }
 
 #[cfg(unix)]
+fn preview_plan(
+    path: &std::path::Path,
+    config: &std::path::Path,
+    check_environment: bool,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+    let config = config
+        .try_exists()?
+        .then(|| Config::load(config))
+        .transpose()?;
+    let defaults = metaphor_factory::registry::Registry::default();
+    policy.resolve_providers(config.as_ref().map_or(&defaults, |cfg| &cfg.providers))?;
+    let mut plan = policy.plan_with_environment(check_environment);
+    if let Some(worker) = config.and_then(|cfg| cfg.unattended_worker) {
+        if policy.uses_slot() {
+            policy.verify_worker()?;
+        }
+        plan = plan.with_worker_limits(worker.limits());
+    }
+    write_json(stdout, &plan)
+}
+
+#[cfg(unix)]
 fn access_check(
     config: &Config,
     policy: Option<&std::path::Path>,
@@ -466,17 +470,20 @@ fn access_check(
     let worker = config.unattended_worker.as_ref().ok_or_else(|| anyhow::anyhow!(
                 "unattended work is held: host home, credential files, sockets, and Factory state require isolation"
             ))?;
-    let context = if let Some(path) = policy {
-        let policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
+    let (context, implementation) = if let Some(path) = policy {
+        let mut policy = metaphor_factory::workflow::Policy::decode(&read_input(path)?)?;
         policy.verify_worker()?;
-        policy.review_with_files()
+        let [entry, _] = policy.resolve_providers(&config.providers)?;
+        (policy.review_with_files(), entry)
     } else {
-        false
+        let [entry, _] = config.providers.default_pair()?;
+        (false, entry)
     };
     let cancel = execution::cancellation(false)?;
     worker.open_with_cancel(&cancel)?;
     if let Some(name) = tracker {
-        metaphor_factory::codex::Codex::verified_host(
+        use metaphor_factory::provider::Adapter;
+        implementation.install().verify_worker_host(
             config.state_dir(),
             &metaphor_factory::dit::Tracker::Registered(name),
             &cancel,

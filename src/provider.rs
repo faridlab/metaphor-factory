@@ -120,7 +120,7 @@ impl ProviderExecution {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Implement,
@@ -144,11 +144,30 @@ pub enum AuthStatus {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Support {
+    Supported,
+    Unsupported,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Features {
+    pub structured_output: Support,
+    pub resume: Support,
+    pub usage: Support,
+    pub model_selection: Support,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Capabilities {
     pub version: String,
     pub roles: Vec<Role>,
     pub authentication: AuthStatus,
+    #[serde(flatten)]
+    pub features: Features,
 }
 
 impl Capabilities {
@@ -325,18 +344,15 @@ pub enum ProviderError {
         "{provider} CLI version changed from {accepted} to {current}; validate the new version before running"
     )]
     VersionChanged {
-        provider: &'static str,
+        provider: String,
         accepted: String,
         current: String,
     },
     #[error("{provider} reported an unknown model: {model}")]
-    ModelUnavailable {
-        provider: &'static str,
-        model: String,
-    },
+    ModelUnavailable { provider: String, model: String },
     #[error("{provider} model {model}: {reason}")]
     Compatibility {
-        provider: &'static str,
+        provider: String,
         model: String,
         reason: &'static str,
     },
@@ -378,6 +394,9 @@ pub trait Adapter {
     /// Select the output schema for an independent review.
     fn require_criteria(&mut self, _enabled: bool) {}
 
+    /// Require a disposition for each finding from the preceding review.
+    fn require_resolutions(&mut self, _enabled: bool) {}
+
     /// Report installation capabilities and any available authentication status.
     ///
     /// # Errors
@@ -403,6 +422,29 @@ pub trait Adapter {
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError>;
 
     fn provider(&self) -> Option<Provider> {
+        None
+    }
+
+    /// Check the permission profiles without starting any provider processes.
+    fn supports_role(&self, role: Role) -> bool {
+        self.provider()
+            .is_none_or(|kind| kind.roles().contains(&role))
+    }
+
+    fn adapter_name(&self) -> &'static str {
+        self.provider().map_or("unknown", Provider::as_str)
+    }
+
+    fn provider_id(&self) -> &str {
+        self.adapter_name()
+    }
+
+    fn permission_profile(&self, _preflight: bool) -> &'static str {
+        "unknown"
+    }
+
+    #[cfg(unix)]
+    fn extra_limits(&self) -> Option<&crate::limits::Limits> {
         None
     }
 

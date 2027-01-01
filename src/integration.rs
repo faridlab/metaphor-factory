@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::{
     approval::{ApprovalError, verify_checkout},
     git::{self, GitError},
-    handoff::{Draft, Revision},
+    handoff::{Handoff, Revision},
     run::RunId,
     secret_scan::{ScanError, Scanner},
     store::{Store, StoreError},
@@ -117,6 +117,7 @@ pub enum PullRequestState {
 }
 
 struct ApprovedRun {
+    attempt: i64,
     revision: Revision,
     worktree: PathBuf,
     issue: String,
@@ -167,34 +168,36 @@ impl Store {
         mode: Mode,
     ) -> Result<ApprovedRun, IntegrationError> {
         self.ensure_current(run)?;
-        let (revision, worktree, issue, published): (String, PathBuf, String, bool) = self
-            .connection
-            .query_row(
-                "SELECT r.revision, r.worktree, c.issue_id,
-                    c.publication_key IS NOT NULL AND c.published_at IS NOT NULL
+        let (revision, worktree, issue, published, attempt): (String, PathBuf, String, bool, i64) =
+            self.connection
+                .query_row(
+                    "SELECT r.revision, r.worktree, c.issue_id,
+                    c.publication_key IS NOT NULL AND c.published_at IS NOT NULL, r.attempt_id
              FROM reviews r
              JOIN approvals a ON a.run_id = r.run_id AND a.attempt_id = r.attempt_id
                 AND a.revision = r.revision AND a.policy = r.policy
              JOIN run_coordination c ON c.run_id = r.run_id
              WHERE r.run_id = ?1 AND r.policy = ?2 AND c.issue_id IS NOT NULL
                AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
-                params![run.get(), policy_digest],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        PathBuf::from(row.get::<_, String>(1)?),
-                        row.get(2)?,
-                        row.get(3)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or(IntegrationError::Approval)?;
+                    params![run.get(), policy_digest],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            PathBuf::from(row.get::<_, String>(1)?),
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .ok_or(IntegrationError::Approval)?;
         if mode == Mode::PullRequest && !published {
             return Err(IntegrationError::Unpublished);
         }
         verify_checkout(&worktree, &revision)?;
         Ok(ApprovedRun {
+            attempt,
             revision: revision
                 .try_into()
                 .map_err(|_| IntegrationError::Evidence)?,
@@ -245,13 +248,19 @@ impl Store {
             scan_delivery(&approved, rounds, scanner, artifacts)?;
         }
         let body = if policy.mode == Mode::PullRequest {
-            let body = pull_request_body(
+            let mut body = pull_request_body(
                 artifacts,
                 run,
                 &approved,
                 digest,
                 &self.review_criteria(run)?,
             )?;
+            if let Some(notice) =
+                crate::audit::same_adapter_review(&self.connection, approved.attempt)?
+            {
+                body.push_str("\n\n");
+                body.push_str(&safe_markdown(&notice));
+            }
             scanner.check("pull request", &body)?;
             Some(body)
         } else {
@@ -581,7 +590,9 @@ fn pull_request_body(
     digest: &str,
     criteria: &std::collections::BTreeMap<String, crate::review::Criterion>,
 ) -> Result<String, IntegrationError> {
-    let handoff: Draft = serde_json::from_slice(&fs::read(artifacts.join("handoff.json"))?)?;
+    let validated = Handoff::decode(&fs::read(artifacts.join("handoff.json"))?)
+        .map_err(|_| IntegrationError::Evidence)?;
+    let handoff = validated.details();
     if handoff.run_id != run.get() || handoff.tested != approved.revision {
         return Err(IntegrationError::Evidence);
     }
@@ -596,7 +607,7 @@ fn pull_request_body(
         format!("Policy digest `{digest}`."),
         String::from("## Gate evidence"),
     ];
-    for gate in handoff.evidence {
+    for gate in &handoff.evidence {
         if gate.outcome == crate::handoff::GateOutcome::Passed {
             lines.push(format!("- {} passed", safe_markdown(&gate.gate)));
         }

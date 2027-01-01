@@ -30,6 +30,7 @@ struct FixtureProvider<'a> {
 impl Adapter for FixtureProvider<'_> {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         Ok(Capabilities {
+            features: metaphor_factory::provider::Features::default(),
             version: "fixture".to_owned(),
             roles: vec![Role::Implement, Role::Review],
             authentication: AuthStatus::Unknown,
@@ -1835,5 +1836,434 @@ fn context_budget_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
     );
     document["context"]["budget_bytes"] = json!(262_145);
     assert!(Policy::decode(&serde_json::to_vec(&document)?).is_err());
+    Ok(())
+}
+
+fn review_round_policy(rounds: u8, gates: u8) -> Result<Policy> {
+    Ok(Policy::decode(&serde_json::to_vec(&json!({
+        "version":1, "write_paths":["answer.txt"], "timeout_seconds":5, "attempts":2,
+        "remediation":{"review_rounds":rounds,"gate_attempts":gates},
+        "gates":[
+            {"name":"exists","operation":{"kind":"native","program":"test","args":["-s","answer.txt"]}},
+            {"name":"valid","operation":{"kind":"native","program":"grep","args":["valid","answer.txt"]}}
+        ]
+    }))?)?)
+}
+
+#[test]
+fn review_round_limits_include_retries_and_one_shared_gate_budget() -> Result<()> {
+    assert!(review_round_policy(4, 0).is_err());
+    let plan = serde_json::to_value(review_round_policy(3, 5)?.plan())?;
+    assert_eq!(plan["remediation"]["max_implementation_attempts"], 18);
+    assert_eq!(
+        plan["remediation"]["rounds"],
+        json!([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    );
+    assert!(
+        serde_json::to_value(review_round_policy(0, 0)?.plan())?
+            .get("remediation")
+            .is_none()
+    );
+    Ok(())
+}
+
+const REVIEW_REPAIR: &str = r#"set -e
+prompt=$(cat)
+if test "$(cat scenario)" = dependency && { test -f answer.txt || test -f ../../accepted; }; then
+    echo '{"dependencies":{"lib":"1"}}' > package.json
+fi
+if test ! -e answer.txt; then
+    if test "$(cat scenario)" = spent; then echo broken > answer.txt; else echo 'valid first' > answer.txt; fi
+elif grep -q broken answer.txt; then
+    printf '%s' "$prompt" | grep -q 'Failed mandatory gate'
+    if test "$(cat scenario)" = spent; then echo 'valid first' > answer.txt; else echo 'valid after gate' > answer.txt; fi
+else
+    for word in 'wrong answer' 'untrusted' 'existing tests' 'answer.txt'; do
+        printf '%s' "$prompt" | grep -q "$word"
+    done
+    if printf '%s' "$prompt" | grep -q 'minor note'; then exit 1; fi
+    case "$(cat scenario)" in
+    cancel) echo '{"event":"started","session":"cancel"}'; sleep 10 ;;
+    gate|spent|dependency) echo broken-again > answer.txt ;;
+    unchanged) : ;;
+    *) echo 'valid repaired' > answer.txt ;;
+    esac
+fi
+printf '%s\n' '{"event":"started_with_model","session":"implementation","model":"fixture"}' '{"event":"completed","output":"corrected the calculation"}'
+"#;
+
+const FOLLOW_UP: &str = r#"set -e
+prompt=$(cat)
+echo '{"event":"started","session":"review"}'
+if grep -q first answer.txt; then
+    cat ../../initial-review
+else
+    for word in 'corrected the calculation' 'wrong answer' 'minor note' '+valid' 'resolutions'; do
+        printf '%s' "$prompt" | grep -Fq "$word"
+    done
+    ids=$(printf '%s\n' "$prompt" | grep -o '"id":"[a-f0-9]*"' | cut -d '"' -f4)
+    set -- $ids
+    test "$#" = 2
+    status=fixed
+    case "$(cat scenario)" in
+    open) status=still_open ;;
+    duplicate) set -- "$1" "$1" ;;
+    unknown) set -- "$1" unknown ;;
+    missing) set -- "$1" "" ;;
+    esac
+    extra=
+    if test -n "$2"; then extra=',{\"id\":\"'"$2"'\",\"status\":\"fixed\"}'; fi
+    printf '{"event":"completed","output":"{\\"summary\\":\\"checked\\",\\"findings\\":[],\\"resolutions\\":[{\\"id\\":\\"%s\\",\\"status\\":\\"%s\\"}%s]}"}\n' "$1" "$status" "$extra"
+fi
+"#;
+
+#[test]
+fn bounded_review_repairs() -> Result<()> {
+    with_fixture_tracker("bounded_review_repairs", || {
+        for case in [
+            "fixed",
+            "open",
+            "gate",
+            "spent",
+            "missing",
+            "duplicate",
+            "unknown",
+            "cancel",
+            "unchanged",
+            "budget",
+            "entry-budget",
+            "dependency",
+            "same",
+            "off",
+        ] {
+            exercise_review_rounds(case)?;
+        }
+        Ok(())
+    })
+}
+
+fn limited_reviewer(
+    root: &Path,
+    report: &serde_json::Value,
+) -> Result<metaphor_factory::registry::Registry> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = root.join("reviewer");
+    let result =
+        json!({"type":"result","subtype":"success","is_error":false,"structured_output":report});
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+case "$1" in
+    --version) echo '1 (Claude Code)'; exit ;;
+    --help) echo '--restricted --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json'; exit ;;
+    auth) echo '{{"loggedIn":true}}'; exit ;;
+esac
+cat >/dev/null
+echo '{{"type":"system","subtype":"init","session_id":"reader"}}'
+echo '{result}'
+"#
+        ),
+    )?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    Ok(serde_json::from_value(json!([{
+        "id":"claude","adapter":"claude","roles":["review"],
+        "executable":executable,"limits":{"run":{"attempts":1}}
+    }]))?)
+}
+
+fn exercise_review_rounds(case: &str) -> Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    let source = root.join("source");
+    initialize_source(&source)?;
+    fs::create_dir(source.join(".dit"))?;
+    fs::write(source.join(".dit/config.yaml"), "")?;
+    fs::write(source.join("scenario"), case)?;
+    command(&source, "git", &["add", "scenario"])?;
+    command(&source, "git", &["commit", "-qm", "Select scenario"])?;
+    let base = command(&source, "git", &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned()
+        .try_into()?;
+    let finding = |severity, summary| {
+        json!({"category":"logic","severity":severity,
+        "summary":summary,"file":"answer.txt","line":1,"failure_scenario":"bad result","suggested_fix":"correct it"})
+    };
+    let output = json!({"summary":"check", "findings":[finding("major","wrong answer"),finding("nit","minor note")]});
+    let event = json!({"event":"completed","output":output.to_string()});
+    fs::write(root.join("initial-review"), format!("{event}\n"))?;
+    let mut store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+    if case == "budget" {
+        store = store.with_limits(serde_json::from_value(json!({"run":{"attempts":2}}))?);
+    }
+    let run = store
+        .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+        .id;
+    let policy = review_round_policy(
+        if case == "off" { 0 } else { 3 },
+        u8::from(matches!(case, "gate" | "spent")),
+    )?;
+    let cancel = AtomicBool::new(false);
+    if case == "same" {
+        // Simulate a dual-role adapter without granting either CLI another role.
+        rusqlite::Connection::open(root.join("factory.sqlite3"))?.execute_batch(
+            "CREATE TRIGGER dual_role AFTER INSERT ON attempt_profiles BEGIN
+                UPDATE attempt_profiles SET adapter='fixture' WHERE attempt_id=NEW.attempt_id;
+                UPDATE attempt_models SET requested_model='model-' || NEW.attempt_id WHERE attempt_id=NEW.attempt_id;
+            END;"
+        )?;
+    }
+    let input = Inputs {
+        run,
+        source: &source,
+        workspace_root: root,
+        expected_base: &base,
+        scope: Path::new("."),
+        state_dir: root,
+        environment: "fixture",
+        task: "Update answer",
+        brief: None,
+        policy: &policy,
+        orcargo: None,
+        worker: None,
+    };
+    if case == "dependency" {
+        return exercise_dependency_repair(&store, &input);
+    }
+    let mut writer = FixtureProvider {
+        script: REVIEW_REPAIR,
+        cancel_on_start: (case == "cancel").then_some(&cancel),
+    };
+    let tracker = Tracker::Checkout(&source);
+    let result = if case == "entry-budget" {
+        let registry = limited_reviewer(root, &output)?;
+        workflow::execute(
+            &store,
+            &tracker,
+            &input,
+            &mut writer,
+            &mut registry.entries()[0].install(),
+            &cancel,
+        )
+    } else {
+        workflow::execute(
+            &store,
+            &tracker,
+            &input,
+            &mut writer,
+            &mut FixtureProvider {
+                script: FOLLOW_UP,
+                cancel_on_start: None,
+            },
+            &cancel,
+        )
+    };
+    check_review_rounds(case, root, &store, run, result)
+}
+
+fn exercise_dependency_repair(store: &Store, input: &Inputs<'_>) -> Result<()> {
+    let root = input.state_dir;
+    let db = rusqlite::Connection::open(root.join("factory.sqlite3"))?;
+    db.execute_batch(
+        "CREATE TABLE slot_events(action TEXT);
+         CREATE TRIGGER reserve AFTER INSERT ON run_slots BEGIN
+            INSERT INTO slot_events VALUES ('reserve');
+         END;
+         CREATE TRIGGER release_slot AFTER DELETE ON run_slots BEGIN
+            INSERT INTO slot_events VALUES ('release');
+         END;",
+    )?;
+    let policy = Policy::decode(&serde_json::to_vec(&json!({
+        "version":1, "write_paths":["answer.txt","package.json"], "timeout_seconds":10,
+        "attempts":1, "dependency_review":{}, "remediation":{"review_rounds":1,"gate_attempts":1},
+        "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
+        "gates":[{"name":"valid","resources":["rust-build"],
+            "operation":{"kind":"native","program":"grep","args":["valid","answer.txt"]}}]
+    }))?)?;
+    let execute = |run| {
+        workflow::execute(
+            store,
+            &Tracker::Checkout(input.source),
+            &Inputs {
+                run,
+                policy: &policy,
+                ..*input
+            },
+            &mut FixtureProvider {
+                script: REVIEW_REPAIR,
+                cancel_on_start: None,
+            },
+            &mut FixtureProvider {
+                script: FOLLOW_UP,
+                cancel_on_start: None,
+            },
+            &AtomicBool::new(false),
+        )
+    };
+    let run = input.run;
+    assert!(matches!(execute(run), Err(WorkflowError::GateHeld(_))));
+    assert_eq!(store.run(run)?.status.as_str(), "gate_held");
+    let audit = store.audit(run)?;
+    assert!(audit.review.is_none() && audit.slot.is_none() && audit.held_resources.is_empty());
+    assert_eq!(store.attempts(run)?.len(), 3);
+    assert_eq!(audit.rounds.len(), 2);
+    assert_eq!(audit.rounds[0].blocking_findings, Some(1));
+    assert_eq!(audit.rounds[1].blocking_findings, None);
+    assert!(audit.rounds[1].findings.is_empty());
+    let dir = root.join("artifacts/run-1");
+    assert!(dir.join("round-1/review-details.json").is_file());
+    assert!(!dir.join("round-2/gate-0.json").exists());
+    let assessment = |run, round| -> Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&fs::read(root.join(format!(
+            "artifacts/run-{run}/round-{round}/dependency-assessment.json"
+        )))?)?)
+    };
+    let revision = serde_json::from_value::<Revision>(assessment(1, 2)?["revision"].clone())?;
+    assert_eq!(audit.rounds[1].revision.as_deref(), Some(revision.as_str()));
+    assert!(store.approve(run, revision.clone(), "owner").is_err());
+    decide_dependency(store, &(run, dir, revision), FindingDisposition::Accept)?;
+
+    fs::write(root.join("accepted"), "")?;
+    let next = store
+        .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
+        .id;
+    assert!(execute(next)?.review.findings.is_empty());
+    // The review repair breaks the gate. Both repairs keep the accepted proposal.
+    assert_eq!(store.audit(next)?.rounds.len(), 3);
+    for round in 1..=3 {
+        assert_eq!(assessment(2, round)?["allowed_by"]["run"], 1);
+    }
+    let events: String =
+        db.query_row("SELECT group_concat(action) FROM slot_events", [], |row| {
+            row.get(0)
+        })?;
+    assert_eq!(events, "reserve,release,reserve,release");
+    Ok(())
+}
+
+fn check_review_rounds(
+    case: &str,
+    root: &Path,
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    result: Result<workflow::ReviewReady, WorkflowError>,
+) -> Result<()> {
+    let audit = serde_json::to_value(store.audit(run)?)?;
+    let dir = root.join("artifacts/run-1");
+    if case == "off" {
+        assert!(result?.review.blocks_approval());
+        assert!(audit.get("rounds").is_none());
+        assert!(!dir.join("round-1").exists());
+        return Ok(());
+    }
+    let rounds = audit["rounds"].as_array().expect("round audit");
+    if case == "spent" {
+        assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+        assert_eq!(rounds.len(), 3);
+        assert_eq!(rounds[1]["blocking_findings"], 1);
+        assert!(audit["review"].is_null());
+        return Ok(());
+    }
+    let first = &rounds[0];
+    assert_eq!(first["findings"].as_object().expect("findings").len(), 2);
+    assert_eq!(first["attempts"], json!([1, 2]));
+    assert!(first["duration_seconds"].is_number());
+    assert!(!audit.to_string().contains("wrong answer"));
+    assert!(dir.join("round-1/review-details.json").is_file());
+    let revision = first["revision"]
+        .as_str()
+        .expect("revision")
+        .to_owned()
+        .try_into()?;
+    assert!(store.approve(run, revision, "owner").is_err());
+    match case {
+        "entry-budget" => {
+            assert!(matches!(
+                result,
+                Err(WorkflowError::Store(
+                    metaphor_factory::store::StoreError::Limit(_)
+                ))
+            ));
+            assert_eq!(store.run(run)?.status.as_str(), "gate_held");
+            assert!(audit["limit_hold"].is_string());
+            assert!(audit["review"].is_null());
+            assert_eq!(rounds[1]["attempts"], json!([3]));
+            assert!(dir.join("round-2/gate-1.json").is_file());
+        }
+        "same" => check_round_disclosures(&dir, &audit, &result?.review)?,
+        "fixed" | "gate" | "open" => {
+            let ready = result?;
+            let count = if case == "gate" { 3 } else { 2 };
+            assert_eq!(rounds.len(), count);
+            assert_eq!(rounds[count - 1]["revision"], ready.tested.as_str());
+            for n in 1..=count {
+                for gate in 0..=1 {
+                    assert!(dir.join(format!("round-{n}/gate-{gate}.json")).is_file());
+                }
+            }
+            if case == "open" {
+                assert_eq!(store.run(run)?.status.as_str(), "changes_required");
+                assert_eq!(ready.review.findings.len(), 1);
+                let previous: serde_json::Value =
+                    serde_json::from_slice(&fs::read(dir.join("round-1/review-details.json"))?)?;
+                assert_eq!(
+                    serde_json::to_value(&ready.review)?["findings"][0]["id"],
+                    previous["findings"][0]["id"]
+                );
+            } else {
+                assert!(ready.review.findings.is_empty());
+                // A crash after writing receipts but before finalization must fail closed.
+                let db = rusqlite::Connection::open(root.join("factory.sqlite3"))?;
+                db.execute(
+                    "UPDATE runs SET status='reviewing' WHERE id=?1",
+                    [run.get()],
+                )?;
+                assert!(store.approve(run, ready.tested.clone(), "owner").is_err());
+                db.execute(
+                    "UPDATE runs SET status='awaiting_approval' WHERE id=?1",
+                    [run.get()],
+                )?;
+                store.approve(run, ready.tested, "owner")?;
+            }
+        }
+        _ => {
+            assert!(result.is_err(), "{case}");
+            assert!(audit["review"].is_null(), "{case}");
+            assert_eq!(
+                store.run(run)?.status.as_str(),
+                if case == "cancel" {
+                    "cancelled"
+                } else {
+                    "gate_held"
+                },
+                "{case}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn check_round_disclosures(
+    dir: &Path,
+    audit: &serde_json::Value,
+    review: &metaphor_factory::review::Findings,
+) -> Result<()> {
+    let rounds = audit["rounds"].as_array().expect("round audit");
+    assert_eq!(rounds.len(), 2);
+    for (index, round) in rounds.iter().enumerate() {
+        let path = dir.join(format!("round-{}/review-details.json", index + 1));
+        let receipt: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        let notice = receipt["same_adapter_review"].as_str().expect("disclosure");
+        assert!(notice.contains(&format!("model-{}", 2 * index + 1)));
+        assert!(notice.contains(&format!("model-{}", 2 * index + 2)));
+        assert_eq!(round["same_adapter_review"], notice);
+    }
+    let last = &rounds[1]["same_adapter_review"];
+    assert_eq!(&audit["review"]["same_adapter_review"], last);
+    assert_eq!(review.same_adapter_review.as_deref(), last.as_str());
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("review-details.json"))?)?;
+    assert_eq!(&receipt["same_adapter_review"], last);
     Ok(())
 }

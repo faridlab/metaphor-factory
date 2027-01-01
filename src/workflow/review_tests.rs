@@ -217,6 +217,7 @@ impl Adapter for OfflineReviewer {
 
     fn probe(&self) -> Result<crate::provider::Capabilities, ProviderError> {
         Ok(crate::provider::Capabilities {
+            features: crate::provider::Features::default(),
             version: "fixture".into(),
             roles: vec![Role::Review],
             authentication: crate::provider::AuthStatus::Unknown,
@@ -317,6 +318,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
             cancel: &cancel,
             verify_claim: &verify_claim,
             number: None,
+            history: review_repair::History::default(),
             artifacts: &artifacts,
         };
         let gate: GateRecord = serde_json::from_value(
@@ -327,14 +329,16 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
             edit_on,
             ..Default::default()
         };
-        let result = round.review(
-            (&changes, "new direct dependency example@1.0.0"),
-            &mut reviewer,
-            &[gate],
-            vec![evidence],
-            &checkout.patch(&changes.tested)?,
-            "",
-        );
+        let result = round
+            .review(
+                (&changes, "new direct dependency example@1.0.0"),
+                &mut reviewer,
+                &[gate],
+                vec![evidence],
+                &checkout.patch(&changes.tested)?,
+                "",
+            )
+            .map(|(ready, _)| ready);
         let attempts = store.attempts(run)?;
         assert!(
             !fs::read_dir(&dir)?
@@ -403,7 +407,11 @@ fn existing_policies_keep_their_digest_and_single_patch_prompt() -> anyhow::Resu
         &mut crate::codex::Codex::default(),
         &AtomicBool::new(false),
     );
-    assert!(matches!(error, Err(WorkflowError::ReviewHeld(_))));
+    // Codex has no read-only review mode, so the role is refused before any probe.
+    assert!(matches!(
+        error,
+        Err(WorkflowError::ProviderRole(_, Role::Review))
+    ));
     Ok(())
 }
 
@@ -585,6 +593,7 @@ fn criteria_review_with_suffix(
         cancel: &AtomicBool::new(false),
         verify_claim: &|| Ok(()),
         number: None,
+        history: review_repair::History::default(),
         artifacts,
     };
     let gate: GateRecord = serde_json::from_value(
@@ -597,14 +606,16 @@ fn criteria_review_with_suffix(
     };
     let mut patch = checkout.patch(&changes.tested)?;
     patch.push_str(suffix);
-    let result = round.review(
-        (&changes, "new direct dependency example@1.0.0"),
-        &mut reviewer,
-        &[gate],
-        vec![evidence],
-        &patch,
-        r#"{"changed_files":[],"gates_run":[]}"#,
-    );
+    let result = round
+        .review(
+            (&changes, "new direct dependency example@1.0.0"),
+            &mut reviewer,
+            &[gate],
+            vec![evidence],
+            &patch,
+            r#"{"changed_files":[],"gates_run":[]}"#,
+        )
+        .map(|(ready, _)| ready);
     if matches!(&result, Err(WorkflowError::Secret(_))) {
         assert_eq!(reviewer.prompts.borrow().len(), 1);
     }
@@ -703,5 +714,68 @@ fn invalid_group_or_synthesis_cannot_be_rescued_by_other_passes() -> anyhow::Res
             Err(WorkflowError::Approval(ApprovalError::CriteriaOutput))
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn only_an_applicable_pass_can_veto_a_fix() -> anyhow::Result<()> {
+    use crate::review::{ResolutionStatus, Severity};
+    use serde_json::json;
+
+    let previous: Findings = serde_json::from_value(json!({
+        "summary":"checked","blocking_findings":1,"findings":[{
+            "id":"first","anchored":true,"severity":"major","category":"logic",
+            "file":"src/a.rs","line":1,"summary":"wrong answer",
+            "failure_scenario":"bad result","suggested_fix":"correct it"
+        }]
+    }))?;
+    let mut history = review_repair::History::default();
+    history.begin(previous);
+    let report = |status: &str| {
+        serde_json::from_value::<ReviewOutput>(json!({
+            "summary":"checked","findings":[], "resolutions":[{"id":"first","status":status}]
+        }))
+    };
+    let mut open = BTreeSet::new();
+    history.observe(&report("still_open")?, &mut open, |path| {
+        path == Path::new("src/b.rs")
+    })?;
+    assert!(open.is_empty());
+    history.observe(&report("still_open")?, &mut open, |path| {
+        path == Path::new("src/a.rs")
+    })?;
+    history.observe(&report("fixed")?, &mut open, |_| true)?;
+    let mut next: Findings =
+        serde_json::from_value(json!({"summary":"checked","findings":[],"blocking_findings":0}))?;
+    let rows = history.reconcile(&mut next, &open, Severity::Major)?;
+    assert!(rows[0].status == ResolutionStatus::StillOpen);
+    assert!(next.blocks_approval());
+    assert_eq!(next.structured().next().unwrap().id, "first");
+    Ok(())
+}
+
+#[test]
+fn repeated_blocker_stops_even_as_other_criteria_are_proven() -> anyhow::Result<()> {
+    use crate::review::{Finding, Severity};
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"require_criteria":true,"blocking_severity":"critical"},"remediation":{"review_rounds":3}}"#)?;
+    let review = |count| Findings {
+        same_adapter_review: None,
+        summary: String::new(),
+        findings: (0..count)
+            .map(|n| {
+                Finding::Structured(crate::acceptance::blocker(&format!("ac-{n}"), "required"))
+            })
+            .collect(),
+        blocking_findings: Some(count),
+        criteria: std::collections::BTreeMap::new(),
+    };
+    let mut history = review_repair::History::default();
+    history.begin(review(3));
+    assert!(history.should_repair(&review(2), &policy));
+    history.begin(review(2));
+    let mut last = review(1);
+    last.count_blocking(Severity::Critical)?;
+    assert!(last.blocks_approval());
+    assert!(!history.should_repair(&last, &policy));
     Ok(())
 }

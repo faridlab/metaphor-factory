@@ -62,12 +62,32 @@ pub(crate) struct ReviewOutput {
         deserialize_with = "decode_rows"
     )]
     pub(crate) criteria: Option<Vec<CriterionRow>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "decode_rows"
+    )]
+    pub(crate) resolutions: Option<Vec<Resolution>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Resolution {
+    pub(crate) id: String,
+    pub(crate) status: ResolutionStatus,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ResolutionStatus {
+    Fixed,
+    StillOpen,
 }
 
 // Omission selects the original schema. Explicit null is invalid in both schemas.
-fn decode_rows<'de, D: serde::Deserializer<'de>>(
+fn decode_rows<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     decoder: D,
-) -> Result<Option<Vec<CriterionRow>>, D::Error> {
+) -> Result<Option<Vec<T>>, D::Error> {
     Vec::deserialize(decoder).map(Some)
 }
 
@@ -105,7 +125,7 @@ pub struct Criterion {
     pub passes: BTreeMap<String, Proof>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportedFinding {
     pub severity: Severity,
@@ -117,7 +137,7 @@ pub struct ReportedFinding {
     pub suggested_fix: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct RecordedFinding {
     pub id: String,
     pub anchored: bool,
@@ -126,6 +146,10 @@ pub struct RecordedFinding {
 }
 
 impl RecordedFinding {
+    pub(crate) fn blocks(&self, threshold: Severity) -> bool {
+        self.id.starts_with("ac-") || self.details.severity >= threshold
+    }
+
     pub(crate) fn from_report(
         mut details: ReportedFinding,
         reviewed: impl FnOnce(&Path) -> bool,
@@ -195,6 +219,8 @@ pub enum Finding {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Findings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_adapter_review: Option<String>,
     pub summary: String,
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +230,13 @@ pub struct Findings {
 }
 
 impl Findings {
+    pub(crate) fn structured(&self) -> impl Iterator<Item = &RecordedFinding> {
+        self.findings.iter().filter_map(|finding| match finding {
+            Finding::Structured(row) => Some(row),
+            Finding::Legacy(_) => None,
+        })
+    }
+
     #[must_use]
     pub fn blocks_approval(&self) -> bool {
         self.blocking_findings

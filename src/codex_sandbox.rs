@@ -45,6 +45,10 @@ fn resolve_executable(search: &OsStr) -> Result<String, IsolationError> {
         .ok_or_else(|| {
             IsolationError::Sandbox("cannot find an executable codex on PATH".to_owned())
         })?;
+    canonical_executable(&candidate)
+}
+
+fn canonical_executable(candidate: &Path) -> Result<String, IsolationError> {
     let path = fs::canonicalize(candidate).map_err(|error| {
         IsolationError::Sandbox(format!("cannot resolve the Codex executable: {error}"))
     })?;
@@ -73,6 +77,17 @@ impl Codex {
         tracker: &Tracker<'_>,
         cancel: &AtomicBool,
     ) -> Result<Self, IsolationError> {
+        let mut adapter = Self::default();
+        adapter.verify_executable(state, tracker, cancel)?;
+        Ok(adapter)
+    }
+
+    pub(super) fn verify_executable(
+        &mut self,
+        state: &Path,
+        tracker: &Tracker<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<(), IsolationError> {
         let location = |tracker: &Tracker<'_>| {
             tracker
                 .workspace_location()
@@ -97,10 +112,8 @@ impl Codex {
             .filter(|path| path.is_absolute())
             .ok_or_else(|| IsolationError::Sandbox("cannot locate Claude sign-in".to_owned()))?;
         paths.push(("Claude sign-in", claude));
-        Ok(Self {
-            verified: Some(verify(state, &paths, cancel)?),
-            ..Self::default()
-        })
+        self.verified = Some(verify(state, &paths, cancel, self.executable.as_deref())?);
+        Ok(())
     }
 }
 
@@ -108,10 +121,14 @@ fn verify(
     state: &Path,
     paths: &[(&str, PathBuf)],
     cancel: &AtomicBool,
+    configured: Option<&str>,
 ) -> Result<VerifiedHost, IsolationError> {
     let search = std::env::var_os("PATH")
         .ok_or_else(|| IsolationError::Sandbox("cannot resolve Codex without PATH".to_owned()))?;
-    let executable = resolve_executable(&search)?;
+    let executable = match configured {
+        Some(path) => canonical_executable(Path::new(path))?,
+        None => resolve_executable(&search)?,
+    };
     let shared_tmp = tempfile::NamedTempFile::new_in("/tmp").map_err(|error| {
         IsolationError::Sandbox(format!("cannot create a marker in /tmp: {error}"))
     })?;
@@ -292,7 +309,12 @@ mod tests {
         for (_, path) in &paths {
             fs::create_dir(path)?;
         }
-        verify(&root.path().join("state"), &paths, &AtomicBool::new(false))?;
+        verify(
+            &root.path().join("state"),
+            &paths,
+            &AtomicBool::new(false),
+            None,
+        )?;
         Ok(())
     }
 }
