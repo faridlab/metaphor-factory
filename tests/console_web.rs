@@ -12,6 +12,9 @@ use metaphor_factory::{safety, store::Store};
 use rusqlite::Connection;
 use serde_json::json;
 
+#[path = "console_web/preview.rs"]
+mod preview;
+
 const HOSTILE: &str = "\"'><script>alert(1)</script>&\u{202e}";
 const ESCAPED: &str = "&quot;&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&amp;";
 
@@ -36,6 +39,10 @@ impl Server {
             "version":1, "state_dir":"state",
             "workspaces":{(HOSTILE):{"root":HOSTILE,"source":"git","environments":{(HOSTILE):{}}}}
         }).to_string())?;
+        Self::configured(&config)
+    }
+
+    fn configured(config: &Path) -> Result<Self> {
         let mut child = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
             .arg("--config")
             .arg(config)

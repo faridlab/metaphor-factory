@@ -555,6 +555,7 @@ fn detail(
             h.note(notice);
         }
     }
+    preview(h, config, path, store, &audit)?;
     for approval in &audit.approvals {
         h.note(format_args!(
             "Approved {} at {}",
@@ -586,6 +587,49 @@ fn detail(
     }
     attempts(h, &audit);
     local_commands(h, config, path, store, &audit);
+    Ok(())
+}
+
+fn preview(
+    h: &mut Html,
+    config: &Config,
+    path: &Path,
+    store: &Store,
+    audit: &RunAudit,
+) -> Result<()> {
+    let id = audit.run.id;
+    if let Some(view) = store.preview(id)? {
+        h.heading("Private preview");
+        let health = if view.healthy { "healthy" } else { "unhealthy" };
+        h.note(format_args!(
+            "{} · {} · {}",
+            view.address,
+            health,
+            view.revision.as_str()
+        ));
+        if view.state == "healthy"
+            && audit
+                .review
+                .as_ref()
+                .is_some_and(|r| r.revision == view.revision.as_str())
+        {
+            h.markup(r#"<p><a rel="noreferrer noopener" target="_blank" href="http://"#);
+            h.text(view.address);
+            h.markup(r#"/">Open preview</a></p>"#);
+        } else if view.state == "outdated" {
+            h.note("outdated");
+        }
+        factory(h, path, &format!("preview stop {}", id.get()));
+    } else if config.preview.is_some()
+        && audit.review.is_some()
+        && matches!(
+            audit.run.status,
+            RunStatus::AwaitingApproval | RunStatus::ChangesRequired
+        )
+    {
+        h.heading("Private preview");
+        factory(h, path, &format!("preview start {}", id.get()));
+    }
     Ok(())
 }
 

@@ -49,7 +49,7 @@ fn process(pid: i32) -> io::Result<Option<String>> {
     Ok(Some(line))
 }
 
-fn identity(pid: i32) -> io::Result<Option<String>> {
+pub(crate) fn identity(pid: i32) -> io::Result<Option<String>> {
     Ok(process(pid)?.filter(|line| group(line) == Some(pid)))
 }
 
@@ -211,6 +211,9 @@ fn stop_group(path: &Path) -> anyhow::Result<()> {
 pub fn stop_workers(state: &Path, config: Option<&WorkerConfig>) -> anyhow::Result<()> {
     anyhow::ensure!(super::reason(state).is_some(), "Factory is not stopped");
     let mut failures = Vec::new();
+    if let Err(error) = crate::preview::stop_all(state) {
+        failures.push(error.to_string());
+    }
     let groups = state.join("groups");
     if groups.try_exists()? && fs::symlink_metadata(&groups)?.is_dir() {
         for entry in fs::read_dir(groups)? {

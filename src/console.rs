@@ -353,6 +353,20 @@ fn show_planning(
     Ok(())
 }
 
+fn show_preview(store: &Store, id: RunId, out: &mut impl Write) -> anyhow::Result<()> {
+    if let Some(view) = store.preview(id)? {
+        writeln!(
+            out,
+            "Preview  {}  {}  healthy={}  {}",
+            view.address,
+            view.state,
+            view.healthy,
+            view.revision.as_str()
+        )?;
+    }
+    Ok(())
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
@@ -373,6 +387,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_health(health, out)?;
     }
     show_planning(&audit, out)?;
+    show_preview(&store, id, out)?;
     show_comparisons(&audit, out)?;
     for attempt in &audit.attempts {
         show_attempt(out, attempt)?;
