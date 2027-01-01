@@ -24,6 +24,8 @@ pub mod dit;
 #[cfg(unix)]
 pub mod explanation;
 #[cfg(unix)]
+pub mod extensions;
+#[cfg(unix)]
 pub mod finding_decisions;
 #[cfg(unix)]
 pub mod findings;

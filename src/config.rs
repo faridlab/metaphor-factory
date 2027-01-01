@@ -28,6 +28,9 @@ pub(crate) struct Config {
     pub(crate) providers: metaphor_factory::registry::Registry,
     #[cfg(unix)]
     #[serde(default)]
+    extensions: metaphor_factory::extensions::Registrations,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) agents: Vec<metaphor_factory::agent::Import>,
     #[cfg(unix)]
     #[serde(default)]
@@ -83,6 +86,9 @@ pub(crate) enum ConfigError {
         "notifications require valid operator settings and configuration outside Git repositories"
     )]
     Notifications,
+    #[cfg(unix)]
+    #[error(transparent)]
+    Extensions(#[from] metaphor_factory::agent::AgentError),
     #[error("state_dir must be a nonempty path")]
     EmptyStateDir,
     #[error("configuration file must have a parent directory")]
@@ -141,6 +147,8 @@ impl Config {
         }
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
+        #[cfg(unix)]
+        std::mem::take(&mut config.extensions).bind(&path, &mut config.providers)?;
         #[cfg(unix)]
         for workflow in &mut config.workflows {
             workflow.path = parent.join(&workflow.path);

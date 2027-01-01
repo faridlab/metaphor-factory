@@ -652,7 +652,7 @@ pub(crate) struct PreparedCall<'a> {
     pub request: &'a Request<'a>,
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
-    pub agent: Option<crate::context::AgentIdentity>,
+    pub agent: Option<&'a crate::agent::Agent>,
     pub templates: Vec<crate::context::TemplateIdentity>,
     pub round: Option<RoundMarker>,
     pub kind: AttemptKind,
@@ -665,7 +665,7 @@ pub(crate) struct PreparedCall<'a> {
 pub(crate) struct AttemptOptions<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
-    pub agent: Option<crate::context::AgentIdentity>,
+    pub agent: Option<&'a crate::agent::Agent>,
     pub templates: Vec<crate::context::TemplateIdentity>,
     pub round: Option<RoundMarker>,
     pub kind: AttemptKind,
@@ -1369,7 +1369,13 @@ impl Store {
                 i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
             ),
         )?;
-        record_markers(&tx, attempt, *round, agent.as_ref(), review_pass.as_deref())?;
+        record_markers(
+            &tx,
+            attempt,
+            *round,
+            agent.map(crate::agent::Agent::identity).as_ref(),
+            review_pass.as_deref(),
+        )?;
         for template in templates {
             let identity = serde_json::to_string(template)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
@@ -1415,25 +1421,45 @@ impl Store {
             templates,
             kind,
             invocation,
+            project,
             ..
         } = call;
         let mut started = false;
-        // Charge the identity event to the routine budget, preserving the
-        // reserved terminal, gate and approval events.
+        // Reserve space for the identity, broker calls and one over-limit
+        // refusal without displacing terminal, gate or approval events.
+        let server = agent.and_then(|a| a.grant.server.as_ref());
+        let audit = crate::extensions::broker::Audit {
+            database: &self.path,
+            attempt,
+            agent: agent.map_or("", crate::agent::Agent::id),
+        };
         let mut progress = Progress {
-            count: usize::from(agent.is_some()) + templates.len(),
+            count: usize::from(agent.is_some())
+                + templates.len()
+                + server.map_or(0, crate::extensions::Server::event_budget),
             ..Progress::default()
         };
         let mut outcome = invocation.and_then(|invocation| {
-            supervisor::execute_observed(
-                adapter,
-                invocation,
-                timeout,
-                cancel,
-                selection.filter(|_| matches!(kind, AttemptKind::Compatibility)),
-                &mut started,
-                |event| progress.observe(self, attempt, request, &redactor, event),
-            )
+            if let Some(agent) = agent {
+                agent
+                    .grant
+                    .verify_project(project)
+                    .map_err(std::io::Error::other)?;
+            }
+            crate::extensions::broker::run(server, &audit, cancel, invocation, |invocation| {
+                if let Some(agent) = agent {
+                    agent.grant.guidance().map_err(std::io::Error::other)?;
+                }
+                supervisor::execute_observed(
+                    adapter,
+                    invocation,
+                    timeout,
+                    cancel,
+                    selection.filter(|_| matches!(kind, AttemptKind::Compatibility)),
+                    &mut started,
+                    |event| progress.observe(self, attempt, request, &redactor, event),
+                )
+            })
         });
         if outcome.is_err()
             && !matches!(outcome, Err(ExecutionError::Cleanup { .. }))

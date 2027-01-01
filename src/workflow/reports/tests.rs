@@ -62,6 +62,21 @@ impl Fixture {
     }
 
     fn exercise(&self, policy: &Policy, first: &[&str], second: &[&str]) -> Result<()> {
+        self.exercise_task(
+            policy,
+            "How should the local web interface render pages?",
+            first,
+            second,
+        )
+    }
+
+    fn exercise_task(
+        &self,
+        policy: &Policy,
+        task: &str,
+        first: &[&str],
+        second: &[&str],
+    ) -> Result<()> {
         let input = Inputs {
             run: self.id,
             source: &self.source,
@@ -70,7 +85,7 @@ impl Fixture {
             scope: Path::new("."),
             state_dir: self.root.path(),
             environment: "fixture",
-            task: "How should the local web interface render pages?",
+            task,
             brief: None,
             policy,
             orcargo: None,
@@ -84,6 +99,7 @@ impl Fixture {
             &mut author,
             &mut critic,
             &AtomicBool::new(false),
+            &product::Sample,
         )?;
         let prompts = author.prompts.borrow();
         assert!(prompts[0].contains("Never run attacks"));
@@ -257,7 +273,7 @@ fn owner_choice_controls_idempotent_followups_and_keeps_rejection() -> Result<()
         let draft = fs::read_to_string(case.root.path().join("report-1.md"))?;
         assert!(draft.starts_with("# Draft"));
         assert!(draft.contains("answer#L1"));
-        assert!(follow(store, id, |_, _, _| unreachable!()).is_err());
+        assert!(follow(store, id, |_, _, _, _| unreachable!()).is_err());
         assert!(
             store
                 .decide_report(id, Some("absent"), "owner", "unknown")
@@ -271,7 +287,7 @@ fn owner_choice_controls_idempotent_followups_and_keeps_rejection() -> Result<()
         assert_eq!(report["decision"]["reason"], "Need updates");
         let mut sent = Vec::new();
         for _ in 0..2 {
-            let result = follow(store, id, |_, title, body| {
+            let result = follow(store, id, |_, title, body, _| {
                 sent.push(format!("{title} {body}"));
                 Ok("#2".into())
             });
@@ -339,7 +355,7 @@ fn refuse_bad_findings_locally_before_critique_and_followups() -> Result<()> {
     assert_eq!(summary["refused"], 4);
     assert!(!summary.to_string().contains("refused-only"));
     let mut created = 0;
-    follow(&case.store, case.id, |_, title, body| {
+    follow(&case.store, case.id, |_, title, body, _| {
         assert!(!format!("{title} {body}").contains("refused-only"));
         created += 1;
         Ok("#2".into())
@@ -360,7 +376,7 @@ fn all_refused_skips_critic_and_tracker() -> Result<()> {
     let summary = case.store.audit(case.id)?.report.ok_or(InvalidReport)?;
     assert_eq!(summary["open_high"], 0);
     assert_eq!(summary["refused"], 4);
-    follow(&case.store, case.id, |_, _, _| unreachable!())?;
+    follow(&case.store, case.id, |_, _, _, _| unreachable!())?;
     Ok(())
 }
 
@@ -419,7 +435,7 @@ fn audit_keeps_disproof_local_and_requires_verified_fix() -> Result<()> {
     assert!(store.decide_report(id, None, "owner", "fixed").is_err());
     let mut outgoing = serde_json::to_string(&store.audit(id)?)?;
     let mut count = 0;
-    follow(store, id, |_, title, body| {
+    follow(store, id, |_, title, body, _| {
         count += 1;
         outgoing.push_str(title);
         outgoing.push_str(body);
@@ -576,6 +592,7 @@ fn ordinary_policy_has_no_report_steps_or_new_fields() -> Result<()> {
         "gates":[{"name":"test","operation":{"kind":"native","program":"true","args":[]}}]}"#,
     )?;
     let plan = serde_json::to_value(policy.plan())?;
+    assert!(!policy.is_report());
     assert!(plan.get("workflow").is_none());
     assert_eq!(plan["steps"][0]["kind"], "implement");
     assert!(!plan.to_string().contains("report_ready"));
@@ -649,3 +666,5 @@ fn dirty_checkout_stops_before_any_provider_call() -> Result<()> {
     assert!(case.store.local_report(case.id).is_err());
     Ok(())
 }
+
+mod product;

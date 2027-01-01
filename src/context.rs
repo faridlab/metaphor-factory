@@ -34,6 +34,9 @@ pub enum ContextError {
     Template(&'static str),
     #[error("resolve the configured agents before building context")]
     UnboundAgent,
+    #[cfg(unix)]
+    #[error(transparent)]
+    Skill(#[from] crate::agent::AgentError),
     #[error("invalid or missing decision source {0}")]
     DecisionSource(String),
     #[error("context scope must be a repository-relative directory")]
@@ -296,10 +299,13 @@ impl<'a> Source<'a> {
         task: &str,
     ) -> Result<(String, Option<AgentIdentity>, usize), ContextError> {
         #[cfg(unix)]
-        let (agent, instructions, read_copy) = self.agent.map_or_else(
-            || (None, String::new(), true),
-            |agent| (Some(agent.identity()), agent.prompt(), agent.reads_files()),
-        );
+        let (agent, instructions, read_copy) = if let Some(agent) = self.agent {
+            let mut instructions = agent.prompt();
+            instructions.push_str(&agent.grant.guidance()?);
+            (Some(agent.identity()), instructions, agent.reads_files())
+        } else {
+            (None, String::new(), true)
+        };
         #[cfg(not(unix))]
         let (agent, instructions, read_copy) = (None, String::new(), true);
         let mut access = String::new();

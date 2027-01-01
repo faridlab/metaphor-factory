@@ -362,7 +362,7 @@ fn check_tree(
 
 fn check_templates(saved: &serde_json::Value, policy: &Policy) -> Result<(), WorkflowError> {
     // Before pins existed, checkpoints used the built-in version 2 wording.
-    const ORIGINAL: &str = "2b1b75446bfbafbbd27289c08e77de48394e4e681569c96ee6661c9bc9896042";
+    const ORIGINAL: &str = "c88291453b5a0d05105e2e17b38fbb2f5d0648446df6951bcb91d28164fbdae2";
     let expected = saved
         .get("prompt templates")
         .map_or(Some(ORIGINAL), serde_json::Value::as_str);

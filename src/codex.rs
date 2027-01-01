@@ -88,6 +88,10 @@ impl Codex {
 }
 
 impl Adapter for Codex {
+    fn supports_broker(&self) -> bool {
+        !self.report && matches!(self.execution, ProviderExecution::Host)
+    }
+
     fn permission_profile(&self, preflight: bool) -> &'static str {
         if self.report {
             return "tools-disabled";
@@ -387,4 +391,40 @@ impl VerifiedHost {
             "permissions.factory.network.enabled=false",
         ]);
     }
+}
+
+// Replace the entire server map. Never persist trust or merge user settings.
+#[cfg(unix)]
+pub(crate) fn add_broker(
+    command: &mut Command,
+    socket: &std::path::Path,
+    tools: &[String],
+) -> std::io::Result<()> {
+    use std::io;
+    let checkout = command
+        .get_current_dir()
+        .ok_or_else(|| io::Error::other("missing checkout"))?;
+    let local = checkout.join(".codex").symlink_metadata();
+    if !matches!(local, Err(err) if err.kind() == io::ErrorKind::NotFound) {
+        return Err(io::Error::other(
+            "MCP requires a checkout without project Codex configuration",
+        ));
+    }
+    let encode = |path: &std::path::Path| {
+        path.to_str()
+            .filter(|s| !s.chars().any(char::is_control))
+            .map(|s| serde_json::Value::from(s).to_string())
+            .ok_or_else(|| io::Error::other("invalid MCP bridge path"))
+    };
+    let executable = encode(&std::env::current_exe()?)?;
+    let endpoint = encode(socket)?;
+    let tools = serde_json::to_string(tools).map_err(io::Error::other)?;
+    let servers = format!(
+        r#"mcp_servers={{factory={{command={executable},args=["agent","bridge",{endpoint}],enabled_tools={tools},required=true}}}}"#
+    );
+    if !command.get_args().any(|arg| arg == "--strict-config") {
+        command.args(["--strict-config", "--ignore-rules"]);
+    }
+    command.args(["-c", "features.apps=false", "-c", &servers]);
+    Ok(())
 }

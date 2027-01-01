@@ -26,6 +26,40 @@ pub(crate) enum Action {
         #[arg(long)]
         reason: String,
     },
+    /// Answer the current product questions in order and request a fresh proposal.
+    Answer {
+        id: RunId,
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        hash: String,
+        #[arg(long)]
+        operator: String,
+        #[arg(long, required = true)]
+        answer: Vec<String>,
+    },
+    /// Retry a product call after answers were saved.
+    Continue {
+        id: RunId,
+        #[arg(long)]
+        policy: PathBuf,
+    },
+    /// Approve the exact product plan shown by the local report.
+    Approve {
+        id: RunId,
+        #[arg(long)]
+        hash: String,
+        #[arg(long)]
+        operator: String,
+    },
+    /// Write approved product task and policy files without replacing existing files.
+    Export {
+        id: RunId,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        allow_repository: bool,
+    },
     /// Create missing backlog issues for accepted tasks or open findings.
     CreateIssues { id: RunId },
     /// Review a single open finding at a later clean HEAD.
@@ -58,6 +92,37 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
         } => {
             ensure!(reject != accept.is_some(), "choose --accept or --reject");
             store.decide_report(id, accept.as_deref(), &operator, &reason)?;
+            id
+        }
+        Action::Approve { id, hash, operator } => {
+            metaphor_factory::safety::require_operator()?;
+            store.approve_product(id, &hash, &operator)?;
+            id
+        }
+        Action::Export {
+            id,
+            output,
+            allow_repository,
+        } => {
+            return write_json(
+                stdout,
+                &store.export_product(id, &output, allow_repository)?,
+            );
+        }
+        Action::Answer {
+            id,
+            policy,
+            hash,
+            operator,
+            answer,
+        } => {
+            metaphor_factory::safety::require_operator()?;
+            store.answer_product(id, &hash, &operator, &answer)?;
+            advance(&store, id, &policy, config)?;
+            id
+        }
+        Action::Continue { id, policy } => {
+            advance(&store, id, &policy, config)?;
             id
         }
         Action::CreateIssues { id } => {
@@ -96,4 +161,24 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
         }
     };
     write_json(stdout, &store.audit(id)?.report)
+}
+
+fn advance(store: &Store, id: RunId, path: &std::path::Path, config: &Config) -> Result<()> {
+    let mut policy = Policy::decode_with_workflows(&read_input(path)?, &config.workflows)?;
+    let [author, critic] = policy.resolve_with_agents(&config.providers, &config.agents)?;
+    let task = store.run(id)?.task;
+    let target = approval_target(store, id)?;
+    let tracker = match &target {
+        Some(ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
+        Some(ApprovalTarget::Local(path)) => Tracker::Checkout(path),
+        None => Tracker::Registered(task.tracker()),
+    };
+    let cancel = execution::cancellation(true)?;
+    store.continue_product(
+        id,
+        &policy,
+        &tracker,
+        (&mut author.install(), &mut critic.install()),
+        &cancel,
+    )
 }

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "write_paths": [
+    "src"
+  ],
+  "timeout_seconds": 600,
+  "attempts": 1,
+  "agents": {
+    "implement": "graph-engineer"
+  },
+  "extensions": {
+    "mcp": {
+      "server": "graph",
+      "tools": [
+        "lookup_symbol"
+      ]
+    }
+  },
+  "gates": [
+    {
+      "name": "tests",
+      "operation": {
+        "kind": "native",
+        "program": "cargo",
+        "args": [
+          "test",
+          "--locked",
+          "--offline"
+        ]
+      }
+    }
+  ]
+}

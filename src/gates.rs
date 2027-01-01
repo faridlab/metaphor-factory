@@ -37,7 +37,7 @@ impl OrcargoCommand {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Ci(ci::Policy),
@@ -62,7 +62,7 @@ impl Operation {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
     name: String,

@@ -103,6 +103,7 @@ impl Round<'_> {
                     }
                     self.input.scanner().check("review prompt", &prompt)?;
                     self.check_owner()?;
+                    policy.recheck_skills(Role::Review)?;
                     let mut options = self.review_options(label);
                     options.review_pass =
                         Some(label.map_or_else(|| name.clone(), |pass| format!("{name} {pass}")));

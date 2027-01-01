@@ -59,11 +59,13 @@ impl<'a> Prepared<'a> {
         {
             return Err(workflow::WorkflowError::HiddenPolicy.into());
         }
+        let providers = decoded.resolve_with_agents(&config.providers, &config.agents)?;
+        decoded.verify_extensions(&selected.project_root)?;
         Ok(Self {
             config,
             spec,
             selected,
-            providers: decoded.resolve_with_agents(&config.providers, &config.agents)?,
+            providers,
             policy: decoded,
             policy_digest: Sha256::digest(&policy).into(),
             task: String::from_utf8(task)?,
@@ -93,6 +95,9 @@ impl<'a> Prepared<'a> {
             digest.update(Sha256::digest(serde_json::to_vec(
                 &self.policy.agent_identities(),
             )?));
+        }
+        if let Some(pin) = self.policy.extension_digest()? {
+            digest.update(pin);
         }
         digest.update(Sha256::digest(&self.task));
         digest.update(Sha256::digest(target));

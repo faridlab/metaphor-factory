@@ -73,6 +73,7 @@ impl Entry {
 }
 
 pub struct Registry {
+    pub(crate) extensions: crate::extensions::Registrations,
     entries: Vec<Entry>,
     explicit: bool,
 }
@@ -85,6 +86,7 @@ impl Default for Registry {
                 Entry::builtin(Provider::Claude),
             ],
             explicit: false,
+            extensions: crate::extensions::Registrations::default(),
         }
     }
 }
@@ -105,6 +107,7 @@ impl<'de> Deserialize<'de> for Registry {
         Ok(Self {
             entries,
             explicit: true,
+            extensions: crate::extensions::Registrations::default(),
         })
     }
 }
@@ -200,6 +203,10 @@ impl Registered<'_> {
 }
 
 impl Adapter for Registered<'_> {
+    fn supports_broker(&self) -> bool {
+        self.adapter().supports_broker()
+    }
+
     fn provider(&self) -> Option<Provider> {
         Some(self.entry.adapter)
     }

@@ -431,6 +431,11 @@ pub enum ProviderError {
 }
 
 pub trait Adapter {
+    /// Only a host adapter able to select a single stdio broker may opt in.
+    fn supports_broker(&self) -> bool {
+        false
+    }
+
     /// Create a separate adapter for a filtered, read-only review directory.
     ///
     /// # Errors

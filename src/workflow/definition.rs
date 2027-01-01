@@ -16,6 +16,7 @@ const PIN_ERROR: &str = "workflow version or SHA-256 does not match the operator
 const SHIPPED: &[&str] = &[
     include_str!("../../workflows/architecture.v1.json"),
     include_str!("../../workflows/security.v1.json"),
+    include_str!("../../workflows/product.v1.json"),
     include_str!("../../workflows/feature.v1.json"),
     include_str!("../../workflows/bugfix.v1.json"),
     include_str!("../../workflows/refactor.v1.json"),
@@ -528,7 +529,7 @@ impl File {
                     };
                     if let Err(e) = catalogue
                         .get(id)
-                        .and_then(|a| a.authorize(role, None, entry))
+                        .and_then(|a| a.authorize(role, None, entry, registry))
                     {
                         errors.push(Problem::new(&s.id, e.to_string()));
                     }

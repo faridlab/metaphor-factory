@@ -44,6 +44,8 @@ pub struct Plan<'a> {
     agents: BTreeMap<&'static str, crate::context::AgentIdentity>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     templates: Vec<crate::context::TemplateIdentity>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    extensions: BTreeMap<&'static str, serde_json::Value>,
     steps: Vec<Step<'a>>,
 }
 
@@ -232,8 +234,13 @@ impl<'a> Plan<'a> {
         completion: Option<&'a GateEnvironment>,
         check_shell: bool,
     ) -> Self {
-        let mut steps = baseline_steps(gates, check_shell);
         let workflow = implementation.flow.identity.as_ref();
+        let product = workflow.is_some_and(|w| w["id"] == "product.v1");
+        let mut steps = if product {
+            Vec::new()
+        } else {
+            baseline_steps(gates, check_shell)
+        };
         for step in &implementation.flow.steps {
             let id = step.id.clone();
             match step.kind {
@@ -243,7 +250,7 @@ impl<'a> Plan<'a> {
                 | Kind::Audit
                 | Kind::Disprove
                 | Kind::Report => {
-                    append_report(&mut steps, id, step.kind);
+                    append_report(&mut steps, id, step.kind, product);
                 }
                 Kind::Plan => append(
                     &mut steps,
@@ -321,6 +328,7 @@ impl<'a> Plan<'a> {
             change_size: implementation.change_size,
             agents: BTreeMap::new(),
             templates: Vec::new(),
+            extensions: BTreeMap::new(),
             steps,
         }
     }
@@ -346,8 +354,10 @@ impl<'a> Plan<'a> {
         context: Option<&'a crate::workflow::ContextPolicy>,
         agents: BTreeMap<&'static str, crate::context::AgentIdentity>,
         templates: Vec<crate::context::TemplateIdentity>,
+        extensions: BTreeMap<&'static str, serde_json::Value>,
     ) -> Self {
         self.templates = templates;
+        self.extensions = extensions;
         self.agents = agents;
         self.context = context;
         self
@@ -413,9 +423,14 @@ fn append<'a>(
     });
 }
 
-fn append_report(steps: &mut Vec<Step<'_>>, id: String, kind: Kind) {
+fn append_report(steps: &mut Vec<Step<'_>>, id: String, kind: Kind, product: bool) {
     let (kind, name) = match kind {
         Kind::Collect => (StepKind::Collect, "Read scoped files at the base"),
+        Kind::Proposal if product => (
+            StepKind::Proposal,
+            "Clarify the requirement and propose tasks",
+        ),
+        Kind::Critique if product => (StepKind::Critique, "Compare tasks with existing issues"),
         Kind::Proposal => (StepKind::Proposal, "Compare options"),
         Kind::Critique => (StepKind::Critique, "Challenge the deciding assumption"),
         Kind::Audit => (StepKind::Audit, "Review the scoped code and checks"),

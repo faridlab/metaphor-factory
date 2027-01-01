@@ -13,6 +13,11 @@ use crate::run::RunId;
 #[cfg(unix)]
 use crate::{approval::Approval, store::Store};
 
+#[cfg(unix)]
+mod product;
+#[cfg(unix)]
+pub(crate) use product::{Candidate, Search};
+
 pub enum Tracker<'a> {
     Registered(&'a str),
     Checkout(&'a Path),
@@ -883,6 +888,18 @@ impl Tracker<'_> {
         title: &str,
         body: &str,
     ) -> Result<String, DitError> {
+        self.propose_task(store, marker, title, body, &[])
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn propose_task(
+        &self,
+        store: &Store,
+        marker: &str,
+        title: &str,
+        body: &str,
+        blocked_by: &[String],
+    ) -> Result<String, DitError> {
         let scanner = crate::secret_scan::Scanner::default();
         scanner.check("DIT proposal title", title)?;
         scanner.check("DIT proposal body", body)?;
@@ -890,7 +907,7 @@ impl Tracker<'_> {
         let output = self.invoke(None, "list", &[&format!("~ \"{marker}\"")])?;
         let listing = std::str::from_utf8(&output).map_err(|_| DitError::Proposal)?;
         let mut lines = listing.lines();
-        match (lines.next(), lines.next(), lines.next()) {
+        let handle = match (lines.next(), lines.next(), lines.next()) {
             (Some("0 issues"), None, None) => {
                 let created = self.invoke(
                     None,
@@ -916,7 +933,20 @@ impl Tracker<'_> {
                 Ok(handle)
             }
             _ => Err(DitError::Proposal),
+        }?;
+        // Recover both writes before the caller saves its receipt.
+        if !blocked_by.is_empty() {
+            self.invoke(
+                None,
+                "issue",
+                &[
+                    "set",
+                    &handle,
+                    &format!("blocked_by={}", blocked_by.join(",")),
+                ],
+            )?;
         }
+        Ok(handle)
     }
 
     #[cfg(unix)]

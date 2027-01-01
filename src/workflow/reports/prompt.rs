@@ -57,6 +57,20 @@ impl Policy {
                 Role::Implement => (prompts::ARCHITECTURE, "lead-architect"),
                 Role::Review => (prompts::CRITIQUE, "architecture-critic"),
             }
+        } else if let Some(product) = &self.document.product {
+            let data = super::product::preview(self, product, &files, role, task);
+            let (spec, id) = match role {
+                Role::Implement => (prompts::PRODUCT, "product-analyst"),
+                Role::Review => (prompts::COMPARE, "domain-expert"),
+            };
+            let agents = agent::Catalogue::load(&[])?;
+            return Ok(compile(
+                &self.document.prompts,
+                spec,
+                agents.get(id)?,
+                revision.as_str(),
+                &data,
+            )?);
         } else {
             if self
                 .document
@@ -102,6 +116,8 @@ impl Policy {
         if let Some(a) = &policy.architecture {
             args.extend(a.documents.iter().map(String::as_str));
             args.push(&a.template);
+        } else if let Some(product) = &policy.product {
+            args.extend(product.documents.iter().map(String::as_str));
         } else {
             let s = policy.security.as_ref().ok_or(InvalidReport)?;
             args.extend(s.folders.iter().map(String::as_str));
@@ -139,6 +155,12 @@ impl Policy {
         if let Some(a) = &policy.architecture
             && (files.len() != a.documents.len() + 1
                 || !a.documents.iter().all(|d| files.contains_key(d)))
+        {
+            return Err(InvalidReport);
+        }
+        if let Some(product) = &policy.product
+            && (files.len() != product.documents.len()
+                || !product.documents.iter().all(|d| files.contains_key(d)))
         {
             return Err(InvalidReport);
         }

@@ -61,11 +61,13 @@ impl Policy {
         for (role, entry) in [Role::Implement, Role::Review].into_iter().zip(entries) {
             if let Some(id) = self.document.agents.id(role) {
                 match catalogue.get(id).and_then(|agent| {
-                    agent.authorize(role, Some(self), entry)?;
-                    Ok(agent)
+                    let grant = agent.authorize(role, Some(self), entry, registry)?;
+                    let mut bound = agent.clone();
+                    bound.grant = grant;
+                    Ok(bound)
                 }) {
                     Ok(agent) => {
-                        bound.insert(role.as_str(), agent.clone());
+                        bound.insert(role.as_str(), agent);
                     }
                     Err(error) if self.flow.identity.is_some() => errors.push((role, error)),
                     Err(error) => return Err(error.into()),
@@ -102,5 +104,53 @@ impl Policy {
                 .get(role.as_str())
                 .map_or(limit, |a| a.timeout(limit)),
         )
+    }
+}
+
+impl Policy {
+    pub(crate) fn extensions(&self) -> Option<&crate::extensions::Allow> {
+        self.document.extensions.as_ref()
+    }
+
+    fn grants(&self) -> impl Iterator<Item = (&'static str, &crate::extensions::Grant)> {
+        self.agents
+            .iter()
+            .filter(|(_, a)| a.grant.active())
+            .map(|(&role, a)| (role, &a.grant))
+    }
+
+    pub(super) fn extension_plan(&self) -> BTreeMap<&'static str, serde_json::Value> {
+        self.grants().map(|(role, g)| (role, g.plan())).collect()
+    }
+
+    /// Bind queued and resumed work to the effective operator registrations.
+    ///
+    /// # Errors
+    /// Rejects paths that cannot be encoded in the fingerprint.
+    pub fn extension_digest(&self) -> Result<Option<String>, serde_json::Error> {
+        let selected: BTreeMap<_, _> = self.grants().collect();
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(super::digest(&serde_json::to_vec(&selected)?)))
+    }
+
+    /// Check project scope and pins before any provider probes.
+    ///
+    /// # Errors
+    /// Rejects a different project or a changed skill.
+    pub fn verify_extensions(&self, source: &std::path::Path) -> Result<(), WorkflowError> {
+        for (_, grant) in self.grants() {
+            grant.verify_project(source)?;
+            grant.guidance()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn recheck_skills(&self, role: Role) -> Result<(), WorkflowError> {
+        if let Some(agent) = self.bound_agent(role)? {
+            agent.grant.guidance()?;
+        }
+        Ok(())
     }
 }
