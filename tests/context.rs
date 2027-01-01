@@ -446,6 +446,44 @@ mod selection {
     }
 
     #[test]
+    fn reuse_lists_committed_definitions_within_the_selection_budget() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let mut text = String::from("// fn invoice_total() {}\npub struct InvoiceTotal;\n");
+        for n in 0..30 {
+            use std::fmt::Write as _;
+            writeln!(text, "fn invoice_part_{n}() {{}}")?;
+        }
+        text.push_str("pub fn invoice_total() {}\n");
+        fs::write(root.join("src/shared.rs"), text)?;
+        fs::write(
+            root.join("src/output.rs"),
+            "// @generated\nfn invoice_total() {}",
+        )?;
+        git(root, &["add", "src"])?;
+        git(root, &["commit", "-qm", "Add helpers"])?;
+        fs::write(root.join("src/shared.rs"), "fn invoice_dirty() {}")?;
+        let task = "Calculate invoice total using `invoice_total`";
+        let context = select(root, "HEAD", task, 4096)?;
+        let entries = &context.snapshot.reuse;
+        assert_eq!(entries.len(), 20);
+        assert_eq!(entries[0], "src/shared.rs:33 invoice_total");
+        assert!(
+            entries
+                .iter()
+                .any(|item| item == "src/shared.rs:2 InvoiceTotal")
+        );
+        assert!(entries.iter().all(|item| context.prompt.contains(item)));
+        let required = select(root, "HEAD", task, 0)?;
+        assert!(context.prompt.len() <= required.prompt.len() + 4096);
+        assert_eq!(
+            context.snapshot.layer_bytes.values().sum::<usize>(),
+            context.prompt.len()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn committed_selection_is_repeatable_and_exclusions_are_safe() -> Result<()> {
         let dir = fixture()?;
         let root = dir.path();

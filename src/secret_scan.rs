@@ -322,7 +322,7 @@ impl<'a> Scanner<'a> {
     }
 }
 
-fn hunk_start(ranges: &str) -> Option<(usize, usize)> {
+pub(crate) fn hunk_start(ranges: &str) -> Option<(usize, usize)> {
     let (old, rest) = ranges.split_once(" +")?;
     let number = |part: &str| part.split([',', ' ']).next()?.parse().ok();
     Some((number(old)?, number(rest)?))

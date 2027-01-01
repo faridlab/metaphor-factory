@@ -147,6 +147,7 @@ impl Round<'_> {
         }
         let directory = copy.as_ref().map_or(self.checkout.path(), ReviewCopy::path);
         let (prefix, suffix) = review.prompt.split_at(offset);
+        let notes = self.history.reuse_notes(checks);
         let mut files = Vec::new();
         let result = self.run_passes(
             plan,
@@ -154,7 +155,11 @@ impl Round<'_> {
             checks,
             &mut review.snapshot,
             |content, pass| {
-                let prompt = format!("{prefix}{content}{suffix}");
+                let mut prompt = format!("{prefix}{content}{suffix}");
+                if !notes.is_empty() && prompt.len() + notes.len() + 2 <= MAX_INPUT_BYTES {
+                    prompt.push_str("\n\n");
+                    prompt.push_str(&notes);
+                }
                 let attempt = self.review_attempt(reviewer, directory, &prompt, pass);
                 let mut sources = Vec::new();
                 if let Some(copy) = &copy {

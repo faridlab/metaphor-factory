@@ -797,9 +797,13 @@ fn evidence_bytes(file: File, path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(root: &Path, path: &Path) -> Result<T> {
+pub(crate) fn read_evidence(root: &Path, path: &Path) -> Result<Vec<u8>> {
     let (folder, name) = open_parent(root, path)?;
-    serde_json::from_slice(&evidence_bytes(open_file_at(&folder, name)?, path)?)
+    evidence_bytes(open_file_at(&folder, name)?, path)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(root: &Path, path: &Path) -> Result<T> {
+    serde_json::from_slice(&read_evidence(root, path)?)
         .with_context(|| format!("invalid evidence in {}", path.display()))
 }
 

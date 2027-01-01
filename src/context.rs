@@ -75,6 +75,8 @@ pub struct Snapshot {
     pub decisions: Vec<Decision>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub decision_commits: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reuse: Vec<String>,
     pub selected: Vec<Selected>,
     pub listed: Vec<Listed>,
     pub excluded: Vec<Excluded>,
@@ -134,6 +136,8 @@ pub struct CodeMap {
 pub struct Context {
     pub snapshot: Snapshot,
     pub prompt: String,
+    #[cfg(unix)]
+    diagnostics: Option<(String, std::collections::BTreeSet<String>)>,
 }
 
 /// Load the brief for exactly one issue and app from the existing Metaphor CLI.
@@ -247,6 +251,19 @@ struct Source<'a> {
     base: &'a str,
 }
 
+fn commit(root: &Path, base: &str) -> Result<String, ContextError> {
+    Ok(git::text(
+        root,
+        &[
+            "--no-replace-objects",
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )?)
+}
+
 fn build(
     source: &Source<'_>,
     role: Role,
@@ -265,16 +282,7 @@ fn build(
     {
         return Err(ContextError::Scope);
     }
-    let revision = git::text(
-        root,
-        &[
-            "--no-replace-objects",
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{base}^{{commit}}"),
-        ],
-    )?;
+    let revision = commit(root, base)?;
     let revision = revision.trim();
 
     let mut prompt = String::new();
@@ -334,6 +342,7 @@ fn build(
             layer_bytes,
             decisions: Vec::new(),
             decision_commits: BTreeMap::new(),
+            reuse: Vec::new(),
             selected: Vec::new(),
             listed: Vec::new(),
             excluded: Vec::new(),
@@ -348,6 +357,8 @@ fn build(
             metaphor_brief: brief.is_some(),
         },
         prompt,
+        #[cfg(unix)]
+        diagnostics: None,
     };
     #[cfg(unix)]
     if result.snapshot.budget_bytes > 0 {
@@ -359,6 +370,14 @@ fn build(
 }
 
 impl Context {
+    /// Only the explicit context preview queries the optional code map.
+    #[cfg(unix)]
+    pub fn explain_code_map(&mut self, root: &Path) {
+        if self.snapshot.budget_bytes > 0 {
+            self.snapshot.dit_code = selection::hint(root, self.diagnostics.take());
+        }
+    }
+
     #[cfg(unix)]
     pub(crate) fn add_decisions(
         &mut self,

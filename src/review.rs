@@ -170,8 +170,12 @@ pub(crate) fn identity_summary(summary: &str) -> &str {
 }
 
 impl RecordedFinding {
+    pub(crate) fn is_reuse(&self) -> bool {
+        self.id.starts_with("reuse-")
+    }
+
     pub(crate) fn blocks(&self, threshold: Severity) -> bool {
-        self.id.starts_with("ac-") || self.details.severity >= threshold
+        self.id.starts_with("ac-") || (!self.is_reuse() && self.details.severity >= threshold)
     }
 
     pub(crate) fn from_report(

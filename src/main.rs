@@ -432,7 +432,9 @@ fn main() -> anyhow::Result<()> {
             ..
         } => {
             let task = String::from_utf8(read_input(&task)?)?;
-            let prepared = explain_context(policy.as_deref(), &root, &scope, &base, &task, config)?;
+            let mut prepared =
+                explain_context(policy.as_deref(), &root, &scope, &base, &task, config)?;
+            prepared.explain_code_map(&root);
             write_json(stdout, &prepared.snapshot)
         }
         Command::Context {

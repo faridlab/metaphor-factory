@@ -152,7 +152,7 @@ pub(crate) fn unresolved(
     // highest severities at the policy threshold. Only Factory generates ac- IDs.
     db.query_row(
         "SELECT ?1 - COUNT(*) FROM finding_decisions d
-         JOIN (SELECT id FROM review_findings WHERE attempt_id = ?2
+         JOIN (SELECT id FROM review_findings WHERE attempt_id = ?2 AND id NOT GLOB 'reuse-*'
                ORDER BY (id GLOB 'ac-*') DESC, CASE severity WHEN 'critical' THEN 4 WHEN 'major' THEN 3 WHEN 'minor' THEN 2 ELSE 1 END DESC, id
                LIMIT ?1) blocking ON blocking.id = d.finding_id
          WHERE d.attempt_id = ?2 AND d.revision = ?3 AND d.policy = ?4

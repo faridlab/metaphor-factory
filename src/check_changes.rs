@@ -12,6 +12,11 @@ use crate::{
     review::{ReportedFinding, Severity},
 };
 
+mod definitions;
+mod reuse;
+
+pub(crate) use reuse::IntendedCopy;
+
 #[derive(Default, Serialize)]
 pub(crate) struct Assessment {
     changed_existing_tests: BTreeSet<PathBuf>,
@@ -22,6 +27,8 @@ pub(crate) struct Assessment {
     protected: BTreeSet<PathBuf>,
     not_checked: BTreeSet<PathBuf>,
     pub(crate) findings: Vec<ReportedFinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reuse: Vec<ReportedFinding>,
 }
 
 #[derive(Debug, Error)]
@@ -108,6 +115,23 @@ impl Signal {
     }
 }
 
+fn function_keyword(kind: Kind) -> &'static str {
+    if kind == Kind::Rust { "fn" } else { "function" }
+}
+
+fn source_kind(path: &str) -> Option<Kind> {
+    let path = Path::new(path);
+    kind(path).filter(|k| !matches!(k, Kind::Configuration | Kind::Snapshot) && !test_path(path))
+}
+
+pub(crate) fn names(path: &str, text: &str, mut visit: impl FnMut(&str, u32)) {
+    if let Some(kind) = source_kind(path) {
+        for def in definitions::definitions(kind, text, false) {
+            visit(def.name, def.line);
+        }
+    }
+}
+
 const RUST_TEST_MARKER: &str = "#[cfg(test)]";
 
 pub(crate) fn assess(
@@ -115,9 +139,44 @@ pub(crate) fn assess(
     base: &Revision,
     tested: &Revision,
 ) -> Result<Assessment, CheckChangesError> {
+    assess_changes(root, base, tested, |_, _, _, _| {})
+}
+
+pub(crate) fn assess_reuse(
+    root: &Path,
+    base: &Revision,
+    tested: &Revision,
+    intended: &[IntendedCopy],
+    peers: &[(i64, String)],
+) -> Result<Assessment, CheckChangesError> {
+    let mut comparison = reuse::Comparison::default();
+    let mut checks = assess_changes(root, base, tested, |old, new, before, after| {
+        comparison.changed(old, new, before, after, intended);
+    })?;
+    checks.reuse = comparison.findings(root, base, &checks.touched, peers);
+    Ok(checks)
+}
+
+fn assess_changes(
+    root: &Path,
+    base: &Revision,
+    tested: &Revision,
+    mut inspect: impl FnMut(&str, &str, &str, &str),
+) -> Result<Assessment, CheckChangesError> {
+    let source = |revision: &Revision, path: &str| {
+        git::text(
+            root,
+            &[
+                "--no-replace-objects",
+                "show",
+                &format!("{}:{path}", revision.as_str()),
+            ],
+        )
+    };
     let changes = git::text(
         root,
         &[
+            "--no-replace-objects",
             "diff",
             "--name-status",
             "-z",
@@ -164,11 +223,12 @@ pub(crate) fn assess(
             continue;
         };
         if status == "A" {
-            let after = git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?;
+            let after = source(tested, new)?;
+            inspect(old, new, "", &after);
             result.compare_signals(path, false, &Signals::new(), &signals(file_kind, &after));
             continue;
         }
-        let before = git::text(root, &["show", &format!("{}:{old}", base.as_str())])?;
+        let before = source(base, old)?;
         if old != new
             && let Some(previous) = kind(original)
             && before.lines().any(|line| test(previous, line.trim()))
@@ -178,8 +238,9 @@ pub(crate) fn assess(
         let after = if status == "D" {
             String::new()
         } else {
-            git::text(root, &["show", &format!("{}:{new}", tested.as_str())])?
+            source(tested, new)?
         };
+        inspect(old, new, &before, &after);
         let findings = result.findings.len();
         result.compare(path, file_kind, &before, &after, status == "D");
         // Review still reports every changed test file. Only the repair guard
@@ -559,7 +620,6 @@ fn test_name<'a>(
         return None;
     }
 
-    let keyword = if kind == Kind::Rust { "fn" } else { "function" };
     for (index, text) in std::iter::once((index, line)).chain(following) {
         let text = text.trim();
         if text.is_empty()
@@ -573,9 +633,7 @@ fn test_name<'a>(
         while declaration.starts_with("#[") {
             declaration = declaration.split_once(']')?.1.trim_start();
         }
-        let mut words = declaration.split_whitespace();
-        if words.any(|word| word == keyword) {
-            let name = declaration_name(words)?;
+        if let Some(name) = definitions::function_name(kind, declaration) {
             return Some((u32::try_from(index + 1).ok()?, name));
         }
         if !text.starts_with("#[") {

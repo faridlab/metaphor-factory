@@ -117,6 +117,14 @@ impl Findings {
             .count();
         self.blocking_findings =
             Some(u32::try_from(count).map_err(|_| ApprovalError::FindingsCount)?);
+        // The full list remains in the check assessment. Optional notes must
+        // never displace required findings or turn a valid receipt into a hold.
+        if self.structured().any(RecordedFinding::is_reuse)
+            && serde_json::to_vec_pretty(self)?.len() > crate::workflow::MAX_INPUT_BYTES
+        {
+            self.findings
+                .retain(|row| !matches!(row, Finding::Structured(f) if f.is_reuse()));
+        }
         Ok(())
     }
 }
@@ -136,7 +144,8 @@ impl Store {
         if git::invalid_link(input.checkout, &revisions, &[])?.is_some() {
             return Err(ApprovalError::Stale);
         }
-        let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
+        let checks =
+            check_changes::assess_reuse(input.checkout, &handoff.base, &handoff.tested, &[], &[])?;
         let scanner = Scanner::default();
         let report = checked_review(scanner, input.result.output(), None)?;
         if report.resolutions.is_some() {
@@ -184,6 +193,16 @@ impl Store {
                             .into(),
                 });
             }
+        }
+        // Only runner-created advisories get this prefix. A reviewer cannot
+        // bypass the policy threshold by choosing a category.
+        for item in checks.reuse {
+            let mut row = RecordedFinding::from_report(item, |file| {
+                handoff.changed_files.iter().any(|p| p == file)
+            });
+            row.id.insert_str(0, "reuse-");
+            row.distinguish(&mut identities);
+            findings.push(Finding::Structured(row));
         }
         for finding in checks.findings.into_iter().chain(report.findings) {
             let mut finding = RecordedFinding::from_report(finding, |file| {
