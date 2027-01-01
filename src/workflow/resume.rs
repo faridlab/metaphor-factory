@@ -174,6 +174,9 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         "orcargo target": orcargo,
         "resolved environment or providers": policy.execution.as_ref().map(|(_,hash)|hash),
     });
+    if let Some(hash) = policy.document.morse_fingerprint()? {
+        inputs["morse configuration"] = hash.into();
+    }
     if let Some(route) = policy.route() {
         inputs["route"] = route.clone();
     }

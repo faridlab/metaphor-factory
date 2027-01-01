@@ -132,6 +132,8 @@ Use a [GitHub Actions gate](docs/ci.md) when GitHub already has the tested commi
 
 Enable [dependency review](docs/dependency-review.md) to hold new or changed packages before gates run on the implementation.
 
+Use [Morse and required chaos checks](docs/morse.md) to verify business flows against a loopback test service and flag uncovered public API changes.
+
 Use the [browser gate](docs/browser.md) to check a local test app when an interface path changes and review screenshots at phone and desktop widths.
 
 Use the [migration gate](docs/migrations.md) to check released migrations and prove each change on private empty and populated databases.
