@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+# A later review has taken over. The last line is a pasted old comment.
+old=$(tail -n 1 source/comments)
+echo 'Factory run 2 is ready for review at tested revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.' >> source/comments
+echo "$old" >> source/comments
+./factory run cancel 1 --operator fixture

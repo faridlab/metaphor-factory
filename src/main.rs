@@ -345,9 +345,13 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
-        Command::Console { view } => console::run(view, &config()?, stdout),
+        Command::Console { view } => console::safely(config(), stdout, |config, out| {
+            console::run(view, config, out)
+        }),
         #[cfg(unix)]
-        Command::Findings { view } => findings_cli::run(view, &config()?, stdout),
+        Command::Findings { view } => console::safely(config(), stdout, |config, out| {
+            findings_cli::run(view, config, out)
+        }),
         #[cfg(unix)]
         Command::Context {
             action:

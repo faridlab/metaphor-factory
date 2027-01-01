@@ -231,7 +231,7 @@ impl Policy {
     /// Protect a policy stored inside the project from implementation changes.
     ///
     /// # Errors
-    /// Returns an error when a policy needed for repairs or slot recovery cannot be located.
+    /// Returns an error when the source or policy cannot be located.
     pub fn bind_path(&mut self, source: &Path, policy: &Path) -> Result<(), WorkflowError> {
         if self
             .document
@@ -241,13 +241,11 @@ impl Policy {
         {
             self.origin = Some(policy.canonicalize()?);
         }
-        if self.document.remediation.enabled() {
-            self.project_path = policy
-                .canonicalize()?
-                .strip_prefix(source.canonicalize()?)
-                .ok()
-                .map(Path::to_owned);
-        }
+        self.project_path = policy
+            .canonicalize()?
+            .strip_prefix(source.canonicalize()?)
+            .ok()
+            .map(Path::to_owned);
         Ok(())
     }
 
@@ -1364,6 +1362,11 @@ fn run_rounds(
                 &mut protected,
                 &patch,
             )?;
+        } else if let Some(path) = changes.files.iter().find(|path| protected.contains(*path)) {
+            return Err(WorkflowError::GateHeld(format!(
+                "protected check or policy changed: {}",
+                path.display()
+            )));
         }
         if input.policy.document.remediation.review_rounds > 0
             && !patches.insert(Sha256::digest(&patch))
@@ -1588,9 +1591,32 @@ impl Round<'_> {
             .as_deref()
             .unwrap_or("Apply scoped Factory task");
         self.input.scanner().check("commit subject", subject)?;
+        let empty = self.checkout.stage(&policy.write_paths, parent)?;
+        // Attributes can hide text from the review diff. Scan the staged change
+        // as text before committing, including lines later undone by a repair.
+        let staged = crate::git::output(
+            self.checkout.path(),
+            &[
+                "diff",
+                "--cached",
+                "--text",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                "--submodule=short",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--",
+            ],
+        )
+        .map_err(WorktreeError::from)?;
+        self.input
+            .scanner()
+            .patch(&String::from_utf8_lossy(&staged))?;
         Ok((
             self.checkout
-                .commit_with_subject(&policy.write_paths, subject, parent)?,
+                .commit_staged(&policy.write_paths, subject, parent, empty)?,
             report,
         ))
     }

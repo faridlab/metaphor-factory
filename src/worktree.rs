@@ -49,6 +49,7 @@ pub enum WorktreeError {
 pub struct Worktree {
     path: PathBuf,
     base: Revision,
+    git_file: Vec<u8>,
     _writer: RepositoryWriter,
 }
 
@@ -150,7 +151,9 @@ impl Worktree {
                 base.as_str(),
             ],
         )?;
+        let git_file = fs::read(path.join(".git")).map_err(WorktreeError::Directory)?;
         Ok(Self {
+            git_file,
             path,
             base,
             _writer: writer,
@@ -167,14 +170,22 @@ impl Worktree {
         &self.base
     }
 
-    // Only the fresh, detached checkout may discard files left by a baseline gate.
-    #[cfg(unix)]
-    pub(crate) fn restore_baseline(&self, git_file: &[u8]) -> Result<(), WorktreeError> {
+    fn verify_location(&self) -> Result<(), WorktreeError> {
+        let marker = self.path.join(".git");
         if self.path.canonicalize().map_err(WorktreeError::Directory)? != self.path
-            || fs::read(self.path.join(".git")).map_err(WorktreeError::Directory)? != git_file
+            || !fs::symlink_metadata(&marker)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == self.git_file.len() as u64)
+            || fs::read(marker).map_err(WorktreeError::Directory)? != self.git_file
         {
             return Err(WorktreeError::UnexpectedHead);
         }
+        Ok(())
+    }
+
+    // Only the fresh, detached checkout may discard files left by a baseline gate.
+    #[cfg(unix)]
+    pub(crate) fn restore_baseline(&self) -> Result<(), WorktreeError> {
+        self.verify_location()?;
         git::output(
             &self.path,
             &["checkout", "--detach", "--force", self.base.as_str()],
@@ -195,6 +206,7 @@ impl Worktree {
     /// # Errors
     /// Returns an error for an uncommitted or unrelated revision or if Git cannot inspect it.
     pub fn capture(&self) -> Result<Changes, WorktreeError> {
+        self.verify_location()?;
         let tested = revision(&self.path)?;
         if let Some(path) =
             git::invalid_link(&self.path, &[self.base.as_str(), tested.as_str()], &[])?
@@ -239,19 +251,16 @@ impl Worktree {
     /// # Errors
     /// Returns an error for out-of-scope paths, no changes, or a Git failure.
     pub fn commit(&self, allowed: &[PathBuf]) -> Result<Changes, WorktreeError> {
-        self.commit_with_subject(allowed, "Apply scoped Factory task", &self.base)
+        let empty = self.stage(allowed, &self.base)?;
+        self.commit_staged(allowed, "Apply scoped Factory task", &self.base, empty)
     }
 
-    /// Commit the approved paths with the operator's subject and capture the result.
-    ///
-    /// # Errors
-    /// Returns an error for out-of-scope paths, no changes, or a Git failure.
-    pub(crate) fn commit_with_subject(
+    pub(crate) fn stage(
         &self,
         allowed: &[PathBuf],
-        subject: &str,
         parent: &Revision,
-    ) -> Result<Changes, WorktreeError> {
+    ) -> Result<bool, WorktreeError> {
+        self.verify_location()?;
         self.require_detached_head(parent)?;
         self.check_links(allowed)?;
         let status = git::status(&self.path)?;
@@ -292,7 +301,29 @@ impl Worktree {
         )?;
         for path in staged.split_terminator('\0') {
             approve_path(Path::new(path), allowed)?;
+            let link = self.path.join(path);
+            if link.is_symlink() {
+                // Absolute targets will point elsewhere after delivery. Resolve
+                // relative chains, including links through an existing directory.
+                let refused = || WorktreeError::OutOfScope(path.into());
+                if fs::read_link(&link).map_err(|_| refused())?.is_absolute() {
+                    return Err(refused());
+                }
+                let target = link.canonicalize().map_err(|_| refused())?;
+                let relative = target.strip_prefix(&self.path).map_err(|_| refused())?;
+                approve_path(relative, allowed).map_err(|_| refused())?;
+            }
         }
+        Ok(empty)
+    }
+
+    pub(crate) fn commit_staged(
+        &self,
+        allowed: &[PathBuf],
+        subject: &str,
+        parent: &Revision,
+        empty: bool,
+    ) -> Result<Changes, WorktreeError> {
         self.require_detached_head(parent)?;
         // A no-op repair gets its own revision so the runner can check for a repeated failure.
         let mut commit = vec!["commit", "-m", subject];
