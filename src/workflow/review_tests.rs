@@ -193,6 +193,7 @@ fn live_caller_regression_needs_context() -> anyhow::Result<()> {
 struct OfflineReviewer {
     prompts: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     edit_on: usize,
+    rows: Vec<serde_json::Value>,
     decoder: Claude,
 }
 
@@ -201,8 +202,13 @@ impl Adapter for OfflineReviewer {
         Ok(Self {
             prompts: self.prompts.clone(),
             edit_on: self.edit_on,
+            rows: self.rows.clone(),
             decoder: self.decoder.context_reviewer()?,
         })
+    }
+
+    fn require_criteria(&mut self, enabled: bool) {
+        self.decoder.require_criteria(enabled);
     }
 
     fn take_review_reads(&mut self) -> Vec<String> {
@@ -228,7 +234,7 @@ impl Adapter for OfflineReviewer {
         } else {
             "Read"
         };
-        let findings = if prompts.len() == 1 {
+        let findings = if prompts.len() == 1 && self.rows.is_empty() {
             serde_json::json!([{"severity":"major","category":"regression","file":"src/invoice_batch.py","line":2,
                 "summary":"Caller assertion fails","failure_scenario":"The caller requires four","suggested_fix":"Restore four"}])
         } else {
@@ -238,10 +244,13 @@ impl Adapter for OfflineReviewer {
             "type":"tool_use","id":"a","name":name,
             "input":{"file_path":request.checkout.join("src/invoice_batch.py")}
         }]}});
-        let result = serde_json::json!({
+        let mut result = serde_json::json!({
             "type":"result","subtype":"success","is_error":false,
             "structured_output":{"summary":format!("reviewed-group-{}",prompts.len()),"findings":findings}
         });
+        if !self.rows.is_empty() {
+            result["structured_output"]["criteria"] = self.rows[prompts.len() - 1].clone();
+        }
         let script = r#"cat >/dev/null
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"fixture"}' "$1"
 printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"}]}}' "$2""#;
@@ -275,7 +284,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
     let store = Store::open_for_write(&root.join("state.sqlite3"))?;
     let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context"}}"#)?;
     for (issue, edit_on, cancel_before_call) in [(1_u32, 0, false), (2, 2, false), (3, 0, true)] {
-        let (run, checkout, changes) = large_change(&store, repo.path(), root, issue)?;
+        let (run, checkout, changes) = large_change(&store, repo.path(), root, issue, 6)?;
         let input = Inputs {
             run,
             source: repo.path(),
@@ -323,6 +332,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
             &[gate],
             vec![evidence],
             &checkout.patch(&changes.tested)?,
+            "",
         );
         let attempts = store.attempts(run)?;
         assert!(
@@ -357,6 +367,10 @@ fn existing_policies_keep_their_digest_and_single_patch_prompt() -> anyhow::Resu
     let bytes = br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}]}"#;
     let policy = Policy::decode(bytes)?;
     assert!(!policy.review_with_files());
+    assert!(!policy.requires_criteria());
+    let stored = r#"{"summary":"checked","findings":[],"blocking_findings":0}"#;
+    let receipt: Findings = serde_json::from_str(stored)?;
+    assert_eq!(serde_json::to_string(&receipt)?, stored);
     assert_eq!(
         policy.digest,
         "6a493f3d8efac8d379c1ede8fa15561e07cb9c44c19e7ee96c4915fcd4d57d0b"
@@ -452,6 +466,7 @@ fn large_change(
     source: &Path,
     root: &Path,
     issue: u32,
+    count: usize,
 ) -> anyhow::Result<(RunId, Worktree, Changes)> {
     let run = store
         .register(crate::run::TaskRef::new(
@@ -460,7 +475,7 @@ fn large_change(
         )?)?
         .id;
     let checkout = Worktree::allocate(source, &root.join("worktrees"), run)?;
-    for n in 0..6 {
+    for n in 0..count {
         fs::write(
             checkout.path().join(format!("src/{n}.txt")),
             "x".repeat(100 * 1024),
@@ -514,5 +529,175 @@ fn omissions_count_hidden_paths_without_disclosing_secrets() -> anyhow::Result<(
     assert!((1..64).contains(&summary["entries"].as_array().unwrap().len()));
     assert!(summary.to_string().len() <= 8192);
     assert!(!summary.to_string().contains(&credential));
+    Ok(())
+}
+
+fn criteria_review(
+    rows: Vec<serde_json::Value>,
+    file_count: usize,
+) -> anyhow::Result<Result<Findings, WorkflowError>> {
+    criteria_review_with_suffix(rows, file_count, "")
+}
+
+fn criteria_review_with_suffix(
+    rows: Vec<serde_json::Value>,
+    file_count: usize,
+    suffix: &str,
+) -> anyhow::Result<Result<Findings, WorkflowError>> {
+    let (repo, base) = fixture()?;
+    git::output(repo.path(), &["config", "user.name", "Fixture"])?;
+    git::output(
+        repo.path(),
+        &["config", "user.email", "test@example.invalid"],
+    )?;
+    let state = tempfile::tempdir()?;
+    let root = state.path();
+    let store = Store::open_for_write(&root.join("state.sqlite3"))?;
+    let (run, checkout, changes) = large_change(&store, repo.path(), root, 1, file_count)?;
+    store.connection.execute(
+        "INSERT INTO run_acceptance(run_id,source,criteria) VALUES (?1,?2,?3)",
+        (run.get(), r#""Shared""#, r#"{"ac-one":"Return rows"}"#),
+    )?;
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context","require_criteria":true,"criterion_gates":{"ac-one":["fixture"]},"blocking_severity":"critical"}}"#)?;
+    let input = Inputs {
+        run,
+        source: repo.path(),
+        workspace_root: root,
+        expected_base: &base,
+        scope: Path::new("."),
+        state_dir: root,
+        environment: "fixture",
+        task: "DIT acceptance criteria by ID: ac-one Return rows",
+        brief: None,
+        policy: &policy,
+        orcargo: None,
+        worker: None,
+    };
+    let artifacts = Path::new("artifacts/run-1");
+    fs::create_dir_all(root.join(artifacts))?;
+    let round = Round {
+        store: &store,
+        input: &input,
+        checkout: &checkout,
+        cancel: &AtomicBool::new(false),
+        verify_claim: &|| Ok(()),
+        number: None,
+        artifacts,
+    };
+    let gate: GateRecord = serde_json::from_value(
+        serde_json::json!({"name":"fixture","environment":"fixture","revision":changes.tested,"outcome":"passed","exit_code":0}),
+    )?;
+    let evidence = gate.evidence(artifacts.join("gate.json"));
+    let mut reviewer = OfflineReviewer {
+        rows,
+        ..Default::default()
+    };
+    let mut patch = checkout.patch(&changes.tested)?;
+    patch.push_str(suffix);
+    let result = round.review(
+        &changes,
+        &mut reviewer,
+        &[gate],
+        vec![evidence],
+        &patch,
+        r#"{"changed_files":[],"gates_run":[]}"#,
+    );
+    if matches!(&result, Err(WorkflowError::Secret(_))) {
+        assert_eq!(reviewer.prompts.borrow().len(), 1);
+    }
+    for prompt in reviewer.prompts.borrow().iter() {
+        assert!(prompt.contains("Return one criteria row"));
+        assert!(prompt.contains("ac-one"));
+        if file_count > 1 {
+            assert!(prompt.contains("another group"));
+        }
+    }
+    if let Ok(ready) = &result {
+        assert_eq!(
+            serde_json::to_value(store.review_criteria(run)?)?,
+            serde_json::to_value(&ready.review.criteria)?
+        );
+        if ready.review.blocks_approval() {
+            assert!(matches!(
+                store.approve(run, changes.tested, "fixture"),
+                Err(ApprovalError::Unresolved(1))
+            ));
+        }
+    } else {
+        assert!(store.audit(run)?.review.is_none());
+    }
+    Ok(result.map(|ready| ready.review))
+}
+
+#[test]
+fn secret_in_the_second_group_stops_before_its_provider_call() -> anyhow::Result<()> {
+    let absent = serde_json::json!([{"id":"ac-one","evidence":{"kind":"not_proven"}}]);
+    let suffix = format!("+ghp_{}\n", "A7".repeat(16));
+    assert!(matches!(
+        criteria_review_with_suffix(vec![absent; 3], 4, &suffix)?,
+        Err(WorkflowError::Secret(ScanError::Found { file, .. })) if file == "review prompt"
+    ));
+    Ok(())
+}
+
+#[test]
+fn second_group_proves_a_criterion_even_when_synthesis_cannot() -> anyhow::Result<()> {
+    use serde_json::json;
+    let absent = json!([{"id":"ac-one","evidence":{"kind":"not_proven"}}]);
+    let proof = json!({"kind":"code","file":"src/3.txt","line":1});
+    let rows = json!([{"id":"ac-one","evidence":proof}]);
+    let review = criteria_review(vec![absent.clone(), rows, absent], 4)??;
+    assert!(!review.blocks_approval());
+    let row = serde_json::to_value(&review.criteria["ac-one"])?;
+    assert_eq!(row["evidence"], proof);
+    assert_eq!(row["passes"]["group 2 of 2"], proof);
+    assert_eq!(row["passes"]["final synthesis"]["kind"], "not_proven");
+    Ok(())
+}
+
+#[test]
+fn no_pass_proves_the_criterion_and_single_pass_keeps_original_format() -> anyhow::Result<()> {
+    use serde_json::json;
+    let absent = json!([{"id":"ac-one","evidence":{"kind":"not_proven"}}]);
+    let review = criteria_review(vec![absent; 3], 4)??;
+    assert!(review.blocks_approval());
+    assert_eq!(review.blocking_findings, Some(1));
+    let gate = json!({"kind":"gate","gate":"fixture"});
+    let single = criteria_review(vec![json!([{"id":"ac-one","evidence":gate}])], 1)??;
+    assert_eq!(
+        serde_json::to_value(single.criteria)?,
+        json!({"ac-one":{"text":"Return rows","evidence":gate}})
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_group_or_synthesis_cannot_be_rescued_by_other_passes() -> anyhow::Result<()> {
+    use serde_json::json;
+    let valid = json!([{"id":"ac-one","evidence":{"kind":"gate","gate":"fixture"}}]);
+    for (index, invalid) in [
+        (0, json!([])),
+        (1, json!([valid[0], valid[0]])),
+        (
+            1,
+            json!([{"id":"unknown","evidence":{"kind":"not_proven"}}]),
+        ),
+        (
+            0,
+            json!([{"id":"ac-one","evidence":{"kind":"gate","gate":"invented"}}]),
+        ),
+        (
+            0,
+            json!([{"id":"ac-one","evidence":{"kind":"code","file":"src/3.txt","line":1}}]),
+        ),
+        (2, json!([])),
+    ] {
+        let mut passes = vec![valid.clone(); 3];
+        passes[index] = invalid;
+        assert!(matches!(
+            criteria_review(passes, 4)?,
+            Err(WorkflowError::Approval(ApprovalError::CriteriaOutput))
+        ));
+    }
     Ok(())
 }

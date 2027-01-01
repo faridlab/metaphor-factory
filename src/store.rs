@@ -23,7 +23,8 @@ use crate::{
     supervisor::{self, ExecutionError},
 };
 
-const SCHEMA_VERSION: u32 = 13;
+pub(crate) const ACCEPTANCE_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = ACCEPTANCE_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -156,7 +157,15 @@ BEGIN
     AND (SELECT count(*) FROM attempt_events WHERE attempt_id = reviews.attempt_id) < 768;
 END;";
 
-const ADDED_TABLES: [(u32, &str); 8] = [
+const ACCEPTANCE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_acceptance (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    source TEXT NOT NULL,
+    criteria TEXT NOT NULL,
+    attempt_id INTEGER REFERENCES attempts(id),
+    evidence TEXT
+) STRICT;";
+
+const ADDED_TABLES: [(u32, &str); 9] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -165,6 +174,7 @@ const ADDED_TABLES: [(u32, &str); 8] = [
     (RETENTION_VERSION, RETENTION_SCHEMA),
     (CONTROL_VERSION, CONTROL_SCHEMA),
     (TELEMETRY_VERSION, TELEMETRY_SCHEMA),
+    (ACCEPTANCE_VERSION, ACCEPTANCE_SCHEMA),
 ];
 
 #[derive(Debug, Error)]

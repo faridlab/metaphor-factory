@@ -69,6 +69,12 @@ pub enum DitError {
     #[error("DIT resolved a different issue identity")]
     IssueIdentity,
     #[cfg(unix)]
+    #[error("DIT acceptance criteria are incomplete or unavailable")]
+    IncompleteCriteria,
+    #[cfg(unix)]
+    #[error("DIT acceptance criteria changed since execution. A new review is required.")]
+    CriteriaChanged,
+    #[cfg(unix)]
     #[error("DIT issue #{0} is already done without this approval receipt")]
     DifferentApproval(NonZeroU32),
     #[error("could not start claimed issue: {start}. Releasing its claim also failed: {release}")]
@@ -116,6 +122,8 @@ struct IssueContext {
     schema: String,
     version: u32,
     issue: IssueIdentity,
+    #[serde(default)]
+    sections: serde_json::Value,
 }
 
 #[cfg(unix)]
@@ -395,6 +403,10 @@ impl Tracker<'_> {
         if current.id != reference || current.number != Some(issue) {
             return Err(DitError::IssueIdentity);
         }
+        // Shared publication retries on a fresh checkout after a competing push.
+        if !approval.criteria.is_empty() && self.criteria(issue, reference)? != approval.criteria {
+            return Err(DitError::CriteriaChanged);
+        }
         let mut evidence = format!(
             "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
             approval.operator,
@@ -487,16 +499,57 @@ impl Tracker<'_> {
 
     #[cfg(unix)]
     pub(crate) fn issue_context(&self, reference: &str) -> Result<IssueIdentity, DitError> {
+        Ok(self.issue_page(reference, "0")?.issue)
+    }
+
+    #[cfg(unix)]
+    fn issue_page(&self, reference: &str, budget: &str) -> Result<IssueContext, DitError> {
         let output = self.invoke(
             None,
             "ai",
-            &["page", reference, "--format", "json", "--budget", "0"],
+            &["page", reference, "--format", "json", "--budget", budget],
         )?;
         let context: IssueContext = serde_json::from_slice(&output)?;
         if context.schema != "dit.issue-context" || context.version != 1 {
             return Err(DitError::IssueIdentity);
         }
-        Ok(context.issue)
+        Ok(context)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn criteria(
+        &self,
+        number: NonZeroU32,
+        reference: &str,
+    ) -> Result<crate::acceptance::Criteria, DitError> {
+        if let Self::Shared(shared) = self {
+            shared.refresh()?;
+        }
+        // Use the largest DIT page budget. A partial body could hide a requirement.
+        let page = self.issue_page(reference, "20000")?;
+        if page.issue.id != reference || page.issue.number != Some(number) {
+            return Err(DitError::IssueIdentity);
+        }
+        let body = &page.sections["body"];
+        let context = &page.sections["ai_context"];
+        if body["availability"] != "complete"
+            || (!context.is_null() && context["availability"] != "complete")
+        {
+            return Err(DitError::IncompleteCriteria);
+        }
+        let acceptance = match context["state"].as_str() {
+            None if context.is_null() => Vec::new(),
+            Some("absent") => Vec::new(),
+            Some("present") => {
+                serde_json::from_value::<Vec<String>>(context["content"]["acceptance"].clone())
+                    .map_err(|_| DitError::IncompleteCriteria)?
+            }
+            _ => return Err(DitError::IncompleteCriteria),
+        };
+        Ok(crate::acceptance::extract(
+            body["text"].as_str().ok_or(DitError::IncompleteCriteria)?,
+            &acceptance,
+        ))
     }
 
     /// Verify a priority exception against the current tracker snapshot.

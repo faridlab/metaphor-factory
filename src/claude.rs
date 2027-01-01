@@ -46,6 +46,7 @@ const REVIEW_SCHEMA: &str = r#"{
 pub struct Claude {
     execution: ProviderExecution,
     reads: Option<Reads>,
+    require_criteria: bool,
 }
 
 #[cfg(unix)]
@@ -54,7 +55,7 @@ impl Claude {
     pub fn isolated(worker: crate::isolation::Worker) -> Self {
         Self {
             execution: ProviderExecution::Isolated(worker),
-            reads: None,
+            ..Self::default()
         }
     }
 }
@@ -134,6 +135,7 @@ impl Adapter for Claude {
         Ok(Self {
             execution: self.execution.clone(),
             reads: Some(Reads::default()),
+            require_criteria: self.require_criteria,
         })
     }
 
@@ -143,6 +145,10 @@ impl Adapter for Claude {
         };
         reads.pending.clear();
         std::mem::take(&mut reads.opened).into_iter().collect()
+    }
+
+    fn require_criteria(&mut self, enabled: bool) {
+        self.require_criteria = enabled;
     }
 
     fn probe(&self) -> Result<Capabilities, ProviderError> {
@@ -312,7 +318,7 @@ impl Adapter for Claude {
                 if subtype == Some("success")
                     && event.get("is_error").and_then(Value::as_bool) == Some(false) =>
             {
-                usage(&event).complete(review_output(&event))?
+                usage(&event).complete(review_output(&event, self.require_criteria))?
             }
             "result" => usage(&event).failed(),
             _ => return Ok(None),
@@ -327,6 +333,7 @@ impl Claude {
         request: &Request<'_>,
         selection: Option<&ModelSelection>,
     ) -> Result<Invocation, ProviderError> {
+        let schema = self.require_criteria.then(criteria_schema).transpose()?;
         let mut command = command();
         command
             .args([
@@ -335,7 +342,7 @@ impl Claude {
                 "stream-json",
                 "--verbose",
                 "--json-schema",
-                REVIEW_SCHEMA,
+                schema.as_deref().unwrap_or(REVIEW_SCHEMA),
                 "--restricted",
                 "--safe-mode",
                 "--no-session-persistence",
@@ -367,12 +374,35 @@ impl Claude {
     }
 }
 
-fn review_output(event: &Value) -> Result<String, ProviderError> {
+fn criteria_schema() -> Result<String, ProviderError> {
+    use serde_json::json;
+    let mut schema: Value = serde_json::from_str(REVIEW_SCHEMA)?;
+    schema["required"] = json!(["summary", "findings", "criteria"]);
+    schema["properties"]["criteria"] = json!({
+        "type":"array","items":{
+            "type":"object","required":["id","evidence"],"additionalProperties":false,
+            "properties":{"id":{"type":"string"},"evidence":{"anyOf":[
+                {"type":"object","required":["kind","gate"],"additionalProperties":false,
+                 "properties":{"kind":{"enum":["gate"]},"gate":{"type":"string"}}},
+                {"type":"object","required":["kind","file","line"],"additionalProperties":false,
+                 "properties":{"kind":{"enum":["code"]},"file":{"type":"string"},"line":{"type":"integer","minimum":1}}},
+                {"type":"object","required":["kind"],"additionalProperties":false,
+                 "properties":{"kind":{"enum":["not_proven"]}}}
+            ]}}
+        }
+    });
+    Ok(serde_json::to_string(&schema)?)
+}
+
+fn review_output(event: &Value, require_criteria: bool) -> Result<String, ProviderError> {
     let review = ReviewOutput::deserialize(
         event
             .get("structured_output")
             .ok_or(ProviderError::InvalidField("structured_output"))?,
     )?;
+    if review.criteria.is_some() != require_criteria {
+        return Err(ProviderError::InvalidField("criteria"));
+    }
     Ok(serde_json::to_string(&review)?)
 }
 
@@ -434,6 +464,52 @@ fn command() -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn criteria_schema_is_selected_only_for_enabled_reviews() -> anyhow::Result<()> {
+        let legacy = serde_json::json!({"structured_output":{"summary":"checked","findings":[]}});
+        let extended = serde_json::json!({"structured_output":{"summary":"checked","findings":[],"criteria":[]}});
+        review_output(&legacy, false)?;
+        review_output(&extended, true)?;
+        assert!(review_output(&extended, false).is_err());
+        assert!(review_output(&legacy, true).is_err());
+        let original: Value = serde_json::from_str(REVIEW_SCHEMA)?;
+        let schema: Value = serde_json::from_str(&criteria_schema()?)?;
+        assert!(original["properties"].get("criteria").is_none());
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["summary", "findings", "criteria"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn context_reviewer_inherits_the_required_criteria_schema() -> anyhow::Result<()> {
+        let mut adapter = Claude::default();
+        adapter.require_criteria(true);
+        let mut reviewer = adapter.context_reviewer()?;
+        let invocation = reviewer.invocation(
+            &Request {
+                role: Role::Review,
+                checkout: std::path::Path::new("."),
+                prompt: "review",
+            },
+            None,
+        )?;
+        let args: Vec<_> = invocation.command.get_args().collect();
+        let schema = args
+            .windows(2)
+            .find(|pair| pair[0] == "--json-schema")
+            .unwrap()[1];
+        assert_eq!(schema.to_str(), Some(criteria_schema()?.as_str()));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--tools", "Read,Grep,Glob"])
+        );
+        let legacy = r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"done","findings":[]}}"#;
+        assert!(reviewer.decode(legacy).is_err());
+        Ok(())
+    }
 
     #[test]
     fn review_has_no_tools_or_external_integrations() -> anyhow::Result<()> {

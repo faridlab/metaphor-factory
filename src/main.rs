@@ -594,10 +594,12 @@ fn approve(
 
         let target = queue_cli::approval_target(&store, id)?;
         let task = store.run(id)?.task;
-        if let Some(queue_cli::ApprovalTarget::Shared(shared)) = &target {
-            shared.verify_approval(task.issue(), &revision)?;
-        }
-        let (approval, publication) = store.approve_for_publication(id, revision, operator)?;
+        let shared = if let Some(queue_cli::ApprovalTarget::Shared(shared)) = &target {
+            Some(shared)
+        } else {
+            None
+        };
+        let (approval, publication) = store.approve_for_tracker(id, revision, operator, shared)?;
         if !publication.published {
             let tracker = match &target {
                 Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),

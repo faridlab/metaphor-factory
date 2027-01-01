@@ -231,6 +231,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         writeln!(out, "Environment  {}", printable(&review.environment))?;
         writeln!(out, "Policy  {}", printable(&review.policy))?;
         writeln!(out, "Review findings  {}", review.findings)?;
+        if !review.criteria.is_empty() {
+            show_criteria(&store, id, &audit, out)?;
+        }
     }
     for approval in audit.approvals {
         writeln!(
@@ -302,6 +305,39 @@ fn show_usage(
             "  Usage  {}  {}",
             printable(attempt.provider.as_deref().unwrap_or("unknown")),
             serde_json::to_string(usage)?
+        )?;
+    }
+    Ok(())
+}
+
+fn show_criteria(
+    store: &Store,
+    id: RunId,
+    audit: &metaphor_factory::audit::RunAudit,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let cell = |text: &str| {
+        printable(text)
+            .replace(['\n', '\t'], " ")
+            .replace('|', "\\|")
+    };
+    writeln!(out, "Criterion ID | Acceptance criterion | Evidence")?;
+    for (key, criterion) in store.review_criteria(id)? {
+        let accepted = audit.finding_decisions.iter().any(|decision| {
+            audit
+                .review
+                .as_ref()
+                .is_some_and(|review| review.attempt == decision.attempt)
+                && decision.finding == key
+                && decision.disposition == "accepted"
+        });
+        let suffix = if accepted { " (accepted)" } else { "" };
+        writeln!(
+            out,
+            "{} | {} | {}{suffix}",
+            cell(&key),
+            cell(&criterion.text),
+            cell(&criterion.evidence.to_string())
         )?;
     }
     Ok(())
@@ -551,14 +587,19 @@ fn confirm(
     operator: &str,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    let audit = Store::open_for_read(&config.database_path())?.audit(id)?;
+    let store = Store::open_for_read(&config.database_path())?;
+    let audit = store.audit(id)?;
     let review = audit
         .review
+        .as_ref()
         .ok_or_else(|| anyhow::anyhow!("run has no review receipt"))?;
     anyhow::ensure!(
         review.revision == revision,
         "revision does not match recorded review"
     );
+    if !review.criteria.is_empty() {
+        show_criteria(&store, id, &audit, out)?;
+    }
     writeln!(
         out,
         "Approve run {} in {} as {}.",

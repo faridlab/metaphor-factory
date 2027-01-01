@@ -103,7 +103,9 @@ impl<'a> Prepared<'a> {
         } else {
             workflow::execute
         };
-        let mut implementation = if worker.is_some() {
+        // The sandbox probe starts Codex. Criteria runs defer it until the
+        // workflow has stored the requirements from the claimed issue.
+        let mut implementation = if worker.is_some() && !self.policy.requires_criteria() {
             Codex::verified_host(self.config.state_dir(), tracker, cancel)?
         } else {
             Codex::default()

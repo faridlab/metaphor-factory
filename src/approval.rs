@@ -8,13 +8,14 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
+    acceptance::{GroupEvidence, combine_evidence},
     check_changes::{self, Assessment, CheckChangesError},
     coordination::Publication,
     finding_decisions,
     gates::GateRecord,
     git::{self, GitError},
     handoff::{EvidenceSource, GateOutcome, Handoff, Revision},
-    review::{Finding, RecordedFinding, ReviewOutput, Severity},
+    review::{Finding, Proof, RecordedFinding, ReviewOutput, Severity},
     run::RunId,
     secret_scan::{ScanError, Scanner},
     store::{RecordedAttempt, Store, StoreError},
@@ -41,6 +42,8 @@ pub struct Approval {
     pub recorded_at: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub accepted_findings: BTreeMap<String, u32>,
+    #[serde(skip)]
+    pub(crate) criteria: crate::acceptance::Criteria,
 }
 
 #[derive(Debug, Error)]
@@ -51,6 +54,12 @@ pub enum ApprovalError {
     Stale,
     #[error("the review policy, handoff, or mandatory gate evidence does not match this run")]
     Evidence,
+    #[error("review criteria must cover every ID exactly once with valid evidence")]
+    CriteriaOutput,
+    #[error("an unproven criterion requires explicit acceptance with a reason")]
+    CriterionDecision,
+    #[error(transparent)]
+    Tracker(#[from] crate::dit::DitError),
     #[error("the latest attempt is not a successful review")]
     ReviewAttempt,
     #[error("the run lacks a recorded review receipt")]
@@ -107,8 +116,15 @@ impl Store {
             return Err(ApprovalError::Stale);
         }
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
-        self.record_review_with_checks(run, input, checks, false, Scanner::default())
-            .map(|(review, _)| review)
+        self.record_review_with_checks(
+            run,
+            input,
+            checks,
+            false,
+            Scanner::default(),
+            GroupEvidence::new(),
+        )
+        .map(|(review, _)| review)
     }
 
     pub(crate) fn record_review_with_checks(
@@ -118,32 +134,10 @@ impl Store {
         checks: Assessment,
         requires_pull_request: bool,
         scanner: Scanner<'_>,
+        groups: GroupEvidence,
     ) -> Result<(Findings, Vec<u8>), ApprovalError> {
         let handoff = input.handoff.details();
-        if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
-            return Err(ApprovalError::Evidence);
-        }
-        let expected: BTreeSet<_> = handoff
-            .evidence
-            .iter()
-            .filter(|item| item.source == EvidenceSource::Runner)
-            .map(|item| item.gate.as_str())
-            .collect();
-        let actual: BTreeSet<_> = input.gates.iter().map(|gate| gate.name.as_str()).collect();
-        if expected != actual
-            || actual.len() != input.gates.len()
-            || handoff.evidence.iter().any(|item| {
-                item.source == EvidenceSource::Runner && item.outcome != GateOutcome::Passed
-            })
-            || input.gates.iter().any(|gate| {
-                gate.outcome != GateOutcome::Passed
-                    || gate.environment != handoff.environment
-                    || gate.revision != handoff.tested
-            })
-        {
-            return Err(ApprovalError::Evidence);
-        }
-
+        let actual = validate_handoff(run, input)?;
         let checkout = input
             .checkout
             .canonicalize()
@@ -153,9 +147,20 @@ impl Store {
         let attempt = self.review_attempt(run, input.result)?;
 
         let report = checked_review(scanner, input.result.output())?;
+        let final_rows =
+            self.check_evidence(run, input, report.criteria, &actual, scanner, None)?;
+        let criteria = combine_evidence(groups, final_rows)?;
         let mut identities = BTreeMap::new();
         let mut findings = Vec::new();
-        let mut blocking = 0;
+        for (id, criterion) in &criteria {
+            if matches!(criterion.evidence, Proof::NotProven {}) {
+                findings.push(Finding::Structured(crate::acceptance::blocker(
+                    id,
+                    &criterion.text,
+                )));
+            }
+        }
+        let mut blocking = findings.len();
         for finding in checks.findings.into_iter().chain(report.findings) {
             let mut finding = RecordedFinding::from_report(finding, |file| {
                 handoff.changed_files.iter().any(|changed| changed == file)
@@ -173,6 +178,7 @@ impl Store {
         let count = u32::try_from(findings.len()).map_err(|_| ApprovalError::FindingsCount)?;
         let blocking = u32::try_from(blocking).map_err(|_| ApprovalError::FindingsCount)?;
         let review = Findings {
+            criteria,
             summary: report.summary,
             findings,
             blocking_findings: Some(blocking),
@@ -195,6 +201,12 @@ impl Store {
         )?;
         if changed == 0 {
             return Err(ApprovalError::ReviewReplaced);
+        }
+        if !review.criteria.is_empty() {
+            tx.execute(
+                "UPDATE run_acceptance SET attempt_id=?2, evidence=?3 WHERE run_id=?1",
+                params![run.get(), attempt, serde_json::to_string(&review.criteria)?],
+            )?;
         }
         if requires_pull_request {
             tx.execute(
@@ -250,6 +262,16 @@ impl Store {
         tested: Revision,
         operator: &str,
     ) -> Result<Approval, ApprovalError> {
+        self.approve_current(run, tested, operator, None)
+    }
+
+    fn approve_current(
+        &self,
+        run: RunId,
+        tested: Revision,
+        operator: &str,
+        shared: Option<&crate::shared_dit::SharedTracker>,
+    ) -> Result<Approval, ApprovalError> {
         self.ensure_current(run)?;
         let operator = operator.trim();
         Scanner::new(self.state_dir()?, &[]).check("approval operator", operator)?;
@@ -274,6 +296,7 @@ impl Store {
         if !self.completion_satisfied(run, &revision)? {
             return Err(ApprovalError::CompletionRequired);
         }
+        let criteria = self.verify_criteria(run, attempt, shared)?;
         verify_checkout(Path::new(&checkout), &revision)?;
         self.connection.execute(
             "INSERT INTO approvals (run_id, attempt_id, revision, policy, operator) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -302,6 +325,7 @@ impl Store {
             operator,
             recorded_at,
             accepted_findings,
+            criteria,
         })
     }
 
@@ -315,12 +339,61 @@ impl Store {
         tested: Revision,
         operator: &str,
     ) -> Result<(Approval, Publication), ApprovalError> {
+        self.approve_for_tracker(run, tested, operator, None)
+    }
+
+    /// Approve for publication, using the queued remote for a shared issue.
+    ///
+    /// # Errors
+    /// Returns an error for stale reviews or unavailable issue evidence.
+    pub fn approve_for_tracker(
+        &self,
+        run: RunId,
+        tested: Revision,
+        operator: &str,
+        shared: Option<&crate::shared_dit::SharedTracker>,
+    ) -> Result<(Approval, Publication), ApprovalError> {
+        if let Some(remote) = shared {
+            remote.verify_approval(self.run(run)?.task.issue(), &tested)?;
+        }
         let tx = self.connection.unchecked_transaction()?;
-        let approval = self.approve(run, tested, operator)?;
+        let approval = self.approve_current(run, tested, operator, shared)?;
         let publication = self.prepare_publication(run)?;
         tx.commit()?;
         Ok((approval, publication))
     }
+}
+
+pub(crate) fn validate_handoff<'a>(
+    run: RunId,
+    input: &'a ReviewInput<'_>,
+) -> Result<BTreeSet<&'a str>, ApprovalError> {
+    let handoff = input.handoff.details();
+    if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
+        return Err(ApprovalError::Evidence);
+    }
+    let expected: BTreeSet<_> = handoff
+        .evidence
+        .iter()
+        .filter(|item| item.source == EvidenceSource::Runner)
+        .map(|item| item.gate.as_str())
+        .collect();
+    let actual: BTreeSet<_> = input.gates.iter().map(|gate| gate.name.as_str()).collect();
+    if expected != actual
+        || actual.len() != input.gates.len()
+        || handoff.evidence.iter().any(|item| {
+            item.source == EvidenceSource::Runner && item.outcome != GateOutcome::Passed
+        })
+        || input.gates.iter().any(|gate| {
+            gate.outcome != GateOutcome::Passed
+                || gate.environment != handoff.environment
+                || gate.revision != handoff.tested
+        })
+    {
+        return Err(ApprovalError::Evidence);
+    }
+
+    Ok(actual)
 }
 
 pub(crate) fn checked_review(
