@@ -358,3 +358,35 @@ fn older_history_remains_readable_before_and_after_upgrade() -> Result<()> {
     assert_eq!(fixture.cli(&["clean"])?, preview);
     Ok(())
 }
+
+#[test]
+fn browser_retention_removes_only_recorded_pictures_and_the_gallery() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.approved()?;
+    fixture.integrated()?;
+    let dir = fixture.artifacts.join("round-1");
+    fs::create_dir(&dir)?;
+    let receipt = dir.join("gate-1.json");
+    fs::write(
+        &receipt,
+        serde_json::to_vec(&json!({
+            "name":"browser", "output_artifact":"gate-1-output.log",
+            "browser":{"screenshots":[{"file":"browser-after-0-390.png"}]}
+        }))?,
+    )?;
+    for name in [
+        "browser-after-0-390.png",
+        "browser-after-0-999.png",
+        "browser.html",
+    ] {
+        fs::write(dir.join(name), "fixture")?;
+    }
+    fixture.cli(&["clean"])?;
+    assert!(dir.join("browser-after-0-390.png").exists());
+    fixture.cli(&["clean", "--apply"])?;
+    assert!(!dir.join("browser-after-0-390.png").exists());
+    assert!(!dir.join("browser.html").exists());
+    assert!(dir.join("browser-after-0-999.png").exists());
+    assert!(receipt.exists());
+    Ok(())
+}
