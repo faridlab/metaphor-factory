@@ -529,7 +529,7 @@ impl File {
                     };
                     if let Err(e) = catalogue
                         .get(id)
-                        .and_then(|a| a.authorize(role, None, entry))
+                        .and_then(|a| a.authorize(role, None, entry, registry))
                     {
                         errors.push(Problem::new(&s.id, e.to_string()));
                     }

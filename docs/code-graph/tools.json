@@ -1,0 +1,21 @@
+[
+  {
+    "name": "lookup_symbol",
+    "description": "Find a symbol in this project index.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "symbol": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

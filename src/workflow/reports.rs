@@ -79,6 +79,7 @@ impl PolicyDocument {
             || self.hidden_scenarios.is_some()
             || self.agents.implement.is_some()
             || self.agents.review.is_some()
+            || self.extensions.is_some()
             || self.review.require_criteria
             || self.review.mode == super::ReviewMode::Context
             || self.change_size.is_some()
@@ -302,7 +303,7 @@ impl Session<'_> {
                     AttemptOptions {
                         project: self.source,
                         selection: self.policy.model(role),
-                        agent: Some(agent.identity()),
+                        agent: Some(agent),
                         round: None,
                         kind: crate::store::AttemptKind::Report,
                         review_pass: None,

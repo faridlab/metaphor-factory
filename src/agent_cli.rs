@@ -10,6 +10,12 @@ use crate::{Config, read_input, write_json};
 
 #[derive(Subcommand)]
 pub(crate) enum Action {
+    #[command(hide = true)]
+    Bridge { socket: PathBuf },
+    /// Hash a checked text skill directory without loading a configuration.
+    SkillHash { directory: PathBuf },
+    /// Hash a saved MCP tools array without starting a server.
+    ToolsHash { file: PathBuf },
     /// List available agent identities.
     List,
     /// Show a checked definition and its SHA-256.
@@ -23,18 +29,31 @@ pub(crate) enum Action {
 }
 
 pub(crate) fn run(action: Action, config: &Path, stdout: impl Write) -> anyhow::Result<()> {
-    let config = config
-        .try_exists()?
-        .then(|| Config::load(config))
-        .transpose()?;
-    let catalogue = Catalogue::load(config.as_ref().map_or(&[], |c| c.agents.as_slice()))?;
+    let load = || -> anyhow::Result<_> {
+        let config = config
+            .try_exists()?
+            .then(|| Config::load(config))
+            .transpose()?;
+        let catalogue = Catalogue::load(config.as_ref().map_or(&[], |c| c.agents.as_slice()))?;
+        Ok((config, catalogue))
+    };
     match action {
+        Action::Bridge { socket } => Ok(metaphor_factory::extensions::bridge(&socket)?),
+        Action::SkillHash { directory } => {
+            let sha256 = metaphor_factory::extensions::skill_hash(&directory)?;
+            write_json(stdout, &serde_json::json!({"sha256":sha256}))
+        }
+        Action::ToolsHash { file } => {
+            let tools_sha256 = metaphor_factory::extensions::tools_hash(&read_input(&file)?)?;
+            write_json(stdout, &serde_json::json!({"tools_sha256":tools_sha256}))
+        }
         Action::List => write_json(
             stdout,
-            &catalogue.agents().map(Agent::summary).collect::<Vec<_>>(),
+            &load()?.1.agents().map(Agent::summary).collect::<Vec<_>>(),
         ),
-        Action::Show { id } => write_json(stdout, catalogue.get(&id)?),
+        Action::Show { id } => write_json(stdout, load()?.1.get(&id)?),
         Action::Check { path, policy } => {
+            let (config, catalogue) = load()?;
             let defaults = Registry::default();
             let registry = config.as_ref().map_or(&defaults, |c| &c.providers);
             let policy = match policy {
