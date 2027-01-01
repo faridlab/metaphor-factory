@@ -22,6 +22,9 @@ pub(crate) struct Config {
     pub(crate) fault_sources: BTreeMap<String, metaphor_factory::faults::Source>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) preview: Option<metaphor_factory::preview::Settings>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) notifications: Option<metaphor_factory::notify::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -93,6 +96,9 @@ pub(crate) enum ConfigError {
     #[error("invalid fault source or configuration inside Git")]
     FaultSource,
     #[cfg(unix)]
+    #[error("invalid operator preview configuration: {0}")]
+    Preview(#[source] anyhow::Error),
+    #[cfg(unix)]
     #[error(transparent)]
     Extensions(#[from] metaphor_factory::agent::AgentError),
     #[error("state_dir must be a nonempty path")]
@@ -131,6 +137,10 @@ impl Config {
             return Err(ConfigError::FaultSource);
         }
         #[cfg(unix)]
+        if let Some(settings) = &config.preview {
+            settings.validate(&path).map_err(ConfigError::Preview)?;
+        }
+        #[cfg(unix)]
         if let Some(settings) = &config.notifications {
             use std::os::unix::fs::MetadataExt;
             let actual = path.canonicalize().map_err(ConfigError::Resolve)?;
@@ -163,6 +173,12 @@ impl Config {
         config.state_dir = parent.join(config.state_dir);
         #[cfg(unix)]
         std::mem::take(&mut config.extensions).bind(&path, &mut config.providers)?;
+        #[cfg(unix)]
+        if let Some(settings) = &mut config.notifications
+            && !settings.bind_extension(&config.providers)
+        {
+            return Err(ConfigError::Notifications);
+        }
         #[cfg(unix)]
         for workflow in &mut config.workflows {
             workflow.path = parent.join(&workflow.path);

@@ -13,6 +13,7 @@ use crate::secret_scan::Scanner;
 use crate::workflow::digest;
 
 pub(crate) mod broker;
+pub mod program;
 mod skill;
 pub use broker::bridge;
 
@@ -69,6 +70,7 @@ pub(crate) struct Server {
 pub struct Registrations {
     skills: Vec<Skill>,
     servers: Vec<Server>,
+    programs: Vec<program::Program>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -191,6 +193,7 @@ impl<'de> Deserialize<'de> for Registrations {
         struct Settings {
             skills: Vec<Skill>,
             servers: Vec<Server>,
+            programs: Vec<program::Program>,
         }
         // A deserializer error could otherwise quote a rejected credential.
         let bad = || <D::Error as serde::de::Error>::custom("invalid extension registrations");
@@ -206,12 +209,17 @@ impl<'de> Deserialize<'de> for Registrations {
             .servers
             .iter()
             .any(|s| !s.valid() || !seen.insert(&s.name))
+            || value
+                .programs
+                .iter()
+                .any(|p| !p.valid() || !seen.insert(&p.name))
         {
             return Err(bad());
         }
         Ok(Self {
             skills: value.skills,
             servers: value.servers,
+            programs: value.programs,
         })
     }
 }
@@ -226,7 +234,7 @@ impl Registrations {
         config: &Path,
         registry: &mut crate::registry::Registry,
     ) -> Result<(), AgentError> {
-        if self.skills.is_empty() && self.servers.is_empty() {
+        if self.skills.is_empty() && self.servers.is_empty() && self.programs.is_empty() {
             return Ok(());
         }
         if !operator_file(config) {

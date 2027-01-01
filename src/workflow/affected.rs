@@ -11,6 +11,7 @@ use super::{
 };
 use crate::gates::{GateFailure, Operation};
 
+pub(super) mod chaos;
 mod failure;
 mod reuse;
 #[cfg(test)]
@@ -98,7 +99,8 @@ impl PolicyDocument {
     }
 
     pub(super) fn selecting(&self) -> bool {
-        self.selection.is_some()
+        !self.chaos.is_empty()
+            || self.selection.is_some()
             || self.repeat_failed
             || self.graph.is_some()
             || !self.gate_dependencies.is_empty()
@@ -121,19 +123,24 @@ impl PolicyDocument {
             .filter(|g| !g.reuse.is_empty())
             .map(Gate::name)
             .collect();
-        BTreeMap::from([
+        let mut plan = BTreeMap::from([
             ("mode", json!(self.selection.unwrap_or(Mode::Affected))),
             ("inputs", json!(inputs)),
             ("dependencies", json!(self.gate_dependencies)),
             ("graph", json!(self.graph.is_some())),
             ("reuse", json!(reusable)),
             ("repeat_failed", json!(self.repeat_failed)),
-        ])
+        ]);
+        if !self.chaos.is_empty() {
+            plan.insert("chaos", json!(self.chaos));
+        }
+        plan
     }
 
     pub(super) fn validate_selection(&self) -> Result<(), WorkflowError> {
         let known = |name: &str| self.gates.iter().any(|g| g.name() == name);
-        if self.graph.as_ref().is_some_and(|command| !command.valid())
+        if self.chaos.iter().any(|rule| !rule.valid())
+            || self.graph.as_ref().is_some_and(|command| !command.valid())
             || self.gate_dependencies.iter().any(|(name, deps)| {
                 !known(name) || deps.iter().any(|dep| dep == name || !known(dep))
             })
@@ -283,6 +290,7 @@ pub(super) struct Selection {
 impl Round<'_> {
     pub(super) fn select_gates(&self, changes: &Changes) -> Result<Selection, WorkflowError> {
         let policy = &self.input.policy.document;
+        policy.check_chaos(&changes.files, None)?;
         if policy.selecting() {
             self.check_prior_failure(&changes.tested)?;
         }

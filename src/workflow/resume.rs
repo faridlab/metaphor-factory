@@ -174,6 +174,9 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         "orcargo target": orcargo,
         "resolved environment or providers": policy.execution.as_ref().map(|(_,hash)|hash),
     });
+    if let Some(hash) = policy.document.morse_fingerprint()? {
+        inputs["morse configuration"] = hash.into();
+    }
     if let Some(route) = policy.route() {
         inputs["route"] = route.clone();
     }
@@ -781,6 +784,7 @@ fn cached(
         if prior == format!("{slot}:{}", digest(&bytes)) {
             let record: GateRecord = serde_json::from_slice(&bytes)?;
             if record.name == gate.name()
+                && gate.matches_extension(&record)
                 && record.bound_to(&input.policy.digest)
                 && record.revision == *tested
                 && record.outcome == GateOutcome::Passed
@@ -941,8 +945,8 @@ impl Restart {
 }
 
 // A published review can bypass the normal verification loop. Keep its
-// original receipts intact and check mutable GitHub results before finishing.
-pub(super) fn refresh_ci(
+// original receipts intact and repeat external checks before finishing.
+pub(super) fn refresh_external_gates(
     store: &Store,
     input: &Inputs<'_>,
     checkout: &Path,
@@ -955,7 +959,9 @@ pub(super) fn refresh_ci(
         .gates
         .iter()
         .enumerate()
-        .filter(|(_, gate)| matches!(gate.operation, crate::gates::Operation::Ci(_)))
+        .filter(|(_, gate)| {
+            gate.is_extension() || matches!(gate.operation, crate::gates::Operation::Ci(_))
+        })
         .peekable();
     if gates.peek().is_none() {
         return Ok(());
@@ -973,9 +979,15 @@ pub(super) fn refresh_ci(
         )
         .map_err(StoreError::from)?;
     for (index, gate) in gates {
-        let path = input
-            .state_dir
-            .join(format!("artifacts/run-{}/ci-resume-{index}.json", id.get()));
+        let kind = if gate.is_extension() {
+            "extension"
+        } else {
+            "ci"
+        };
+        let path = input.state_dir.join(format!(
+            "artifacts/run-{}/{kind}-resume-{index}.json",
+            id.get()
+        ));
         let execute = || {
             store.gate_event(id, "gate_started", &gate.event_name(None))?;
             let result = gate.run_with_worker(

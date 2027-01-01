@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use metaphor_factory::safety;
 
-use super::{Config, pages};
+use super::{Config, graph::Inspection, pages};
 
 const CONNECTIONS: usize = 4;
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -21,6 +21,7 @@ const METHOD: &str = "405 Method Not Allowed";
 struct Session<'a> {
     config: &'a Config,
     path: &'a Path,
+    inspection: &'a Inspection,
     host: String,
     prefix: String,
     token: String,
@@ -56,6 +57,7 @@ pub(super) fn serve(
     config: &Config,
     path: &Path,
     port: u16,
+    inspection: &Inspection,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     safety::check()?;
@@ -66,6 +68,7 @@ pub(super) fn serve(
     let session = Session {
         config,
         path,
+        inspection,
         host: addr.to_string(),
         // Cookies ignore ports. Give this instance its own path so ordinary
         // requests to other loopback services do not carry the cookie.
@@ -220,7 +223,15 @@ impl Session<'_> {
         let mut bytes = [0; 8192];
         let result = read_request(&mut socket, &mut bytes)
             .and_then(|request| self.authorize(request))
-            .and_then(|target| pages::render(self.config, self.path, &self.prefix, target));
+            .and_then(|target| {
+                pages::render(
+                    self.config,
+                    self.path,
+                    &self.prefix,
+                    target,
+                    self.inspection,
+                )
+            });
         let (status, body) = match result {
             Ok(body) => ("200 OK", body),
             Err(REDIRECT) => (REDIRECT, String::new()),

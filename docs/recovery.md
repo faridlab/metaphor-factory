@@ -4,7 +4,7 @@ DIT #29 · Recovery of the local runner and a disposable environment
 
 ## Preserve the existing run
 
-Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its host provider and gate processes have stopped. Recovery cannot stop host processes.
+Record the run ID, DIT tracker, issue number, claim, base revision, policy and worktree. Keep the worktree and evidence so the operator can inspect the interrupted attempt. If the earlier runner is still available, use its cancellation control and wait for the recorded outcome. After an abrupt exit, confirm that the runner and its host provider and gate processes have stopped. Recovery cannot stop host provider or gate processes. For a [local app preview](previews.md), use `preview stop <id>` to reclaim an abandoned group and its private copy. Run recovery also checks for that preview and verifies process identity before stopping it.
 
 ## Continue the same run
 

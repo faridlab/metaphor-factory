@@ -306,3 +306,59 @@ fn refactor_paths_cannot_bypass_the_base_or_final_comparison() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn edit_check_preserves_every_shipped_file_and_rejects_invalid_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let draft = dir.path().join("draft.json");
+    let check = |id: &str| {
+        Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(dir.path())
+            .args(["workflow", "edit-check", id, "draft.json"])
+            .output()
+    };
+    for entry in fs::read_dir("workflows")? {
+        let bytes = fs::read(entry?.path())?;
+        let definition: Value = serde_json::from_slice(&bytes)?;
+        let id = definition["id"].as_str().unwrap();
+        let raw = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(dir.path())
+            .args(["workflow", "show", id, "--raw"])
+            .output()?;
+        assert!(raw.status.success());
+        assert_eq!(raw.stdout, bytes);
+        fs::write(&draft, raw.stdout)?;
+        let output = check(id)?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout.as_slice(), b"");
+        assert_eq!(fs::read(&draft)?, bytes);
+    }
+    let original = include_str!("../workflows/feature.v1.json");
+    let changed = original.replace("\"version\": \"1\"", "\"version\" :  \"2\"");
+    fs::write(&draft, &changed)?;
+    let output = check("feature.v1")?;
+    assert!(output.status.success());
+    let diff = String::from_utf8(output.stdout)?;
+    assert!(diff.contains("-  \"version\": \"1\",\n+  \"version\" :  \"2\",\n"));
+    assert_eq!(fs::read_to_string(&draft)?, changed);
+
+    let formatted = original.trim_end().replace('\n', "\r\n");
+    fs::write(&draft, &formatted)?;
+    let output = check("feature.v1")?;
+    assert!(output.status.success());
+    let diff = String::from_utf8(output.stdout)?;
+    assert!(diff.contains("+{\r\n") && diff.contains("\\ No newline at end of file"));
+    assert_eq!(fs::read_to_string(&draft)?, formatted);
+
+    fs::write(&draft, original.replace("[\"tracker\"]", "[\"absent\"]"))?;
+    let invalid = check("feature.v1")?;
+    assert!(!invalid.status.success());
+    assert_eq!(invalid.stdout.as_slice(), b"");
+    assert!(String::from_utf8(invalid.stderr)?.contains("approve: unknown dependency absent"));
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}

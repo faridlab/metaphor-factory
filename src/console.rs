@@ -17,6 +17,7 @@ use metaphor_factory::store::Store;
 
 use super::{Config, ExecuteArgs, RunCommand, Target, execute_workflow, read_input, run_command};
 
+mod graph;
 mod html;
 mod pages;
 mod web;
@@ -28,6 +29,12 @@ pub(super) enum View {
         /// Leave unset to let the system choose an available port.
         #[arg(long, default_value_t = 0)]
         port: u16,
+        /// Preview a policy using the same compiler as plan.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Inspect a draft alongside the catalogue without importing it.
+        #[arg(long)]
+        candidate: Option<PathBuf>,
         #[arg(from_global)]
         config: PathBuf,
     },
@@ -66,7 +73,16 @@ pub(super) enum View {
 pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> anyhow::Result<()> {
     match view {
         None => overview(config, &mut out),
-        Some(View::Serve { port, config: path }) => web::serve(config, &path, port, &mut out),
+        Some(View::Serve {
+            port,
+            config: path,
+            policy,
+            candidate,
+        }) => {
+            let inspection =
+                graph::Inspection::load(config, policy.as_deref(), candidate.as_deref())?;
+            web::serve(config, &path, port, &inspection, &mut out)
+        }
         Some(View::Project(target)) => super::write_json(out, &target.resolve(config)?),
         Some(View::Task { id }) => {
             let store = Store::open_for_read(&config.database_path())?;
@@ -353,6 +369,20 @@ fn show_planning(
     Ok(())
 }
 
+fn show_preview(store: &Store, id: RunId, out: &mut impl Write) -> anyhow::Result<()> {
+    if let Some(view) = store.preview(id)? {
+        writeln!(
+            out,
+            "Preview  {}  {}  healthy={}  {}",
+            view.address,
+            view.state,
+            view.healthy,
+            view.revision.as_str()
+        )?;
+    }
+    Ok(())
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = store.audit(id)?;
@@ -373,6 +403,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_health(health, out)?;
     }
     show_planning(&audit, out)?;
+    show_preview(&store, id, out)?;
     show_comparisons(&audit, out)?;
     for attempt in &audit.attempts {
         show_attempt(out, attempt)?;
@@ -429,7 +460,8 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         }
         gate_receipts(&artifacts, out)?;
         if audit.review.is_some() {
-            resumed_ci_receipts(&artifacts, out)?;
+            resumed_receipts(&artifacts, "ci-resume-", "GitHub Actions", out)?;
+            resumed_receipts(&artifacts, "extension-resume-", "Extensions", out)?;
         }
         if artifacts.join("plan.json").try_exists()? {
             writeln!(out, "Execution plan  console plan {}", id.get())?;
@@ -663,14 +695,19 @@ fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn resumed_ci_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+fn resumed_receipts(
+    artifacts: &Path,
+    prefix: &str,
+    label: &str,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let mut indices = Vec::new();
     for entry in fs::read_dir(artifacts)? {
         let entry = entry?;
         if let Some(index) = entry
             .file_name()
             .to_str()
-            .and_then(|s| s.strip_prefix("ci-resume-"))
+            .and_then(|s| s.strip_prefix(prefix))
             .and_then(|s| s.strip_suffix(".json"))
             .and_then(|s| s.parse::<usize>().ok())
             && entry.file_type()?.is_file()
@@ -679,10 +716,10 @@ fn resumed_ci_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result
         }
     }
     if !indices.is_empty() {
-        writeln!(out, "GitHub Actions checked on resume")?;
+        writeln!(out, "{label} checked on resume")?;
         indices.sort_unstable();
         for index in indices {
-            show_gate(&artifacts.join(format!("ci-resume-{index}.json")), out)?;
+            show_gate(&artifacts.join(format!("{prefix}{index}.json")), out)?;
         }
     }
     Ok(())
@@ -716,6 +753,13 @@ fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
     }
     if let Some(scope) = receipt.ci.as_ref().and_then(|ci| ci.scope()) {
         writeln!(out, "  {scope}")?;
+    }
+    if let Some(extension) = receipt.extension {
+        writeln!(
+            out,
+            "  Extension  {}",
+            printable(&serde_json::to_string(&extension)?)
+        )?;
     }
     if let Some(hidden) = receipt.hidden {
         writeln!(

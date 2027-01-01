@@ -135,6 +135,9 @@ impl Store {
             tx.execute("UPDATE runs SET status = 'awaiting_approval' WHERE id = ?1 AND status = 'changes_required'", [run.get()])?;
         }
         tx.commit()?;
+        if matches!(input.disposition, Disposition::Reject) {
+            self.end_preview(run);
+        }
         Ok(Decision {
             attempt,
             finding: input.finding.to_owned(),

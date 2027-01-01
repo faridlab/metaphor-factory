@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod ci;
+pub mod extension;
+pub mod morse;
 
 use crate::{
     gate_diagnostics::{GateCheck, Output, Redactor, StdoutKind},
@@ -41,6 +43,8 @@ impl OrcargoCommand {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Ci(ci::Policy),
+    Extension(crate::extensions::program::Reference),
+    Morse(morse::Policy),
     Native {
         program: String,
         args: Vec<String>,
@@ -151,6 +155,9 @@ pub struct GateRecord {
     pub hidden: Option<HiddenEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<Box<ci::Receipt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<Box<extension::Receipt>>,
+    pub morse: Option<Box<morse::Receipt>>,
     #[serde(skip)]
     log: String,
 }
@@ -211,6 +218,8 @@ pub enum GateFailure {
     Browser,
     Hidden,
     Ci,
+    Extension,
+    Morse,
     RequiredCheckMissing,
     StaleRevision,
     Execution,
@@ -249,7 +258,9 @@ impl GateRecord {
                     GateFailure::Migration
                     | GateFailure::Browser
                     | GateFailure::Hidden
-                    | GateFailure::Ci,
+                    | GateFailure::Extension
+                    | GateFailure::Ci
+                    | GateFailure::Morse,
                 ) => GateOutcome::Failed,
                 Some(_) => GateOutcome::Unavailable,
             },
@@ -261,6 +272,8 @@ impl GateRecord {
             browser: None,
             hidden: None,
             ci: None,
+            extension: None,
+            morse: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
                 command: vec![name.into()],
@@ -306,6 +319,8 @@ impl GateRecord {
             browser: None,
             hidden: None,
             ci: None,
+            extension: None,
+            morse: None,
             diagnostics: Some(GateDiagnostics {
                 version: 2,
                 command: check.command,
@@ -347,6 +362,8 @@ impl GateRecord {
     pub(crate) fn hold_reason(self) -> String {
         if let Some(ci) = self.ci {
             format!("{} ({}): {}", self.name, ci.state(), self.log)
+        } else if self.extension.is_some() {
+            format!("{}: {}", self.name, self.log)
         } else {
             self.name
         }
@@ -418,6 +435,12 @@ pub enum GateError {
         "ci requires github, an owner/repository, a workflow file under .github/workflows, a job, required_conclusion success and a lowercase workflow_sha256"
     )]
     CiPolicy,
+    #[error("extension gate requires an approved gate program name and no environment overrides")]
+    Extension,
+    #[error(
+        "Morse requires an approved test environment, local DIT settings and revision-bound scenario inputs"
+    )]
+    MorsePolicy,
     #[error("gate environment variables must be distinct shell variable names")]
     EnvironmentVariables,
     #[error("gate resources must be distinct resource names")]
@@ -560,7 +583,11 @@ impl Gate {
     }
 
     pub(crate) fn reusable(&self) -> bool {
-        self.reuse_on_resume && matches!(self.operation, Operation::Native { .. })
+        self.reuse_on_resume
+            && (matches!(self.operation, Operation::Native { .. })
+                || self
+                    .program()
+                    .is_some_and(crate::extensions::program::Program::reusable))
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -611,6 +638,7 @@ impl Gate {
 
     pub(crate) fn definition_paths(&self) -> Vec<&Path> {
         match &self.operation {
+            Operation::Extension(_) | Operation::Morse(_) => Vec::new(),
             Operation::Ci(policy) => vec![Path::new(&policy.workflow)],
             Operation::Orcargo { config, .. } => vec![config],
             Operation::Native { program, args } => {
@@ -646,7 +674,9 @@ impl Gate {
         use crate::plan::StepKind;
 
         match self.operation {
+            Operation::Extension(_) => StepKind::ExtensionGate,
             Operation::Ci(_) => StepKind::CiGate,
+            Operation::Morse(_) => StepKind::MorseGate,
             Operation::Native { .. } => StepKind::NativeGate,
             Operation::Orcargo { .. } => StepKind::OrcargoGate,
         }
@@ -694,6 +724,20 @@ impl Gate {
             return Err(GateError::EnvironmentVariables);
         }
         match &self.operation {
+            Operation::Extension(reference) => {
+                if !reference.valid() || !self.environment_variables.names().is_empty() {
+                    return Err(GateError::Extension);
+                }
+            }
+            Operation::Morse(policy) => {
+                if self.baseline.is_some()
+                    || self.reuse_on_resume
+                    || !self.environment_variables.names().is_empty()
+                {
+                    return Err(GateError::MorsePolicy);
+                }
+                policy.validate()?;
+            }
             Operation::Ci(policy) => {
                 policy.validate()?;
                 if !self.environment_variables.names().is_empty() {
@@ -764,6 +808,18 @@ impl Gate {
     }
 
     pub(crate) fn verify_worker(&self) -> Result<(), IsolationError> {
+        if self.is_extension() {
+            return Err(IsolationError::HostCheck(format!(
+                "extension ({})",
+                self.name
+            )));
+        }
+        if matches!(self.operation, Operation::Morse(_)) {
+            return Err(IsolationError::HostCheck(format!(
+                "DIT Morse ({})",
+                self.name
+            )));
+        }
         if matches!(self.operation, Operation::Ci(_)) {
             return Err(IsolationError::HostCheck(format!(
                 "GitHub CLI ({})",
@@ -836,6 +892,14 @@ impl Gate {
         scanner.check("gate environment", environment)?;
         verify_revision(root, revision)?;
         let stdout = match &self.operation {
+            Operation::Extension(_) => {
+                if worker.is_some() {
+                    self.verify_worker()?;
+                }
+                return self.run_extension(root, revision, environment, timeout, cancel);
+            }
+            // Morse needs the workflow base as well as the tested revision.
+            Operation::Morse(_) => return Err(GateError::MorsePolicy),
             Operation::Ci(policy) => {
                 if worker.is_some() {
                     self.verify_worker()?;
@@ -921,7 +985,7 @@ impl Gate {
                 Some(GateFailure::from(error)),
             ),
             Ok(status) => match &self.operation {
-                Operation::Ci(_) => (
+                Operation::Ci(_) | Operation::Extension(_) | Operation::Morse(_) => (
                     GateOutcome::Unavailable,
                     None,
                     Some(GateFailure::InvalidReport),
@@ -987,7 +1051,9 @@ impl Gate {
 
     fn command(&self, root: &Path) -> Result<Command, GateError> {
         let mut command = match &self.operation {
-            Operation::Ci(_) => return Err(GateError::InvalidCommand),
+            Operation::Ci(_) | Operation::Extension(_) | Operation::Morse(_) => {
+                return Err(GateError::InvalidCommand);
+            }
             Operation::Native { program, args } => {
                 if program.trim().is_empty() {
                     return Err(GateError::MissingName);

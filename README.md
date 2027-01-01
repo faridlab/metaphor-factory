@@ -128,9 +128,13 @@ Set the top-level policy field `"gate_isolation": "container"` to require the [o
 
 Omitting the field or choosing `"trusted_local"` permits gates to run with the operator's file and network access. A configured `unattended_worker` still enforces container gates for every policy. Container gates default to 4096 MiB of memory, 4 CPUs and 1024 processes. For a larger Rust link step, set `"limits": {"memory_mib": 8192}` inside `unattended_worker` in `factory.json`. See the [worker example and ranges](docs/continuation.md#gate-limits). A preview without a worker configuration labels the container limits as defaults.
 
+See [gate and notification programs](docs/program-extensions.md) to install a pinned executable, check its interface and grant permissions.
+
 Use a [GitHub Actions gate](docs/ci.md) when GitHub already has the tested commit before review. Factory reads the pinned job through the operator’s existing GitHub CLI sign-in. The gate never pushes.
 
 Enable [dependency review](docs/dependency-review.md) to hold new or changed packages before gates run on the implementation.
+
+Use [Morse and required chaos checks](docs/morse.md) to verify business flows against a loopback test service and flag uncovered public API changes.
 
 Use the [browser gate](docs/browser.md) to check a local test app when an interface path changes and review screenshots at phone and desktop widths.
 
@@ -450,6 +454,8 @@ For a Codex successor that checks DIT between interactive sessions, see the [loc
 
 ## Local operator console
 
+Use [private app previews](docs/previews.md) to open a reviewed change on loopback before approval.
+
 Run `metaphor-factory console serve` and open the printed URL on the same machine. Keep that one-use URL private.
 The browser receives a session cookie and redirects to the dashboard. Use Refresh to read new evidence. The
 [web console](docs/decisions/0004-local-console.md) shows owner decisions first, then running, blocked and recent
@@ -479,6 +485,31 @@ Use `console execute` with the same arguments as `run execute` to display redact
 To turn a requirement into a product plan, review an architecture decision or audit scoped code, use the [local report workflows](docs/local-reports.md). They finish at `report_ready`. The owner can inspect the evidence and explicitly create backlog tasks.
 
 Factory orders the steps of a software change. It provides no workflow library for applications. Policies default to [`feature.v1`](workflows/feature.v1.json). To select another workflow, set its ID in the policy’s `workflow` field. Pin imports outside Git checkouts by `path`, `version` and `sha256` in the operator configuration’s `workflows` array. Use `workflow list`, `workflow show feature.v1` and `workflow check` to inspect them. Preview a candidate with `plan --policy policy.json --workflow candidate.json`. Resuming requires the exact original bytes.
+
+### Inspect and compare workflow versions
+
+Open **Workflows** in the local console. A definition shows prerequisites and conditions. Start
+`metaphor-factory console serve --policy policy.json` to see the same execution order as
+`plan --policy policy.json`, including individual gates. The ordered list includes each dependency
+and stays visible on narrow screens. Run details use the recorded plan, checkpoint and gate receipts.
+When only a definition survives, the console labels it separately.
+
+To prepare a change, copy the source or export the exact bytes to a **new** path in your review checkout.
+For example, in a shell with overwrite protection enabled, use
+
+```sh
+set -C
+metaphor-factory workflow show feature.v1 --raw > draft.json
+# Edit draft.json and give the new version a distinct ID and version.
+metaphor-factory workflow edit-check feature.v1 draft.json --policy policy.json
+metaphor-factory console serve --candidate draft.json --policy policy.json
+```
+
+`edit-check` uses `workflow check` validation. It prints a unified diff only for a valid change.
+Omit `--policy` to check the definition alone. Open the original workflow and choose the draft under
+**Compare with** to see step, limit and transition changes. Restart the console after editing the draft.
+Review and commit the new file yourself. The console cannot save files or change workflow selection.
+Importing an approved version still requires a separate pinned copy outside the checkout.
 
 ### Prove a bug fix
 

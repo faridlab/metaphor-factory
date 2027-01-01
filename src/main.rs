@@ -10,6 +10,8 @@ mod execution;
 #[cfg(unix)]
 mod explain_cli;
 #[cfg(unix)]
+mod extension_cli;
+#[cfg(unix)]
 mod fault_cli;
 #[cfg(unix)]
 mod findings_cli;
@@ -23,6 +25,8 @@ mod intake;
 mod notify_cli;
 #[cfg(unix)]
 mod policy_cli;
+#[cfg(unix)]
+mod preview_cli;
 #[cfg(unix)]
 mod prompt_cli;
 #[cfg(unix)]
@@ -79,6 +83,12 @@ enum Command {
         #[arg(long)]
         operator: String,
     },
+    /// List or test installed gate and notification programs.
+    #[cfg(unix)]
+    Extension {
+        #[command(subcommand)]
+        action: extension_cli::Action,
+    },
     /// List, inspect or validate operator agents.
     #[cfg(unix)]
     Agent {
@@ -90,6 +100,12 @@ enum Command {
     Workflow {
         #[command(subcommand)]
         action: workflow_cli::Action,
+    },
+    /// Manage private app previews for reviewed runs.
+    #[cfg(unix)]
+    Preview {
+        #[command(subcommand)]
+        action: preview_cli::Action,
     },
     /// Preview the prompt for a role without calling a provider.
     #[cfg(unix)]
@@ -516,6 +532,8 @@ fn main() -> anyhow::Result<()> {
             access_check(&config()?, policy.as_deref(), tracker.as_deref(), stdout)
         }
         #[cfg(unix)]
+        Command::Extension { action } => extension_cli::run(&action, &config()?, stdout),
+        #[cfg(unix)]
         Command::Agent { action } => agent_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
@@ -528,6 +546,8 @@ fn main() -> anyhow::Result<()> {
         Command::Policy { action } => policy_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Preview { action } => preview_cli::run(action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Prompt { action } => prompt_cli::run(&action, &cli.config, stdout),
         #[cfg(unix)]
@@ -553,21 +573,9 @@ fn main() -> anyhow::Result<()> {
         }),
         #[cfg(unix)]
         Command::Context {
-            action:
-                Some(ContextCommand::Explain {
-                    root,
-                    base,
-                    scope,
-                    task,
-                    policy,
-                }),
+            action: Some(action),
             ..
-        } => {
-            let task = String::from_utf8(read_input(&task)?)?;
-            let snapshot =
-                explain_context(policy.as_deref(), &root, &scope, &base, &task, &cli.config)?;
-            write_json(stdout, &snapshot)
-        }
+        } => action.run(&cli.config, stdout),
         Command::Context {
             target: Some(target),
             run: Some(run),
@@ -633,6 +641,22 @@ fn clean(config: &Config, apply: bool, stdout: impl Write) -> anyhow::Result<()>
         stdout,
         &metaphor_factory::clean::run(config.state_dir(), config.retention_days, apply)?,
     )
+}
+
+#[cfg(unix)]
+impl ContextCommand {
+    fn run(&self, config: &std::path::Path, stdout: impl Write) -> anyhow::Result<()> {
+        let Self::Explain {
+            root,
+            base,
+            scope,
+            task,
+            policy,
+        } = self;
+        let task = String::from_utf8(read_input(task)?)?;
+        let snapshot = explain_context(policy.as_deref(), root, scope, base, &task, config)?;
+        write_json(stdout, &snapshot)
+    }
 }
 
 #[cfg(unix)]
@@ -866,6 +890,18 @@ fn register(
     store.register(task)
 }
 
+fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
+    let store = Store::open_for_read(&config.database_path())?;
+    let run = store.audit(id)?.run;
+    #[cfg(unix)]
+    if let Some(view) = store.preview(id)? {
+        let mut details = serde_json::to_value(run)?;
+        details["preview"] = serde_json::to_value(view)?;
+        return write_json(stdout, &details);
+    }
+    write_json(stdout, &run)
+}
+
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match command {
         #[cfg(unix)]
@@ -891,10 +927,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             )?;
             registered(&run, stdout)
         }
-        RunCommand::Show { id } => {
-            let store = Store::open_for_read(&config.database_path())?;
-            write_json(stdout, &store.audit(id)?.run)
-        }
+        RunCommand::Show { id } => show_run(config, id, stdout),
         RunCommand::Attempts { id } => {
             let store = Store::open_for_read(&config.database_path())?;
             write_json(stdout, &store.attempts(id)?)

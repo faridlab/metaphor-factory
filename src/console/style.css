@@ -45,3 +45,23 @@ code { display: inline-block; max-width: 100%; background: var(--panel); border:
   td::before { content: attr(data-label) }
   td small { grid-column: 2 }
 }
+pre { white-space: pre-wrap }
+pre code { display: block; tab-size: 2 }
+.workflow svg { display: none; width: 100%; height: auto; fill: var(--ink); font-size: 15px }
+.workflow ol { padding-left: 1.6rem }
+.workflow li { padding: .5rem; border-bottom: 1px solid var(--line) }
+.workflow rect { fill: var(--panel); stroke: var(--line) }
+.workflow rect + text { font-weight: bold; font-size: 17px }
+.workflow .edge { fill: none; stroke: var(--muted); stroke-width: 2; marker-end: url(#arrow) }
+.workflow .added { stroke: var(--link); stroke-width: 3 }
+.workflow .removed { stroke: var(--focus); stroke-dasharray: 5 4 }
+.workflow marker { fill: var(--muted) }
+.workflow :is([data-state="Added"], [data-state="Finished"]) rect { fill: var(--tint); stroke: var(--link) }
+.workflow :is([data-state="Current"], [data-state="Waiting"], [data-state="Changed"]) rect { stroke: var(--focus); stroke-width: 2 }
+.workflow :is([data-state="Removed"], [data-state="Skipped"]) rect { stroke: var(--muted); stroke-dasharray: 5 4 }
+@media (min-width: 42.01rem) {
+  .workflow svg { display: block; max-width: 40rem; margin: 1rem auto }
+}
+@media (min-width: 64rem) {
+  .workflow { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 2rem; align-items: start }
+}

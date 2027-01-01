@@ -69,7 +69,8 @@ impl PolicyDocument {
     }
 
     pub(super) fn valid_report(&self, id: &str) -> bool {
-        if !self.write_paths.is_empty()
+        if !self.chaos.is_empty()
+            || !self.write_paths.is_empty()
             || self.integration.is_some()
             || self.planning.is_some()
             || self.bugfix.is_some()
