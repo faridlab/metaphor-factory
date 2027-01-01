@@ -25,11 +25,75 @@ Scheduled passes and queue watchers require an operator-configured worker. Set
 path to a trusted Docker client, the absolute `socket` path to its local engine,
 supporting non-recursive bind mounts, and the immutable `image` ID (`sha256:…`) already available on that engine.
 Use a local Linux VM-backed engine on macOS and rootless Docker on Linux.
+The engine must expose cgroup v2 inside containers. The local image must
+include `/bin/sh` for the limit check. Factory compares the inspected image ID
+with the configured digest and runs with pulling disabled. The policy field `"gate_isolation": "container"`
+requires this worker even for direct runs and single queue passes.
 Run `access-check --policy path/to/policy.json` to check the engine, image and
 policy. The report separates gates, Codex and Claude. The original top-level
 access lists describe gates. Add `--tracker NAME` to run the Codex checks against
 a registered DIT checkout once the state directory exists. Without a tracker,
 the report marks the sandbox check as pending. Neither form calls a model.
+
+### Gate limits
+
+For projects with large link steps, set the limits inside `unattended_worker`
+in `factory.json`. This example allows 8 GiB per gate. Replace the runtime,
+socket and image ID with the values for your engine.
+
+```json
+{
+  "version": 1,
+  "state_dir": ".metaphor-factory",
+  "unattended_worker": {
+    "runtime": "/usr/bin/docker",
+    "socket": "/run/user/1000/docker.sock",
+    "image": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "limits": {
+      "memory_mib": 8192,
+      "cpus": 4,
+      "processes": 1024
+    }
+  }
+}
+```
+
+The `limits` object and each field are optional. Use whole numbers.
+Omitted fields keep their defaults.
+
+| Field | Default | Inclusive range |
+| --- | ---: | ---: |
+| `memory_mib` | 4096 | 64–262144 |
+| `cpus` | 4 | 1–256 |
+| `processes` | 1024 | 16–65536 |
+
+Factory sets the combined memory and swap limit equal to the memory limit.
+Before calling a provider, Factory holds the run if the engine cannot report
+`MemTotal` or the requested memory exceeds it. On macOS this is the Linux
+VM's total memory. Leave room for the kernel and any concurrent gates.
+Factory does not change VM settings.
+
+Each time Factory opens a worker, including during `access-check`, it starts
+one short probe in the verified image before any provider call or gate.
+The probe uses the gate's resource and security settings with no network
+or mounts. Factory reads the limits from `/sys/fs/cgroup` inside the probe.
+Engine capability flags do not determine whether the worker can run.
+
+| File | Required value |
+| --- | --- |
+| `memory.max` | Requested memory in bytes, allowing less than 4 KiB for page rounding |
+| `memory.swap.max` | Zero |
+| `cpu.max` | Quota divided by period equals the requested CPU count exactly |
+| `pids.max` | Requested process count |
+
+A missing file, `max`, or a mismatch holds the run and reports the requested
+and measured values. Factory also holds the run if the probe fails, exceeds
+ten seconds, or returns malformed output or more than 128 bytes. It cleans
+up the probe by worker label even on cancellation. There is no local fallback.
+
+Run `metaphor-factory --config factory.json plan --policy policy.json` to see
+the effective limits. Each baseline, implementation and repair gate uses the
+same limits and records them in the receipt's `limits` object.
 
 ### What runs where
 
@@ -38,7 +102,23 @@ all use the same arrangement.
 
 * Every native gate runs in an offline container with a scratch home and no
   host environment variables. Its only host mount is the dedicated task checkout.
-  The Git pointer is read-only. Git metadata stays with the controller.
+  Factory mounts the worktree at `/work` for writing, with its `.git` pointer
+  mounted read-only. The pointer names a directory in the main repository
+  that the container cannot see. Commands such as `git status` and
+  `git rev-parse HEAD` will normally fail. Use checks that can run from
+  checkout files alone. Factory checks the revision on the host.
+  The state directory, approval database, host home, engine socket and
+  host caches stay outside the mounts. Put offline dependencies in the
+  read-only image. There is no network host allowlist.
+* Gate processes use the checkout owner's numeric UID and GID, replacing
+  zero with one. The engine must let that non-root identity write the bind
+  mount. On rootless Linux the engine can map it to a different host UID.
+  Verify write access with the host probes below before running a project.
+  Factory does not change host permissions. The root filesystem is read-only,
+  with temporary storage in `/tmp` and `/worker-home`.
+  The receipt records `image_digest` alongside the limits. Factory inspects each stopped gate
+  before cleanup and records `failure_reason` as `memory_limit` when the
+  engine reports an out-of-memory kill. Exit 137 alone is insufficient.
 * The trusted Codex CLI runs on the host with its own sign-in and network.
   Factory resolves `codex` on PATH once per worker run and follows symlinks.
   Version, login, sandbox, model and implementation commands use that same
@@ -93,7 +173,7 @@ destructive tools covered by the policy check produce a recorded hold. An
 operator must verify the exact target and perform any authorised destructive
 action separately. A worker has no way to approve one. A deliberately launched
 one-shot queue pass or direct `run execute` may still use the host when no
-worker is configured.
+worker is configured and the policy permits `trusted_local`.
 
 ### Host checks with synthetic data
 
@@ -124,6 +204,30 @@ Use a preloaded `alpine:3.22` base. Write a temporary JSON file containing
 ~/.local/bin/cargo-gate factory-gate-containers test --locked --offline --lib \
     isolation::tests::recovery_removes_only_the_recorded_worker -- --ignored --exact
 ```
+
+### Gate boundary and toolchain checks
+
+Point `FACTORY_TEST_WORKER_CONFIG` at a worker JSON file as above. Use a
+preloaded Linux image with `/bin/sh`, Python 3 and a cgroup v2 engine. The toolchain
+smoke test also needs Git, rustc, a linker, Node and PHP on the non-root
+user's PATH. The synthetic provider image alone lacks these tools.
+Run serially on an idle test host. The memory probe sets its own 128 MiB
+limit and verifies it in the cgroup before allocating. The process probe
+sets its own limit of 256 processes. Both overrides apply only in the test
+process and leave the configuration file unchanged.
+
+```sh
+~/.local/bin/cargo-gate factory-gate-containers test --locked --offline --lib \
+    isolation::tests::container_ -- --ignored --nocapture --test-threads=1
+```
+
+Confirm the gate can write its checkout and cannot read host markers or
+reach the engine or network. Check the process and memory results.
+On macOS record the VM memory allocation and compare representative
+project gate durations with trusted local runs on the same revision.
+Use only trusted fixtures for the local comparison. The smoke tests
+exercise the tools with small inputs. Run each project's actual offline
+gates separately with its prepared image.
 
 ### Owner checks with real sign-in
 

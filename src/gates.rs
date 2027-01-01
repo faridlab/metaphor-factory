@@ -14,7 +14,7 @@ use crate::{
     gate_environment::GateEnvironment,
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
-    isolation::{IsolationError, MountAccess, Worker},
+    isolation::{GateLimits, IsolationError, MountAccess, Worker},
     secret_scan::{ScanError, Scanner},
     supervisor::ExecutionError,
 };
@@ -107,6 +107,10 @@ pub struct GateRecord {
     pub environment: String,
     pub outcome: GateOutcome,
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<GateLimits>,
     orcargo: Option<OrcargoOutcome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     environment_variables: Vec<String>,
@@ -133,6 +137,7 @@ pub struct GateDiagnostics {
 #[serde(rename_all = "snake_case")]
 pub enum GateFailure {
     ExitNonzero,
+    MemoryLimit,
     OutputLimit,
     TimedOut,
     Cancelled,
@@ -175,6 +180,8 @@ impl GateRecord {
             environment: environment.to_owned(),
             outcome,
             exit_code,
+            image_digest: None,
+            limits: None,
             environment_variables: Vec::new(),
             orcargo,
             diagnostics: Some(GateDiagnostics {
@@ -469,9 +476,12 @@ impl Gate {
         scanner.check("gate environment", environment)?;
         verify_revision(root, revision)?;
         let mut command = self.command(root)?;
-        let environment_variables = if let Some(worker) = worker {
+        let container = worker
+            .map(|worker| Worker::gate_name().map(|name| (worker, name)))
+            .transpose()?;
+        let environment_variables = if let Some((worker, name)) = &container {
             self.verify_worker()?;
-            command = worker.command(&command, Some(root), MountAccess::ReadWrite)?;
+            command = worker.command(&command, Some(root), MountAccess::Gate(name))?;
             Vec::new()
         } else {
             self.environment_variables.apply(&mut command)
@@ -488,7 +498,62 @@ impl Gate {
         if let Err(error @ ExecutionError::Cleanup { .. }) = check.status {
             return Err(error.into());
         }
-        let (mut outcome, orcargo, mut failure) = match &check.status {
+        let (mut outcome, orcargo, mut failure) = self.check_result(&check);
+        if let Some((worker, name)) = container
+            && failure != Some(GateFailure::Cancelled)
+        {
+            if check.status.is_err() {
+                // Killing the client does not stop a gate from writing during baseline reset.
+                worker.finish()?;
+            } else {
+                match worker.oom_killed(&name) {
+                    Ok(true) => {
+                        outcome = GateOutcome::Failed;
+                        failure = Some(GateFailure::MemoryLimit);
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        outcome = GateOutcome::Unavailable;
+                        failure = Some(GateFailure::Execution);
+                    }
+                }
+            }
+        }
+        // Cancellation and memory kills can leave partial files. Neither can pass or trigger a repair.
+        if !matches!(
+            failure,
+            Some(GateFailure::Cancelled | GateFailure::MemoryLimit)
+        ) {
+            match verify_revision(root, revision) {
+                Err(GateError::StaleRevision) => {
+                    outcome = GateOutcome::Unavailable;
+                    failure = Some(GateFailure::StaleRevision);
+                }
+                result => result?,
+            }
+        }
+        let mut record = GateRecord::from_check(
+            self.name.clone(),
+            revision.clone(),
+            environment,
+            outcome,
+            orcargo,
+            failure,
+            check,
+        )?
+        .with_environment_variables(environment_variables);
+        if let Some(worker) = worker {
+            record.image_digest = Some(worker.image_digest().to_owned());
+            record.limits = Some(worker.limits());
+        }
+        Ok(record)
+    }
+
+    fn check_result(
+        &self,
+        check: &GateCheck<'_>,
+    ) -> (GateOutcome, Option<OrcargoOutcome>, Option<GateFailure>) {
+        match &check.status {
             Err(error) => (
                 GateOutcome::Unavailable,
                 None,
@@ -523,27 +588,7 @@ impl Gate {
                     (outcome, report, failure)
                 }
             },
-        };
-        // Partial files from a cancelled check may not even have UTF-8 names.
-        if failure != Some(GateFailure::Cancelled) {
-            match verify_revision(root, revision) {
-                Err(GateError::StaleRevision) => {
-                    outcome = GateOutcome::Unavailable;
-                    failure = Some(GateFailure::StaleRevision);
-                }
-                result => result?,
-            }
         }
-        Ok(GateRecord::from_check(
-            self.name.clone(),
-            revision.clone(),
-            environment,
-            outcome,
-            orcargo,
-            failure,
-            check,
-        )?
-        .with_environment_variables(environment_variables))
     }
 
     fn command(&self, root: &Path) -> Result<Command, GateError> {

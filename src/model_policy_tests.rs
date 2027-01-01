@@ -134,6 +134,15 @@ fn version_mismatch_and_missing_models_hold_the_preflight() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("version drift was accepted"))?;
     assert!(error.to_string().contains("2.0.0"));
     implementer.version = "1.2.3";
+    let mut required = policy("fixture-reviewer");
+    required["gate_isolation"] = json!("container");
+    let container = Policy::decode(&serde_json::to_vec(&required)?)?;
+    assert!(
+        container
+            .check_providers(&mut implementer, &mut reviewer, &cancel)
+            .is_err()
+    );
+    assert_eq!((implementer.calls.get(), reviewer.calls.get()), (0, 0));
     let unavailable = parsed.check_providers(&mut implementer, &mut reviewer, &cancel);
     let error = unavailable
         .err()
@@ -302,6 +311,8 @@ fn baseline_plan_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
         plan,
         json!({
             "version": 1, "policy": digest, "write_paths": ["src"],
+            "gate_isolation": "trusted_local",
+            "gate_guarantee": "Gates run on the host with the operator's file and network access. Environment filtering does not sandbox code.",
             "timeout_seconds": 30, "implementation_attempts": 1,
             "steps": [
                 {"id":"implement","kind":"implement","name":"Implement with Codex","depends_on":null},

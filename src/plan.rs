@@ -6,10 +6,13 @@ use serde::Serialize;
 
 use crate::gate_environment::{EnvironmentPlan, GateEnvironment};
 use crate::gates::{Baseline, Gate};
+use crate::isolation::{GateIsolation, GateLimits};
 
 #[derive(Serialize)]
 pub struct Plan<'a> {
     version: u32,
+    gate_isolation: GateIsolation,
+    gate_guarantee: String,
     policy: &'a str,
     write_paths: &'a [PathBuf],
     timeout_seconds: u64,
@@ -49,6 +52,27 @@ struct Step<'a> {
     baseline: Option<Baseline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     environment: Option<EnvironmentPlan<'a>>,
+}
+
+impl GateIsolation {
+    fn guarantee(self, limits: Option<GateLimits>) -> String {
+        match self {
+            Self::TrustedLocal => {
+                "Gates run on the host with the operator's file and network access. Environment filtering does not sandbox code.".to_owned()
+            }
+            Self::Container => {
+                let label = if limits.is_some() { "Limits" } else { "Default worker limits" };
+                let GateLimits { memory_mib, cpus, processes } = limits.unwrap_or_default();
+                let cpu_unit = if cpus == 1 { "CPU" } else { "CPUs" };
+                format!(
+                    "Gates run as non-root with no network, a read-only root, a writable worktree and scratch space. \
+                     The host home, engine socket, Factory state directory, approval database and Git metadata directory stay outside the mounts. \
+                     {label} are {memory_mib} MiB of memory with no additional swap, {cpus} {cpu_unit} and {processes} processes. \
+                     Isolation depends on the engine and kernel."
+                )
+            }
+        }
+    }
 }
 
 impl<'a> Plan<'a> {
@@ -120,6 +144,8 @@ impl<'a> Plan<'a> {
         );
         Self {
             version: 1,
+            gate_isolation: GateIsolation::TrustedLocal,
+            gate_guarantee: GateIsolation::TrustedLocal.guarantee(None),
             policy,
             write_paths,
             timeout_seconds,
@@ -135,6 +161,21 @@ impl<'a> Plan<'a> {
         context: Option<&'a crate::workflow::ContextPolicy>,
     ) -> Self {
         self.context = context;
+        self
+    }
+
+    #[must_use]
+    pub fn with_worker_limits(self, limits: GateLimits) -> Self {
+        self.with_isolation(GateIsolation::Container, Some(limits))
+    }
+
+    pub(crate) fn with_isolation(
+        mut self,
+        isolation: GateIsolation,
+        limits: Option<GateLimits>,
+    ) -> Self {
+        self.gate_isolation = isolation;
+        self.gate_guarantee = isolation.guarantee(limits);
         self
     }
 

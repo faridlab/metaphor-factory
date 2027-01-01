@@ -97,6 +97,10 @@ metaphor-factory context explain --task task.md --base "$BASE_COMMIT" --policy p
 
 The defaults are the current directory for `--root`, `HEAD` for `--base` and `.` for `--scope`. Without `--policy`, this preview uses the 64 KiB allowance. See [context snapshots](docs/local-audit.md#context-snapshots) for ranking, exclusions and limits.
 
+Set the top-level policy field `"gate_isolation": "container"` to require the [offline worker](docs/continuation.md#isolated-workers) for every native gate, including baselines and repairs. A missing worker, engine or pinned image holds the run before provider checks. Codex and Claude keep their host sign-ins. The plan shows the gate level and its limits.
+
+Omitting the field or choosing `"trusted_local"` permits gates to run with the operator's file and network access. A configured `unattended_worker` still enforces container gates for every policy. Container gates default to 4096 MiB of memory, 4 CPUs and 1024 processes. For a larger Rust link step, set `"limits": {"memory_mib": 8192}` inside `unattended_worker` in `factory.json`. See the [worker example and ranges](docs/continuation.md#gate-limits). A preview without a worker configuration labels the container limits as defaults.
+
 Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
 Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
 
