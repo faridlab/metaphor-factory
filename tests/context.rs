@@ -152,6 +152,299 @@ mod selection {
         )?)
     }
 
+    fn policy(settings: &Value) -> Result<metaphor_factory::workflow::Policy> {
+        Ok(metaphor_factory::workflow::Policy::decode(
+            &serde_json::to_vec(&serde_json::json!({
+                "version":1, "write_paths":["src/ledger.rs"], "timeout_seconds":10, "attempts":1,
+                "gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],
+                "context":settings
+            }))?,
+        )?)
+    }
+
+    #[test]
+    fn decisions_use_base_paths_status_and_a_bounded_safe_extract() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let records = root.join("adr");
+        fs::create_dir(&records)?;
+        for file in
+            fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/decisions"))?
+        {
+            let file = file?;
+            fs::copy(file.path(), records.join(file.file_name()))?;
+        }
+        for (name, body) in [
+            (
+                "0005-tenancy.md",
+                "Status: Superseded by ADR-0001\n\n## Decision\n\nObsolete.",
+            ),
+            (
+                "0006-tenancy.md",
+                "Status: Draft\n\n## Decision\n\nUnfinished.",
+            ),
+            (
+                "0007-tenancy.md",
+                "Status: Proposed\n\n## Decision\n\nPending.",
+            ),
+            (
+                "0008-tenancy.md",
+                "Status: Accepted\n\n## Decision\n\napi_key = 'example123456'",
+            ),
+        ] {
+            fs::write(records.join(name), body)?;
+        }
+        fs::write(
+            root.join("rust-rules.md"),
+            format!(
+                "# Rust rules\n\n## NS01: Types\n\nUse types.\n\n{}\n",
+                "Do not split this paragraph. ".repeat(200)
+            ),
+        )?;
+        git(root, &["add", "."])?;
+        git(root, &["commit", "-qm", "Guidance"])?;
+        let base = git(root, &["rev-parse", "HEAD"])?;
+        fs::write(records.join("0001-fence.md"), "dirty")?;
+        let enabled = policy(&serde_json::json!({"decision_paths":["adr","rust-rules.md"]}))?;
+        let task = "Update tenancy. See adr/0003-rejected.md";
+        let result =
+            enabled.implementation_context(root, Path::new("."), base.trim(), task, None)?;
+        let snapshot = serde_json::to_value(&result.snapshot)?;
+        let records = snapshot["decisions"].as_array().unwrap();
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(records[0]["id"], "ADR-0001");
+        assert_eq!(records[0]["commit"], base.trim());
+        assert_eq!(records[0]["reason"], "affected path");
+        assert_eq!(records[1]["status"], "status unknown");
+        assert!(
+            result
+                .prompt
+                .contains("Filter every ledger query by tenant.")
+        );
+        assert!(result.prompt.contains("Use types."));
+        for absent in [
+            "dirty",
+            "Historical background",
+            "More indexes",
+            "Old global",
+            "Trust the client",
+            "Do not split",
+            "example123456",
+        ] {
+            assert!(!result.prompt.contains(absent), "{absent}");
+        }
+        assert_eq!(
+            result.snapshot.layer_bytes.values().sum::<usize>(),
+            result.prompt.len()
+        );
+        assert!(result.snapshot.layer_bytes["decisions"] <= 8192);
+        assert!(!snapshot.to_string().contains("Filter every"));
+        for invalid in ["", "../adr", "/tmp/adr"] {
+            assert!(policy(&serde_json::json!({"decision_paths":[invalid]})).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rules_from_one_page_compete_by_id_across_the_source() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        fs::write(
+            root.join("rust-rules.md"),
+            "# Rust rules\n\n## NS01: Types\n\nUse types.\n\n## NS02: Parsing\n\nHandle errors.",
+        )?;
+        fs::write(
+            root.join("rust-supplement.md"),
+            "# NS01: Types\n\nUse types.",
+        )?;
+        git(root, &["add", "."])?;
+        git(root, &["commit", "-qm", "Rule pages"])?;
+        let enabled =
+            policy(&serde_json::json!({"decision_paths":["rust-rules.md","rust-supplement.md"]}))?;
+        let result = enabled.implementation_context(
+            root,
+            Path::new("."),
+            "HEAD",
+            "Check NS01 and NS02",
+            None,
+        )?;
+        let ids: Vec<_> = result
+            .snapshot
+            .decisions
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["NS01", "NS02"]);
+        assert!(
+            result
+                .snapshot
+                .decisions
+                .iter()
+                .all(|record| record.path == "rust-rules.md")
+        );
+        assert!(result.prompt.contains("Handle errors."));
+        Ok(())
+    }
+
+    #[test]
+    fn status_sections_exclude_rejected_and_superseded_records() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let records = root.join("adr");
+        fs::create_dir(&records)?;
+        for file in fs::read_dir(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/decision-sections"),
+        )? {
+            let file = file?;
+            fs::copy(file.path(), records.join(file.file_name()))?;
+        }
+        fs::write(
+            records.join("0012-previous.md"),
+            "# ADR-0012: Audit\n\nStatus: Accepted\n\n## Decision\n\nLog to a file.",
+        )?;
+        git(root, &["add", "."])?;
+        git(root, &["commit", "-qm", "Status sections"])?;
+        let enabled = policy(&serde_json::json!({"decision_paths":["adr"]}))?;
+        let result =
+            enabled.implementation_context(root, Path::new("."), "HEAD", "Change audit", None)?;
+        let selected = &result.snapshot.decisions;
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, "ADR-0011");
+        assert_eq!(selected[0].status, "Accepted");
+        assert!(result.prompt.contains("Log in the same transaction."));
+        Ok(())
+    }
+
+    #[test]
+    fn decisions_share_the_budget_and_are_off_by_default() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        for index in 1..=8 {
+            let path = root.join(format!("docs/decisions/{index:04}-tenancy.md"));
+            fs::write(
+                path,
+                format!(
+                    "Status: Active\n\n## Decision\n\n{}\n",
+                    "Read the scope. ".repeat(85)
+                ),
+            )?;
+        }
+        git(root, &["add", "."])?;
+        git(root, &["commit", "-qm", "Add standards"])?;
+        let task = "Change tenancy";
+        let assemble = |settings: &Value| {
+            policy(settings)?
+                .implementation_context(root, Path::new("."), "HEAD", task, None)
+                .map_err(anyhow::Error::from)
+        };
+        let defaults = select(root, "HEAD", task, context::DEFAULT_BUDGET)?;
+        let no_sources = assemble(&serde_json::json!({}))?;
+        assert_eq!(no_sources.prompt, defaults.prompt);
+        assert_eq!(
+            no_sources.snapshot.context_hash,
+            defaults.snapshot.context_hash
+        );
+        assert!(
+            serde_json::to_value(&no_sources.snapshot)?
+                .get("decisions")
+                .is_none()
+        );
+        let required = select(root, "HEAD", task, 0)?;
+        let zero =
+            assemble(&serde_json::json!({"budget_bytes":0,"decision_paths":["docs/decisions"]}))?;
+        assert_eq!(zero.prompt, required.prompt);
+        let full = assemble(&serde_json::json!({"decision_paths":["docs/decisions"]}))?;
+        assert_eq!(full.snapshot.decisions.len(), 5);
+        assert!(full.snapshot.layer_bytes["decisions"] <= 8192);
+        let small = assemble(
+            &serde_json::json!({"budget_bytes":2048,"decision_paths":["docs/decisions"]}),
+        )?;
+        assert_eq!(small.snapshot.decisions.len(), 1);
+        assert!(small.prompt.len() <= required.prompt.len() + 2048);
+        assert!(assemble(&serde_json::json!({"decision_sources":["unknown"]})).is_err());
+        Ok(())
+    }
+
+    fn explain_external(repo: &Path, commit: &str, paths: &[&str]) -> Result<Value> {
+        let project = fixture()?;
+        let root = project.path();
+        fs::write(
+            root.join("factory.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version":1, "state_dir":"state",
+                "decision_sources":{"handbook":{"root":repo,"commit":commit,"paths":paths}}
+            }))?,
+        )?;
+        fs::write(
+            root.join("policy.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version":1,"write_paths":["src/tenancy.rs"],"timeout_seconds":10,"attempts":1,
+                "gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],
+                "context":{"decision_sources":["handbook"]}
+            }))?,
+        )?;
+        fs::write(root.join("task"), "Change tenancy in src/tenancy.rs")?;
+        let output = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(root)
+            .args([
+                "context",
+                "explain",
+                "--task",
+                "task",
+                "--policy",
+                "policy.json",
+            ])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    }
+
+    #[test]
+    fn explain_pins_an_operator_source_even_after_head_moves() -> Result<()> {
+        let source = fixture()?;
+        let root = source.path();
+        let path = "docs/decisions/0042-format.md";
+        fs::write(
+            root.join(path),
+            "# ADR-0042: Tenancy\n\nStatus: Accepted\n\n## Decision\n\nScope queries.",
+        )?;
+        git(root, &["commit", "-qam", "Decision"])?;
+        let commit = git(root, &["rev-parse", "HEAD"])?;
+        git(root, &["rm", "-q", path])?;
+        git(root, &["commit", "-qm", "Remove"])?;
+        let snapshot = explain_external(root, commit.trim(), &[path])?;
+        assert_eq!(snapshot["decisions"][0]["source"], "handbook");
+        assert_eq!(snapshot["decisions"][0]["commit"], commit.trim());
+        assert_eq!(snapshot["decisions"][0]["id"], "ADR-0042");
+        assert!(!snapshot.to_string().contains(root.to_str().unwrap()));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a local Metaphora checkout at the specified commit"]
+    fn metaphor_handbook_at_pinned_commit() -> Result<()> {
+        let root = std::env::var("METAPHORA_ROOT")?;
+        let commit = std::env::var("METAPHORA_COMMIT")?;
+        let snapshot = explain_external(
+            Path::new(&root),
+            &commit,
+            &["docs/handbook/adr", "docs/handbook/rust-rules.md"],
+        )?;
+        let records = snapshot["decisions"].as_array().unwrap();
+        eprintln!("{records:#?}");
+        assert!(records.iter().any(|r| r["id"] == "ADR-0029"));
+        assert!(records.iter().all(|r| r["commit"] == commit
+            && !matches!(
+                r["id"].as_str(),
+                Some("ADR-0006" | "ADR-0012" | "ADR-0014" | "ADR-0028" | "ADR-0037")
+            )));
+        Ok(())
+    }
+
     #[test]
     fn committed_selection_is_repeatable_and_exclusions_are_safe() -> Result<()> {
         let dir = fixture()?;

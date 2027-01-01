@@ -552,8 +552,7 @@ pub(super) fn with_slot<T>(
     )
     .and_then(|slot| execute(Some(&slot)));
     // A process group that could still be running keeps its full reservation.
-    if crate::safety::check().is_ok()
-        && !result.as_ref().is_err_and(WorkflowError::unconfirmed_stop)
+    if !result.as_ref().is_err_and(WorkflowError::unconfirmed_stop)
         && let Err(error) = cleanup(store, input.run, Some(input.policy))
     {
         // Report cleanup independently so neither the review nor the original
@@ -695,6 +694,7 @@ impl Slot {
         policy: Option<&Policy>,
     ) -> Result<(), WorkflowError> {
         if let Some(path) = &self.removal_policy {
+            crate::safety::check()?;
             // Recovery reads the approved policy again. Never run a command from a cleanup record.
             let restored;
             let policy = if let Some(policy) = policy {

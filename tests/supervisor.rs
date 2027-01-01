@@ -25,6 +25,7 @@ struct OfflineProvider<'a> {
 impl Adapter for OfflineProvider<'_> {
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         Ok(Capabilities {
+            features: metaphor_factory::provider::Features::default(),
             version: "test".to_owned(),
             roles: vec![Role::Implement, Role::Review],
             authentication: AuthStatus::Unknown,

@@ -149,6 +149,41 @@ fn independent_issues_form_one_stable_group_with_links() -> Result<()> {
 }
 
 #[test]
+fn citation_warnings_do_not_split_a_repeated_finding() -> Result<()> {
+    let h = History::new()?;
+    let id = h.repeated()?;
+    h.db.execute(
+        "UPDATE review_findings SET summary='[unverified decision citation] ' || summary WHERE attempt_id=4",
+        [],
+    )?;
+    let groups = h.groups()?;
+    assert_eq!(groups[0]["id"], id);
+    assert_eq!(groups[0]["cases"], 3);
+    Ok(())
+}
+
+#[test]
+fn intermediate_reviews_count_once_per_issue_even_after_a_clean_review() -> Result<()> {
+    let h = History::new()?;
+    let id = h.repeated()?;
+    h.db.execute_batch(
+        "INSERT INTO attempts(id,run_id,status,role,finished_at) VALUES
+             (6,5,'completed','review','2020-01-06'),
+             (7,5,'completed','review','2020-01-07');
+         INSERT INTO review_findings(attempt_id,id,severity,category,anchored,summary,failure_scenario,suggested_fix)
+             SELECT 6,id,severity,category,anchored,summary,failure_scenario,suggested_fix
+             FROM review_findings WHERE attempt_id=5;
+         UPDATE reviews SET attempt_id=7, findings=0 WHERE run_id=5;",
+    )?;
+    let groups = h.groups()?;
+    assert_eq!(groups[0]["id"], id);
+    assert_eq!(groups[0]["cases"], 3);
+    assert_eq!(groups[0]["evidence"].as_array().map(Vec::len), Some(3));
+    assert_eq!(groups[0]["evidence"][2]["attempt"], 5);
+    Ok(())
+}
+
+#[test]
 fn older_attempts_keep_their_links_and_rejected_findings_do_not_count() -> Result<()> {
     let h = History::new()?;
     let id = h.repeated()?;

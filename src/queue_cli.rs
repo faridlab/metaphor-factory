@@ -746,11 +746,17 @@ fn execution_result(
 ) -> anyhow::Result<serde_json::Value> {
     let id = entry.run;
     match result {
-        Ok(ready) => Ok(json!({
-            "run_id": id,
-            "status": store.run(id)?.status,
-            "tested_revision": ready.tested,
-        })),
+        Ok(ready) => {
+            let mut output = json!({
+                "run_id": id,
+                "status": store.run(id)?.status,
+                "tested_revision": ready.tested,
+            });
+            if let Some(note) = ready.draft_decision_for_owner {
+                output["draft_decision_for_owner"] = json!(note);
+            }
+            Ok(output)
+        }
         Err(error)
             if matches!(
                 error.downcast_ref::<WorkflowError>(),

@@ -62,6 +62,33 @@ fn failures_count_distinct_runs_and_reset_the_streak() -> anyhow::Result<()> {
 }
 
 #[test]
+fn account_failures_group_by_adapter_across_provider_ids() -> anyhow::Result<()> {
+    use crate::{provider::ProviderError, supervisor::ExecutionError, workflow::WorkflowError};
+    let dir = tempfile::tempdir()?;
+    let _scope = enter(dir.path(), &Watchdog::default(), None);
+    let registry: crate::registry::Registry = serde_json::from_str(
+        r#"[
+        {"id":"east","adapter":"codex","roles":["implement"]},
+        {"id":"west","adapter":"codex","roles":["implement"]},
+        {"id":"other","adapter":"claude","roles":["review"]}
+    ]"#,
+    )?;
+    let signature = |index: usize, id: &str| -> io::Result<String> {
+        begin_provider(&registry.entries()[index].install())?;
+        Ok(failure_signature(&WorkflowError::ProviderCompatibility(
+            ExecutionError::Protocol(ProviderError::Compatibility {
+                provider: id.into(),
+                model: "fixture".into(),
+                reason: "sign-in required",
+            }),
+        )))
+    };
+    assert_eq!(signature(0, "east")?, signature(1, "west")?);
+    assert_ne!(signature(0, "east")?, signature(2, "other")?);
+    Ok(())
+}
+
+#[test]
 fn repeated_steps_compare_inputs_without_recording_them() {
     let mut steps = Steps::default();
     let a =

@@ -18,11 +18,17 @@ pub(crate) struct Config {
     #[serde(default)]
     pub(crate) watchdog: metaphor_factory::safety::Watchdog,
     #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) providers: metaphor_factory::registry::Registry,
+    #[cfg(unix)]
     #[serde(default, alias = "limits")]
     pub(crate) provider_limits: metaphor_factory::limits::Limits,
     #[cfg(unix)]
     #[serde(default)]
     pub(crate) decision_limits: crate::queue_cli::DecisionLimits,
+    #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) decision_sources: BTreeMap<String, metaphor_factory::workflow::DecisionSource>,
     #[cfg(unix)]
     #[serde(default)]
     pub(crate) resource_limits: metaphor_factory::workflow::ResourceLimits,
@@ -80,6 +86,10 @@ impl Config {
         }
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
+        #[cfg(unix)]
+        for source in config.decision_sources.values_mut() {
+            source.root = parent.join(&source.root);
+        }
         for workspace in config.workspaces.values_mut() {
             workspace.root = parent.join(&workspace.root);
         }

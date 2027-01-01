@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::provider::{
-    Activity, Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError,
-    ProviderExecution, Request, Role, Usage, provider_process,
+    Activity, Adapter, AuthStatus, Capabilities, Event, Features, Invocation, ProviderError,
+    ProviderExecution, Request, Role, Support, Usage, provider_process,
 };
 
 use crate::model_policy::{ModelSelection, Provider};
@@ -44,9 +44,11 @@ const REVIEW_SCHEMA: &str = r#"{
 
 #[derive(Default)]
 pub struct Claude {
+    executable: Option<String>,
     execution: ProviderExecution,
     reads: Option<Reads>,
     require_criteria: bool,
+    require_resolutions: bool,
 }
 
 #[cfg(unix)]
@@ -130,12 +132,32 @@ fn supports_context(help: &str) -> bool {
             .contains("confines the file tools to the working directories")
 }
 
+impl Claude {
+    #[cfg(unix)]
+    pub(crate) fn new(executable: Option<String>) -> Self {
+        Self {
+            executable,
+            ..Self::default()
+        }
+    }
+}
+
 impl Adapter for Claude {
+    fn permission_profile(&self, _preflight: bool) -> &'static str {
+        if self.reads.is_some() {
+            "filtered-read-only"
+        } else {
+            "tools-disabled"
+        }
+    }
+
     fn context_reviewer(&self) -> Result<Self, ProviderError> {
         Ok(Self {
+            executable: self.executable.clone(),
             execution: self.execution.clone(),
             reads: Some(Reads::default()),
             require_criteria: self.require_criteria,
+            require_resolutions: self.require_resolutions,
         })
     }
 
@@ -151,6 +173,10 @@ impl Adapter for Claude {
         self.require_criteria = enabled;
     }
 
+    fn require_resolutions(&mut self, enabled: bool) {
+        self.require_resolutions = enabled;
+    }
+
     fn probe(&self) -> Result<Capabilities, ProviderError> {
         self.probe_with_limits(Duration::from_secs(30), &AtomicBool::new(false))
     }
@@ -161,7 +187,7 @@ impl Adapter for Claude {
         cancel: &AtomicBool,
     ) -> Result<Capabilities, ProviderError> {
         let probe = |args: &[&str]| {
-            let mut probe = command();
+            let mut probe = command(self.executable.as_deref());
             if self.reads.is_some() {
                 probe.env("CLAUDE_CODE_SAFE_MODE", "1");
             }
@@ -204,7 +230,7 @@ impl Adapter for Claude {
             _ => AuthStatus::Unknown,
         };
         let roles = if available {
-            vec![Role::Review]
+            Provider::Claude.roles().to_vec()
         } else {
             Vec::new()
         };
@@ -212,6 +238,16 @@ impl Adapter for Claude {
             version: version.to_owned(),
             roles,
             authentication,
+            features: Features {
+                structured_output: if help.contains("--json-schema") {
+                    Support::Supported
+                } else {
+                    Support::Unsupported
+                },
+                resume: Support::Unsupported,
+                usage: Support::Supported,
+                model_selection: Support::Supported,
+            },
         })
     }
 
@@ -349,8 +385,26 @@ impl Claude {
         request: &Request<'_>,
         selection: Option<&ModelSelection>,
     ) -> Result<Invocation, ProviderError> {
-        let schema = self.require_criteria.then(criteria_schema).transpose()?;
-        let mut command = command();
+        if request.role != Role::Review {
+            return Err(ProviderError::UnsupportedRole(request.role));
+        }
+        let mut schema = self.require_criteria.then(criteria_schema).transpose()?;
+        if self.require_resolutions {
+            let mut extended: Value =
+                serde_json::from_str(schema.as_deref().unwrap_or(REVIEW_SCHEMA))?;
+            extended["required"]
+                .as_array_mut()
+                .ok_or(ProviderError::InvalidField("required"))?
+                .push(Value::from("resolutions"));
+            extended["properties"]["resolutions"] = serde_json::json!({
+                "type":"array","items":{
+                    "type":"object","required":["id","status"],"additionalProperties":false,
+                    "properties":{"id":{"type":"string"},"status":{"enum":["fixed","still_open"]}}
+                }
+            });
+            schema = Some(serde_json::to_string(&extended)?);
+        }
+        let mut command = command(self.executable.as_deref());
         command
             .args([
                 "--print",
@@ -465,9 +519,9 @@ fn activity(block: &Value) -> Option<Event> {
     }
 }
 
-fn command() -> Command {
+fn command(executable: Option<&str>) -> Command {
     provider_process(
-        EXECUTABLE,
+        executable.unwrap_or(EXECUTABLE),
         &[
             "CLAUDE_CONFIG_DIR",
             "CLAUDE_CODE_OAUTH_TOKEN",
@@ -524,6 +578,35 @@ mod tests {
         );
         let legacy = r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"done","findings":[]}}"#;
         assert!(reviewer.decode(legacy).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn follow_up_schema_requires_resolutions_alongside_optional_criteria() -> anyhow::Result<()> {
+        let mut adapter = Claude::default();
+        adapter.require_resolutions(true);
+        for criteria in [false, true] {
+            adapter.require_criteria(criteria);
+            let reviewer = adapter.context_reviewer()?;
+            let invocation = reviewer.invocation(
+                &Request {
+                    role: Role::Review,
+                    checkout: std::path::Path::new("."),
+                    prompt: "follow up",
+                },
+                None,
+            )?;
+            let mut args = invocation.command.get_args();
+            args.find(|arg| *arg == "--json-schema").unwrap();
+            let schema: Value = serde_json::from_str(args.next().unwrap().to_str().unwrap())?;
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.iter().any(|field| field == "resolutions"));
+            assert_eq!(required.iter().any(|field| field == "criteria"), criteria);
+            assert_eq!(
+                schema["properties"]["resolutions"]["items"]["properties"]["status"]["enum"],
+                serde_json::json!(["fixed", "still_open"])
+            );
+        }
         Ok(())
     }
 

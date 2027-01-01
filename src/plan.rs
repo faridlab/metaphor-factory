@@ -33,6 +33,10 @@ pub struct Plan<'a> {
 #[derive(Serialize)]
 struct RepairPlan {
     gate_attempts: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_rounds: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_implementation_attempts: Option<u8>,
     rounds: Vec<u8>,
     on_repairable_failure: &'static str,
 }
@@ -41,6 +45,7 @@ struct RepairPlan {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StepKind {
     Implement,
+    DependencyReview,
     NativeGate,
     OrcargoGate,
     Review,
@@ -81,12 +86,18 @@ impl GateIsolation {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Implementation {
+    pub attempts: u8,
+    pub dependency_review: bool,
+}
+
 impl<'a> Plan<'a> {
     pub(crate) fn sequential(
         policy: &'a str,
         write_paths: &'a [PathBuf],
         timeout_seconds: u64,
-        implementation_attempts: u8,
+        implementation: Implementation,
         gates: &'a [Gate],
         completion: Option<&'a GateEnvironment>,
         check_shell: bool,
@@ -112,6 +123,16 @@ impl<'a> Plan<'a> {
             None,
             None,
         );
+        if implementation.dependency_review {
+            append(
+                &mut steps,
+                "dependency-review".to_owned(),
+                StepKind::DependencyReview,
+                "Check dependency changes before gates",
+                None,
+                None,
+            );
+        }
         for (index, gate) in gates.iter().enumerate() {
             append(
                 &mut steps,
@@ -155,7 +176,7 @@ impl<'a> Plan<'a> {
             policy,
             write_paths,
             timeout_seconds,
-            implementation_attempts,
+            implementation_attempts: implementation.attempts,
             remediation: None,
             slot: None,
             gate_resources: BTreeMap::new(),
@@ -197,11 +218,18 @@ impl<'a> Plan<'a> {
         self
     }
 
-    pub(crate) fn with_remediation(mut self, gate_attempts: u8) -> Self {
-        self.remediation = (gate_attempts > 0).then(|| RepairPlan {
+    pub(crate) fn with_remediation(mut self, gate_attempts: u8, review_rounds: u8) -> Self {
+        let maximum = 1 + gate_attempts + review_rounds;
+        self.remediation = (maximum > 1).then(|| RepairPlan {
             gate_attempts,
-            rounds: (1..=gate_attempts + 1).collect(),
-            on_repairable_failure: "Repair in the same worktree and restart at gate-0. Review only the final passing revision.",
+            review_rounds: (review_rounds > 0).then_some(review_rounds),
+            max_implementation_attempts: (review_rounds > 0).then_some(maximum * self.implementation_attempts),
+            rounds: (1..=maximum).collect(),
+            on_repairable_failure: if review_rounds > 0 {
+                "Repair failed gates or blocking findings in the same worktree. Restart at gate-0 and review each passing revision. Gate repairs share one budget."
+            } else {
+                "Repair in the same worktree and restart at gate-0. Review only the final passing revision."
+            },
         });
         self
     }

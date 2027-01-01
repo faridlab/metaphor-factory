@@ -2,12 +2,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use metaphor_factory::{
-    claude::Claude,
-    codex::Codex,
     context,
     dit::Tracker,
     handoff::Revision,
     isolation::{IsolationError, Worker},
+    provider::Adapter,
+    registry::Entry,
     run::RunId,
     store::Store,
     workflow::{self, Inputs, Policy, ReviewReady},
@@ -21,6 +21,7 @@ pub(crate) struct Prepared<'a> {
     spec: &'a ExecutionSpec,
     selected: Selection<'a>,
     policy: Policy,
+    providers: [&'a Entry; 2],
     policy_digest: [u8; 32],
     task: String,
     base: Revision,
@@ -32,11 +33,13 @@ impl<'a> Prepared<'a> {
         let policy = read_input(&spec.policy)?;
         let mut decoded = Policy::decode(&policy)?;
         decoded.set_resource_limits(&config.resource_limits)?;
+        decoded.bind_decision_sources(&config.decision_sources)?;
         decoded.bind_path(&selected.project_root, &spec.policy)?;
         Ok(Self {
             config,
             spec,
             selected,
+            providers: decoded.resolve_providers(&config.providers)?,
             policy: decoded,
             policy_digest: Sha256::digest(&policy).into(),
             task: String::from_utf8(read_input(&spec.task)?)?,
@@ -53,9 +56,17 @@ impl<'a> Prepared<'a> {
         let target = serde_json::to_vec(&self.selected)?;
         let mut digest = Sha256::new();
         digest.update(self.policy_digest);
+        if self.config.providers.is_explicit() {
+            digest.update(Sha256::digest(serde_json::to_vec(&self.providers)?));
+        }
         digest.update(Sha256::digest(&self.task));
         digest.update(Sha256::digest(target));
         digest.update(Sha256::digest(orcargo.as_deref().unwrap_or_default()));
+        for name in self.policy.decision_sources() {
+            digest.update(Sha256::digest(serde_json::to_vec(
+                &self.config.decision_sources[name],
+            )?));
+        }
         Ok(digest.finalize().into())
     }
 
@@ -76,7 +87,7 @@ impl<'a> Prepared<'a> {
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
         }
-        store.check_providers_available()?;
+        store.check_providers_available(self.providers.map(|entry| Some(entry.adapter)))?;
         let worker = self
             .config
             .unattended_worker
@@ -110,17 +121,16 @@ impl<'a> Prepared<'a> {
         };
         // The sandbox probe starts Codex. Criteria runs defer it until the
         // workflow has stored the requirements from the claimed issue.
-        let mut implementation = if worker.is_some() && !self.policy.requires_criteria() {
-            Codex::verified_host(self.config.state_dir(), tracker, cancel)?
-        } else {
-            Codex::default()
-        };
+        let [mut implementation, mut reviewer] = self.providers.map(Entry::install);
+        if worker.is_some() && !self.policy.requires_criteria() {
+            implementation.verify_worker_host(self.config.state_dir(), tracker, cancel)?;
+        }
         Ok(execute(
             store,
             tracker,
             &inputs,
             &mut implementation,
-            &mut Claude::default(),
+            &mut reviewer,
             cancel,
         )?)
     }
@@ -166,7 +176,7 @@ impl<'a> Prepared<'a> {
     }
 }
 
-pub(crate) fn check_providers(policy: &Policy, config: &std::path::Path) -> anyhow::Result<()> {
+pub(crate) fn check_providers(policy: &mut Policy, config: &std::path::Path) -> anyhow::Result<()> {
     let config = (policy.requires_container() || config.try_exists()?)
         .then(|| Config::load(config))
         .transpose()?;
@@ -175,15 +185,19 @@ pub(crate) fn check_providers(policy: &Policy, config: &std::path::Path) -> anyh
     let cancel = cancellation(false)?;
     let worker = if policy.requires_container() {
         config
-            .and_then(|cfg| cfg.unattended_worker)
+            .as_ref()
+            .and_then(|config| config.unattended_worker.as_ref())
             .map(|cfg| cfg.open_with_cancel(&cancel))
             .transpose()?
     } else {
         None
     };
+    let registry = config.map(|config| config.providers).unwrap_or_default();
+    let [mut implementation, mut reviewer] =
+        policy.resolve_providers(&registry)?.map(Entry::install);
     policy.check_providers_with_worker(
-        &mut Codex::default(),
-        &mut Claude::default(),
+        &mut implementation,
+        &mut reviewer,
         &cancel,
         worker.as_ref(),
     )?;

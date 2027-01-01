@@ -1201,6 +1201,26 @@ def second_project(group):
         for name, path in (("example", "source"), ("second", "second"))})
 
 # Stop a direct provider and an isolated gate in a concurrent scheduled pass.
+def recorded_groups(state):
+    groups = set()
+    for record in (state / "groups").glob("group-*"):
+        try:
+            fields = record.read_text().split()
+        except FileNotFoundError:
+            continue
+        if fields:
+            groups.add(int(fields[0]))
+    return groups
+
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
 env["PATH"] = clean_path
 drill = member("emergency")
 second_project(drill)
@@ -1223,11 +1243,18 @@ try:
             container = containers / ("a" * 64)
             wait_for((root / "started").exists, "direct provider never started")
             wait_for(container.exists, "scheduled gate never started")
+            state = drill[0] / "state"
+            wait_for(lambda: len(recorded_groups(state)) >= 2, "missing provider or gate group")
+            groups = recorded_groups(state)
+            assert len(groups) >= 2 and all(map(group_alive, groups))
             start = time.monotonic()
             obj(drill, "stop", "--all", "--reason", "drill")
             response, errors = scheduled.communicate(timeout=10)
             assert scheduled.returncode == 0 and b"drill" in response, errors
             provider.communicate(timeout=10)
+            while any(map(group_alive, groups)) and time.monotonic() - start < 10:
+                time.sleep(0.01)
+            assert not any(map(group_alive, groups)), groups
             assert time.monotonic() - start < 10 and not container.exists()
             assert obj(drill, "queue", "work", "--scheduled", "--intake", "missing.json")["stop_reason"] == "drill"
             assert obj(drill, "run", "attempts", implementing)[-1]["status"] == "cancelled"

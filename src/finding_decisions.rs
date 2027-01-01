@@ -1,4 +1,4 @@
-//! Owner decisions tied to a finding in one exact review.
+//! Owner decisions tied to a finding on one exact revision.
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -48,7 +48,7 @@ pub struct Decision {
 }
 
 impl Store {
-    /// Record an explicit decision for one finding in the latest clean review.
+    /// Record an explicit decision for one finding in the latest clean review or dependency hold.
     /// # Errors
     /// Returns an error for stale or approved reviews, missing input, or an incompatible existing decision.
     pub fn decide_finding(
@@ -71,8 +71,17 @@ impl Store {
         scanner.check("decision reason", reason)?;
         let tx = self.connection.unchecked_transaction()?;
         let (attempt, policy, checkout, severity, summary) = tx.query_row(
-            "SELECT r.attempt_id, r.policy, r.worktree, f.severity, f.summary
-             FROM reviews r JOIN review_findings f ON f.attempt_id = r.attempt_id
+            "WITH receipts AS (
+                 SELECT run_id, attempt_id, revision, policy, worktree FROM reviews WHERE run_id = ?1
+                 UNION ALL
+                 SELECT a.run_id, h.attempt_id, h.revision, h.policy, h.worktree
+                 FROM dependency_holds h JOIN attempts a ON a.id = h.attempt_id
+                 JOIN runs u ON u.id = a.run_id
+                 WHERE a.run_id = ?1 AND a.role = 'implement' AND a.status = 'completed'
+                   AND u.status = 'gate_held'
+             )
+             SELECT r.attempt_id, r.policy, r.worktree, f.severity, f.summary
+             FROM receipts r JOIN review_findings f ON f.attempt_id = r.attempt_id
              WHERE r.run_id = ?1 AND f.id = ?2 AND r.revision = ?3 AND f.status = 'open'
                AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)
                AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = ?1 AND a.attempt_id = r.attempt_id)",
@@ -80,6 +89,7 @@ impl Store {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
         ).optional()?.ok_or(ApprovalError::FindingUnavailable)?;
+        self.require_final_review(run, attempt)?;
         verify_checkout(Path::new(&checkout), input.revision.as_str())?;
         if input.finding.starts_with("ac-") && matches!(input.disposition, Disposition::Reject) {
             return Err(ApprovalError::CriterionDecision);
@@ -104,12 +114,14 @@ impl Store {
             params![attempt, input.finding],
             |row| row.get(0),
         )?;
+        // A decision on an implementation attempt can only inform a later run.
         let blocking = tx.query_row(
-            "SELECT COALESCE(blocking_findings, findings) FROM reviews WHERE run_id = ?1",
-            [run.get()],
+            "SELECT COALESCE(blocking_findings, findings) FROM reviews WHERE run_id = ?1 AND attempt_id = ?2",
+            params![run.get(), attempt],
             |row| row.get(0),
-        )?;
-        if unresolved(&tx, attempt, input.revision.as_str(), &policy, blocking)? == 0
+        ).optional()?;
+        if let Some(blocking) = blocking
+            && unresolved(&tx, attempt, input.revision.as_str(), &policy, blocking)? == 0
             && self.completion_satisfied(run, input.revision.as_str())?
         {
             tx.execute("UPDATE runs SET status = 'awaiting_approval' WHERE id = ?1 AND status = 'changes_required'", [run.get()])?;

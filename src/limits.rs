@@ -9,7 +9,9 @@ use thiserror::Error;
 use crate::run::{RunId, RunStatus};
 use crate::store::{Store, StoreError};
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Run,
@@ -29,7 +31,7 @@ impl fmt::Display for Scope {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     attempts: Option<u64>,
@@ -134,6 +136,7 @@ fn totals(
     project: &str,
     now: i64,
     limits: &Limits,
+    provider_id: Option<&str>,
 ) -> rusqlite::Result<BTreeMap<Scope, Total>> {
     let midnight: i64 = db.query_row(
         "SELECT unixepoch(?1,'unixepoch','localtime','start of day','utc')",
@@ -150,7 +153,9 @@ fn totals(
          FROM attempts a JOIN runs r ON r.id=a.run_id JOIN runs current_run ON current_run.id=?1
          LEFT JOIN attempt_usage u ON u.attempt_id=a.id
          LEFT JOIN attempt_timeouts t ON t.attempt_id=a.id
-         WHERE a.status != 'not_started' AND (
+         WHERE a.status != 'not_started'
+           AND (?8 IS NULL OR EXISTS (SELECT 1 FROM attempt_models m WHERE m.attempt_id=a.id AND m.provider=?8))
+           AND (
             (?3 AND a.run_id=?1) OR (?4 AND r.tracker=current_run.tracker AND r.issue=current_run.issue)
             OR (?5 AND u.project=?2) OR (?6 AND (a.finished_at IS NULL OR unixepoch(a.finished_at)>=?7)))")?;
     let mut rows = query.query(params![
@@ -160,7 +165,8 @@ fn totals(
         limits.contains_key(&Scope::Issue),
         limits.contains_key(&Scope::Project),
         limits.contains_key(&Scope::Day),
-        midnight
+        midnight,
+        provider_id
     ])?;
     while let Some(row) = rows.next()? {
         let start: i64 = row.get(3)?;
@@ -258,10 +264,15 @@ impl Store {
     ///
     /// # Errors
     /// Returns the provider and deadline if a cooldown is active.
-    pub fn check_providers_available(&self) -> Result<(), StoreError> {
+    pub fn check_providers_available(
+        &self,
+        adapters: [Option<crate::model_policy::Provider>; 2],
+    ) -> Result<(), StoreError> {
         let now = clock(&self.connection)?;
-        for provider in ["codex", "claude"] {
-            self.check_pause(provider, now)?;
+        // IDs using one adapter share the signed-in account and its rate limit.
+        // Switching models or registry entries must never bypass a pause.
+        for adapter in adapters.into_iter().flatten() {
+            self.check_pause(adapter.as_str(), now)?;
         }
         Ok(())
     }
@@ -291,6 +302,7 @@ impl Store {
         db: &Connection,
         id: RunId,
         attempt: i64,
+        extra: Option<&Limits>,
     ) -> rusqlite::Result<()> {
         let (tokens, cost): (bool, bool) = db.query_row(
             "SELECT input_tokens IS NULL OR output_tokens IS NULL, cost_usd IS NULL
@@ -298,8 +310,13 @@ impl Store {
             [attempt],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let missing_tokens = tokens && self.limits.values().any(|cap| cap.tokens.is_some());
-        let missing_cost = cost && self.limits.values().any(|cap| cap.cost_usd.is_some());
+        let budgets = || {
+            self.limits
+                .values()
+                .chain(extra.into_iter().flat_map(Limits::values))
+        };
+        let missing_tokens = tokens && budgets().any(|cap| cap.tokens.is_some());
+        let missing_cost = cost && budgets().any(|cap| cap.cost_usd.is_some());
         let field = match (missing_tokens, missing_cost) {
             (true, true) => "tokens and cost_usd",
             (true, false) => "tokens",
@@ -320,15 +337,26 @@ impl Store {
         &self,
         id: RunId,
         project: &str,
-        provider: &str,
+        adapter: &dyn crate::provider::Adapter,
     ) -> Result<Transaction<'_>, StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let now = clock(&tx)?;
-        self.check_pause(provider, now)?;
-        if !self.limits.is_empty() {
-            let limits = self.effective_limits(id)?;
-            let history = totals(&tx, id, project, now, &limits)?;
-            match decide(&limits, &history, now) {
+        let account = adapter.adapter_name();
+        self.check_pause(account, now)?;
+        let global = (!self.limits.is_empty())
+            .then(|| self.effective_limits(id))
+            .transpose()?;
+        let local = adapter
+            .extra_limits()
+            .map(|limits| (Some(adapter.provider_id()), limits));
+        for (provider_id, limits) in global
+            .as_ref()
+            .map(|limits| (None, limits))
+            .into_iter()
+            .chain(local)
+        {
+            let history = totals(&tx, id, project, now, limits, provider_id)?;
+            match decide(limits, &history, now) {
                 Ok(warning) => {
                     if !warning.is_empty() {
                         notice(&tx, id, &warning)?;

@@ -178,6 +178,7 @@ pub(crate) struct Control {
     last_event: Instant,
     next_sample: Instant,
     gate_failure: Option<String>,
+    account: &'static str,
     worker: Option<std::sync::Arc<crate::isolation::WorkerConfig>>,
 }
 
@@ -216,6 +217,7 @@ pub fn enter(
         last_event: Instant::now(),
         next_sample: Instant::now(),
         gate_failure: None,
+        account: "unknown",
         worker: worker.cloned().map(std::sync::Arc::new),
     }))
 }
@@ -277,14 +279,53 @@ pub(crate) fn gate_failure(name: &str, exit: Option<i32>, log: &str) {
     });
 }
 
+pub(crate) fn begin_provider(adapter: &dyn crate::provider::Adapter) -> io::Result<()> {
+    check()?;
+    ACTIVE.with_borrow_mut(|slot| {
+        if let Some(control) = slot {
+            control.account = adapter.adapter_name();
+            control.gate_failure = None;
+        }
+    });
+    Ok(())
+}
+
 pub(crate) fn failure_signature(error: &crate::workflow::WorkflowError) -> String {
-    if matches!(error, crate::workflow::WorkflowError::GateHeld(_))
-        && let Some(key) =
-            ACTIVE.with_borrow(|slot| slot.as_ref().and_then(|c| c.gate_failure.clone()))
-    {
-        return key;
-    }
-    format!("{:?}", Sha256::digest(error.to_string().as_bytes()))
+    use crate::{
+        provider::ProviderError, store::StoreError, supervisor::ExecutionError,
+        workflow::WorkflowError,
+    };
+    let description = match error {
+        WorkflowError::GateHeld(_) => {
+            if let Some(key) =
+                ACTIVE.with_borrow(|slot| slot.as_ref().and_then(|c| c.gate_failure.clone()))
+            {
+                return key;
+            }
+            error.to_string()
+        }
+        WorkflowError::ProviderCompatibility(source)
+        | WorkflowError::Store(StoreError::Execution(source))
+        | WorkflowError::Exhausted(StoreError::Execution(source)) => {
+            let account = ACTIVE.with_borrow(|slot| slot.as_ref().map_or("unknown", |c| c.account));
+            match source {
+                ExecutionError::Protocol(ProviderError::Compatibility {
+                    model, reason, ..
+                }) => format!("{account} model {model}: {reason}"),
+                ExecutionError::Protocol(ProviderError::ModelUnavailable { model, .. }) => {
+                    format!("{account} unavailable model {model}")
+                }
+                ExecutionError::Protocol(ProviderError::VersionChanged {
+                    accepted,
+                    current,
+                    ..
+                }) => format!("{account} version {accepted} changed to {current}"),
+                _ => format!("{account} {source}"),
+            }
+        }
+        _ => error.to_string(),
+    };
+    format!("{:?}", Sha256::digest(description.as_bytes()))
 }
 
 pub(crate) fn event() {

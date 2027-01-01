@@ -19,6 +19,14 @@ pub enum Provider {
 }
 
 impl Provider {
+    // Only these roles have a complete permission profile and output contract.
+    pub(crate) const fn roles(self) -> &'static [Role] {
+        match self {
+            Self::Codex => &[Role::Implement],
+            Self::Claude => &[Role::Review],
+        }
+    }
+
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -30,17 +38,35 @@ impl Provider {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSelection {
-    pub provider: Provider,
+    pub provider: String,
+    #[serde(default, deserialize_with = "explicit_model")]
     pub model: String,
     pub effort: Option<String>,
     pub accepted_tool_version: String,
 }
 
+fn explicit_model<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = String::deserialize(input)?;
+    if value.is_empty() {
+        return Err(serde::de::Error::custom("empty provider model"));
+    }
+    Ok(value)
+}
+
+pub(crate) fn valid_id(value: &str) -> bool {
+    value != "unknown"
+        && identifier(value)
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
 impl ModelSelection {
-    fn valid(&self, provider: Provider) -> bool {
-        self.provider == provider
+    fn valid(&self) -> bool {
+        valid_id(&self.provider)
             && self.model != "unknown"
-            && identifier(&self.model)
+            && (self.model.is_empty() || identifier(&self.model))
             && identifier(&self.accepted_tool_version)
             && self.effort.as_deref().is_none_or(identifier)
     }
@@ -50,7 +76,7 @@ impl ModelSelection {
             Ok(())
         } else {
             Err(ProviderError::VersionChanged {
-                provider: self.provider.as_str(),
+                provider: self.provider.clone(),
                 accepted: self.accepted_tool_version.clone(),
                 current: safe_identifier(current).unwrap_or("unknown").to_owned(),
             })
@@ -67,7 +93,9 @@ pub(crate) struct ProviderSet {
 
 impl ProviderSet {
     fn valid(&self) -> bool {
-        self.implement.valid(Provider::Codex) && self.review.valid(Provider::Claude)
+        self.implement.valid()
+            && self.review.valid()
+            && self.implement.provider != self.review.provider
     }
 
     pub(crate) fn selection(&self, role: Role) -> &ModelSelection {
@@ -82,6 +110,8 @@ impl ProviderSet {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderPolicy {
     pub(crate) current: ProviderSet,
+    #[serde(default)]
+    pub(crate) allow_same_adapter: bool,
     pub(crate) previous: Option<ProviderSet>,
     #[serde(default = "compatibility_timeout")]
     pub(crate) compatibility_timeout_seconds: u64,
@@ -97,6 +127,21 @@ impl ProviderPolicy {
     }
 
     #[cfg(unix)]
+    pub(crate) fn check_independence(
+        &self,
+        implement: Provider,
+        review: Provider,
+    ) -> Result<(), WorkflowError> {
+        if implement == review
+            && (!self.allow_same_adapter
+                || self.current.implement.model == self.current.review.model)
+        {
+            return Err(WorkflowError::ReviewIndependence);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
     pub(crate) fn validate_models(
         &self,
         implementer: &mut impl Adapter,
@@ -109,7 +154,7 @@ impl ProviderPolicy {
         use WorkflowError::ProviderCompatibility;
         let store = context.map(|(db, _, _)| db);
         if let Some(db) = store {
-            db.check_providers_available()?;
+            db.check_providers_available([implementer.provider(), reviewer.provider()])?;
         }
 
         for (adapter, role) in [
@@ -136,6 +181,7 @@ impl ProviderPolicy {
             (reviewer as &mut dyn Adapter, Role::Review),
         ] {
             verify_claim()?;
+            crate::safety::begin_provider(adapter)?;
             let selection = self.current.selection(role);
             let request = Request {
                 role,
@@ -152,7 +198,9 @@ impl ProviderPolicy {
                 continue;
             }
             let duration = std::time::Duration::from_secs(self.compatibility_timeout_seconds);
-            if let Some((db, id, project)) = context.filter(|(db, _, _)| !db.limits.is_empty()) {
+            if let Some((db, id, project)) = context
+                .filter(|(db, _, _)| !db.limits.is_empty() || adapter.extra_limits().is_some())
+            {
                 let _lock = db.lock_attempt(id)?;
                 db.execute_prepared(
                     adapter,
@@ -201,7 +249,7 @@ fn check_unmetered(
     selection: &ModelSelection,
     store: Option<&Store>,
 ) -> Result<(), WorkflowError> {
-    let provider = selection.provider.as_str();
+    let provider = adapter.adapter_name();
     if let Some(db) = store {
         db.check_pause(
             provider,
@@ -256,7 +304,8 @@ impl ModelSelection {
         use std::os::unix::fs::MetadataExt;
         use std::path::Path;
 
-        if adapter.provider() != Some(self.provider) {
+        let kind = adapter.provider()?;
+        if adapter.provider_id() != self.provider {
             return None;
         }
         let command = &invocation.command;
@@ -281,6 +330,9 @@ impl ModelSelection {
         // the file identity too so replacing a CLI in place invalidates a hit.
         let mut digest = Sha256::new();
         digest.update(serde_json::to_vec(self).ok()?);
+        if kind.as_str() != self.provider {
+            digest.update(kind.as_str());
+        }
         digest.update(executable.as_os_str().as_encoded_bytes());
         digest.update(info.dev().to_le_bytes());
         digest.update(info.ino().to_le_bytes());
@@ -291,7 +343,7 @@ impl ModelSelection {
 
     fn failure(&self, reason: &'static str) -> ExecutionError {
         ProviderError::Compatibility {
-            provider: self.provider.as_str(),
+            provider: self.provider.clone(),
             model: self.model.clone(),
             reason,
         }
@@ -352,7 +404,7 @@ impl ModelSelection {
             && has(&["does not exist", "not available for", "is not supported"]))
         {
             return ProviderError::ModelUnavailable {
-                provider: self.provider.as_str(),
+                provider: self.provider.clone(),
                 model: self.model.clone(),
             }
             .into();

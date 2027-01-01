@@ -27,6 +27,8 @@ pub(crate) const REPORT_REQUEST: &str = "\n\nReturn only a JSON object with chan
 
 #[derive(Debug, Error)]
 pub enum ContextError {
+    #[error("invalid or missing decision source {0}")]
+    DecisionSource(String),
     #[error("context scope must be a repository-relative directory")]
     Scope,
     #[error("cannot read context blobs: {0}")]
@@ -69,10 +71,35 @@ pub struct Snapshot {
     pub context_hash: String,
     pub budget_bytes: usize,
     pub layer_bytes: BTreeMap<&'static str, usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub decision_commits: BTreeMap<String, String>,
     pub selected: Vec<Selected>,
     pub listed: Vec<Listed>,
     pub excluded: Vec<Excluded>,
     pub dit_code: CodeMap,
+}
+
+#[cfg(unix)]
+impl Snapshot {
+    // An enabled selection with no matches still needs citation checks.
+    pub(crate) fn decision_selection(&self) -> Option<&[Decision]> {
+        (!self.decision_commits.is_empty()).then_some(self.decisions.as_slice())
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct Decision {
+    pub source: String,
+    pub commit: String,
+    pub path: String,
+    pub git_blob: String,
+    pub id: String,
+    pub title: String,
+    pub status: &'static str,
+    pub reason: &'static str,
+    pub bytes: usize,
 }
 
 #[derive(Clone, Serialize)]
@@ -156,7 +183,7 @@ pub fn assemble(
         scope,
         base: "HEAD",
     };
-    build(&source, role, task, brief, DEFAULT_BUDGET, true).map(|(context, _)| context)
+    build(&source, role, task, None, brief, DEFAULT_BUDGET, true).map(|(context, _)| context)
 }
 
 /// Assemble an implementation prompt at the approved commit. Zero disables selection.
@@ -171,8 +198,30 @@ pub fn implementation(
     brief: Option<&str>,
     budget: usize,
 ) -> Result<Context, ContextError> {
+    implementation_with_feedback(root, scope, base, task, None, brief, budget)
+}
+
+// Charge the full prompt to the budget, but rank files using only the original task.
+pub(crate) fn implementation_with_feedback(
+    root: &Path,
+    scope: &Path,
+    base: &str,
+    task: &str,
+    expanded_task: Option<&str>,
+    brief: Option<&str>,
+    budget: usize,
+) -> Result<Context, ContextError> {
     let source = Source { root, scope, base };
-    build(&source, Role::Implement, task, brief, budget, true).map(|(context, _)| context)
+    build(
+        &source,
+        Role::Implement,
+        task,
+        expanded_task,
+        brief,
+        budget,
+        true,
+    )
+    .map(|(context, _)| context)
 }
 
 // Keep the patch between the handoff and scoped guidance for existing policies.
@@ -189,7 +238,7 @@ pub(crate) fn review_prompt(
         scope,
         base: "HEAD",
     };
-    build(&source, Role::Review, body, None, 0, !with_files)
+    build(&source, Role::Review, body, None, None, 0, !with_files)
 }
 
 struct Source<'a> {
@@ -201,11 +250,13 @@ struct Source<'a> {
 fn build(
     source: &Source<'_>,
     role: Role,
-    task: &str,
+    subject: &str,
+    expanded_task: Option<&str>,
     brief: Option<&str>,
     budget: usize,
     guidance: bool,
 ) -> Result<(Context, usize), ContextError> {
+    let task = expanded_task.unwrap_or(subject);
     let Source { root, scope, base } = *source;
     if scope.as_os_str().is_empty()
         || scope
@@ -281,6 +332,8 @@ fn build(
             context_hash: String::new(),
             budget_bytes: if role == Role::Implement { budget } else { 0 },
             layer_bytes,
+            decisions: Vec::new(),
+            decision_commits: BTreeMap::new(),
             selected: Vec::new(),
             listed: Vec::new(),
             excluded: Vec::new(),
@@ -298,14 +351,32 @@ fn build(
     };
     #[cfg(unix)]
     if result.snapshot.budget_bytes > 0 {
-        let subject = task.strip_suffix(REPORT_REQUEST).unwrap_or(task);
-        selection::fill(root, subject, &mut result)?;
+        let subject = subject.strip_suffix(REPORT_REQUEST).unwrap_or(subject);
+        selection::fill(root, subject, &mut result, &[])?;
     }
     result.hash()?;
     Ok((result, task_end))
 }
 
 impl Context {
+    #[cfg(unix)]
+    pub(crate) fn add_decisions(
+        &mut self,
+        root: &Path,
+        base: &str,
+        task: &str,
+        paths: &[PathBuf],
+        settings: &crate::workflow::ContextPolicy,
+    ) -> Result<(), ContextError> {
+        let task = task.strip_suffix(REPORT_REQUEST).unwrap_or(task);
+        selection::decisions::select(root, base, task, paths, settings, self)?;
+        if self.snapshot.role == Role::Implement {
+            self.snapshot.budget_bytes = settings.budget_bytes;
+            selection::fill(root, task, self, &settings.decision_paths)?;
+        }
+        self.hash()
+    }
+
     // Hash the assembled prompt. A review adds its patch later. Diagnostics about optional tools
     // never affect the prompt.
     fn hash(&mut self) -> Result<(), ContextError> {
@@ -434,6 +505,18 @@ mod tests {
         };
         assert!(paths(&plain).len() > 1);
         assert_eq!(paths(&plain), paths(&request));
+        let expanded = format!("{task}\n\nRefused dependency in src/store.rs{REPORT_REQUEST}");
+        let feedback = super::implementation_with_feedback(
+            root,
+            Path::new("."),
+            "HEAD",
+            task,
+            Some(&expanded),
+            None,
+            32 * 1024,
+        )?;
+        assert!(feedback.prompt.contains(&expanded));
+        assert_eq!(paths(&plain), paths(&feedback));
         Ok(())
     }
 

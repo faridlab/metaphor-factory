@@ -1,4 +1,5 @@
 use super::*;
+use crate::model_policy::Provider;
 use crate::provider::{Activity, Event, Role};
 use crate::{claude::Claude, codex::Codex};
 
@@ -65,8 +66,8 @@ fn paths_are_relative_bounded_and_redacted() -> anyhow::Result<()> {
 }
 
 #[test]
-fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
-    for version in [14, 15] {
+fn upgrades_install_limits_slots_dependencies_profiles_and_safety_in_order() -> anyhow::Result<()> {
+    for version in 14..=19 {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("state.sqlite3");
         let store = Store::open_for_write(&path)?;
@@ -74,10 +75,25 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
+        assert_eq!(schema_version(db)?, 20);
         db.execute_batch(
-            "DROP TABLE slot_store; DROP TABLE run_slots;
-             DROP TABLE gate_resources; DROP TABLE initial_waits;",
+            "DROP TABLE watchdog_runs; DROP TABLE factory_creations; DROP TABLE held_results;",
         )?;
+        if version < 19 {
+            db.execute_batch("DROP TABLE attempt_profiles;")?;
+        }
+        if version < 18 {
+            db.execute_batch("DROP TABLE dependency_holds;")?;
+        }
+        if version < 17 {
+            db.execute_batch("DROP TABLE finding_rules; DROP TABLE finding_proposals;")?;
+        }
+        if version < 16 {
+            db.execute_batch(
+                "DROP TABLE slot_store; DROP TABLE run_slots;
+                 DROP TABLE gate_resources; DROP TABLE initial_waits;",
+            )?;
+        }
         if version == 14 {
             db.execute_batch(
                 "DROP TABLE limit_holds; DROP TABLE limit_notices; DROP TABLE limit_raises;
@@ -91,10 +107,19 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
         let before = Store::open_for_read(&path)?.audit(id)?;
         let upgraded = Store::open_for_write(&path)?;
         assert_eq!(schema_version(&upgraded.connection)?, super::SCHEMA_VERSION);
+        assert!(!upgraded.has_dependency_hold(id)?);
+        assert!(!upgraded.held_result(id)?);
+        upgraded.created_issue(1)?;
+        upgraded
+            .connection
+            .prepare("SELECT signature FROM watchdog_runs")?;
+        upgraded
+            .connection
+            .prepare("SELECT adapter FROM attempt_profiles")?;
         let after = upgraded.audit(id)?;
         assert_eq!(after.limit_hold, before.limit_hold);
         assert!(after.slot.is_none() && after.held_resources.is_empty());
-        upgraded.check_providers_available()?;
+        upgraded.check_providers_available([Some(Provider::Codex), Some(Provider::Claude)])?;
     }
     Ok(())
 }
@@ -112,7 +137,7 @@ fn upgrading_an_early_slots_store_preserves_its_identity() -> anyhow::Result<()>
     )?;
     drop(store);
     let upgraded = Store::open_for_write(&path)?;
-    upgraded.check_providers_available()?;
+    upgraded.check_providers_available([Some(Provider::Codex), Some(Provider::Claude)])?;
     let nonce: String =
         upgraded
             .connection
@@ -220,6 +245,7 @@ struct Offline<'a> {
 impl Adapter for Offline<'_> {
     fn probe(&self) -> Result<crate::provider::Capabilities, crate::provider::ProviderError> {
         Ok(crate::provider::Capabilities {
+            features: crate::provider::Features::default(),
             version: "fixture".into(),
             roles: vec![crate::provider::Role::Implement],
             authentication: crate::provider::AuthStatus::Unknown,
@@ -564,5 +590,34 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
             .limit_warning
             .is_some_and(|text| text.contains("cost_usd"))
     );
+    Ok(())
+}
+
+#[test]
+fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store.register(TaskRef::new("fixture".into(), 1.try_into()?)?)?;
+    store.connection.execute_batch(
+        "DROP TABLE attempt_profiles;
+         INSERT INTO attempts(run_id,status,role) VALUES(1,'completed','implement');
+         INSERT INTO attempt_models(attempt_id,provider,tool_version,requested_model,effort,prompt_version)
+         VALUES(1,'codex','1','legacy','unknown','1');
+         PRAGMA user_version=18;",
+    )?;
+    drop(store);
+    for reader in [Store::open_for_read, Store::open_for_write] {
+        let store = reader(&path)?;
+        let audit = store.audit(run.id)?;
+        let attempt = &audit.attempts[0];
+        assert_eq!(attempt.provider.as_deref(), Some("codex"));
+        assert_eq!(attempt.adapter.as_deref(), Some("codex"));
+        assert_eq!(attempt.requested_model.as_deref(), Some("legacy"));
+        assert!(attempt.permission_profile.is_none());
+        assert_eq!(store.attempts(run.id)?[0].permission_profile, "unknown");
+    }
+    let store = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&store.connection)?, SCHEMA_VERSION);
     Ok(())
 }

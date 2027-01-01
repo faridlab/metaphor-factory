@@ -121,19 +121,66 @@ For the first eligible named file, Factory gives `dit code users` 500 ms. The `d
 
 The ignored `replay_context_from_parents` test reads a JSON array from the file named by `FACTORY_CONTEXT_REPLAY`. Each object has a `commit` and the original `task` text. Run with `--ignored --nocapture` to see per-case paths and totals. Selection runs at each first parent before examining the diff. The report counts only changed paths that existed at that parent and separates full files, listed paths and misses. The replay measures coverage without a pass threshold. Ordinary fixture tests check the ranking signals and exclusions.
 
+### Decisions and standards
+
+These settings are optional. In the policy, list paths in the project and any names approved in the operator's `factory.json`. Either list can be omitted.
+
+```json
+{
+  "context": {
+    "decision_paths": ["docs/adr", "docs/standards.md"],
+    "decision_sources": ["handbook"]
+  }
+}
+```
+
+For another repository, add a source to `factory.json`. Resolve `root` relative to that configuration file or use an absolute path. Replace the example commit with the full result of `git rev-parse HEAD` in that repository. All document paths are relative to their own Git root.
+
+```json
+{
+  "decision_sources": {
+    "handbook": {
+      "root": "../workspace",
+      "commit": "755bbfd43dbd0ee094da3362f9a0aa3153cac0ae",
+      "paths": ["docs/handbook/adr", "docs/handbook/rust-rules.md"]
+    }
+  }
+}
+```
+
+Preview with `metaphor-factory --config factory.json context explain --task task.md --policy policy.json --base "$BASE_COMMIT"`. Factory reads local documents at the approved base and external documents at the configured commit. Moving a branch or editing a working file leaves these versions unchanged. A change to a named source's configuration changes the queue fingerprint.
+
+Factory reads regular Markdown and text files up to 64 KiB with the same exclusions and secret checks as optional repository files. A folder's README is skipped unless explicitly listed. It checks status and replacement links in header fields and Markdown sections before ranking. Draft, proposed, rejected and replaced records are excluded. Unrecognized or absent status is labeled `status unknown`. Configured documents cannot also enter the prompt as whole optional files.
+
+The implementation uses the task and planned write paths. Review uses the task and actual changed paths for all passes, including synthesis. Both use the same word and path matching, including language names inferred from file extensions and root manifests. The selection uses at most five records and 8 KiB within the context allowance. Rules on the same page compete individually. Each ID can appear once per source. Extracts use up to 1536 bytes, including a `[cut]` marker when shortened. Factory prefers a paragraph boundary, then a complete line, sentence or word. It skips records with no decision text. Snapshots list source versions under `decision_commits` and each selection under `decisions`, including its ID, title, status, source, path, commit, blob, reason and byte count.
+
+For a violation, the reviewer cites `[decision: ID]` in the finding summary. Factory also checks plain ADR numbers and Rust rule codes. An ID outside the selection adds an unverified citation warning and retains the finding's severity. An implementer can include a `new_decision` string in its JSON report. After a secret check, the run output shows this as `draft_decision_for_owner`. Factory creates no decision file.
+
 ## Gate repairs
 
-With repairs enabled, each attempt has a round number recorded before the provider starts. Provider retries keep that number. The review belongs to the last passing round. The run retains its approved base throughout, so review and `console patch` cover the complete change. An interrupted implementation or verification still requires [operator recovery](recovery.md). Recovery never replays a round.
+With repairs enabled, each attempt has a round number recorded before the provider starts. Provider retries keep that number. Each review belongs to the round whose gates passed. The run retains its approved base throughout, so review and `console patch` cover the complete change. An interrupted implementation or verification still requires [operator recovery](recovery.md). Recovery never replays a round.
 
 Local DIT claims expire after the time set in the tracker, 15 minutes by default. The runner checks ownership before each paid call and before recording the final result. It renews a stale claim only when the same actor still owns the same issue in `in_progress`. It holds the checkout mutation lock while reading the claim, calling `dit claim <issue> --renew` as that actor and confirming the claim is live. A missing claim, takeover or status change stops the run. The runner never takes the issue back from another actor.
 
-Each `round-N` directory holds the committed revision and changed files in `changes.json`, the cumulative `changes.patch`, a check assessment against the base, and separate receipts and logs for the gates that ran. Repairs also record the assessment since the previous commit. If a repair touches a protected path, `protected-path.json` identifies it. Only the final passing receipts enter the handoff.
+Each `round-N` directory holds the committed revision and changed files in `changes.json`, the cumulative `changes.patch`, a check assessment against the base, and separate receipts and logs for the gates that ran. Repairs also record the assessment since the previous commit. If a repair touches a protected path, `protected-path.json` identifies it. Each handoff includes only passing receipts for its own revision.
 
 The repair guard checks both sides of renames, existing tests and snapshots, recognized check configuration and weakening signals. It also protects a project-local execution policy and directly named gate programs and scripts. Indirect commands and tests outside the assessment's coverage may escape detection. Task text and general write scope cannot grant an exception.
 
 For Rust source files outside test paths, a repair may change production code above a single line containing exactly `#[cfg(test)]` at column zero. Everything from that line to the end of the file, including any directly attached attributes and comments above it, must remain byte-identical. The guard compares the repair with both the previous commit and the approved base. Any earlier test marker, ambiguous layout or new weakening signal stops the repair. The guard also holds changes to lines containing block comment delimiters, `macro_rules`, `#![`, `cfg`, raw string starts or an odd number of unescaped double quotes. It ignores the character literal `'"'`. Blank lines do not detach attributes. If the last nonblank line above the protected section changes, both the old and new lines, when present, must end in `}` or `;`. Review receipts still list changes to files containing unit tests.
 
 The implementer receives at most the first and last 4 KiB of redacted gate output, marked as untrusted. The entire prompt must fit the existing 256 KiB limit. A repair with no edits gets an empty commit so the gates can run again. The runner holds if consecutive failures have the same gate name, exit code, normalized redacted log and byte-identical cumulative patch. It ignores receipt timestamps and elapsed time. In the log it masks integer `duration_ms=N` fields and durations in seconds or milliseconds after `failed in`, `finished in` or `completed in`. Line numbers, expected values, other numbers and the patch stay unchanged.
+
+## Review repairs
+
+Set `remediation.review_rounds` to 1, 2 or 3 to let Factory repair blocking findings. Zero or omission disables this step. The plan shows `max_implementation_attempts` as `attempts × (1 + gate_attempts + review_rounds)`. Gate repairs consume the same allowance before and after review. Provider limits apply to every call, including all review passes.
+
+One run slot covers all rounds. When dependency review is enabled, Factory checks the full proposal after every commit, before other checks and gates. An owner acceptance still applies if the dependency inputs are unchanged. A dependency hold stops the run before review and releases the slot. Its finding belongs to the implementation attempt and does not enter the review blocker count.
+
+The implementer receives only blockers as untrusted data. Unproven required acceptance criteria always block. The reviewer receives the full change from the approved base, all findings from the preceding review and the implementation reports since that review. Each pass must return a `resolutions` array with exactly one row per previous ID, for example `{"id":"…","status":"still_open"}`. Missing, repeated or unknown IDs invalidate the review. A `still_open` from any pass that saw the file overrides `fixed`. Findings without a file apply to all groups. The final synthesis covers every ID. A new finding with the same ID or an unproven criterion keeps that ID open.
+
+Factory returns the last complete review to the owner with `changes_required` if the blocker count fails to decrease, a finding survives two repairs, or the limit is reached with blockers remaining. An unchanged or repeated patch, an invalid resolution list or a provider budget hold stops the workflow before approval. Intermediate reviews cannot be approved.
+
+For these runs, `run audit` lists `rounds` in execution order with elapsed seconds, provider attempt IDs, revision, blocking count and a map of finding IDs to severities. A null blocking count means no complete review was recorded for that round. Private review receipts stay under each `round-N`, including `resolutions.json` for follow-up reviews. The run root exposes the final review for the console and integration.
 
 ## Secret checks
 

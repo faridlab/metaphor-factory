@@ -217,6 +217,7 @@ impl Adapter for OfflineReviewer {
 
     fn probe(&self) -> Result<crate::provider::Capabilities, ProviderError> {
         Ok(crate::provider::Capabilities {
+            features: crate::provider::Features::default(),
             version: "fixture".into(),
             roles: vec![Role::Review],
             authentication: crate::provider::AuthStatus::Unknown,
@@ -234,7 +235,23 @@ impl Adapter for OfflineReviewer {
         } else {
             "Read"
         };
-        let findings = if prompts.len() == 1 && self.rows.is_empty() {
+        let findings = if request
+            .prompt
+            .contains("Filter every ledger query by tenant.")
+        {
+            if request.prompt.contains("+SELECT * FROM ledger")
+                && request.prompt.contains("ADR-0001")
+            {
+                serde_json::json!([
+                    {"severity":"major","category":"tenancy","file":"src/ledger.rs","line":1,
+                     "summary":"ADR-0001 missing tenant filter","failure_scenario":"Cross-tenant reads","suggested_fix":"Filter"},
+                    {"severity":"major","category":"tenancy","file":"src/ledger.rs","line":1,
+                     "summary":"ADR-9999 missing limit","failure_scenario":"Slow reads","suggested_fix":"Limit rows"}
+                ])
+            } else {
+                serde_json::json!([])
+            }
+        } else if prompts.len() == 1 && self.rows.is_empty() {
             serde_json::json!([{"severity":"major","category":"regression","file":"src/invoice_batch.py","line":2,
                 "summary":"Caller assertion fails","failure_scenario":"The caller requires four","suggested_fix":"Restore four"}])
         } else {
@@ -317,6 +334,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
             cancel: &cancel,
             verify_claim: &verify_claim,
             number: None,
+            history: review_repair::History::default(),
             artifacts: &artifacts,
         };
         let gate: GateRecord = serde_json::from_value(
@@ -327,14 +345,16 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
             edit_on,
             ..Default::default()
         };
-        let result = round.review(
-            &changes,
-            &mut reviewer,
-            &[gate],
-            vec![evidence],
-            &checkout.patch(&changes.tested)?,
-            "",
-        );
+        let result = round
+            .review(
+                (&changes, "new direct dependency example@1.0.0"),
+                &mut reviewer,
+                &[gate],
+                vec![evidence],
+                &checkout.patch(&changes.tested)?,
+                "",
+            )
+            .map(|(ready, _)| ready);
         let attempts = store.attempts(run)?;
         assert!(
             !fs::read_dir(&dir)?
@@ -403,7 +423,11 @@ fn existing_policies_keep_their_digest_and_single_patch_prompt() -> anyhow::Resu
         &mut crate::codex::Codex::default(),
         &AtomicBool::new(false),
     );
-    assert!(matches!(error, Err(WorkflowError::ReviewHeld(_))));
+    // Codex has no read-only review mode, so the role is refused before any probe.
+    assert!(matches!(
+        error,
+        Err(WorkflowError::ProviderRole(_, Role::Review))
+    ));
     Ok(())
 }
 
@@ -440,6 +464,7 @@ fn verify_groups(
     let summary = serde_json::to_string(omitted)?;
     assert_eq!(evidence["attempts"].as_array().unwrap().len(), 4);
     for prompt in prompts.iter() {
+        assert!(prompt.contains("new direct dependency example@1.0.0"));
         assert!(prompt.contains("exists but was withheld"));
         assert!(prompt.contains(&summary));
     }
@@ -584,6 +609,7 @@ fn criteria_review_with_suffix(
         cancel: &AtomicBool::new(false),
         verify_claim: &|| Ok(()),
         number: None,
+        history: review_repair::History::default(),
         artifacts,
     };
     let gate: GateRecord = serde_json::from_value(
@@ -596,18 +622,21 @@ fn criteria_review_with_suffix(
     };
     let mut patch = checkout.patch(&changes.tested)?;
     patch.push_str(suffix);
-    let result = round.review(
-        &changes,
-        &mut reviewer,
-        &[gate],
-        vec![evidence],
-        &patch,
-        r#"{"changed_files":[],"gates_run":[]}"#,
-    );
+    let result = round
+        .review(
+            (&changes, "new direct dependency example@1.0.0"),
+            &mut reviewer,
+            &[gate],
+            vec![evidence],
+            &patch,
+            r#"{"changed_files":[],"gates_run":[]}"#,
+        )
+        .map(|(ready, _)| ready);
     if matches!(&result, Err(WorkflowError::Secret(_))) {
         assert_eq!(reviewer.prompts.borrow().len(), 1);
     }
     for prompt in reviewer.prompts.borrow().iter() {
+        assert!(prompt.contains("new direct dependency example@1.0.0"));
         assert!(prompt.contains("Return one criteria row"));
         assert!(prompt.contains("ac-one"));
         if file_count > 1 {
@@ -701,5 +730,318 @@ fn invalid_group_or_synthesis_cannot_be_rescued_by_other_passes() -> anyhow::Res
             Err(WorkflowError::Approval(ApprovalError::CriteriaOutput))
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn review_reselects_on_the_real_patch_and_checks_decision_citations() -> anyhow::Result<()> {
+    let (repo, _) = fixture()?;
+    let source = repo.path();
+    git::output(source, &["config", "user.name", "Fixture"])?;
+    git::output(source, &["config", "user.email", "test@example.invalid"])?;
+    fs::write(
+        source.join("fence.md"),
+        include_str!("../../tests/fixtures/decisions/0001-fence.md"),
+    )?;
+    let base = commit_fixture(source)?;
+    let state = tempfile::tempdir()?;
+    let root = state.path();
+    let store = Store::open_for_write(&root.join("state.sqlite3"))?;
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context"},"context":{"decision_paths":["fence.md"]}}"#)?;
+    let task = "Change reporting";
+    let initial =
+        policy.implementation_context(source, Path::new("."), base.as_str(), task, None)?;
+    assert!(!initial.prompt.contains("Filter every ledger"));
+    let run = store
+        .register(crate::run::TaskRef::new(
+            "fixture".into(),
+            10_u32.try_into()?,
+        )?)?
+        .id;
+    let checkout = Worktree::allocate(source, &root.join("worktrees"), run)?;
+    fs::write(
+        checkout.path().join("src/ledger.rs"),
+        "SELECT * FROM ledger\n",
+    )?;
+    for index in 0..3 {
+        fs::write(
+            checkout.path().join(format!("src/{index}.txt")),
+            "x".repeat(100 * 1024),
+        )?;
+    }
+    let changes = checkout.commit(&[PathBuf::from("src")])?;
+    let input = Inputs {
+        run,
+        source,
+        workspace_root: root,
+        expected_base: &base,
+        scope: Path::new("."),
+        state_dir: root,
+        environment: "fixture",
+        task,
+        brief: None,
+        policy: &policy,
+        orcargo: None,
+        worker: None,
+    };
+    let artifacts = PathBuf::from(format!("artifacts/run-{}", run.get()));
+    fs::create_dir_all(root.join(&artifacts))?;
+    let implementation = r#"{"new_decision":"Adopt a scoped reader."}"#;
+    let mut history = review_repair::History::default();
+    history.claim(&input, implementation)?;
+    let round = Round {
+        slot: None,
+        store: &store,
+        input: &input,
+        checkout: &checkout,
+        cancel: &AtomicBool::new(false),
+        verify_claim: &|| Ok(()),
+        number: None,
+        history,
+        artifacts: &artifacts,
+    };
+    let gate: GateRecord = serde_json::from_value(
+        serde_json::json!({"name":"fixture","environment":"fixture","revision":changes.tested,"outcome":"passed","exit_code":0}),
+    )?;
+    let evidence = gate.evidence(artifacts.join("gate.json"));
+    let mut reviewer = OfflineReviewer::default();
+    let (ready, _) = round.review(
+        (&changes, "new direct dependency example@1.0.0"),
+        &mut reviewer,
+        &[gate],
+        vec![evidence],
+        &checkout.patch(&changes.tested)?,
+        implementation,
+    )?;
+    let prompts = reviewer.prompts.borrow();
+    assert!(prompts.len() >= 3);
+    for prompt in prompts.iter() {
+        assert!(prompt.contains("Filter every ledger query by tenant."));
+        assert!(prompt.contains("new direct dependency example@1.0.0"));
+        assert!(prompt.contains(base.as_str()));
+        assert!(!prompt.contains("Adopt a scoped reader"));
+    }
+    assert!(ready.review.blocks_approval());
+    verify_decision_output(&serde_json::to_value(&ready)?);
+    verify_drafts_after_repair(&input, round.history, ready.review)?;
+    Ok(())
+}
+
+fn verify_drafts_after_repair(
+    input: &Inputs<'_>,
+    mut history: review_repair::History,
+    previous: Findings,
+) -> anyhow::Result<()> {
+    history.begin(previous);
+    history.claim(input, r#"{"fixes":"filtered rows"}"#)?;
+    assert!(
+        history
+            .owner_note()
+            .unwrap()
+            .contains("Adopt a scoped reader")
+    );
+    history.claim(
+        input,
+        r#"{"fixes":"limited rows","new_decision":"Limit each batch."}"#,
+    )?;
+    let notes = history.owner_note().unwrap();
+    assert!(notes.find("Limit each batch").unwrap() < notes.find("Adopt a scoped reader").unwrap());
+    let instructions = history.instructions()?;
+    assert!(instructions.contains("filtered rows") && instructions.contains("limited rows"));
+    assert!(!instructions.contains("Limit each batch"));
+    Ok(())
+}
+
+fn verify_decision_output(output: &serde_json::Value) {
+    assert!(
+        output["draft_decision_for_owner"]
+            .as_str()
+            .unwrap()
+            .contains("Adopt a scoped reader")
+    );
+    let findings = output["review"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    assert!(
+        findings[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("ADR-0001")
+    );
+    assert!(
+        !findings[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("unverified")
+    );
+    assert!(
+        findings[1]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("unverified")
+    );
+}
+
+#[test]
+fn only_an_applicable_pass_can_veto_a_fix() -> anyhow::Result<()> {
+    use crate::review::{ResolutionStatus, Severity};
+    use serde_json::json;
+
+    let previous: Findings = serde_json::from_value(json!({
+        "summary":"checked","blocking_findings":1,"findings":[{
+            "id":"first","anchored":true,"severity":"major","category":"logic",
+            "file":"src/a.rs","line":1,"summary":"wrong answer",
+            "failure_scenario":"bad result","suggested_fix":"correct it"
+        }]
+    }))?;
+    let mut history = review_repair::History::default();
+    history.begin(previous);
+    let report = |status: &str| {
+        serde_json::from_value::<ReviewOutput>(json!({
+            "summary":"checked","findings":[], "resolutions":[{"id":"first","status":status}]
+        }))
+    };
+    let mut open = BTreeSet::new();
+    history.observe(&report("still_open")?, &mut open, |path| {
+        path == Path::new("src/b.rs")
+    })?;
+    assert!(open.is_empty());
+    history.observe(&report("still_open")?, &mut open, |path| {
+        path == Path::new("src/a.rs")
+    })?;
+    history.observe(&report("fixed")?, &mut open, |_| true)?;
+    let mut next: Findings =
+        serde_json::from_value(json!({"summary":"checked","findings":[],"blocking_findings":0}))?;
+    let rows = history.reconcile(&mut next, &open, Severity::Major)?;
+    assert!(rows[0].status == ResolutionStatus::StillOpen);
+    assert!(next.blocks_approval());
+    assert_eq!(next.structured().next().unwrap().id, "first");
+    Ok(())
+}
+
+#[test]
+fn repeated_blocker_stops_even_as_other_criteria_are_proven() -> anyhow::Result<()> {
+    use crate::review::{Finding, Severity};
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"require_criteria":true,"blocking_severity":"critical"},"remediation":{"review_rounds":3}}"#)?;
+    let review = |count| Findings {
+        same_adapter_review: None,
+        summary: String::new(),
+        findings: (0..count)
+            .map(|n| {
+                Finding::Structured(crate::acceptance::blocker(&format!("ac-{n}"), "required"))
+            })
+            .collect(),
+        blocking_findings: Some(count),
+        criteria: std::collections::BTreeMap::new(),
+    };
+    let mut history = review_repair::History::default();
+    history.begin(review(3));
+    assert!(history.should_repair(&review(2), &policy));
+    history.begin(review(2));
+    let mut last = review(1);
+    last.count_blocking(Severity::Critical)?;
+    assert!(last.blocks_approval());
+    assert!(!history.should_repair(&last, &policy));
+    Ok(())
+}
+
+#[test]
+fn citation_warning_does_not_restart_a_surviving_finding() -> anyhow::Result<()> {
+    use crate::review::{Finding, RecordedFinding, ReportedFinding, Severity};
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"remediation":{"review_rounds":3}}"#)?;
+    let finding = ReportedFinding {
+        severity: Severity::Major,
+        category: "tenancy".into(),
+        file: Some("src/ledger.rs".into()),
+        line: Some(1),
+        summary: "ADR-0001 missing tenant filter".into(),
+        failure_scenario: "Cross-tenant reads".into(),
+        suggested_fix: "Filter rows".into(),
+    };
+    let review = |count, warning| {
+        let mut details = finding.clone();
+        if warning {
+            details.check_citations(&[]);
+            assert!(details.summary.contains("unverified"));
+        }
+        let mut findings = vec![Finding::Structured(RecordedFinding::from_report(
+            details,
+            |_| true,
+        ))];
+        for index in 1..count {
+            findings.push(Finding::Structured(crate::acceptance::blocker(
+                &format!("ac-{index}"),
+                "required",
+            )));
+        }
+        Findings {
+            same_adapter_review: None,
+            summary: String::new(),
+            findings,
+            blocking_findings: Some(count),
+            criteria: std::collections::BTreeMap::new(),
+        }
+    };
+    let mut history = review_repair::History::default();
+    history.begin(review(3, false));
+    let middle = review(2, true);
+    assert!(history.should_repair(&middle, &policy));
+    history.begin(middle);
+    let mut last = review(1, false);
+    let rows = history.reconcile(&mut last, &BTreeSet::new(), Severity::Major)?;
+    assert!(rows[0].status == crate::review::ResolutionStatus::StillOpen);
+    assert!(!history.should_repair(&last, &policy));
+    Ok(())
+}
+
+#[test]
+fn owner_feedback_and_report_request_do_not_rank_files_or_decisions() -> anyhow::Result<()> {
+    let (repo, _) = fixture()?;
+    let root = repo.path();
+    fs::write(
+        root.join("fence.md"),
+        include_str!("../../tests/fixtures/decisions/0001-fence.md"),
+    )?;
+    fs::write(
+        root.join("exports.md"),
+        include_str!("../../tests/fixtures/decisions/0004-exports.md"),
+    )?;
+    let base = commit_fixture(root)?;
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src/ledger.rs"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"require_criteria":true},"context":{"decision_paths":["fence.md","exports.md"]},"dependency_review":{}}"#)?;
+    let task = "Change reporting";
+    let scope = Path::new(".");
+    let plain = policy.implementation_context(root, scope, base.as_str(), task, None)?;
+    let expanded = format!(
+        "{task}\n\nRefused dependency in src/settings.py under ADR-0004{}",
+        context::REPORT_REQUEST
+    );
+    let project = policy.implementation_with_feedback(
+        root,
+        scope,
+        base.as_str(),
+        task,
+        Some(&expanded),
+        None,
+    )?;
+    assert!(project.prompt.contains(&expanded));
+    assert_eq!(project.snapshot.decisions.len(), 1);
+    assert_eq!(project.snapshot.decisions[0].id, "ADR-0001");
+    assert_eq!(
+        serde_json::to_value(&project.snapshot.selected)?,
+        serde_json::to_value(&plain.snapshot.selected)?
+    );
+    assert_eq!(
+        serde_json::to_value(&project.snapshot.decisions)?,
+        serde_json::to_value(&plain.snapshot.decisions)?
+    );
+
+    let repair = project.repair("\nRepair src/settings.py under ADR-0004")?;
+    assert!(repair.prompt.starts_with(&project.prompt));
+    assert_eq!(repair.snapshot.decisions[0].id, "ADR-0001");
+    let required = context::implementation(root, scope, base.as_str(), &expanded, None, 0)?;
+    let suffix = "x".repeat(MAX_INPUT_BYTES - required.prompt.len());
+    let tight = project.repair(&suffix)?;
+    assert_eq!(tight.prompt, required.prompt + &suffix);
+    assert!(tight.snapshot.decisions.is_empty());
+    assert!(!tight.snapshot.layer_bytes.contains_key("decisions"));
     Ok(())
 }
