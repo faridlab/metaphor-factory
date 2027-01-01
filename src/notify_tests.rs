@@ -266,3 +266,21 @@ fn superseded_work_is_dropped_and_retry_success_starts_the_reminder_clock() -> a
     assert!(!f.messages().contains("old"));
     Ok(())
 }
+
+#[test]
+fn every_status_that_waits_for_the_owner_gives_one_notice() -> anyhow::Result<()> {
+    let f = Fixture::new()?;
+    for (issue, status) in [
+        (1, RunStatus::GateHeld),
+        (2, RunStatus::TrackerHeld),
+        (3, RunStatus::Interrupted),
+        (4, RunStatus::ChangesRequired),
+        (5, RunStatus::NotReproduced),
+    ] {
+        f.run(issue, "sample", status)?;
+    }
+    f.tick(1, 600)?;
+    f.tick(11, 600)?;
+    assert_eq!(f.messages().matches("Run held.").count(), 5);
+    Ok(())
+}

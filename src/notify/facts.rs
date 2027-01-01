@@ -155,7 +155,7 @@ impl Store {
              LEFT JOIN limit_holds l ON l.run_id=r.id AND l.released=0
              LEFT JOIN operation_failures i ON i.run_id=r.id AND i.operation='integration'
              LEFT JOIN operation_failures f ON f.run_id=r.id AND f.operation='queue'
-             WHERE r.status IN ('awaiting_approval','changes_required','gate_held','tracker_held','interrupted')
+             WHERE r.status IN ('awaiting_approval','changes_required','gate_held','tracker_held','interrupted','not_reproduced')
                 OR (r.status='registered' AND (q.hold_reason IS NOT NULL OR v.attempt_id IS NOT NULL))
                 OR c.conflict_at IS NOT NULL OR i.id IS NOT NULL OR f.id IS NOT NULL")?;
         let mut rows = query.query([])?;
@@ -220,7 +220,11 @@ fn add_run(facts: &mut Facts, row: &rusqlite::Row<'_>, run: i64) -> rusqlite::Re
             add(Kind::Limit, format!("{attempt}:{waiting}"));
         }
         ("registered", _, Some("rate_limited")) => add(Kind::Limit, attempt.to_string()),
-        ("gate_held" | "tracker_held" | "interrupted" | "changes_required", _, _)
+        (
+            "gate_held" | "tracker_held" | "interrupted" | "changes_required" | "not_reproduced",
+            _,
+            _,
+        )
         | ("registered", _, Some(_)) => add(Kind::Held, format!("{status}:{attempt}:{waiting}")),
         _ => {}
     }
