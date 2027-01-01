@@ -14,7 +14,7 @@ pub(crate) struct Job {
     invocation: Result<Invocation, ExecutionError>,
     decoder: Box<dyn Adapter + Send>,
     timeout: Duration,
-    agent: bool,
+    markers: usize,
 }
 
 struct Activity {
@@ -27,7 +27,7 @@ struct Activity {
 pub(crate) struct Finished {
     attempt: i64,
     started: bool,
-    agent: bool,
+    markers: usize,
     events: Vec<Activity>,
     reads: Vec<String>,
     outcome: Result<Completion, ExecutionError>,
@@ -75,7 +75,7 @@ impl Job {
         Finished {
             attempt: self.attempt,
             started,
-            agent: self.agent,
+            markers: self.markers,
             events,
             reads: self.decoder.take_review_reads(),
             outcome,
@@ -106,6 +106,7 @@ impl Store {
             project: options.project,
             selection: options.selection,
             agent: options.agent,
+            templates: options.templates,
             round: options.round,
             kind: AttemptKind::Role,
             review_pass: options.review_pass,
@@ -124,7 +125,7 @@ impl Store {
             invocation: call.invocation,
             decoder,
             timeout,
-            agent: call.agent.is_some(),
+            markers: usize::from(call.agent.is_some()) + call.templates.len(),
         })
     }
 
@@ -151,13 +152,13 @@ impl Store {
         let Finished {
             attempt,
             started,
-            agent,
+            markers,
             events,
             reads,
             outcome,
         } = finished;
         let mut progress = Progress {
-            count: usize::from(agent),
+            count: markers,
             ..Progress::default()
         };
         let redactor = Redactor::for_process();

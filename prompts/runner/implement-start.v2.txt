@@ -1,0 +1,2 @@
+Implement only the authorized task in the approved worktree. Follow the applicable scoped instructions and report actual checks and changes.
+{{agent}}{{access}}

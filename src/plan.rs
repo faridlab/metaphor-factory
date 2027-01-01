@@ -42,6 +42,8 @@ pub struct Plan<'a> {
     change_size: Option<&'a crate::workflow::change_size::Settings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     agents: BTreeMap<&'static str, crate::context::AgentIdentity>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    templates: Vec<crate::context::TemplateIdentity>,
     steps: Vec<Step<'a>>,
 }
 
@@ -318,6 +320,7 @@ impl<'a> Plan<'a> {
             planning: implementation.planning,
             change_size: implementation.change_size,
             agents: BTreeMap::new(),
+            templates: Vec::new(),
             steps,
         }
     }
@@ -342,7 +345,9 @@ impl<'a> Plan<'a> {
         mut self,
         context: Option<&'a crate::workflow::ContextPolicy>,
         agents: BTreeMap<&'static str, crate::context::AgentIdentity>,
+        templates: Vec<crate::context::TemplateIdentity>,
     ) -> Self {
+        self.templates = templates;
         self.agents = agents;
         self.context = context;
         self

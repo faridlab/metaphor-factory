@@ -61,6 +61,7 @@ impl Store {
             .map_err(StoreError::from)?;
         if let Some(saved) = saved {
             let inputs: serde_json::Value = serde_json::from_str(&saved)?;
+            check_templates(&inputs, policy)?;
             if inputs["workflow definition"] != policy.flow.text
                 || inputs["workflow sha256"] != policy.flow.sha256
             {
@@ -145,6 +146,7 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         .transpose()?;
     Ok(serde_json::json!({
         "policy digest": policy.digest,
+        "prompt templates": policy.document.prompts.fingerprint(),
         "slice position": position,
         "technical plan": plan,
         "workflow definition": policy.flow.text,
@@ -358,14 +360,32 @@ fn check_tree(
     Ok(())
 }
 
+fn check_templates(saved: &serde_json::Value, policy: &Policy) -> Result<(), WorkflowError> {
+    // Before pins existed, checkpoints used the built-in version 2 wording.
+    const ORIGINAL: &str = "2b1b75446bfbafbbd27289c08e77de48394e4e681569c96ee6661c9bc9896042";
+    let expected = saved
+        .get("prompt templates")
+        .map_or(Some(ORIGINAL), serde_json::Value::as_str);
+    if expected != Some(policy.document.prompts.fingerprint().as_str()) {
+        return Err(WorkflowError::Resume(
+            "prompt templates changed or unavailable".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn check_bindings(store: &Store, input: &Inputs<'_>, inputs: &str) -> Result<(), WorkflowError> {
     let saved: serde_json::Value = serde_json::from_str(inputs)?;
+    check_templates(&saved, input.policy)?;
     if saved["policy digest"] != input.policy.digest {
         return Err(WorkflowError::Resume("policy digest changed".into()));
     }
     let now = bindings(store, input)?;
     for (field, value) in now.as_object().ok_or(WorkflowError::Policy)? {
-        if field != "resolved environment or providers" && saved[field] != *value {
+        if field != "resolved environment or providers"
+            && field != "prompt templates"
+            && saved[field] != *value
+        {
             return Err(WorkflowError::Resume(format!("{field} changed")));
         }
     }

@@ -1,0 +1,1 @@
+Re-check only this finding. Return {"fixed":true,"file":"...","line":1,"proof":"..."}. Explain how a changed line prevents the original condition. For a pure deletion cite a surviving line immediately before or after it in the original file. If that file was deleted, cite its original path and line. Use false if uncertain and explain why, citing the remaining condition.

@@ -32,6 +32,21 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn description(
+        &self,
+        policy: &super::Policy,
+        project: &context::Context,
+    ) -> Result<context::Context, WorkflowError> {
+        Ok(policy.document.prompts.extend(
+            project,
+            crate::prompts::DESCRIBE,
+            &[
+                ("paths", &serde_json::to_string(&self.test_paths)?),
+                ("gates", &serde_json::to_string(&self.gates)?),
+            ],
+        )?)
+    }
+
     fn names(&self) -> impl Iterator<Item = &String> {
         self.gates
             .iter()
@@ -221,11 +236,12 @@ impl Round<'_> {
         &self,
         project: &context::Context,
     ) -> Result<context::Context, WorkflowError> {
-        let context = project.repair(
-            "\n\nThe baseline passed. Refactor production code only. \
-             Keep the public interface and preserve behaviour, including edge cases. \
-             Do not add features or edit tests or checks.",
-        )?;
+        let context =
+            self.input
+                .policy
+                .document
+                .prompts
+                .extend(project, crate::prompts::REFACTOR, &[])?;
         write_record(
             &self
                 .input
@@ -247,14 +263,7 @@ impl Round<'_> {
         if !settings.tests_first {
             return Ok(Vec::new());
         }
-        let prompt = project.repair(&format!(
-            "\n\nFirst describe today's behaviour, including edge cases. \
-             Add new regular test files only under {}. Leave every existing file unchanged. \
-             Do not refactor yet or return needs_input. The runner will commit the tests \
-             separately and run {} on the original implementation.",
-            serde_json::to_string(&settings.test_paths)?,
-            serde_json::to_string(&settings.gates)?,
-        ))?;
+        let prompt = settings.description(self.input.policy, project)?;
         self.input
             .scanner()
             .check("description prompt", &prompt.prompt)?;
@@ -267,7 +276,7 @@ impl Round<'_> {
             &prompt.snapshot,
         )?;
         self.check_owner()?;
-        self.invoke(adapter, &prompt.prompt, step, Some(&settings.test_paths))?;
+        self.invoke(adapter, &prompt, step, Some(&settings.test_paths))?;
         self.check_owner()?;
         let changes = self.commit_change(
             &settings.test_paths,

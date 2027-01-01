@@ -403,14 +403,9 @@ fn existing_policies_keep_their_digest_and_single_patch_prompt() -> anyhow::Resu
         "6a493f3d8efac8d379c1ede8fa15561e07cb9c44c19e7ee96c4915fcd4d57d0b"
     );
     let (repo, _) = fixture()?;
-    let (mut prompt, offset) = context::review_prompt(
-        repo.path(),
-        Path::new("."),
-        "handoff",
-        policy.review_with_files(),
-        None,
-        None,
-    )?;
+    let source = context::Source::new(repo.path(), Path::new("."), "HEAD");
+    let (mut prompt, offset) =
+        context::review_prompt(&source, "handoff", policy.review_with_files())?;
     prompt.prompt.insert_str(offset, "patch");
     let previous = context::assemble(
         repo.path(),

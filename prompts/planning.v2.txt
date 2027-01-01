@@ -1,0 +1,1 @@
+Return one JSON object under 32 KiB. Give an approach (4096 bytes), files (1-64 exact repository-relative paths, 512 bytes each), reused_code, risks, test_plan (at least one check), open_questions (each list up to 16 strings of 1024 bytes each) and estimated_lines (integer lines added plus deleted). Report any needed file outside scope too.

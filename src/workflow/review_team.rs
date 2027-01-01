@@ -103,7 +103,7 @@ impl Round<'_> {
                     }
                     self.input.scanner().check("review prompt", &prompt)?;
                     self.check_owner()?;
-                    let mut options = self.attempt_options(Role::Review, false);
+                    let mut options = self.review_options(label);
                     options.review_pass =
                         Some(label.map_or_else(|| name.clone(), |pass| format!("{name} {pass}")));
                     jobs.push(self.store.reserve_review(

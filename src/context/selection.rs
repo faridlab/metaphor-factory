@@ -729,7 +729,7 @@ impl Hints {
             let bytes = header.len() + entry.len() + 1;
             if used + bytes <= budget.min(4096) {
                 context.prompt.push_str(header);
-                context.prompt.push_str(&entry);
+                context.prompt.push_str(&crate::prompts::data(&entry));
                 context.prompt.push('\n');
                 context.snapshot.reuse.push(entry);
                 used += bytes;
@@ -914,7 +914,7 @@ fn path_allowance(budget: usize) -> usize {
 fn list(context: &mut Context, path: &str, reason: &'static str, allowance: usize) -> bool {
     let used = context.snapshot.layer_bytes.entry("paths").or_default();
     let header = if *used == 0 { PATH_HEADER } else { "" };
-    let line = format!("{header}{path} — {reason}\n");
+    let line = format!("{header}{} — {reason}\n", crate::prompts::data(path));
     if *used + line.len() > allowance {
         return false;
     }
@@ -1011,11 +1011,11 @@ fn pack(
     if !selected.is_empty() {
         read_blobs(root, selected, |blob, checked| {
             context.prompt.push_str(LABEL);
-            context.prompt.push_str(&blob.path);
+            context.prompt.push_str(&crate::prompts::data(&blob.path));
             context.prompt.push('\n');
-            context
-                .prompt
-                .push_str(checked.map_err(|_| ContextError::Object)?);
+            context.prompt.push_str(&crate::prompts::data(
+                checked.map_err(|_| ContextError::Object)?,
+            ));
             Ok(())
         })?;
     }

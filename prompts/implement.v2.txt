@@ -1,0 +1,5 @@
+Revision: {{revision}}
+Scope: {{scope}}
+
+Task:
+{{task}}

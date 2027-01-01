@@ -1,0 +1,3 @@
+Make small choices yourself. On success include "assumptions" (up to 8 strings of 512 bytes) in the JSON report. If blocked by changed scope, conflicting requirements, a missing decision or missing access, stop before guessing or implementing the disputed change. Instead of a success report return only one JSON object under 16 KiB:
+{"result":"needs_input","done":"work already done or none","questions":[{"reason":"missing_decision","question":"Which format?","why":"The required export has no format","options":["Text","JSON"],"recommendation":1}]}
+Group 1-3 related questions. Use 2-4 options and a one-based recommendation for each. Allowed reasons: {{reasons}}. Remaining questions: {{remaining}}.

@@ -1,10 +1,10 @@
 use super::{
-    Adapter, BTreeSet, Deserialize, Files, InvalidReport, Role, RunStatus, Serialize, Session,
-    Value, WorkflowError, json, location_error,
+    Adapter, BTreeSet, Deserialize, Files, InvalidReport, RunStatus, Serialize, Session, Value,
+    WorkflowError, json, location_error,
 };
 use std::fmt::Write as _;
 
-const FORMAT: &str = r#"Compare 2 to 8 distinct choices. Return {"options":[{"id":"short-name","description":"...","cost":"...","risk":"...","tasks":["short backlog task"]}],"assumption":"the deciding assumption","recommendation":"one option id","evidence":[{"file":"...","line":1}]}. Include 1 to 16 tasks per option and cite the supplied files."#;
+use crate::prompts;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -121,19 +121,14 @@ pub(super) fn review(
     let mut context = json!({"task":task,"files":files});
     let mut refused = Vec::new();
     let (mut proposal, _): (Proposal, _) =
-        session.ask(author, Role::Implement, "lead-architect", FORMAT, &context)?;
+        session.ask(author, "lead-architect", prompts::ARCHITECTURE, &context)?;
     proposal.validate(files, "proposal", &mut refused)?;
     context["proposal"] = json!(proposal);
-    let (critique, _) = session.ask::<Critique>(critic, Role::Review, "architecture-critic",
-        r#"Challenge the assumption that decides the proposal. Return {"challenge":"...","reason":"..."}."#,&context)?;
+    let (critique, _) =
+        session.ask::<Critique>(critic, "architecture-critic", prompts::CRITIQUE, &context)?;
     context["critique"] = json!(critique);
-    let (mut final_report, _): (Proposal, _) = session.ask(
-        author,
-        Role::Implement,
-        "lead-architect",
-        &format!("Reconsider the proposal in light of the critique. {FORMAT}"),
-        &context,
-    )?;
+    let (mut final_report, _): (Proposal, _) =
+        session.ask(author, "lead-architect", prompts::ARCHITECTURE, &context)?;
     final_report.validate(files, "report", &mut refused)?;
     let draft = final_report.draft(template, task, &critique, session.revision.as_str());
     let mut report = json!(final_report);

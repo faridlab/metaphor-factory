@@ -653,6 +653,7 @@ pub(crate) struct PreparedCall<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
     pub agent: Option<crate::context::AgentIdentity>,
+    pub templates: Vec<crate::context::TemplateIdentity>,
     pub round: Option<RoundMarker>,
     pub kind: AttemptKind,
     pub review_pass: Option<String>,
@@ -665,6 +666,7 @@ pub(crate) struct AttemptOptions<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
     pub agent: Option<crate::context::AgentIdentity>,
+    pub templates: Vec<crate::context::TemplateIdentity>,
     pub round: Option<RoundMarker>,
     pub kind: AttemptKind,
     pub review_pass: Option<String>,
@@ -1241,6 +1243,7 @@ impl Store {
                 project: request.checkout,
                 selection,
                 agent: None,
+                templates: Vec::new(),
                 round: None,
                 kind: AttemptKind::Role,
                 review_pass: None,
@@ -1261,6 +1264,7 @@ impl Store {
             project,
             selection,
             agent,
+            templates,
             round,
             kind,
             review_pass,
@@ -1297,6 +1301,7 @@ impl Store {
                 project,
                 selection,
                 agent,
+                templates,
                 round,
                 kind,
                 review_pass,
@@ -1319,6 +1324,7 @@ impl Store {
             project,
             selection,
             agent,
+            templates,
             round,
             kind,
             review_pass,
@@ -1364,6 +1370,11 @@ impl Store {
             ),
         )?;
         record_markers(&tx, attempt, *round, agent.as_ref(), review_pass.as_deref())?;
+        for template in templates {
+            let identity = serde_json::to_string(template)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            append_event(&tx, attempt, "prompt_template", Some(&identity))?;
+        }
         tx.execute(
             "INSERT INTO attempt_models (attempt_id, provider, tool_version, requested_model, effort, prompt_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1401,6 +1412,7 @@ impl Store {
             request,
             selection,
             agent,
+            templates,
             kind,
             invocation,
             ..
@@ -1409,7 +1421,7 @@ impl Store {
         // Charge the identity event to the routine budget, preserving the
         // reserved terminal, gate and approval events.
         let mut progress = Progress {
-            count: usize::from(agent.is_some()),
+            count: usize::from(agent.is_some()) + templates.len(),
             ..Progress::default()
         };
         let mut outcome = invocation.and_then(|invocation| {
