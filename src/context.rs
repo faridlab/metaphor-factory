@@ -31,6 +31,9 @@ pub(crate) const REPORT_REQUEST: &str = "\n\nReturn only a JSON object with chan
 pub enum ContextError {
     #[error("resolve the configured agents before building context")]
     UnboundAgent,
+    #[cfg(unix)]
+    #[error(transparent)]
+    Skill(#[from] crate::agent::AgentError),
     #[error("invalid or missing decision source {0}")]
     DecisionSource(String),
     #[error("context scope must be a repository-relative directory")]
@@ -300,6 +303,7 @@ impl<'a> Source<'a> {
         #[cfg(unix)]
         let (agent, read_copy) = if let Some(agent) = self.agent {
             append(&mut prompt, &agent.prompt())?;
+            append(&mut prompt, &agent.grant.guidance()?)?;
             (Some(agent.identity()), agent.reads_files())
         } else {
             (None, true)

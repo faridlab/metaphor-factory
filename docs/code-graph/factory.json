@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "state_dir": "state",
+  "agents": [
+    {
+      "path": "agent.json",
+      "version": "1",
+      "sha256": "d50337540a4694456522af9b117807369f109141b5d0334930a39ecef96e12d8"
+    }
+  ],
+  "extensions": {
+    "servers": [
+      {
+        "name": "graph",
+        "project": "project",
+        "command": "bin/code-graph",
+        "args": [
+          "--stdio",
+          "--read-only"
+        ],
+        "tools": [
+          "lookup_symbol"
+        ],
+        "tools_sha256": "f0834511d8635d9b73d41472b1c90e7536a77c60b0300f068d77049ee3eda5dc",
+        "response_bytes": 8192,
+        "timeout_ms": 5000,
+        "max_calls": 8
+      }
+    ]
+  }
+}
