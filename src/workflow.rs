@@ -35,6 +35,7 @@ use crate::{
     worktree::{Changes, RepositoryWriter, Worktree, WorktreeError},
 };
 
+mod browser;
 mod decisions;
 pub use decisions::DecisionSource;
 mod migrations;
@@ -97,6 +98,7 @@ struct PolicyDocument {
     gates: Vec<Gate>,
     dependency_review: Option<dependency_changes::Policy>,
     migrations: Option<migrations::Settings>,
+    browser: Option<browser::Settings>,
     slot: Option<slots::Pool>,
     #[serde(default)]
     secret_exceptions: Vec<Exception>,
@@ -119,8 +121,17 @@ impl PolicyDocument {
                 return Err(WorkflowError::DuplicateGate(gate.name().to_owned()));
             }
         }
+        if let Some(settings) = &self.browser
+            && (!settings.valid()
+                || self.slot.is_none()
+                || self.gate_isolation == GateIsolation::Container
+                || gate_names.contains(browser::NAME))
+        {
+            return Err(WorkflowError::BrowserPolicy);
+        }
         let known_gate = |name: &String| {
             self.gates.iter().any(|gate| gate.name() == name)
+                || (self.browser.is_some() && name == browser::NAME)
                 || (self.migrations.is_some() && name == migrations::NAME)
         };
         let review = &self.review;
@@ -268,6 +279,14 @@ impl Policy {
             let source = source.canonicalize()?;
             if path.starts_with(&source) || !settings.outside(&source)? {
                 return Err(WorkflowError::MigrationPolicy);
+            }
+            self.origin = Some(path);
+        }
+        if let Some(settings) = &self.document.browser {
+            let path = policy.canonicalize()?;
+            let source = source.canonicalize()?;
+            if path.starts_with(&source) || !settings.outside(&source)? {
+                return Err(WorkflowError::BrowserPolicy);
             }
             self.origin = Some(path);
         }
@@ -520,6 +539,7 @@ impl Policy {
                 attempts: self.document.attempts,
                 dependency_review: self.document.dependency_review.is_some(),
                 migrations: self.document.migrations.is_some(),
+                browser: self.document.browser.is_some(),
             },
             &self.document.gates,
             self.document
@@ -598,6 +618,10 @@ pub enum WorkflowError {
         "migrations require a trusted local policy outside the repository, relative paths, absolute commands and a private database endpoint. The gate name migrations is reserved"
     )]
     MigrationPolicy,
+    #[error(
+        "browser requires an external operator policy, installed executables, a local slot, a test address and short walks. The gate name browser is reserved"
+    )]
+    BrowserPolicy,
     #[error("cannot remove slot folder {}: {}", .0.display(), .1)]
     SlotFolder(PathBuf, #[source] std::io::Error),
     #[error("invalid resource policy: {0}")]
@@ -1960,6 +1984,22 @@ impl Round<'_> {
             let record = migration.verify(plan, &input.state_dir.join(&artifact))?;
             evidence.push(record.evidence(artifact));
             records.push(record);
+        }
+        if let Some(settings) = &input.policy.document.browser {
+            self.check_owner()?;
+            let artifact = artifacts.join(format!("gate-{}.json", records.len()));
+            if let Some(record) =
+                settings.verify(self, migration.changes, &input.state_dir.join(&artifact))?
+            {
+                if record.outcome == GateOutcome::Failed && self.number.is_some() {
+                    return Ok(Verification::Failed(Box::new(record)));
+                }
+                if record.outcome != GateOutcome::Passed {
+                    return Err(WorkflowError::GateHeld(record.name));
+                }
+                evidence.push(record.evidence(artifact));
+                records.push(record);
+            }
         }
         Ok(Verification::Passed(records, evidence))
     }

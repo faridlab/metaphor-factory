@@ -107,6 +107,8 @@ Omitting the field or choosing `"trusted_local"` permits gates to run with the o
 
 Enable [dependency review](docs/dependency-review.md) to hold new or changed packages before gates run on the implementation.
 
+Use the [browser gate](docs/browser.md) to check a local test app when an interface path changes and review screenshots at phone and desktop widths.
+
 Use the [migration gate](docs/migrations.md) to check released migrations and prove each change on private empty and populated databases.
 
 Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
@@ -114,7 +116,7 @@ Add `"baseline": "observe"` to a gate to run it once on the approved base before
 
 To allow up to two gate repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 disables gate repairs. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
 
-Only a mandatory native check that ran and exited unsuccessfully can trigger a gate repair. Host-dependent checks, unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
+A failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
 
 To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
 
@@ -132,7 +134,7 @@ metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR
 
 Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
 
-Set `retention_days` in `factory.json` to enable cleanup. `metaphor-factory clean` reports the recorded paths it can remove and estimates the bytes they occupy. Use `clean --apply` to remove them. Cleanup considers cancelled runs, runs explicitly superseded by a replacement, and approved runs with completed integration. A worktree must be detached, clean including ignored files, and have its revision reachable from a local branch. Audit history, handoff, reviews and receipts are retained. Gate and completion logs named by their receipts can expire with the run.
+Set `retention_days` in `factory.json` to enable cleanup. `metaphor-factory clean` reports the recorded paths it can remove and estimates the bytes they occupy. Use `clean --apply` to remove them. Cleanup considers cancelled runs, runs explicitly superseded by a replacement, and approved runs with completed integration. A worktree must be detached, clean including ignored files, and have its revision reachable from a local branch. Audit history, handoff, reviews and receipts are retained. Gate and completion logs, browser galleries and screenshots named by their receipts can expire with the run.
 
 Review defaults to `"mode": "patch_only"` in the `review` section. To let Claude inspect callers, helpers and tests, set `"review": {"mode": "context"}` in the operator policy. Context review requires a Claude Code installation that documents file confinement. Read the [review permissions and evidence](docs/local-audit.md#review-permissions-and-evidence) before enabling it. Both modes split large patches by file and record each pass.
 

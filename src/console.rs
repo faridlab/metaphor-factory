@@ -482,6 +482,9 @@ fn gate_receipts(artifacts: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         }
         show_gate(&path, out)?;
     }
+    if artifacts.join("browser-skipped.json").try_exists()? {
+        writeln!(out, "Browser  not needed (no interface paths changed)")?;
+    }
     let completion = artifacts.join("completion.json");
     if completion.try_exists()? {
         show_gate(&completion, out)?;
@@ -497,6 +500,22 @@ fn show_gate(path: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         printable(&receipt.name),
         serde_json::to_string(&receipt.outcome)?.trim_matches('"')
     )?;
+    if let Some(browser) = receipt.browser {
+        let gallery = path.with_file_name("browser.html");
+        if gallery.try_exists()? {
+            writeln!(
+                out,
+                "  Browser review  {}",
+                printable(&gallery.to_string_lossy())
+            )?;
+        } else {
+            writeln!(out, "  Browser pictures unavailable")?;
+        }
+        writeln!(out, "  {}", printable(&browser.limits))?;
+        if let Some(note) = browser.comparison {
+            writeln!(out, "  {}", printable(&note))?;
+        }
+    }
     if let Some(details) = receipt.diagnostics {
         writeln!(
             out,

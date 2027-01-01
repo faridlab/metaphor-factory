@@ -599,8 +599,11 @@ impl Cleanup<'_> {
             }
             for entry in fs::read_dir(&directory)? {
                 let receipt = entry?.path();
-                if let Some(log) = self.log_for(&receipt)? {
-                    logs.push(Log { path: log, receipt });
+                for path in self.outputs_for(&receipt)? {
+                    logs.push(Log {
+                        path,
+                        receipt: receipt.clone(),
+                    });
                 }
             }
         }
@@ -608,9 +611,9 @@ impl Cleanup<'_> {
         Ok(logs)
     }
 
-    fn log_for(&self, receipt: &Path) -> Result<Option<PathBuf>> {
+    fn outputs_for(&self, receipt: &Path) -> Result<Vec<PathBuf>> {
         let Some(stem) = receipt.file_stem().and_then(std::ffi::OsStr::to_str) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let gate = stem.strip_prefix("gate-").is_some_and(|index| {
             !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
@@ -618,14 +621,39 @@ impl Cleanup<'_> {
         let completion = matches!(stem, "completion" | "slot-prepare" | "slot-remove")
             && receipt.parent() == Some(self.artifacts.as_path());
         if receipt.extension().is_none_or(|ext| ext != "json") || !(gate || completion) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         if inside(self.root, receipt)?.is_none() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let value: LogReference = read_json(self.root, receipt)?;
+        let mut outputs = Vec::new();
+        if gate && let Some(browser) = value.browser {
+            let gallery = receipt.with_file_name("browser.html");
+            if metadata(&gallery)?.is_some() {
+                outputs.push(gallery);
+            }
+            for shot in browser.screenshots {
+                let numbers = shot
+                    .file
+                    .strip_prefix("browser-after-")
+                    .or_else(|| shot.file.strip_prefix("browser-base-"))
+                    .and_then(|name| name.strip_suffix(".png"))
+                    .and_then(|pair| pair.split_once('-'));
+                ensure!(
+                    numbers.is_some_and(|(page, width)| [page, width]
+                        .iter()
+                        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))),
+                    "invalid browser image name"
+                );
+                let file = receipt.with_file_name(shot.file);
+                if metadata(&file)?.is_some() {
+                    outputs.push(file);
+                }
+            }
+        }
         let Some(name) = value.output_artifact else {
-            return Ok(None);
+            return Ok(outputs);
         };
         ensure!(
             Path::new(&name)
@@ -640,7 +668,10 @@ impl Cleanup<'_> {
         );
         let log = receipt.with_file_name(name);
         // Report a named symlink as a candidate so the operator can see why it was held.
-        Ok(metadata(&log)?.map(|_| log))
+        if metadata(&log)?.is_some() {
+            outputs.push(log);
+        }
+        Ok(outputs)
     }
 
     fn clean_log(&self, log: &Log, dry_run: bool) -> Result<u64> {
@@ -654,7 +685,7 @@ impl Cleanup<'_> {
         if !dry_run {
             self.inspect()?;
             ensure!(
-                self.log_for(&log.receipt)?.as_deref() == Some(&log.path),
+                self.outputs_for(&log.receipt)?.contains(&log.path),
                 "log receipt changed before cleanup"
             );
             let (folder, name) = open_parent(self.root, &log.path)?;
@@ -679,6 +710,17 @@ struct Log {
 #[derive(Deserialize)]
 struct LogReference {
     output_artifact: Option<String>,
+    browser: Option<BrowserReference>,
+}
+
+#[derive(Deserialize)]
+struct BrowserReference {
+    screenshots: Vec<ImageReference>,
+}
+
+#[derive(Deserialize)]
+struct ImageReference {
+    file: String,
 }
 
 fn metadata(path: &Path) -> io::Result<Option<Metadata>> {
