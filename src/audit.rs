@@ -1,10 +1,12 @@
 //! Read a run's allowlisted audit and resource metadata.
 
-use rusqlite::OptionalExtension;
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::run::{Run, RunId, RunStatus};
-use crate::store::{Store, StoreError, schema_version};
+use crate::store::{Store, StoreError, TELEMETRY_VERSION, schema_version};
 
 #[derive(Serialize)]
 pub struct RunAudit {
@@ -18,8 +20,8 @@ pub struct RunAudit {
     pub finding_decisions: Vec<crate::finding_decisions::Decision>,
     pub predecessor_run: Option<i64>,
     pub dit_publication: Option<PublicationStatus>,
-    pub token_usage: Option<u64>,
-    pub cost: Option<u64>,
+    pub token_usage: Option<TokenUsage>,
+    pub cost: Option<Cost>,
     pub remaining_quota: Option<u64>,
 }
 
@@ -32,6 +34,9 @@ pub enum PublicationStatus {
 
 #[derive(Serialize)]
 pub struct AttemptAudit {
+    pub project: Option<String>,
+    pub provider: Option<String>,
+    pub usage: Option<UsageReport>,
     pub id: i64,
     pub role: Option<String>,
     pub status: String,
@@ -61,11 +66,132 @@ pub struct ApprovalAudit {
     pub recorded_at: String,
 }
 
+#[derive(Serialize)]
 pub struct AuditEvent {
+    pub version: u32,
+    pub run: RunId,
+    pub stage: String,
+    pub source: String,
+    pub summary: Option<String>,
     pub id: i64,
     pub attempt: i64,
     pub name: String,
     pub observed_at: String,
+}
+
+#[derive(Default, Serialize)]
+pub struct TokenUsage {
+    pub input_tokens: Option<u128>,
+    pub cached_input_tokens: Option<u128>,
+    pub output_tokens: Option<u128>,
+    pub reasoning_tokens: Option<u128>,
+}
+
+#[derive(Serialize)]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: &'static str,
+    pub source: String,
+}
+
+#[derive(Serialize)]
+pub struct UsageReport {
+    pub source: String,
+    #[serde(flatten)]
+    pub tokens: TokenUsage,
+    pub cost: Option<Cost>,
+}
+
+#[derive(Default, Serialize)]
+pub struct UsageTotal {
+    pub key: Option<String>,
+    pub attempts: usize,
+    pub reporting_attempts: usize,
+    pub token_usage: Option<TokenUsage>,
+    pub cost: Option<Cost>,
+}
+
+impl UsageTotal {
+    fn add(&mut self, usage: Option<&UsageReport>) {
+        self.attempts += 1;
+        let Some(usage) = usage else { return };
+        self.reporting_attempts += 1;
+        // Cache reads and reasoning are subsets of the input and output totals.
+        let tokens = &usage.tokens;
+        if tokens.input_tokens.is_some()
+            || tokens.cached_input_tokens.is_some()
+            || tokens.output_tokens.is_some()
+            || tokens.reasoning_tokens.is_some()
+        {
+            let total = self.token_usage.get_or_insert_default();
+            for (sum, count) in [
+                (&mut total.input_tokens, tokens.input_tokens),
+                (&mut total.cached_input_tokens, tokens.cached_input_tokens),
+                (&mut total.output_tokens, tokens.output_tokens),
+                (&mut total.reasoning_tokens, tokens.reasoning_tokens),
+            ] {
+                if let Some(value) = count {
+                    *sum.get_or_insert_default() += value;
+                }
+            }
+        }
+        if let Some(cost) = &usage.cost {
+            let total = self.cost.get_or_insert_with(|| Cost {
+                amount: 0.0,
+                currency: cost.currency,
+                source: cost.source.clone(),
+            });
+            total.amount += cost.amount;
+        }
+    }
+}
+
+const USAGE_COLUMNS: &str = "u.source, u.input_tokens, u.cached_input_tokens, u.output_tokens,
+    u.reasoning_tokens, u.cost_usd, u.cost_source";
+
+fn read_usage(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<Option<UsageReport>> {
+    let Some(source) = row.get(start)? else {
+        return Ok(None);
+    };
+    let count = |index: usize| {
+        row.get::<_, Option<i64>>(start + index)
+            .map(|value| value.and_then(|count| u128::try_from(count).ok()))
+    };
+    let cost = match row.get(start + 5)? {
+        Some(amount) => Some(Cost {
+            amount,
+            currency: "USD",
+            source: row.get(start + 6)?,
+        }),
+        None => None,
+    };
+    Ok(Some(UsageReport {
+        source,
+        tokens: TokenUsage {
+            input_tokens: count(1)?,
+            cached_input_tokens: count(2)?,
+            output_tokens: count(3)?,
+            reasoning_tokens: count(4)?,
+        },
+        cost,
+    }))
+}
+
+pub(crate) fn attempt_usage(
+    db: &Connection,
+    version: u32,
+    attempt: i64,
+) -> rusqlite::Result<Option<UsageReport>> {
+    if version < TELEMETRY_VERSION {
+        return Ok(None);
+    }
+    db.query_row(
+        &format!("SELECT {USAGE_COLUMNS} FROM attempt_usage u WHERE attempt_id = ?1"),
+        [attempt],
+        |row| read_usage(row, 0),
+    )
+    .optional()
+    .map(Option::flatten)
 }
 
 impl RunAudit {
@@ -105,6 +231,53 @@ impl RunAudit {
             _ => RunStatus::Failed,
         }
     }
+}
+
+fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<Vec<AttemptAudit>> {
+    let role = if version >= 3 { "a.role" } else { "NULL" };
+    let provider = if version >= 8 {
+        "(SELECT provider FROM attempt_models WHERE attempt_id = a.id)"
+    } else {
+        "NULL"
+    };
+    let (project, usage, join) = if version >= TELEMETRY_VERSION {
+        (
+            "u.project",
+            USAGE_COLUMNS,
+            "LEFT JOIN attempt_usage u ON u.attempt_id = a.id",
+        )
+    } else {
+        ("NULL", "NULL", "")
+    };
+    // Workflow events can arrive long after the attempt, for example on resume.
+    // They share its cursor but do not change the provider attempt's audit.
+    let mut query = db.prepare(&format!(
+        "SELECT a.id, {role}, a.status, a.started_at, a.finished_at,
+                MAX(0, unixepoch(a.finished_at) - unixepoch(a.started_at)),
+                (SELECT COUNT(*) FROM attempt_events e WHERE e.attempt_id = a.id
+                 AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested')),
+                (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
+                 WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-6]' ORDER BY e.id LIMIT 1),
+                {provider}, {project}, {usage}
+         FROM attempts a {join} WHERE a.run_id = ?1 ORDER BY a.id"
+    ))?;
+    query
+        .query_map([id.get()], |row| {
+            Ok(AttemptAudit {
+                id: row.get(0)?,
+                provider: row.get(8)?,
+                project: row.get(9)?,
+                usage: read_usage(row, 10)?,
+                role: row.get(1)?,
+                status: row.get(2)?,
+                started_at: row.get(3)?,
+                finished_at: row.get(4)?,
+                duration_seconds: row.get(5)?,
+                event_count: row.get(6)?,
+                round: row.get(7)?,
+            })
+        })?
+        .collect()
 }
 
 fn read_review(
@@ -160,29 +333,13 @@ impl Store {
             remaining_quota: None,
         };
         if version >= 2 {
-            let role = if version >= 3 { "a.role" } else { "NULL" };
-            let mut query = db.prepare(&format!(
-                "SELECT a.id, {role}, a.status, a.started_at, a.finished_at,
-                        MAX(0, unixepoch(a.finished_at) - unixepoch(a.started_at)),
-                        (SELECT COUNT(*) FROM attempt_events e WHERE e.attempt_id = a.id),
-                        (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
-                         WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-6]' ORDER BY e.id LIMIT 1)
-                 FROM attempts a WHERE a.run_id = ?1 ORDER BY a.id"
-            ))?;
-            report.attempts = query
-                .query_map([id.get()], |row| {
-                    Ok(AttemptAudit {
-                        id: row.get(0)?,
-                        role: row.get(1)?,
-                        status: row.get(2)?,
-                        started_at: row.get(3)?,
-                        finished_at: row.get(4)?,
-                        duration_seconds: row.get(5)?,
-                        event_count: row.get(6)?,
-                        round: row.get(7)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
+            report.attempts = read_attempts(&db, id, version)?;
+            let mut total = UsageTotal::default();
+            for attempt in &report.attempts {
+                total.add(attempt.usage.as_ref());
+            }
+            report.token_usage = total.token_usage;
+            report.cost = total.cost;
         }
         if version >= 3 {
             report.review = read_review(&db, id, version)?;
@@ -238,6 +395,48 @@ impl Store {
         Ok(report)
     }
 
+    /// Sum reported usage across the local history. Weeks start on Monday in UTC.
+    ///
+    /// # Errors
+    /// Returns an error if the attempt history cannot be read.
+    pub fn usage_totals(&self) -> Result<BTreeMap<&'static str, Vec<UsageTotal>>, StoreError> {
+        let db = self.connection.unchecked_transaction()?;
+        let version = schema_version(&db)?;
+        let mut groups = BTreeMap::<_, BTreeMap<Option<String>, UsageTotal>>::new();
+        if version >= TELEMETRY_VERSION {
+            let mut query = db.prepare(&format!(
+                "SELECT CAST(r.id AS TEXT), r.tracker || '#' || r.issue, u.project, m.provider,
+                        date(a.started_at, '-6 days', 'weekday 1'), {USAGE_COLUMNS}
+                 FROM attempts a JOIN runs r ON a.run_id = r.id
+                 LEFT JOIN attempt_models m ON m.attempt_id = a.id
+                 LEFT JOIN attempt_usage u ON u.attempt_id = a.id ORDER BY a.id"
+            ))?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let usage = read_usage(row, 5)?;
+                for (index, dimension) in ["run", "issue", "project", "provider", "week"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let key: Option<String> = row.get(index)?;
+                    let totals = groups.entry(dimension).or_default();
+                    totals
+                        .entry(key.clone())
+                        .or_insert_with(|| UsageTotal {
+                            key,
+                            ..UsageTotal::default()
+                        })
+                        .add(usage.as_ref());
+                }
+            }
+        }
+        db.commit()?;
+        Ok(groups
+            .into_iter()
+            .map(|(dimension, totals)| (dimension, totals.into_values().collect()))
+            .collect())
+    }
+
     /// Read the newest registered run IDs, up to the given limit.
     ///
     /// # Errors
@@ -255,19 +454,51 @@ impl Store {
     /// # Errors
     /// Returns an error if the run history cannot be read.
     pub fn events_after(&self, id: RunId, after: i64) -> Result<Vec<AuditEvent>, StoreError> {
-        if schema_version(&self.connection)? < 2 {
+        let version = schema_version(&self.connection)?;
+        if version < 2 {
             return Ok(Vec::new());
         }
-        let mut query = self.connection.prepare(
-            "SELECT e.id, e.attempt_id, e.name, e.observed_at
-             FROM attempt_events e JOIN attempts a ON a.id = e.attempt_id
-             WHERE a.run_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT 64",
-        )?;
+        let role = if version >= 3 { "a.role" } else { "NULL" };
+        let (detail, join) = if version >= TELEMETRY_VERSION {
+            (
+                "d.summary, COALESCE(d.version,1), m.provider",
+                "LEFT JOIN event_details d ON d.event_id = e.id LEFT JOIN attempt_models m ON m.attempt_id = a.id",
+            )
+        } else {
+            ("NULL, 1, NULL", "")
+        };
+        let mut query = self.connection.prepare(&format!(
+            "SELECT e.id, e.attempt_id, e.name, e.observed_at, {role}, {detail}
+             FROM attempt_events e JOIN attempts a ON a.id = e.attempt_id {join}
+             WHERE a.run_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT 64"
+        ))?;
         let rows = query.query_map((id.get(), after), |row| {
+            let name: String = row.get(2)?;
+            let stage = match name.as_str() {
+                "gate_started" | "gate_finished" => "checking".into(),
+                "approval_requested" => "approval".into(),
+                _ => row
+                    .get::<_, Option<String>>(4)?
+                    .unwrap_or_else(|| "unknown".into()),
+            };
+            let source = match name.as_str() {
+                "reading" | "editing" | "running_command" | "thinking" | "waiting" => true,
+                _ => name.starts_with("provider_"),
+            };
             Ok(AuditEvent {
+                version: row.get(6)?,
+                run: id,
+                summary: row.get(5)?,
+                source: if source {
+                    row.get::<_, Option<String>>(7)?
+                        .unwrap_or_else(|| "unknown".into())
+                } else {
+                    "runner".into()
+                },
+                stage,
                 id: row.get(0)?,
                 attempt: row.get(1)?,
-                name: row.get(2)?,
+                name,
                 observed_at: row.get(3)?,
             })
         })?;

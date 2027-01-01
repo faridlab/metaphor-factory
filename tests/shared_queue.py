@@ -1115,3 +1115,70 @@ for issue, review, legacy in ((38, False, False), (39, True, False),
         assert run(["git", "rev-parse", "refs/heads/main"], cwd=remote).stdout == claimed
     assert status(recovery, later) == "awaiting_approval"
 print("Earlier failures and reviews left a newer run's claim intact even when the actor matched.")
+
+# Synthetic streams exercise the host path boundary, event cap and mixed-provider totals.
+remote_issue(41)
+run([real_dit, "issue", "new", "Follow a bounded provider stream"], cwd=tracker)
+run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+observer = member("observer")
+observed = enqueue(observer, 42)
+for tool in ("codex", "claude"):
+    probe = f'''case "$1" in
+    --version|--help|login|auth) exec {shlex.quote(str(bin_dir / tool))} "$@";;
+esac
+cat >/dev/null
+'''
+    if tool == "codex":
+        stream = r'''echo '{"type":"thread.started","thread_id":"private-canary","model":"sk-private-canary"}'
+printf 'changed\n' > answer.txt
+echo '{"type":"item.started","item":{"type":"command_execution","command":"cat private-canary"}}'
+echo '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"/home/someone/notes.txt"}]}}'
+echo '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"../outside-canary"}]}}'
+echo '{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"sk-private-canary"}]}}'
+printf '{"type":"item.started","item":{"type":"file_change","changes":[{"path":"%s/answer.txt"}]}}\n' "$PWD"
+echo '{"type":"item.updated","item":{"type":"file_change","changes":[{"path":"answer.txt"}]}}'
+i=0
+while test "$i" -lt 400; do
+    echo '{"type":"item.started","item":{"type":"reasoning","text":"private-canary"}}'
+    echo '{"type":"item.started","item":{"type":"command_execution","command":"private-canary"}}'
+    i=$((i+1))
+done
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"private-canary"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":11,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":4,"unknown":"private-canary"}}'
+'''
+    else:
+        stream = r'''echo '{"type":"system","subtype":"init","session_id":"private-canary","model":"/home/someone/notes.txt"}'
+echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"private-canary"}]}}'
+echo '{"type":"result","usage":{"input_tokens":5,"cache_read_input_tokens":3,"cache_creation_input_tokens":7,"output_tokens":2},"total_cost_usd":0.0125,"subtype":"success","is_error":false,"structured_output":{"summary":"Reviewed","findings":[{"severity":"nit","category":"style","file":"answer.txt","line":1,"summary":"Note","failure_scenario":"Example","suggested_fix":"Check wording"}]}}'
+'''
+    script(spies / tool, probe + stream)
+assert obj(observer, "queue", "work")["status"] == "awaiting_approval"
+followed = output(observer, "console", "follow", observed).stdout
+lines = [line for line in followed.splitlines() if "  attempt " in line]
+assert followed.count("editing  answer.txt") == 1 and "running_command" in followed
+assert "gate_started  Check the fixture" in followed and "gate_finished  Check the fixture" in followed
+assert "review_finding" in followed and "Usage  codex" in followed and "Usage  claude" in followed
+assert "approval_requested" in followed and "claude" in followed and "thinking" in followed
+assert "canary" not in followed and str(root) not in followed
+assert 64 < len(lines) <= 270 and "provider_completed" in "\n".join(lines[-10:])
+cursor = lines[63].split()[0]
+continued = output(observer, "console", "follow", observed, "--after", cursor).stdout
+assert [line for line in continued.splitlines() if "  attempt " in line] == lines[64:]
+stored = (observer[0] / "state" / "factory.sqlite3").read_bytes()
+assert b"canary" not in stored
+assert "notes.txt" not in followed and b"notes.txt" not in stored
+audit = obj(observer, "run", "audit", observed)
+assert audit["token_usage"]["input_tokens"] == 26
+assert audit["token_usage"]["cached_input_tokens"] == 3
+assert audit["token_usage"]["reasoning_tokens"] is None and audit["remaining_quota"] is None
+assert audit["cost"] == {"amount": 0.0125, "currency": "USD", "source": "estimated"}
+assert audit["attempts"][0]["usage"]["source"] == "reported"
+assert audit["attempts"][0]["usage"]["cached_input_tokens"] == 0
+assert audit["attempts"][1]["usage"]["cached_input_tokens"] == 3
+assert audit["attempts"][1]["usage"]["reasoning_tokens"] is None
+totals = obj(observer, "console", "usage")
+for dimension in ("run", "issue", "project", "week"):
+    assert len(totals[dimension]) == 1 and totals[dimension][0]["token_usage"]["output_tokens"] == 6
+    assert totals[dimension][0]["token_usage"]["input_tokens"] == 26
+assert {entry["key"] for entry in totals["provider"]} == {"codex", "claude"}
+print("Bounded progress replayed from a cursor and usage retained unknown counters.")

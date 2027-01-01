@@ -709,7 +709,8 @@ fn check_completion(
     tested: (&Path, &Revision),
     cancel: &AtomicBool,
 ) -> Result<(), WorkflowError> {
-    let mut record = completion::check(
+    store.gate_event(input.run, "gate_started", "Metaphor completion")?;
+    let result = completion::check(
         tracker,
         issue,
         input.workspace_root,
@@ -723,7 +724,9 @@ fn check_completion(
             Duration::from_secs(input.policy.document.timeout_seconds),
             cancel,
         ),
-    )?;
+    );
+    store.gate_event(input.run, "gate_finished", "Metaphor completion")?;
+    let mut record = result?;
     let artifact = input
         .state_dir
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
@@ -897,6 +900,7 @@ impl Round<'_> {
 
     fn attempt_options(&self, role: Role) -> AttemptOptions<'_> {
         AttemptOptions {
+            project: self.input.source,
             selection: self.input.policy.model(role),
             round: self.number,
             verify_claim: self.verify_claim,
@@ -1006,14 +1010,19 @@ impl Round<'_> {
                 gate.verify_target(checkout.path(), input.orcargo)?;
             }
             let artifact = artifacts.join(format!("gate-{index}.json"));
-            let mut record = gate.run_with_worker(
+            self.store
+                .gate_event(input.run, "gate_started", gate.name())?;
+            let result = gate.run_with_worker(
                 checkout.path(),
                 tested,
                 input.environment,
                 timeout,
                 cancel,
                 input.worker,
-            )?;
+            );
+            self.store
+                .gate_event(input.run, "gate_finished", gate.name())?;
+            let mut record = result?;
             record.bind_policy(&input.policy.digest);
             record.persist(&input.state_dir.join(&artifact))?;
             if record.cancelled() {

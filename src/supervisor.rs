@@ -1,4 +1,4 @@
-//! Supervise a provider process group and emit only normalized event names.
+//! Supervise a provider process group and emit allowlisted activity.
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
@@ -17,7 +17,7 @@ use nix::unistd::Pid;
 use thiserror::Error;
 
 use crate::gate_diagnostics::ReadState;
-use crate::provider::{Adapter, Completion, Event, Invocation, ProviderError, Stream};
+use crate::provider::{Adapter, Completion, Event, Invocation, ProviderError, Stream, Usage};
 
 const LINE_LIMIT: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -60,6 +60,60 @@ pub fn execute(
     timeout: Duration,
     cancel: &AtomicBool,
     mut observe: impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
+) -> Result<Completion, ExecutionError> {
+    execute_observed(adapter, invocation, timeout, cancel, |event| {
+        observe(event.name, event.model)
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Observation<'a> {
+    pub name: &'static str,
+    pub model: Option<&'a str>,
+    pub path: Option<&'a str>,
+    pub usage: Option<&'a Usage>,
+}
+
+impl<'a> Observation<'a> {
+    fn from_event(event: &'a Event) -> Self {
+        let mut usage = None;
+        let mut model = None;
+        let mut path = None;
+        let name = match event {
+            Event::Started { .. } => "provider_started",
+            Event::StartedWithModel { model: value, .. } => {
+                model = crate::model_policy::safe_identifier(value);
+                "provider_started"
+            }
+            Event::Progress => "provider_progress",
+            Event::Activity { kind, path: file } => {
+                path = file.as_deref();
+                kind.name()
+            }
+            Event::Completed { usage: report, .. } => {
+                usage = report.as_ref();
+                "provider_completed"
+            }
+            Event::Failed { usage: report } => {
+                usage = report.as_ref();
+                "provider_failed"
+            }
+        };
+        Self {
+            name,
+            model,
+            path,
+            usage,
+        }
+    }
+}
+
+pub(crate) fn execute_observed(
+    adapter: &mut (impl Adapter + ?Sized),
+    invocation: Invocation,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    mut observe: impl FnMut(Observation<'_>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
     manage(invocation, cancel, false, |child, pipe, _| {
         supervise(
@@ -323,7 +377,7 @@ impl Pipe {
         &mut self,
         adapter: &mut (impl Adapter + ?Sized),
         stream: &mut Stream,
-        observe: &mut impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
+        observe: &mut impl FnMut(Observation<'_>) -> Result<(), ExecutionError>,
     ) -> Result<bool, ExecutionError> {
         let mut buffer = [0; 8192];
         let size = match self.output.read(&mut buffer) {
@@ -347,24 +401,19 @@ impl Pipe {
             }
             self.line.extend_from_slice(chunk);
             if chunk.ends_with(b"\n") {
-                if let Some(event) = adapter.decode(std::str::from_utf8(&self.line)?)? {
-                    let name = match event {
-                        Event::Started { .. } | Event::StartedWithModel { .. } => {
-                            "provider_started"
-                        }
-                        Event::Progress => "provider_progress",
-                        Event::Completed { .. } => "provider_completed",
-                        Event::Failed => "provider_failed",
-                    };
-                    let model = match &event {
-                        Event::StartedWithModel { model, .. } => {
-                            crate::model_policy::safe_identifier(model)
-                        }
-                        _ => None,
-                    };
-                    observe(name, model)?;
+                let decoded = match adapter.decode(std::str::from_utf8(&self.line)?) {
+                    Err(ProviderError::InvalidCompletion { usage, error }) => {
+                        observe(Observation::from_event(&Event::Failed {
+                            usage: Some(*usage),
+                        }))?;
+                        return Err((*error).into());
+                    }
+                    other => other?,
+                };
+                if let Some(event) = decoded {
+                    observe(Observation::from_event(&event))?;
                     stream.apply(event)?;
-                    if matches!(stream, Stream::Failed) {
+                    if matches!(stream, Stream::Failed { .. }) {
                         return Err(ProviderError::Failed.into());
                     }
                 }
@@ -382,7 +431,7 @@ fn supervise(
     started: Instant,
     timeout: Duration,
     cancel: &AtomicBool,
-    observe: &mut impl FnMut(&'static str, Option<&str>) -> Result<(), ExecutionError>,
+    observe: &mut impl FnMut(Observation<'_>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
     let mut stream = Stream::default();
     loop {

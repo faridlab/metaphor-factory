@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::provider::{
-    Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, ProviderExecution,
-    Request, Role, provider_process,
+    Activity, Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError,
+    ProviderExecution, Request, Role, Usage, provider_process,
 };
 
 use crate::model_policy::{ModelSelection, Provider};
@@ -34,6 +34,25 @@ struct VerifiedHost {
 }
 
 impl Codex {
+    // The capture lacks reasoning items, a thread model, costs and error events.
+    // Never include the command, output, reasoning text or patch in progress.
+    fn activity(&self, item: &Value) -> Event {
+        match (item["type"].as_str(), item["tool"].as_str()) {
+            (Some("file_change"), _) => {
+                let mut path = item["changes"][0]["path"].as_str();
+                if !matches!(self.execution, ProviderExecution::Host) {
+                    path = path.map(|value| value.strip_prefix("/work/").unwrap_or(value));
+                }
+                Activity::Editing.event(path)
+            }
+            (Some("command_execution"), _) | (Some("tool_call"), Some("exec")) => {
+                Activity::RunningCommand.event(None)
+            }
+            (Some("reasoning"), _) => Activity::Thinking.event(None),
+            _ => Event::Progress,
+        }
+    }
+
     fn command(&self) -> Command {
         let executable = self
             .verified
@@ -137,7 +156,8 @@ impl Adapter for Codex {
                     None => Event::Started { session },
                 }
             }
-            "turn.started" | "item.started" | "item.updated" => Event::Progress,
+            "turn.started" => Activity::Waiting.event(None),
+            "item.started" | "item.updated" => self.activity(&event["item"]),
             "item.completed" => {
                 let item = event
                     .get("item")
@@ -145,18 +165,29 @@ impl Adapter for Codex {
                 if field(item, "type")? == "agent_message" {
                     self.last_message = Some(field(item, "text")?.to_owned());
                 }
-                Event::Progress
+                self.activity(item)
             }
-            "turn.completed" => Event::Completed {
-                output: self
-                    .last_message
+            "turn.completed" => usage(&event).complete(
+                self.last_message
                     .take()
-                    .ok_or(ProviderError::InvalidField("item.text"))?,
-            },
-            "turn.failed" | "error" => Event::Failed,
+                    .ok_or(ProviderError::InvalidField("item.text")),
+            )?,
+            "turn.failed" | "error" => usage(&event).failed(),
             _ => return Ok(None),
         };
         Ok(Some(normalized))
+    }
+}
+
+fn usage(event: &Value) -> Usage {
+    let counters = &event["usage"];
+    Usage {
+        // Treat Codex input as inclusive. The capture has zero cache_write_input_tokens.
+        input_tokens: Usage::counter(&counters["input_tokens"]),
+        cached_input_tokens: Usage::counter(&counters["cached_input_tokens"]),
+        output_tokens: Usage::counter(&counters["output_tokens"]),
+        reasoning_tokens: Usage::counter(&counters["reasoning_output_tokens"]),
+        cost_usd: None,
     }
 }
 

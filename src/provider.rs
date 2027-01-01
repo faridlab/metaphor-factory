@@ -178,14 +178,102 @@ pub struct Invocation {
     pub stdin: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    Reading,
+    Editing,
+    RunningCommand,
+    Thinking,
+    Waiting,
+}
+
+impl Activity {
+    pub(crate) fn event(self, path: Option<&str>) -> Event {
+        Event::Activity {
+            kind: self,
+            path: path.map(String::from),
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Reading => "reading",
+            Self::Editing => "editing",
+            Self::RunningCommand => "running_command",
+            Self::Thinking => "thinking",
+            Self::Waiting => "waiting",
+        }
+    }
+}
+
+/// Only counters and prices supplied by the provider. A reported zero is meaningful.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Usage {
+    /// Total input, including cache reads and cache writes exactly once.
+    pub input_tokens: Option<u64>,
+    /// Cache reads, already included in the input total.
+    pub cached_input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+}
+
+impl Usage {
+    pub(crate) fn counter(value: &serde_json::Value) -> Option<u64> {
+        value.as_u64().filter(|count| i64::try_from(*count).is_ok())
+    }
+
+    fn reported(self) -> Option<Self> {
+        (self != Self::default()).then_some(self)
+    }
+
+    pub(crate) fn complete(
+        self,
+        output: Result<String, ProviderError>,
+    ) -> Result<Event, ProviderError> {
+        match (output, self.reported()) {
+            (Ok(output), usage) => Ok(Event::Completed { output, usage }),
+            (Err(error), None) => Err(error),
+            (Err(error), Some(usage)) => Err(ProviderError::InvalidCompletion {
+                usage: Box::new(usage),
+                error: Box::new(error),
+            }),
+        }
+    }
+
+    pub(crate) fn failed(self) -> Event {
+        Event::Failed {
+            usage: self.reported(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    Started { session: String },
-    StartedWithModel { session: String, model: String },
+    Started {
+        session: String,
+    },
+    StartedWithModel {
+        session: String,
+        model: String,
+    },
     Progress,
-    Completed { output: String },
-    Failed,
+    Activity {
+        kind: Activity,
+        path: Option<String>,
+    },
+    Completed {
+        output: String,
+        #[serde(default)]
+        usage: Option<Usage>,
+    },
+    Failed {
+        #[serde(default)]
+        usage: Option<Usage>,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -212,6 +300,12 @@ pub enum ProviderError {
     Malformed(#[from] serde_json::Error),
     #[error("missing or invalid provider event field: {0}")]
     InvalidField(&'static str),
+    #[error("{error}")]
+    InvalidCompletion {
+        usage: Box<Usage>,
+        #[source]
+        error: Box<Self>,
+    },
     #[error("provider output did not follow the expected event order")]
     EventOrder,
     #[error("provider process failed or reported failure")]
@@ -324,13 +418,18 @@ pub enum Stream {
     Completed {
         session: String,
         output: String,
+        usage: Option<Usage>,
     },
-    Failed,
+    Failed {
+        usage: Option<Usage>,
+    },
 }
 
+#[derive(Debug)]
 pub struct Completion {
     pub session: String,
     pub output: String,
+    pub usage: Option<Usage>,
 }
 
 impl Stream {
@@ -346,14 +445,20 @@ impl Stream {
             ) if !session.trim().is_empty() => {
                 *self = Self::Running { session };
             }
-            (Self::Running { .. }, Event::Progress) => {}
-            (Self::Running { .. }, Event::Completed { output }) => {
+            (Self::Running { .. }, Event::Progress | Event::Activity { .. }) => {}
+            (Self::Running { .. }, Event::Completed { output, usage }) => {
                 let Self::Running { session } = std::mem::take(self) else {
                     return Err(ProviderError::EventOrder);
                 };
-                *self = Self::Completed { session, output };
+                *self = Self::Completed {
+                    session,
+                    output,
+                    usage,
+                };
             }
-            (Self::Waiting | Self::Running { .. }, Event::Failed) => *self = Self::Failed,
+            (Self::Waiting | Self::Running { .. }, Event::Failed { usage }) => {
+                *self = Self::Failed { usage };
+            }
             _ => return Err(ProviderError::EventOrder),
         }
         Ok(())
@@ -368,8 +473,16 @@ impl Stream {
             return Err(ProviderError::Failed);
         }
         match self {
-            Self::Completed { session, output } => Ok(Completion { session, output }),
-            Self::Failed => Err(ProviderError::Failed),
+            Self::Completed {
+                session,
+                output,
+                usage,
+            } => Ok(Completion {
+                session,
+                output,
+                usage,
+            }),
+            Self::Failed { .. } => Err(ProviderError::Failed),
             Self::Waiting | Self::Running { .. } => Err(ProviderError::Incomplete),
         }
     }

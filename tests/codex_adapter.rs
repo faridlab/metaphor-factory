@@ -4,7 +4,65 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Result, ensure};
 use metaphor_factory::codex::Codex;
-use metaphor_factory::provider::{Adapter, AuthStatus, Event, Request, Role, Stream};
+use metaphor_factory::provider::{
+    Activity, Adapter, AuthStatus, Event, Request, Role, Stream, Usage,
+};
+
+#[test]
+fn codex_0_180_0_reports_activity_and_usage() -> Result<()> {
+    let mut adapter = Codex::default();
+    let mut stream = Stream::default();
+    let mut activities = Vec::new();
+    for line in include_str!("fixtures/provider-events/codex.jsonl").lines() {
+        if let Some(event) = adapter.decode(line)? {
+            if let Event::Activity { kind, path } = &event {
+                if *kind == Activity::Editing {
+                    assert_eq!(path.as_deref(), Some("/checkout/calc.py"));
+                } else {
+                    assert!(path.is_none());
+                }
+                activities.push(*kind);
+            }
+            stream.apply(event)?;
+        }
+    }
+    let mut expected = vec![Activity::Waiting];
+    expected.extend([Activity::RunningCommand; 11]);
+    expected.extend([Activity::Editing; 2]);
+    expected.extend([Activity::RunningCommand; 5]);
+    assert_eq!(activities, expected);
+    let completed = stream.finish(true)?;
+    assert_eq!(completed.output, "synthetic message");
+    assert_eq!(
+        completed.usage,
+        Some(Usage {
+            input_tokens: Some(107_263),
+            cached_input_tokens: Some(101_389),
+            output_tokens: Some(395),
+            reasoning_tokens: Some(0),
+            cost_usd: None,
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn codex_cache_counters_are_parts_of_input() -> Result<()> {
+    let mut adapter = Codex::default();
+    let failed = adapter.decode(
+        r#"{"type":"turn.failed","usage":{
+        "input_tokens":17,"cached_input_tokens":9,"cache_write_input_tokens":4
+    }}"#,
+    )?;
+    let mut stream = Stream::default();
+    stream.apply(failed.ok_or_else(|| anyhow::anyhow!("missing failure"))?)?;
+    let Stream::Failed { usage: Some(usage) } = stream else {
+        anyhow::bail!("failed turn lost its usage")
+    };
+    assert_eq!(usage.input_tokens, Some(17));
+    assert_eq!(usage.cached_input_tokens, Some(9));
+    Ok(())
+}
 
 #[test]
 fn codex_uses_the_last_agent_message_at_turn_completion() -> Result<()> {
@@ -24,7 +82,7 @@ fn codex_uses_the_last_agent_message_at_turn_completion() -> Result<()> {
     assert!(adapter.decode(r#"{"type":"thread.started"}"#).is_err());
     assert_eq!(
         adapter.decode(r#"{"type":"turn.failed"}"#)?,
-        Some(Event::Failed)
+        Some(Event::Failed { usage: None })
     );
     Ok(())
 }

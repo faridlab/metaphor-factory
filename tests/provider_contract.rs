@@ -63,8 +63,13 @@ fn run_contract_combines_events_and_exit_status() -> anyhow::Result<()> {
     let complete = stream.finish(true)?;
     assert_eq!(complete.session, "test-session");
     assert_eq!(complete.output, "ready");
+    assert!(complete.usage.is_none());
+    assert_eq!(
+        adapter.decode(r#"{"event":"failed"}"#)?,
+        Some(Event::Failed { usage: None })
+    );
     assert!(matches!(
-        Stream::Failed.finish(true),
+        Stream::Failed { usage: None }.finish(true),
         Err(ProviderError::Failed)
     ));
     assert!(matches!(
@@ -74,7 +79,8 @@ fn run_contract_combines_events_and_exit_status() -> anyhow::Result<()> {
     assert!(matches!(
         Stream::Completed {
             session: "test".to_owned(),
-            output: "ready".to_owned()
+            output: "ready".to_owned(),
+            usage: None
         }
         .finish(false),
         Err(ProviderError::Failed)
