@@ -499,9 +499,8 @@ fn approve(
     let store = Store::open_for_write(&config.database_path())?;
     let _lease = store.lock_workflow(id)?;
     let revision = revision.try_into()?;
-    let integration_required = integration_artifacts(config, id)
-        .join("integration-required.json")
-        .try_exists()?;
+    let integration_required =
+        store.integration_required(id, &integration_artifacts(config, id))?;
     anyhow::ensure!(
         !(integration_required && complete_issue),
         "this run completes DIT through run integrate"
@@ -564,10 +563,21 @@ fn integrate(
         .ok_or_else(|| anyhow::anyhow!("policy does not authorize integration"))?;
     let store = Store::open_for_write(&config.database_path())?;
     let _lease = store.lock_workflow(id)?;
-    let receipt = store.integrate(id, &document, &integration_artifacts(config, id))?;
+    let target = if policy.mode == metaphor_factory::integration::Mode::PullRequest
+        || queue_cli::is_shared(&store, id)?
+    {
+        queue_cli::approval_target(&store, id)?
+    } else {
+        None
+    };
+    let shared = match &target {
+        Some(queue_cli::ApprovalTarget::Shared(shared)) => Some(shared),
+        _ => None,
+    };
+    let receipt =
+        store.integrate_with_tracker(id, &document, &integration_artifacts(config, id), shared)?;
     if let Some(pr) = &receipt.pull_request {
         let task = store.run(id)?.task;
-        let target = queue_cli::approval_target(&store, id)?;
         let tracker = match &target {
             Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
             Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),

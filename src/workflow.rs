@@ -125,6 +125,11 @@ impl Policy {
             .map(|policy| (policy, self.digest.as_str()))
     }
 
+    fn requires_pull_request(&self) -> bool {
+        self.integration()
+            .is_some_and(|(policy, _)| policy.mode == Mode::PullRequest)
+    }
+
     /// Reject host-dependent gates before an isolated run can claim the task.
     ///
     /// # Errors
@@ -649,11 +654,7 @@ fn stages(
     let pending_plan = artifact_dir.join("plan.pending");
     write_record(&pending_plan, &input.policy.plan())?;
     fs::rename(pending_plan, artifact_dir.join("plan.json"))?;
-    if input
-        .policy
-        .integration()
-        .is_some_and(|(policy, _)| policy.mode == Mode::PullRequest)
-    {
+    if input.policy.requires_pull_request() {
         write_record(
             &artifact_dir.join("integration-required.json"),
             &input.policy.digest,
@@ -829,6 +830,7 @@ fn verify_and_review(
             reviewed_context: &review.snapshot.instructions,
         },
         checks,
+        input.policy.requires_pull_request(),
     )?;
     write_record(
         &input.state_dir.join(artifacts).join("review-status.json"),

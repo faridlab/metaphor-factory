@@ -98,7 +98,7 @@ impl Store {
     ) -> Result<Findings, ApprovalError> {
         let handoff = input.handoff.details();
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
-        self.record_review_with_checks(run, input, checks)
+        self.record_review_with_checks(run, input, checks, false)
     }
 
     pub(crate) fn record_review_with_checks(
@@ -106,6 +106,7 @@ impl Store {
         run: RunId,
         input: &ReviewInput<'_>,
         checks: Assessment,
+        requires_pull_request: bool,
     ) -> Result<Findings, ApprovalError> {
         let handoff = input.handoff.details();
         if handoff.run_id != run.get() || input.policy.trim().is_empty() || input.gates.is_empty() {
@@ -138,19 +139,7 @@ impl Store {
             .map_err(ApprovalError::Worktree)?;
         verify_checkout(&checkout, handoff.tested.as_str())?;
         let checkout = checkout.to_str().ok_or(ApprovalError::Path)?;
-        let attempt: Option<(i64, String, Option<String>)> = self
-            .connection
-            .query_row(
-                "SELECT id, status, role FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
-                [run.get()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let (attempt, status, role) = attempt.ok_or(ApprovalError::ReviewAttempt)?;
-        if attempt != input.result.id || status != "completed" || role.as_deref() != Some("review")
-        {
-            return Err(ApprovalError::ReviewAttempt);
-        }
+        let attempt = self.review_attempt(run, input.result)?;
 
         let report: ReviewOutput = serde_json::from_str(input.result.output())?;
         let mut identities = BTreeMap::new();
@@ -186,6 +175,12 @@ impl Store {
         if changed == 0 {
             return Err(ApprovalError::ReviewReplaced);
         }
+        if requires_pull_request {
+            tx.execute(
+                "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
+                params![attempt, crate::integration::PULL_REQUEST_REQUIRED],
+            )?;
+        }
         for finding in &findings {
             if let Finding::Structured(finding) = finding {
                 let details = &finding.details;
@@ -206,6 +201,22 @@ impl Store {
             findings,
             blocking_findings: Some(blocking),
         })
+    }
+
+    fn review_attempt(&self, run: RunId, result: &RecordedAttempt) -> Result<i64, ApprovalError> {
+        let attempt: Option<(i64, String, Option<String>)> = self
+            .connection
+            .query_row(
+                "SELECT id, status, role FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
+                [run.get()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (attempt, status, role) = attempt.ok_or(ApprovalError::ReviewAttempt)?;
+        if attempt != result.id || status != "completed" || role.as_deref() != Some("review") {
+            return Err(ApprovalError::ReviewAttempt);
+        }
+        Ok(attempt)
     }
 
     /// Record explicit human approval of the current reviewed revision.
