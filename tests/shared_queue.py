@@ -927,7 +927,9 @@ with subprocess.Popen(cli(operator, "queue", "work", "--watch", "--every", "1", 
         assert obj(operator, "queue", "resume", paused_id)["paused"] is False
         wait_for(lambda: status(operator, paused_id) == "awaiting_approval", "resumed run did not execute")
         assert len(obj(operator, "run", "attempts", paused_id)) == 2
-        assert "undispatched queue entry" in output(operator, "queue", "pause", paused_id, expected=1).stderr
+        # The run lease outlives the final status while its worker is removed.
+        wait_for(lambda: "undispatched queue entry" in output(operator, "queue", "pause", paused_id, expected=1).stderr,
+                 "a dispatched run was not refused")
     finally:
         worker.send_signal(signal.SIGINT)
         _, stderr = worker.communicate(timeout=4)
@@ -1030,9 +1032,13 @@ for issue, profile in ((35, policy), (37, model_policy)):
         with subprocess.Popen(cli(owner, "queue", "work"), env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
             wait_for((root / "started").exists, "Codex never started")
-            remote_issue(issue)
-            run([real_dit, "claim", f"#{issue}", "--takeover", "--me", "peer-fixture"], cwd=tracker)
-            run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
+            def take_over():
+                # The owner renews every second, so a renewal can win the push.
+                remote_issue(issue)
+                run([real_dit, "claim", f"#{issue}", "--takeover", "--me", "peer-fixture"], cwd=tracker)
+                return subprocess.run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker,
+                                      env=env, capture_output=True, timeout=60).returncode == 0
+            wait_for(take_over, "the peer could not take over the claim")
             _, stderr = worker.communicate(timeout=10)
             assert "claim or result is no longer current" in stderr, stderr
     finally:
