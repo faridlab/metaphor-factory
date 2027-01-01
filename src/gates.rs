@@ -144,6 +144,7 @@ pub enum GateFailure {
     TimedOut,
     Cancelled,
     InvalidReport,
+    Migration,
     RequiredCheckMissing,
     StaleRevision,
     Execution,
@@ -161,6 +162,43 @@ impl From<&ExecutionError> for GateFailure {
 }
 
 impl GateRecord {
+    pub(crate) fn migration(
+        revision: &Revision,
+        environment: &str,
+        started_at: u64,
+        duration_ms: u64,
+        failure_reason: Option<GateFailure>,
+        log: String,
+    ) -> Self {
+        Self {
+            name: "migrations".into(),
+            revision: revision.clone(),
+            environment: environment.into(),
+            outcome: match failure_reason {
+                None => GateOutcome::Passed,
+                Some(GateFailure::Migration) => GateOutcome::Failed,
+                Some(_) => GateOutcome::Unavailable,
+            },
+            exit_code: None,
+            image_digest: None,
+            limits: None,
+            environment_variables: Vec::new(),
+            orcargo: None,
+            diagnostics: Some(GateDiagnostics {
+                version: 2,
+                command: vec!["migrations".into()],
+                started_at,
+                finished_at: started_at.saturating_add(duration_ms),
+                duration_ms,
+                failure_reason,
+                output_artifact: None,
+                output_truncated: false,
+                policy: None,
+            }),
+            log,
+        }
+    }
+
     pub(crate) fn from_check(
         name: String,
         revision: Revision,

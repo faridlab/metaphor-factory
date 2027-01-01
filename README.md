@@ -105,6 +105,8 @@ Omitting the field or choosing `"trusted_local"` permits gates to run with the o
 
 Enable [dependency review](docs/dependency-review.md) to hold new or changed packages before gates run on the implementation.
 
+Use the [migration gate](docs/migrations.md) to check released migrations and prove each change on private empty and populated databases.
+
 Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
 Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
 

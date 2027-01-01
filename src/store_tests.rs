@@ -66,6 +66,42 @@ fn paths_are_relative_bounded_and_redacted() -> anyhow::Result<()> {
 }
 
 #[test]
+fn migration_reservations_upgrade_without_changing_the_slot_prefix() -> anyhow::Result<()> {
+    for version in [19, 20] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        let run = store
+            .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+            .id;
+        let nonce = |db: &Store| {
+            db.connection
+                .query_row("SELECT nonce FROM slot_store", [], |row| {
+                    row.get::<_, String>(0)
+                })
+        };
+        let prefix = nonce(&store)?;
+        store
+            .connection
+            .execute_batch("DROP TABLE migration_databases;")?;
+        store
+            .connection
+            .pragma_update(None, "user_version", version)?;
+        drop(store);
+        let upgraded = Store::open_for_write(&path)?;
+        assert_eq!(schema_version(&upgraded.connection)?, 21);
+        assert_eq!(nonce(&upgraded)?, prefix);
+        upgraded.ensure_resources_released(run)?;
+        upgraded.connection.execute(
+            "INSERT INTO migration_databases VALUES (?1,'{}')",
+            [run.get()],
+        )?;
+        assert!(upgraded.ensure_resources_released(run).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
     for version in 14..=18 {
         let dir = tempfile::tempdir()?;
@@ -75,7 +111,7 @@ fn upgrades_install_provider_limits_before_slots() -> anyhow::Result<()> {
             .register(TaskRef::new("fixture".into(), 7.try_into()?)?)?
             .id;
         let db = &store.connection;
-        assert_eq!(schema_version(db)?, 19);
+        assert_eq!(schema_version(db)?, 21);
         db.execute_batch("DROP TABLE attempt_profiles;")?;
         if version < 18 {
             db.execute_batch("DROP TABLE dependency_holds;")?;
@@ -605,6 +641,6 @@ fn provider_profiles_migrate_without_rewriting_legacy_attempts() -> anyhow::Resu
         assert_eq!(store.attempts(run.id)?[0].permission_profile, "unknown");
     }
     let store = Store::open_for_write(&path)?;
-    assert_eq!(schema_version(&store.connection)?, PROFILES_VERSION);
+    assert_eq!(schema_version(&store.connection)?, MIGRATIONS_VERSION);
     Ok(())
 }
