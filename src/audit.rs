@@ -25,6 +25,8 @@ pub struct RunAudit {
     pub limit_raises: Vec<crate::limits::Raise>,
     pub attempts: Vec<AttemptAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<RoundAudit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline: Vec<BaselineAudit>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
@@ -97,6 +99,85 @@ pub struct AttemptAudit {
     pub event_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<u8>,
+}
+
+#[derive(Serialize)]
+pub struct RoundAudit {
+    pub number: u8,
+    pub attempts: Vec<i64>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub duration_seconds: Option<i64>,
+    pub revision: Option<String>,
+    pub blocking_findings: Option<u32>,
+    pub findings: BTreeMap<String, String>,
+}
+
+// A released provider hold can start another round 1. Use attempt boundaries,
+// not the display number, to keep the two sets of receipts separate.
+fn read_rounds(
+    db: &Connection,
+    id: RunId,
+    version: u32,
+    attempts: &[AttemptAudit],
+) -> rusqlite::Result<Vec<RoundAudit>> {
+    if version < TELEMETRY_VERSION || attempts.iter().all(|a| a.round.is_none()) {
+        return Ok(Vec::new());
+    }
+    let mut query = db.prepare(
+        "WITH starts AS (
+            SELECT a.id AS first, lead(a.id) OVER (ORDER BY a.id) AS next, a.started_at
+            FROM attempts a JOIN attempt_events e ON e.attempt_id=a.id
+            WHERE a.run_id=?1 AND e.name='round_started'
+         ), receipts AS (
+            SELECT s.first, s.next, s.started_at,
+                   CASE WHEN count(a.finished_at)=count(*) THEN
+                     max(max(a.finished_at),max(e.observed_at)) END AS finished,
+                   max(CASE WHEN e.name='round_revision' THEN d.summary END) AS revision,
+                   max(CASE WHEN e.name='round_reviewed' THEN d.summary END) AS review,
+                   max(CASE WHEN e.name='round_reviewed' THEN a.id END) AS reviewed_by
+            FROM starts s JOIN attempts a
+              ON a.run_id=?1 AND a.id>=s.first AND (s.next IS NULL OR a.id<s.next)
+            JOIN attempt_events e ON e.attempt_id=a.id
+            LEFT JOIN event_details d ON d.event_id=e.id
+            WHERE e.name IN ('round_revision','round_reviewed') OR e.name GLOB 'round_[1-9]'
+               OR (e.name='gate_finished' AND a.role='implement')
+            GROUP BY s.first
+         )
+         SELECT first, next, started_at, finished,
+                max(0,unixepoch(finished)-unixepoch(started_at)),
+                coalesce(json_extract(review,'$.revision'),revision),
+                json_extract(review,'$.blocking'), reviewed_by
+         FROM receipts ORDER BY first",
+    )?;
+    let mut findings = db.prepare("SELECT id,severity FROM review_findings WHERE attempt_id=?1")?;
+    let mut rounds = Vec::new();
+    let mut rows = query.query([id.get()])?;
+    while let Some(row) = rows.next()? {
+        let first: i64 = row.get(0)?;
+        let next: Option<i64> = row.get(1)?;
+        let mut members = attempts
+            .iter()
+            .filter(|a| a.id >= first && next.is_none_or(|end| a.id < end) && a.round.is_some())
+            .peekable();
+        let Some(number) = members.peek().and_then(|a| a.round) else {
+            continue;
+        };
+        let review: Option<i64> = row.get(7)?;
+        rounds.push(RoundAudit {
+            number,
+            attempts: members.map(|a| a.id).collect(),
+            started_at: row.get(2)?,
+            finished_at: row.get(3)?,
+            duration_seconds: row.get(4)?,
+            revision: row.get(5)?,
+            blocking_findings: row.get(6)?,
+            findings: findings
+                .query_map([review], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?,
+        });
+    }
+    Ok(rounds)
 }
 
 #[derive(Serialize)]
@@ -380,7 +461,7 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
                 (SELECT COUNT(*) FROM attempt_events e WHERE e.attempt_id = a.id
                  AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested')),
                 (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
-                 WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-6]' ORDER BY e.id LIMIT 1),
+                 WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-9]' ORDER BY e.id LIMIT 1),
                 {provider}, {project}, {usage}
          FROM attempts a {join} WHERE a.run_id = ?1 ORDER BY a.id"
     ))?;
@@ -460,6 +541,7 @@ impl Store {
             #[cfg(unix)]
             limit_raises: Vec::new(),
             attempts: Vec::new(),
+            rounds: Vec::new(),
             baseline: read_baseline(&db, id, version)?,
             review: None,
             approvals: Vec::new(),
@@ -480,6 +562,7 @@ impl Store {
             report.token_usage = total.token_usage;
             report.cost = total.cost;
         }
+        report.rounds = read_rounds(&db, id, version, &report.attempts)?;
         if version >= 3 {
             report.review = read_review(&db, id, version)?;
             if version >= crate::store::ACCEPTANCE_VERSION

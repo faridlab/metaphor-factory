@@ -378,6 +378,9 @@ pub trait Adapter {
     /// Select the output schema for an independent review.
     fn require_criteria(&mut self, _enabled: bool) {}
 
+    /// Require a disposition for each finding from the preceding review.
+    fn require_resolutions(&mut self, _enabled: bool) {}
+
     /// Report installation capabilities and any available authentication status.
     ///
     /// # Errors

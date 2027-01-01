@@ -355,12 +355,18 @@ impl RecordedAttempt {
 }
 
 #[cfg(unix)]
+pub(crate) struct RoundMarker {
+    pub number: u8,
+    pub start: bool,
+}
+
+#[cfg(unix)]
 pub(crate) struct PreparedCall<'a> {
     pub id: RunId,
     pub request: &'a Request<'a>,
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
-    pub round: Option<u8>,
+    pub round: Option<RoundMarker>,
     pub review_pass: Option<String>,
     pub version: &'a str,
     pub compatibility: bool,
@@ -371,7 +377,7 @@ pub(crate) struct PreparedCall<'a> {
 pub(crate) struct AttemptOptions<'a> {
     pub project: &'a Path,
     pub selection: Option<&'a ModelSelection>,
-    pub round: Option<u8>,
+    pub round: Option<RoundMarker>,
     pub review_pass: Option<String>,
     pub verify_claim: &'a dyn Fn() -> Result<(), crate::dit::DitError>,
 }
@@ -996,8 +1002,11 @@ impl Store {
         if let Some(round) = round {
             tx.execute(
                 "INSERT INTO attempt_events (attempt_id, name) VALUES (?1, ?2)",
-                params![attempt, format!("round_{round}")],
+                params![attempt, format!("round_{}", round.number)],
             )?;
+            if round.start {
+                append_event(&tx, attempt, "round_started", None)?;
+            }
         }
         if let Some(pass) = review_pass {
             append_event(&tx, attempt, "review_pass", Some(&pass))?;

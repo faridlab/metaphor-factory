@@ -588,7 +588,7 @@ impl Cleanup<'_> {
         }
         for directory in std::iter::once(self.artifacts.clone())
             .chain(std::iter::once(self.artifacts.join("baseline")))
-            .chain((1..=6).map(|round| self.artifacts.join(format!("round-{round}"))))
+            .chain((1..=9).map(|round| self.artifacts.join(format!("round-{round}"))))
         {
             if inside(self.root, &directory)?.is_none() {
                 continue;
