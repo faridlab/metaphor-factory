@@ -29,6 +29,7 @@ pub struct QueueItem {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueHold {
+    RateLimited,
     InputsChanged,
     InputsUnavailable,
     DitClaimLost,
@@ -41,6 +42,7 @@ pub enum QueueHold {
 impl QueueHold {
     fn as_str(self) -> &'static str {
         match self {
+            Self::RateLimited => "rate_limited",
             Self::InputsChanged => "inputs_changed",
             Self::InputsUnavailable => "inputs_unavailable",
             Self::DitClaimLost => "dit_claim_lost",
@@ -107,7 +109,8 @@ fn decision_query(version: u32) -> String {
               OR v.held_revision IS NOT NULL
               OR (r.status = 'registered' AND v.attempt_id IS NOT NULL)))
             OR (c.publication_key IS NOT NULL AND c.published_at IS NULL)
-            OR q.hold_reason IN ('question','exception') OR x.conflict_at IS NOT NULL"
+            OR q.hold_reason IN ('question','exception') OR x.conflict_at IS NOT NULL
+            OR (r.status = 'gate_held' AND x.waiting_since IS NOT NULL)"
     )
 }
 
@@ -179,7 +182,7 @@ impl Store {
                 result => result?,
             }
             let audit = self.audit(id)?;
-            let hold_reason: Option<String> = row.get(2)?;
+            let hold_reason: Option<String> = audit.limit_hold.clone().or(row.get(2)?);
             let held_revision: Option<String> = row.get(8)?;
             let reason = if held_revision.is_some() {
                 "dependency_review"
@@ -189,6 +192,7 @@ impl Store {
                 "publication"
             } else {
                 match (hold_reason.as_deref(), audit.run.status) {
+                    (_, RunStatus::GateHeld) if audit.limit_hold.is_some() => "limit",
                     (Some("question"), _) => "question",
                     (Some("exception"), _) => "exception",
                     (_, RunStatus::AwaitingApproval) => "approval",
@@ -197,7 +201,7 @@ impl Store {
                 }
             };
             let risk = if row.get::<_, bool>(7)?
-                || matches!(reason, "integration_conflict" | "exception")
+                || matches!(reason, "integration_conflict" | "exception" | "limit")
             {
                 "high"
             } else if matches!(reason, "changes_required" | "question") {
@@ -585,7 +589,7 @@ impl Store {
                     dispatched,
                     current,
                     pending_failure,
-                    hold_reason,
+                    hold_reason: audit.limit_hold.or(hold_reason),
                     tested_revision: audit.review.map(|review| review.revision),
                     dit_publication: audit.dit_publication,
                 })

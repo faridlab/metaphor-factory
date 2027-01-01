@@ -8,6 +8,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
+    acceptance::{GroupEvidence, combine_evidence},
     check_changes::{self, Assessment, CheckChangesError},
     coordination::Publication,
     finding_decisions,
@@ -115,8 +116,15 @@ impl Store {
             return Err(ApprovalError::Stale);
         }
         let checks = check_changes::assess(input.checkout, &handoff.base, &handoff.tested)?;
-        self.record_review_with_checks(run, input, checks, false, Scanner::default())
-            .map(|(review, _)| review)
+        self.record_review_with_checks(
+            run,
+            input,
+            checks,
+            false,
+            Scanner::default(),
+            GroupEvidence::new(),
+        )
+        .map(|(review, _)| review)
     }
 
     pub(crate) fn record_review_with_checks(
@@ -126,6 +134,7 @@ impl Store {
         checks: Assessment,
         requires_pull_request: bool,
         scanner: Scanner<'_>,
+        groups: GroupEvidence,
     ) -> Result<(Findings, Vec<u8>), ApprovalError> {
         let handoff = input.handoff.details();
         let actual = validate_handoff(run, input)?;
@@ -138,7 +147,9 @@ impl Store {
         let attempt = self.review_attempt(run, input.result)?;
 
         let report = checked_review(scanner, input.result.output())?;
-        let criteria = self.check_evidence(run, input, report.criteria, &actual, scanner)?;
+        let final_rows =
+            self.check_evidence(run, input, report.criteria, &actual, scanner, None)?;
+        let criteria = combine_evidence(groups, final_rows)?;
         let mut identities = BTreeMap::new();
         let mut findings = Vec::new();
         for (id, criterion) in &criteria {
@@ -249,6 +260,7 @@ impl Store {
         shared: Option<&crate::shared_dit::SharedTracker>,
     ) -> Result<Approval, ApprovalError> {
         self.ensure_current(run)?;
+        self.ensure_resources_released(run)?;
         let operator = operator.trim();
         Scanner::new(self.state_dir()?, &[]).check("approval operator", operator)?;
         if operator.is_empty() || operator.chars().any(char::is_control) {
@@ -340,7 +352,7 @@ impl Store {
     }
 }
 
-fn validate_handoff<'a>(
+pub(crate) fn validate_handoff<'a>(
     run: RunId,
     input: &'a ReviewInput<'_>,
 ) -> Result<BTreeSet<&'a str>, ApprovalError> {
@@ -372,7 +384,10 @@ fn validate_handoff<'a>(
     Ok(actual)
 }
 
-fn checked_review(scanner: Scanner<'_>, text: &str) -> Result<ReviewOutput, ApprovalError> {
+pub(crate) fn checked_review(
+    scanner: Scanner<'_>,
+    text: &str,
+) -> Result<ReviewOutput, ApprovalError> {
     // Check decoded strings too. JSON escapes can split a credential in the wire format.
     scanner.check("review-details.json", text)?;
     let report: ReviewOutput = serde_json::from_str(text)?;

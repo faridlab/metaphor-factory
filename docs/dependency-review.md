@@ -1,6 +1,6 @@
 # Review dependencies before gates
 
-Omit `dependency_review` to keep the existing workflow. Add this top-level field to the operator's policy to check changes after each implementation or repair commit. A baseline gate still runs only on the approved base. The check cannot prevent a provider from running its own commands during implementation. Keep installation out of that task.
+Omit `dependency_review` to keep the existing workflow. Add this top-level field to the operator's policy to check changes after each implementation or repair commit. Slot preparation runs before implementation. Baseline gates run only on the approved base. Factory checks each proposed revision before any local or container gate runs on it. A dependency hold releases the slot and shared gate resources. The check cannot prevent a provider from running its own commands during implementation. Keep installation out of that task.
 
 ```json
 {
@@ -15,7 +15,7 @@ Omit `dependency_review` to keep the existing workflow. Add this top-level field
 
 Use `"dependency_review": {}` for an empty allow list. Ecosystems are `cargo`, `npm` (including pnpm), and `composer`. Each entry matches the exact name and the exact text of a manifest requirement or locked version. The two entries above cover a requirement and one resolution. A different resolution or a new indirect package needs its own entry. A rule for a version does not clear a change of registry, an edit at the same version, a script change in the root manifest, or an unsupported format.
 
-Factory compares committed Git objects and pairs a manifest with lock files in the same directory. Projects with a shared workspace lock may see an unpaired-file warning. A hold stops the changed revision before the first gate. Use `console show "$RUN" --findings` to read the hold. Inspect `dependency-assessment.json` in the run artifacts, or in the corresponding `round-N` directory for repairs. Check the full diff if the list was shortened. The report shows up to 20 new indirect packages and counts all of them. Secret checks apply to decoded fields before storage. Passing changes go to the reviewer as untrusted data.
+Factory compares committed Git objects and pairs a manifest with lock files in the same directory. Projects with a shared workspace lock may see an unpaired-file warning. A hold stops the changed revision before the first gate. Use `console show "$RUN" --findings` to read the hold. Inspect `dependency-assessment.json` in the run artifacts, or in the corresponding `round-N` directory for repairs. Check the full diff if the list was shortened. The report shows up to 20 new indirect packages and counts all of them. Secret checks apply to decoded fields before storage. Every review pass, including final synthesis, receives the dependency summary as untrusted data.
 
 A lock file may identify an install script or a Composer plugin. Missing flags cannot establish that installation is safe. Cargo lock files do not identify build scripts. Review the package itself and look for an existing alternative before allowing it.
 
@@ -28,7 +28,7 @@ metaphor-factory run finding accept "$RUN" "$FINDING" --revision "$REVISION" \
   --operator "$OPERATOR" --reason "$REASON" --confirm-finding "$SUMMARY"
 ```
 
-The held attempt stays `gate_held`. It has no passing review and cannot be approved. Register a fresh run for the same issue with dependency review enabled. Factory includes an owner's refusal and reason in the next implementation prompt. An acceptance covers the entire proposal, including entries omitted from the summary. Check them before accepting.
+The held attempt stays `gate_held`. It has no passing review and cannot be approved. Register a fresh run for the same issue with dependency review enabled. Factory includes an owner's refusal and reason in the next implementation prompt. That text does not affect how Factory ranks files for the task. An acceptance covers the entire proposal, including entries omitted from the summary. Check them before accepting.
 
 Factory matches the tracker, issue number and stable DIT ID. It fingerprints the complete parsed manifests and locks in each affected directory, including file paths, the base contents of changed files and the tested contents of companion files. This binds the decision to package names, requirements, resolved versions, sources, checksums and scripts. Changing another field in these files can also require a new decision. Unrelated source edits do not affect the match. A match is recorded under `allowed_by` in `dependency-assessment.json` and sent to the reviewer. All mandatory gates and final approval still apply.
 

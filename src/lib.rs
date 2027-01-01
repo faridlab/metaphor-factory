@@ -22,6 +22,8 @@ pub mod dit;
 #[cfg(unix)]
 pub mod finding_decisions;
 #[cfg(unix)]
+pub mod findings;
+#[cfg(unix)]
 mod gate_diagnostics;
 #[cfg(unix)]
 mod gate_environment;
@@ -33,6 +35,8 @@ pub mod handoff;
 pub mod integration;
 #[cfg(unix)]
 pub mod isolation;
+#[cfg(unix)]
+pub mod limits;
 pub mod model_policy;
 #[cfg(unix)]
 pub mod plan;

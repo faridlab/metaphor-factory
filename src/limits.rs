@@ -1,0 +1,516 @@
+//! Operator budgets over the existing attempt history.
+use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::run::{RunId, RunStatus};
+use crate::store::{Store, StoreError};
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Run,
+    Issue,
+    Project,
+    Day,
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Run => "run",
+            Self::Issue => "issue",
+            Self::Project => "project",
+            Self::Day => "day",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    attempts: Option<u64>,
+    wall_seconds: Option<u64>,
+    tokens: Option<u128>,
+    #[serde(default, deserialize_with = "price")]
+    cost_usd: Option<f64>,
+}
+
+fn price<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
+    let value = Option::<f64>::deserialize(input)?;
+    if value.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        return Err(serde::de::Error::custom(
+            "cost_usd must be finite and nonnegative",
+        ));
+    }
+    Ok(value)
+}
+
+pub type Limits = BTreeMap<Scope, Budget>;
+
+#[derive(Default)]
+struct Total {
+    attempts: u64,
+    seconds: u64,
+    running: Vec<(i64, i64)>,
+    tokens: u128,
+    cost: f64,
+    missing_tokens: bool,
+    missing_cost: bool,
+}
+
+impl Total {
+    fn wall_seconds(&self, now: i64) -> u64 {
+        self.running
+            .iter()
+            .fold(self.seconds, |sum, &(from, deadline)| {
+                sum.saturating_add(now.min(deadline).max(from).abs_diff(from))
+            })
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("provider limit reached for {scope} {metric} (used {used}, limit {limit}){warning}")]
+pub struct Reached {
+    pub scope: Scope,
+    pub metric: &'static str,
+    pub used: String,
+    pub limit: String,
+    warning: String,
+}
+
+fn reached<T: PartialOrd + ToString>(used: &T, limit: Option<&T>) -> Option<(String, String)> {
+    let limit = limit?;
+    (used >= limit).then(|| (used.to_string(), limit.to_string()))
+}
+
+fn decide(limits: &Limits, totals: &BTreeMap<Scope, Total>, now: i64) -> Result<String, Reached> {
+    let mut warning = String::new();
+    for (scope, cap) in limits {
+        let total = &totals[scope];
+        for (missing, metric) in [
+            (cap.tokens.is_some() && total.missing_tokens, "tokens"),
+            (cap.cost_usd.is_some() && total.missing_cost, "cost_usd"),
+        ] {
+            if missing {
+                let _ = write!(
+                    warning,
+                    ". {scope} {metric} total incomplete, exact usage cannot be measured"
+                );
+            }
+        }
+    }
+    for (&scope, cap) in limits {
+        let total = &totals[&scope];
+        for (metric, values) in [
+            ("attempts", reached(&total.attempts, cap.attempts.as_ref())),
+            (
+                "wall_seconds",
+                reached(&total.wall_seconds(now), cap.wall_seconds.as_ref()),
+            ),
+            ("tokens", reached(&total.tokens, cap.tokens.as_ref())),
+            ("cost_usd", reached(&total.cost, cap.cost_usd.as_ref())),
+        ] {
+            if let Some((used, limit)) = values {
+                return Err(Reached {
+                    scope,
+                    metric,
+                    used,
+                    limit,
+                    warning,
+                });
+            }
+        }
+    }
+    Ok(warning)
+}
+
+fn totals(
+    db: &Connection,
+    id: RunId,
+    project: &str,
+    now: i64,
+    limits: &Limits,
+) -> rusqlite::Result<BTreeMap<Scope, Total>> {
+    let midnight: i64 = db.query_row(
+        "SELECT unixepoch(?1,'unixepoch','localtime','start of day','utc')",
+        [now],
+        |row| row.get(0),
+    )?;
+    let mut totals: BTreeMap<_, Total> =
+        limits.keys().map(|&key| (key, Total::default())).collect();
+    let mut query = db.prepare(
+        "SELECT a.run_id = current_run.id, r.tracker = current_run.tracker AND r.issue = current_run.issue,
+                u.project IS ?2, unixepoch(a.started_at), unixepoch(a.finished_at),
+                u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds
+         FROM attempts a JOIN runs r ON r.id=a.run_id JOIN runs current_run ON current_run.id=?1
+         LEFT JOIN attempt_usage u ON u.attempt_id=a.id
+         LEFT JOIN attempt_timeouts t ON t.attempt_id=a.id
+         WHERE a.status != 'not_started' AND (
+            (?3 AND a.run_id=?1) OR (?4 AND r.tracker=current_run.tracker AND r.issue=current_run.issue)
+            OR (?5 AND u.project=?2) OR (?6 AND (a.finished_at IS NULL OR unixepoch(a.finished_at)>=?7)))")?;
+    let mut rows = query.query(params![
+        id.get(),
+        project,
+        limits.contains_key(&Scope::Run),
+        limits.contains_key(&Scope::Issue),
+        limits.contains_key(&Scope::Project),
+        limits.contains_key(&Scope::Day),
+        midnight
+    ])?;
+    while let Some(row) = rows.next()? {
+        let start: i64 = row.get(3)?;
+        let end: Option<i64> = row.get(4)?;
+        let input: Option<i64> = row.get(5)?;
+        let output: Option<i64> = row.get(6)?;
+        let cost: Option<f64> = row.get(7)?;
+        // Older attempts lack an exact timeout. Both workflow and compatibility
+        // policies allowed at most one hour. Bound the original interval before
+        // clipping it to the local day, even if recovery happened much later.
+        let timeout = row.get::<_, Option<i64>>(8)?.unwrap_or(3600);
+        let deadline = start.saturating_add(timeout);
+        for (scope, total) in &mut totals {
+            let from = match scope {
+                Scope::Run if !row.get::<_, bool>(0)? => continue,
+                Scope::Issue if !row.get::<_, bool>(1)? => continue,
+                Scope::Project if !row.get::<_, bool>(2)? => continue,
+                Scope::Day => start.max(midnight),
+                _ => start,
+            };
+            if let Some(end) = end {
+                total.seconds = total
+                    .seconds
+                    .saturating_add(end.min(deadline).max(from).abs_diff(from));
+            } else {
+                total.running.push((from, deadline));
+            }
+            // Attribute indivisible reports and reservations to the day of dispatch.
+            if start < from {
+                continue;
+            }
+            total.attempts += 1;
+            total.missing_tokens |= input.is_none() || output.is_none();
+            total.missing_cost |= cost.is_none();
+            for count in [input, output].into_iter().flatten() {
+                total.tokens += u128::from(count.unsigned_abs());
+            }
+            if let Some(amount) = cost {
+                total.cost += amount;
+            }
+        }
+    }
+    Ok(totals)
+}
+
+pub(crate) fn clock(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT unixepoch()", [], |row| row.get(0))
+}
+
+pub(crate) fn backoff(db: &Connection, provider: &str, now: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO provider_pauses(provider,seconds,until_time) VALUES(?1,5,?2+5)
+        ON CONFLICT(provider) DO UPDATE SET seconds=min(300,seconds*2),
+        until_time=max(until_time,?2+min(300,seconds*2))",
+        (provider, now),
+    )?;
+    Ok(())
+}
+
+impl Store {
+    /// Apply the operator's configuration for this connection.
+    #[must_use]
+    pub fn with_limits(mut self, mut limits: Limits) -> Self {
+        limits.retain(|_, cap| {
+            cap.attempts.is_some()
+                || cap.wall_seconds.is_some()
+                || cap.tokens.is_some()
+                || cap.cost_usd.is_some()
+        });
+        self.limits = limits;
+        self
+    }
+
+    pub(crate) fn check_pause(&self, provider: &str, now: i64) -> Result<(), StoreError> {
+        let until = self
+            .connection
+            .query_row(
+                "SELECT until_time FROM provider_pauses WHERE provider=?1 AND until_time>?2",
+                (provider, now),
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(until) = until {
+            return Err(StoreError::Paused {
+                provider: provider.into(),
+                until,
+            });
+        }
+        Ok(())
+    }
+
+    /// Defer a new workflow before taking a claim or probing a provider.
+    ///
+    /// # Errors
+    /// Returns the provider and deadline if a cooldown is active.
+    pub fn check_providers_available(&self) -> Result<(), StoreError> {
+        let now = clock(&self.connection)?;
+        for provider in ["codex", "claude"] {
+            self.check_pause(provider, now)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_limit_hold(&self, id: RunId, reason: &str) -> rusqlite::Result<()> {
+        self.connection.execute(
+            "INSERT INTO limit_holds(run_id,reason) VALUES(?1,?2)
+             ON CONFLICT(run_id) DO UPDATE SET reason=excluded.reason,released=0",
+            (id.get(), reason),
+        )?;
+        // Low-level executions have no workflow finalizer. In a workflow,
+        // publication and worker cleanup still determine the final status.
+        self.connection.execute(
+            "UPDATE runs SET status='gate_held' WHERE id=?1 AND status='registered'",
+            [id.get()],
+        )?;
+        self.connection.execute(
+            "INSERT INTO run_controls(run_id,waiting_since) VALUES(?1,CURRENT_TIMESTAMP)
+             ON CONFLICT(run_id) DO UPDATE SET waiting_since=CURRENT_TIMESTAMP",
+            [id.get()],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn note_missing_usage(
+        &self,
+        db: &Connection,
+        id: RunId,
+        attempt: i64,
+    ) -> rusqlite::Result<()> {
+        let (tokens, cost): (bool, bool) = db.query_row(
+            "SELECT input_tokens IS NULL OR output_tokens IS NULL, cost_usd IS NULL
+             FROM attempt_usage WHERE attempt_id=?1",
+            [attempt],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let missing_tokens = tokens && self.limits.values().any(|cap| cap.tokens.is_some());
+        let missing_cost = cost && self.limits.values().any(|cap| cap.cost_usd.is_some());
+        let field = match (missing_tokens, missing_cost) {
+            (true, true) => "tokens and cost_usd",
+            (true, false) => "tokens",
+            (false, true) => "cost_usd",
+            _ => return Ok(()),
+        };
+        notice(
+            db,
+            id,
+            &format!(
+                "{field} incomplete, exact usage cannot be measured. Attempts and wall time still apply."
+            ),
+        )
+    }
+
+    // BEGIN IMMEDIATE must cover both the snapshot and the running attempt insert.
+    pub(crate) fn admission(
+        &self,
+        id: RunId,
+        project: &str,
+        provider: &str,
+    ) -> Result<Transaction<'_>, StoreError> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let now = clock(&tx)?;
+        self.check_pause(provider, now)?;
+        if !self.limits.is_empty() {
+            let limits = self.effective_limits(id)?;
+            let history = totals(&tx, id, project, now, &limits)?;
+            match decide(&limits, &history, now) {
+                Ok(warning) => {
+                    if !warning.is_empty() {
+                        notice(&tx, id, &warning)?;
+                    }
+                }
+                Err(reason) => {
+                    self.record_limit_hold(id, &reason.to_string())?;
+                    tx.commit()?;
+                    return Err(StoreError::Limit(Box::new(reason)));
+                }
+            }
+        }
+        Ok(tx)
+    }
+}
+
+fn notice(db: &Connection, id: RunId, warning: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO limit_notices(run_id,warning) VALUES(?1,?2)",
+        (id.get(), warning.trim_start_matches(". ")),
+    )?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct Raise {
+    scope: String,
+    metric: String,
+    previous: String,
+    value: String,
+    reason: String,
+    recorded_at: String,
+}
+
+impl Budget {
+    fn raise(&mut self, metric: &str, value: &str) -> Option<String> {
+        fn increase<T: PartialOrd + ToString + std::str::FromStr>(
+            slot: &mut Option<T>,
+            value: &str,
+        ) -> Option<String> {
+            let new = value.parse::<T>().ok()?;
+            let current = slot.as_mut()?;
+            if new > *current {
+                return Some(std::mem::replace(current, new).to_string());
+            }
+            None
+        }
+        match metric {
+            "attempts" => increase(&mut self.attempts, value),
+            "wall_seconds" => increase(&mut self.wall_seconds, value),
+            "tokens" => increase(&mut self.tokens, value),
+            "cost_usd" if value.parse::<f64>().is_ok_and(f64::is_finite) => {
+                increase(&mut self.cost_usd, value)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Store {
+    fn effective_limits(&self, id: RunId) -> rusqlite::Result<Limits> {
+        let mut limits = self.limits.clone();
+        for raise in self.raises(id)? {
+            if let Some((_, budget)) = limits
+                .iter_mut()
+                .find(|(scope, _)| scope.to_string() == raise.scope)
+            {
+                budget.raise(&raise.metric, &raise.value);
+            }
+        }
+        Ok(limits)
+    }
+
+    pub(crate) fn raises(&self, id: RunId) -> rusqlite::Result<Vec<Raise>> {
+        self.connection
+            .prepare(
+                "SELECT scope,metric,previous,value,reason,recorded_at
+            FROM limit_raises WHERE run_id=?1 ORDER BY id",
+            )?
+            .query_map([id.get()], |row| {
+                Ok(Raise {
+                    scope: row.get(0)?,
+                    metric: row.get(1)?,
+                    previous: row.get(2)?,
+                    value: row.get(3)?,
+                    reason: row.get(4)?,
+                    recorded_at: row.get(5)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// Record an operator exception for one configured threshold on one run.
+    ///
+    /// # Errors
+    /// Rejects stale runs, unsafe attribution and values that do not increase a limit.
+    pub fn raise_limit(
+        &self,
+        id: RunId,
+        scope: Scope,
+        metric: &str,
+        value: &str,
+        operator: &str,
+        reason: &str,
+    ) -> anyhow::Result<()> {
+        let _lease = self.lock_workflow(id)?;
+        anyhow::ensure!(value.len() <= 64, "invalid provider limit value");
+        let scanner = crate::secret_scan::Scanner::new(self.state_dir()?, &[]);
+        for (name, text) in [("operator", operator), ("reason", reason)] {
+            anyhow::ensure!(
+                !text.trim().is_empty() && text.len() <= 256 && !text.chars().any(char::is_control),
+                "invalid {name}"
+            );
+            scanner.check(name, text)?;
+        }
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        self.ensure_current(id)?;
+        let status = self.run(id)?.status;
+        anyhow::ensure!(
+            matches!(status, RunStatus::Registered | RunStatus::GateHeld),
+            "run is not available"
+        );
+        let previous = self
+            .effective_limits(id)?
+            .get_mut(&scope)
+            .and_then(|cap| cap.raise(metric, value))
+            .ok_or_else(|| {
+                anyhow::anyhow!("supply a higher value for a configured provider limit")
+            })?;
+        tx.execute(
+            "INSERT INTO limit_raises(run_id,scope,metric,previous,value,operator,reason)
+            VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                id.get(),
+                scope.to_string(),
+                metric,
+                previous,
+                value,
+                operator,
+                reason
+            ],
+        )?;
+        if status == RunStatus::GateHeld {
+            self.release_hold(id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Recheck a held run on the next dispatch, for example after midnight.
+    ///
+    /// # Errors
+    /// Only an idle run held for a provider limit can be released.
+    pub fn release_limit(&self, id: RunId) -> anyhow::Result<()> {
+        let _lease = self.lock_workflow(id)?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        self.ensure_current(id)?;
+        self.release_hold(id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn release_hold(&self, id: RunId) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.run(id)?.status == RunStatus::GateHeld
+                && !self.cancel_requested(id)?
+                && self.connection.execute(
+                    "UPDATE limit_holds SET released=1 WHERE run_id=?1 AND released=0",
+                    [id.get()]
+                )? == 1,
+            "run is not held for a provider limit"
+        );
+        self.set_status(id, RunStatus::Registered)?;
+        self.connection.execute(
+            "UPDATE run_controls SET waiting_since=NULL WHERE run_id=?1",
+            [id.get()],
+        )?;
+        self.connection.execute(
+            "UPDATE queue_entries SET dispatched=0,hold_reason=NULL WHERE run_id=?1",
+            [id.get()],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "limits_tests.rs"]
+mod tests;

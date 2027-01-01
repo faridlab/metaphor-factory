@@ -174,6 +174,10 @@ pub enum IsolationError {
     Configuration,
     #[error("isolated worker cannot reach a trusted local Linux container engine")]
     Runtime,
+    #[error(
+        "a slot cannot be used with container gates because they have no network access and cannot see the slot's cache or temporary directory"
+    )]
+    ContainerSlot,
     #[error("container gate policy requires a configured worker")]
     Required,
     #[error("run held: cgroup {limit} requested {requested}, measured {measured}")]
