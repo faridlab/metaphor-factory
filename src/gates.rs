@@ -51,6 +51,14 @@ pub enum Operation {
     },
 }
 
+impl Operation {
+    pub(crate) fn cargo_test(&self) -> bool {
+        matches!(self, Self::Native {program,args}
+            if Path::new(program).file_name().is_some_and(|p| p == "cargo")
+            && args.first().is_some_and(|a|a == "test"))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
@@ -297,6 +305,10 @@ impl GateRecord {
 
     pub(crate) fn bound_to(&self, policy: &str) -> bool {
         self.diagnostics.as_ref().and_then(|d| d.policy.as_deref()) == Some(policy)
+    }
+
+    pub(crate) fn restore_log(&mut self, verified: String) {
+        self.log = verified;
     }
 
     pub(crate) fn redacted_log(&self) -> &str {

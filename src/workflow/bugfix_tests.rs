@@ -1,12 +1,8 @@
+use super::scripted::{Script, exercise, initialize};
 use super::*;
-use crate::{
-    git,
-    provider::{AuthStatus, Capabilities, Event, Invocation},
-    run::TaskRef,
-};
+use crate::{git, run::TaskRef};
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::process::Command;
 
 fn document() -> Value {
     json!({
@@ -36,86 +32,6 @@ const TEST: &str =
     "if grep -qx 42 answer; then echo 'right answer'; else echo 'wrong answer'; exit 1; fi";
 const FIX: &str = "echo 42 >answer";
 
-struct Script<'a> {
-    scripts: &'a [&'a str],
-    prompts: std::cell::RefCell<Vec<String>>,
-}
-
-impl Adapter for Script<'_> {
-    fn probe(&self) -> Result<Capabilities, ProviderError> {
-        Ok(Capabilities {
-            features: crate::provider::Features::default(),
-            version: "fixture".into(),
-            roles: vec![Role::Implement, Role::Review],
-            authentication: AuthStatus::Unknown,
-        })
-    }
-
-    fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
-        let mut prompts = self.prompts.borrow_mut();
-        let script = self.scripts[prompts.len()];
-        prompts.push(request.prompt.to_owned());
-        let (action, report) = match script {
-            "review" => (String::new(), json!({"summary":"checked","findings":[]})),
-            "cannot" => (
-                "echo discarded >answer".into(),
-                json!({"status":"cannot_reproduce","evidence":"missing sample input"}),
-            ),
-            "outside" => (
-                "echo changed >answer".into(),
-                json!({"status":"ready","root_cause":"off by one","reproduction":["read answer"]}),
-            ),
-            "too long" => (
-                String::new(),
-                json!({"status":"cannot_reproduce","evidence":"x".repeat(513)}),
-            ),
-            "interrupt" | "reuse" => ("echo unfinished >answer; exit 1".into(), json!({})),
-            fix if fix.starts_with("echo 42") => (
-                fix.to_owned(),
-                json!({"fix":"restore final increment","prevention":"keep boundary check"}),
-            ),
-            test => (
-                format!("mkdir -p tests; cat >tests/check.sh <<'END'\n{test}\nEND"),
-                json!({"status":"ready","root_cause":"off by one","reproduction":["read answer"]}),
-            ),
-        };
-        let mut command = Command::new("sh");
-        let body = format!(
-            "cat >/dev/null\n{action}\nprintf '%s\\n' '{{\"event\":\"started\",\"session\":\"fixture\"}}' \"$1\""
-        );
-        let reply = json!({"event":"completed","output":report.to_string()});
-        command
-            .current_dir(request.checkout)
-            .args(["-c", &body, "fixture", &reply.to_string()]);
-        Ok(Invocation {
-            command,
-            stdin: request.prompt.as_bytes().to_vec(),
-        })
-    }
-
-    fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
-        Ok(Some(serde_json::from_str(line)?))
-    }
-}
-
-fn initialize(source: &Path) -> Result<Revision> {
-    fs::create_dir(source)?;
-    fs::write(source.join("answer"), "41\n")?;
-    for args in [
-        &["init", "-q"][..],
-        &["config", "user.name", "Fixture"],
-        &["config", "user.email", "test@example.invalid"],
-        &["add", "answer"],
-        &["commit", "-qm", "initial"],
-    ] {
-        git::output(source, args)?;
-    }
-    Ok(git::text(source, &["rev-parse", "HEAD"])?
-        .trim()
-        .to_owned()
-        .try_into()?)
-}
-
 fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
     let root = tempfile::tempdir()?;
     let state = root.path();
@@ -143,12 +59,6 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
         orcargo: None,
         worker: None,
     };
-    let claim = crate::dit::Claim {
-        actor: "fixture".into(),
-        issue_id: "fixture".into(),
-    };
-    store.bind_issue(run, &claim.issue_id)?;
-    resume::start(&store, &input, &claim, false)?;
     let mut provider = Script {
         scripts,
         prompts: std::cell::RefCell::default(),
@@ -157,26 +67,8 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
         scripts: &["review"],
         prompts: std::cell::RefCell::default(),
     };
-    let mut execute = |progress, archive| -> Result<_, WorkflowError> {
-        stages(
-            &store,
-            &input,
-            StageStart {
-                writer: RepositoryWriter::acquire(&source)?,
-                progress,
-                archive,
-            },
-            &mut provider,
-            &mut reviewer,
-            &AtomicBool::new(false),
-            &|| Ok(()),
-        )
-    };
-    let mut result = execute(None, false);
+    let result = exercise(&store, &input, &mut provider, &mut reviewer)?;
     if scripts.contains(&"interrupt") || scripts.contains(&"reuse") {
-        assert!(result.is_err());
-        let restart = interrupt(&store, &input)?;
-        result = execute(restart.progress, restart.archive);
         let gates: u32 = store.connection.query_row(
             "SELECT count(*) FROM attempt_events WHERE name='gate_finished'",
             [],
@@ -184,7 +76,6 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
         )?;
         assert_eq!(gates, if scripts.contains(&"reuse") { 2 } else { 3 });
     }
-    assert_eq!(provider.prompts.borrow().len(), scripts.len());
     assert_eq!(fs::read_to_string(source.join("answer"))?, "41\n");
     let audit = serde_json::to_value(store.audit(run)?)?;
     if expected == "ok" {
@@ -209,24 +100,6 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
         assert!(provider.prompts.borrow()[1].contains("passed on the base"));
     }
     Ok(())
-}
-
-fn interrupt(store: &Store, input: &Inputs<'_>) -> Result<resume::Restart> {
-    // Model a stopped provider with a dirty checkout and no completion event.
-    let run = input.run;
-    store.connection.execute(
-        "UPDATE run_checkpoints SET runner=NULL WHERE run_id=?1",
-        [run.get()],
-    )?;
-    store.connection.execute(
-        "UPDATE attempts SET status='interrupted' WHERE run_id=?1 AND status='failed'",
-        [run.get()],
-    )?;
-    store.set_status(run, RunStatus::Interrupted)?;
-    let restart = resume::check(store, input, store.run(run)?.status, true)?;
-    assert!(restart.archive);
-    store.clean_stopped(run, None)?;
-    Ok(restart)
 }
 
 fn check_proofs(

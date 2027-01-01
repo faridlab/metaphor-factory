@@ -16,6 +16,7 @@ const PIN_ERROR: &str = "workflow version or SHA-256 does not match the operator
 const SHIPPED: &[&str] = &[
     include_str!("../../workflows/feature.v1.json"),
     include_str!("../../workflows/bugfix.v1.json"),
+    include_str!("../../workflows/refactor.v1.json"),
 ];
 
 #[derive(Deserialize)]
@@ -71,6 +72,8 @@ struct Step {
 pub(crate) enum Kind {
     Plan,
     Reproduce,
+    Describe,
+    Compare,
     Implement,
     Prove,
     Gates,
@@ -362,7 +365,7 @@ impl Program {
         }
         let limits = doc.limits;
         policy.timeout_seconds = limits.timeout_seconds.unwrap_or(policy.timeout_seconds);
-        policy.attempts = if policy.bugfix.is_some() {
+        policy.attempts = if policy.bugfix.is_some() || policy.refactor.is_some() {
             1
         } else {
             limits.attempts.unwrap_or(policy.attempts)
@@ -384,6 +387,10 @@ impl Program {
                 let index = settings.index(policy).ok_or(WorkflowError::Policy)?;
                 claimed.insert(index);
                 gates.push(index);
+            } else if matches!(step.kind, Kind::Describe | Kind::Compare) {
+                let settings = policy.refactor.as_ref().ok_or(WorkflowError::Policy)?;
+                gates = settings.indices(policy);
+                claimed.extend(&gates);
             } else if step.kind == Kind::Gates {
                 for (index, gate) in policy.gates.iter().enumerate() {
                     if step.gate.as_deref().is_none_or(|name| name == gate.name())

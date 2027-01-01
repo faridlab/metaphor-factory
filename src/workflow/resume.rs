@@ -237,6 +237,8 @@ pub(super) struct Progress {
     pub implementation: Option<Implementation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bugfix: Option<super::bugfix::Report>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refactor: Option<super::refactor::Report>,
     pub gate_repairs: u8,
     pub previous: Option<(String, Option<i32>, String, [u8; 32])>,
     pub protected: BTreeSet<PathBuf>,
@@ -566,6 +568,20 @@ impl Restart {
                 return Ok(true);
             }
             if policy
+                .refactor
+                .as_ref()
+                .is_some_and(|settings| settings.includes(gate))
+            {
+                if step
+                    .refactor
+                    .as_ref()
+                    .is_none_or(|report| !report.cached_pair(input, gate, step.revision()))
+                {
+                    return Ok(true);
+                }
+                continue;
+            }
+            if policy
                 .bugfix
                 .as_ref()
                 .is_some_and(|settings| settings.gate == gate.name())
@@ -791,6 +807,7 @@ impl Progress {
             repair: None,
             implementation: None,
             bugfix: None,
+            refactor: None,
             previous: None,
             patches: BTreeSet::new(),
         };

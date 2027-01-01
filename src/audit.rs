@@ -60,6 +60,9 @@ pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bugfix: Option<serde_json::Value>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refactor: Option<serde_json::Value>,
     pub review: Option<ReviewAudit>,
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
@@ -502,6 +505,11 @@ impl RunAudit {
     }
 
     fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
+        #[cfg(unix)]
+        if version >= crate::store::CHECKPOINT_VERSION {
+            self.bugfix = store.bugfix_audit(self.run.id)?;
+            self.refactor = store.refactor_audit(self.run.id)?;
+        }
         if version >= crate::store::HEALTH_VERSION
             && let Some(review) = &self.review
         {
@@ -823,11 +831,9 @@ impl Store {
             #[cfg(unix)]
             slice: self.slice(id)?,
             #[cfg(unix)]
-            bugfix: if version >= crate::store::CHECKPOINT_VERSION {
-                self.bugfix_audit(id)?
-            } else {
-                None
-            },
+            bugfix: None,
+            #[cfg(unix)]
+            refactor: None,
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]

@@ -3,6 +3,10 @@
 
 use super::Kind;
 
+#[path = "public.rs"]
+mod public;
+pub(crate) use public::changed_signatures;
+
 pub(super) struct Definition<'a> {
     pub name: &'a str,
     pub line: u32,

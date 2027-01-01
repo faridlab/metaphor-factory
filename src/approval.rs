@@ -83,6 +83,8 @@ pub enum ApprovalError {
     CriterionDecision,
     #[error("a change above the size limit requires explicit acceptance with a reason")]
     SizeDecision,
+    #[error("a public interface change requires explicit acceptance with a reason")]
+    InterfaceDecision,
     #[error(transparent)]
     Tracker(#[from] crate::dit::DitError),
     #[error("the latest attempt is not a successful review")]
@@ -230,15 +232,17 @@ impl Store {
                 });
             }
         }
-        // Only runner-created advisories get this prefix. A reviewer cannot
-        // bypass the policy threshold by choosing a category.
-        for item in checks.reuse {
-            let mut row = RecordedFinding::from_report(item, |file| {
-                handoff.changed_files.iter().any(|p| p == file)
-            });
-            row.id.insert_str(0, "reuse-");
-            row.distinguish(&mut identities);
-            findings.push(Finding::Structured(row));
+        // Only runner evidence gets a reserved prefix. Reviewer categories
+        // cannot change the blocking or acceptance rules.
+        for (prefix, items) in [("reuse-", checks.reuse), ("interface-", checks.interface)] {
+            for item in items {
+                let mut row = RecordedFinding::from_report(item, |file| {
+                    handoff.changed_files.iter().any(|p| p == file)
+                });
+                row.id.insert_str(0, prefix);
+                row.distinguish(&mut identities);
+                findings.push(Finding::Structured(row));
+            }
         }
         for finding in checks.findings.into_iter().chain(report.findings) {
             let mut finding = RecordedFinding::from_report(finding, |file| {
@@ -456,7 +460,7 @@ impl Store {
             return Err(ApprovalError::CompletionRequired);
         }
         let criteria = self.verify_criteria(run, attempt, shared)?;
-        let bugfix = self.approved_bugfix(run, attempt, &tested, &policy)?;
+        let bugfix = self.approved_proof(run, attempt, &tested, &policy)?;
         verify_checkout(Path::new(&checkout), &revision)?;
         let reason = self.record_reading(attempt, reading, operator)?;
         self.connection.execute(
