@@ -9,3 +9,5 @@ Run the following signed-in checks separately when the owner authorizes provider
 - `cargo test --locked --test workflow live_provider_workflow_reaches_human_review_on_a_synthetic_task -- --ignored --exact`
 
 Record their results on the release ticket. Run host Rust checks through `~/.local/bin/cargo-gate`.
+
+For offline package preparation and owner approval, see [local releases](releases.md).

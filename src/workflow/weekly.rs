@@ -15,6 +15,7 @@ use crate::{extensions, git, model_policy, notify, safety, store::LocalLease};
 
 mod checks;
 mod maintenance;
+pub mod release;
 mod risks;
 mod tracker;
 
@@ -91,6 +92,7 @@ struct Job<'a> {
     policy: Policy,
     history: PathBuf,
     directory: PathBuf,
+    resume_release: bool,
     deadline: Instant,
 }
 
@@ -291,6 +293,7 @@ impl Batch<'_> {
             policy,
             history,
             directory,
+            resume_release: false,
             deadline,
         })
     }

@@ -1,0 +1,431 @@
+//! Offline release preparation. All evidence lives outside the checkout.
+use std::collections::BTreeMap;
+use std::io::{BufRead, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{
+    Batch, Job, LocalLease, Operator, Repository, Revision, Store, checks, digest, extensions, fs,
+    git, model_policy, private_dir, risks, safety, save, timed,
+};
+use crate::secret_scan::Scanner;
+
+mod changes;
+mod components;
+mod package;
+mod record;
+#[cfg(test)]
+mod tests;
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Pin the local branch tip and prepare a package without publishing.
+    Prepare {
+        repository: String,
+        #[arg(long, requires = "reason")]
+        version: Option<String>,
+        #[arg(long, requires = "version")]
+        reason: Option<String>,
+    },
+    /// Inspect the latest prepared record and recheck its evidence.
+    Show { repository: String },
+    /// Confirm a record digest at an operator terminal.
+    Approve {
+        repository: String,
+        #[arg(long)]
+        digest: String,
+        #[arg(long)]
+        operator: String,
+    },
+    /// Compare published files and the local tag with an approved release.
+    Verify {
+        repository: String,
+        #[arg(long)]
+        folder: Option<PathBuf>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    checks: Repository,
+    rule: String,
+    tag_pattern: String,
+    version_file: String,
+    json_pointer: Option<String>,
+    toml_key: Option<String>,
+    issues: PathBuf,
+    previous: PathBuf,
+    artifacts: Vec<String>,
+    tools: BTreeMap<String, Vec<String>>,
+    build: Vec<String>,
+    version_command: Vec<String>,
+    install: Vec<String>,
+    upgrade: Vec<String>,
+    verify: Option<Vec<String>>,
+    #[serde(default)]
+    forbidden_words: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Selection {
+    commit: Revision,
+    version: Option<String>,
+    reason: Option<String>,
+    digest: Option<String>,
+}
+
+impl Action {
+    fn name(&self) -> &str {
+        match self {
+            Self::Prepare { repository, .. }
+            | Self::Show { repository }
+            | Self::Approve { repository, .. }
+            | Self::Verify { repository, .. } => repository,
+        }
+    }
+
+    fn select(&self, job: &mut Job<'_>, latest: &Path) -> Result<Selection> {
+        let selection = if let Self::Prepare {
+            version, reason, ..
+        } = self
+        {
+            Selection {
+                commit: job.revision.clone(),
+                version: version.clone(),
+                reason: reason.clone(),
+                digest: None,
+            }
+        } else {
+            let saved: Selection = serde_json::from_value(read(latest)?)?;
+            ensure!(saved.digest.is_some(), "missing prepared digest");
+            job.revision.clone_from(&saved.commit);
+            saved
+        };
+        Ok(selection)
+    }
+
+    /// Run a release action for an operator-configured repository.
+    ///
+    /// # Errors
+    /// Refuses unattended approval, unsafe inputs or stale evidence.
+    pub fn execute(
+        &self,
+        repositories: &BTreeMap<String, Settings>,
+        operator: &Operator<'_>,
+    ) -> Result<Value> {
+        if matches!(self, Self::Approve { .. }) {
+            safety::require_operator()?;
+        }
+        let settings = repositories
+            .get(self.name())
+            .context("configure this repository in releases first")?;
+        settings.process(self, operator, |expected| {
+            eprintln!("Type the release digest to approve {expected}");
+            let mut answer = String::new();
+            std::io::BufReader::new(std::io::stdin().lock().take(128)).read_line(&mut answer)?;
+            ensure!(answer.trim_end() == expected, "approval was not confirmed");
+            Ok(())
+        })
+    }
+}
+
+fn operator_input(job: &Job<'_>, path: &Path) -> Result<Vec<u8>> {
+    let file = job.batch.parent.join(path);
+    ensure!(
+        extensions::operator_file(&file) && file.metadata()?.len() <= 16 * 1024 * 1024,
+        "expected small operator input outside Git"
+    );
+    Ok(fs::read(file)?)
+}
+
+fn read(path: &Path) -> Result<Value> {
+    ensure!(
+        extensions::operator_file(path),
+        "missing or unsafe release receipt"
+    );
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn state(operator: &Operator<'_>, name: &str) -> Result<PathBuf> {
+    ensure!(
+        extensions::operator_file(operator.config) && model_policy::valid_id(name),
+        "unsafe release configuration"
+    );
+    let ancestor = operator
+        .state
+        .ancestors()
+        .find(|p| p.exists())
+        .context("missing state parent")?;
+    ensure!(
+        extensions::outside_git(ancestor)
+            && !operator
+                .state
+                .components()
+                .any(|p| p == Component::ParentDir),
+        "release state must be outside Git"
+    );
+    let base = operator.state.join("releases");
+    private_dir(&base)?;
+    let root = base.join(name);
+    private_dir(&root)?;
+    let meta = root.metadata()?;
+    ensure!(
+        meta.mode().trailing_zeros() >= 6 && meta.uid() == nix::unistd::geteuid().as_raw(),
+        "expected private release state"
+    );
+    Ok(root.canonicalize()?)
+}
+
+impl Settings {
+    fn scan(&self, text: &str) -> Result<()> {
+        Scanner::default().check("release text", text)?;
+        let lower = text.to_lowercase();
+        ensure!(
+            !self
+                .forbidden_words
+                .iter()
+                .any(|word| lower.contains(&word.to_lowercase())),
+            "forbidden release wording"
+        );
+        Ok(())
+    }
+
+    fn process(
+        &self,
+        action: &Action,
+        operator: &Operator<'_>,
+        confirm: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<Value> {
+        let name = action.name();
+        let root = state(operator, name)?;
+        let _lease = LocalLease::open(&root.join("release.lock"))?;
+        let latest = root.join("latest.json");
+        let batch = Batch {
+            operator,
+            parent: operator
+                .config
+                .parent()
+                .context("missing configuration parent")?,
+            root: root.clone(),
+            week: 0,
+            deadline: Instant::now() + Duration::from_secs(self.checks.seconds.into()),
+            action: super::Action::Plan,
+            store: None,
+        };
+        let mut job = batch.prepare(name, &self.checks)?;
+        let mut selection = action.select(&mut job, &latest)?;
+        let store = Store::open_for_write(&operator.state.join("factory.sqlite3"))?;
+        let _scope = safety::for_store(&store)?;
+        ensure!(
+            git::text(&job.source, &["for-each-ref", "--count=1", "refs/replace"])?.is_empty(),
+            "release requires original Git objects"
+        );
+        let version = self.version(&job)?;
+        let tag = self.tag(&job, &version)?;
+        if matches!(action, Action::Prepare { .. } | Action::Approve { .. }) {
+            absent(&job, &tag)?;
+        }
+        if let Action::Approve {
+            digest: expected, ..
+        } = action
+        {
+            ensure!(
+                selection.digest.as_ref() == Some(expected)
+                    && expected.len() == 64
+                    && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+                "wrong release digest"
+            );
+            confirm(expected)?;
+        }
+        let mut plan = self.changes(&job, &store, &tag)?;
+        if plan["decisions"] != json!([]) {
+            ensure!(selection.digest.is_none(), "release issue links changed");
+            return Ok(json!({"state":"needs a decision","changes":plan}));
+        }
+        if let Some(reason) = &selection.reason {
+            self.scan(reason)?;
+            ensure!(
+                !reason.trim().is_empty() && selection.version.as_ref() == Some(&version),
+                "override must match committed version and have a reason"
+            );
+        } else if plan["proposed"] != version {
+            ensure!(selection.digest.is_none(), "release proposal changed");
+            return Ok(json!({"state":"needs a decision","committed":version,"changes":plan}));
+        }
+        plan["reason"] = json!(selection.reason);
+        plan["version"] = json!(version);
+        plan["tag"] = json!(tag);
+        plan["commit"] = json!(job.revision);
+        plan["source"] = json!(job.source);
+        plan["policy"] = json!(job.policy.digest);
+        plan["inputs"] = self.binding(&job)?;
+        plan["components"] = components::inventory(&job)?;
+        self.scan(&plan["components"].to_string())?;
+        job.history = root.join(digest(&serde_json::to_vec(&plan)?));
+        let preparing = selection.digest.is_none();
+        if preparing {
+            private_dir(&job.history)?;
+            self.prepare(&mut job, &store, &plan)?;
+        }
+        let mut view = self
+            .review(&job, &plan)
+            .context("release inputs or evidence changed")?;
+        if preparing {
+            absent(&job, &tag)?;
+            selection.digest = Some(
+                view["digest"]
+                    .as_str()
+                    .context("missing record digest")?
+                    .to_owned(),
+            );
+            save(&latest, &selection)?;
+        } else {
+            ensure!(
+                selection.digest.as_deref() == view["digest"].as_str(),
+                "prepared record changed"
+            );
+        }
+        self.decision(&job, &store, action, &tag, &mut view)?;
+        Ok(view)
+    }
+
+    fn binding(&self, job: &Job<'_>) -> Result<Value> {
+        let policy = &job.policy;
+        let operator = job.batch.operator;
+        ensure!(
+            digest(&operator_input(job, &job.repo.policy)?) == policy.digest,
+            "release policy changed"
+        );
+        Ok(json!({"configuration":digest(&fs::read(operator.config)?),
+            "settings":digest(&serde_json::to_vec(self)?),"workflow":policy.flow.sha256,
+            "scenarios":policy.scenario_digest(),"morse":policy.document.morse_fingerprint()?,
+            "programs":self.commands(job)?}))
+    }
+
+    fn instructions(&self, job: &Job<'_>, tag: &str, view: &mut Value) -> Result<()> {
+        view["commands_directory"] = json!(job.source);
+        let mut publish = json!([
+            "gh",
+            "release",
+            "create",
+            tag,
+            "--verify-tag",
+            "--notes-file",
+            job.history.join("notes.md")
+        ]);
+        for name in &self.artifacts {
+            publish
+                .as_array_mut()
+                .context("invalid command")?
+                .push(json!(job.history.join("files").join(name)));
+        }
+        view["commands"] = json!([
+            ["git", "-C", job.source, "tag", tag, job.revision],
+            [
+                "git",
+                "-C",
+                job.source,
+                "push",
+                "origin",
+                format!("refs/tags/{tag}")
+            ],
+            publish
+        ]);
+        Ok(())
+    }
+
+    fn decision(
+        &self,
+        job: &Job<'_>,
+        store: &Store,
+        action: &Action,
+        tag: &str,
+        view: &mut Value,
+    ) -> Result<()> {
+        let path = job.history.join("approval.json");
+        if let Action::Approve { operator, .. } = action {
+            safety::check()?;
+            let owner = store.approval_operator(operator)?;
+            absent(job, tag)?;
+            if !path.try_exists()? {
+                save(
+                    &path,
+                    &json!({"operator":owner,"digest":view["digest"],"at":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()}),
+                )?;
+            }
+        }
+        if !path.try_exists()? {
+            ensure!(
+                !matches!(action, Action::Verify { .. }),
+                "approval required"
+            );
+            return Ok(());
+        }
+        let approval = read(&path)?;
+        ensure!(
+            approval["digest"] == view["digest"],
+            "approval does not match record"
+        );
+        let owner =
+            store.approval_operator(approval["operator"].as_str().context("missing operator")?)?;
+        if let Action::Approve { operator, .. } = action {
+            ensure!(
+                operator.trim() == owner,
+                "already approved by another operator"
+            );
+        }
+        view["approval"] = approval;
+        if let Action::Verify { folder, .. } = action {
+            let target = git::text(
+                &job.source,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("refs/tags/{tag}^{{commit}}"),
+                ],
+            )?;
+            ensure!(
+                target.trim() == job.revision.as_str(),
+                "published tag mismatch"
+            );
+            let files = timed(job.deadline, |cancel| {
+                package::Runner {
+                    settings: self,
+                    programs: &view["record"]["inputs"]["programs"],
+                    job,
+                    cancel,
+                }
+                .downloaded(folder.as_deref())
+            })?;
+            ensure!(
+                files == view["record"]["build"]["files"],
+                "published files differ"
+            );
+            view["verified"] = json!(true);
+        } else if !tag_exists(job, tag)? {
+            self.instructions(job, tag, view)?;
+        }
+        Ok(())
+    }
+}
+
+fn tag_exists(job: &Job<'_>, tag: &str) -> Result<bool> {
+    let reference = format!("refs/tags/{tag}");
+    Ok(git::text(
+        &job.source,
+        &["for-each-ref", "--format=%(refname)", &reference],
+    )?
+    .lines()
+    .any(|s| s == reference))
+}
+
+fn absent(job: &Job<'_>, tag: &str) -> Result<()> {
+    ensure!(!tag_exists(job, tag)?, "release tag already exists");
+    Ok(())
+}
