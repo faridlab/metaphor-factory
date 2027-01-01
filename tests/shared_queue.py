@@ -117,9 +117,28 @@ if test -e {shlex.quote(str(root / 'pause'))} &&
   while test -e {shlex.quote(str(root / 'pause'))}; do sleep 0.1; done
 fi
 if test -e {shlex.quote(str(root / 'measure'))}; then
-  python3 -c 'import os, time; print(os.path.basename(os.getcwd()), "start", time.monotonic_ns())' >> {shlex.quote(str(root / 'timeline'))}
-  sleep 2
-  python3 -c 'import os, time; print(os.path.basename(os.getcwd()), "finish", time.monotonic_ns())' >> {shlex.quote(str(root / 'timeline'))}
+  python3 - {shlex.quote(str(root))} <<'PY'
+from pathlib import Path
+import sys
+import time
+
+root = Path(sys.argv[1])
+timeline = root / "timeline"
+run = Path.cwd().name
+with timeline.open("a") as log:
+    print(run, "start", time.monotonic_ns(), file=log)
+if (root / "require-overlap").exists():
+    # Keep both providers active until each has recorded its start.
+    deadline = time.monotonic() + 30
+    while timeline.read_text().count(" start ") < 2:
+        if time.monotonic() >= deadline:
+            raise SystemExit("the second measured provider did not start")
+        time.sleep(0.05)
+else:
+    time.sleep(2)
+with timeline.open("a") as log:
+    print(run, "finish", time.monotonic_ns(), file=log)
+PY
 fi
 if test -x {shlex.quote(str(root / 'try-self-approval'))}; then
     {shlex.quote(str(root / 'try-self-approval'))}
@@ -235,7 +254,9 @@ def member(name):
     checkout = path / "source"
     base = initialize(checkout)
     ditpath = path / f"dit-{name}"
-    run(["git", "clone", str(remote), str(ditpath)])
+    # Pushes can leave Git maintenance packing loose objects in the bare tracker.
+    # Use the Git transport so cloning does not hard-link or copy those files.
+    run(["git", "clone", "--no-local", str(remote), str(ditpath)])
     run([real_dit, "workspace", "add", str(ditpath)])
     config = path / "factory.json"
     config.write_text(json.dumps({"version": 1, "state_dir": "state",
@@ -475,8 +496,14 @@ def measured_pair(issues, jobs, second_workspace, must_overlap):
     timeline = root / "timeline"
     timeline.write_text("")
     first_id, second_id = enqueue(winner, issues[0]), enqueue(winner, issues[1], second_workspace)
+    require_overlap = root / "require-overlap"
+    if must_overlap:
+        require_overlap.touch()
     start = time.monotonic()
-    output(winner, "queue", "work", "--jobs", str(jobs))
+    try:
+        output(winner, "queue", "work", "--jobs", str(jobs))
+    finally:
+        require_overlap.unlink(missing_ok=True)
     elapsed = time.monotonic() - start
     assert all(status(winner, id) == "awaiting_approval" for id in (first_id, second_id))
     events = [line.split() for line in timeline.read_text().splitlines()]
