@@ -87,7 +87,51 @@ impl Store {
     }
 }
 
-fn bindings(input: &Inputs<'_>) -> Result<serde_json::Value, WorkflowError> {
+// A linked run uses its root's approved plan. Hash the document itself as
+// well as its receipt so a stale stored digest cannot conceal an edit.
+fn plan_binding(store: &Store, id: RunId) -> Result<(Option<i64>, Option<String>), WorkflowError> {
+    let link = store.slice(id).map_err(StoreError::from)?;
+    let root = link
+        .as_ref()
+        .map_or(Ok(id), |s| RunId::new(s.root))
+        .map_err(StoreError::from)?;
+    let position = link
+        .as_ref()
+        .map(|s| i64::try_from(s.position))
+        .transpose()
+        .map_err(|_| WorkflowError::StalePlan)?;
+    let Some(plan) = store.technical_plan(root).map_err(StoreError::from)? else {
+        return Ok((position, None));
+    };
+    let hash = digest(&serde_json::to_vec(&(
+        root,
+        &plan,
+        &plan.document,
+        &plan.context_hash,
+        &plan.approved_binding,
+        &plan.operator,
+        link.as_ref().map(|s| (s.previous, s.stopped)),
+    ))?);
+    Ok((position, Some(hash)))
+}
+
+// The first dispatch can create a plan after writing the initial checkpoint.
+// Save the binding in the same transaction as the plan and slice rows.
+pub(super) fn bind_plan(store: &Store, id: RunId) -> Result<(), WorkflowError> {
+    let (position, plan) = plan_binding(store, id)?;
+    store
+        .connection
+        .execute(
+            r#"UPDATE run_checkpoints SET inputs=json_set(inputs,
+            '$."slice position"', ?2, '$."technical plan"', ?3) WHERE run_id=?1"#,
+            params![id.get(), position, plan],
+        )
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, WorkflowError> {
+    let (position, plan) = plan_binding(store, input.run)?;
     let policy = input.policy;
     let env: Vec<_> = policy
         .document
@@ -101,6 +145,8 @@ fn bindings(input: &Inputs<'_>) -> Result<serde_json::Value, WorkflowError> {
         .transpose()?;
     Ok(serde_json::json!({
         "policy digest": policy.digest,
+        "slice position": position,
+        "technical plan": plan,
         "workflow definition": policy.flow.text,
         "workflow sha256": policy.flow.sha256,
         "base revision": input.expected_base,
@@ -121,7 +167,7 @@ fn bindings(input: &Inputs<'_>) -> Result<serde_json::Value, WorkflowError> {
 }
 
 pub(super) fn start(store: &Store, input: &Inputs<'_>, claim: &Claim) -> Result<(), WorkflowError> {
-    let inputs = bindings(input)?;
+    let inputs = bindings(store, input)?;
     let request = input
         .policy
         .execution
@@ -344,7 +390,7 @@ pub(super) fn check(
     if saved["policy digest"] != input.policy.digest {
         return Err(WorkflowError::Resume("policy digest changed".into()));
     }
-    let now = bindings(input)?;
+    let now = bindings(store, input)?;
     for (field, value) in now.as_object().ok_or(WorkflowError::Policy)? {
         if field != "resolved environment or providers" && saved[field] != *value {
             return Err(WorkflowError::Resume(format!("{field} changed")));
@@ -468,6 +514,18 @@ impl Restart {
         let verify = self.needs_verification(store, input, tracker)?;
         if verify {
             tracker.verify_claim(&self.claim)?;
+        } else if input.policy.document.change_size.is_some() {
+            // A completed review can go straight to publication without preparing a candidate.
+            let (step, _) = self
+                .progress
+                .as_ref()
+                .ok_or(WorkflowError::ReviewMismatch)?;
+            let path = input
+                .state_dir
+                .join(format!("worktrees/run-{}", input.run.get()));
+            let changes =
+                super::Changes::between(&path, input.expected_base, step.revision().clone())?;
+            store.record_size(input, &path, &changes)?;
         }
         let _attempt = store.lock_and_reconcile(input.run)?;
         store.clean_stopped(input.run, safety::worker_config().as_deref())?;
