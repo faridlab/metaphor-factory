@@ -289,7 +289,7 @@ impl Store {
             .optional()?;
         match (saved, rows) {
             (None, None) => Ok(BTreeMap::new()),
-            (Some(saved), Some(rows)) => {
+            (Some(saved), Some(mut rows)) => {
                 for row in &rows {
                     match &row.evidence {
                         Proof::Gate { gate } => scanner.check("review gate", gate)?,
@@ -300,6 +300,13 @@ impl Store {
                 // An unlisted criterion normally accepts any passed gate. Hidden
                 // scenarios prove only the criteria actually checked by this run.
                 for gate in input.gates {
+                    if let Some(receipt) = &gate.morse {
+                        for row in &mut rows {
+                            if !receipt.proves(&row.id) {
+                                row.evidence = Proof::NotProven {};
+                            }
+                        }
+                    }
                     if let Some(hidden) = &gate.hidden
                         && rows.iter().any(|row| {
                             matches!(&row.evidence, Proof::Gate {gate:name} if name==&gate.name)
