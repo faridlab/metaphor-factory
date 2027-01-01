@@ -1,0 +1,813 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use anyhow::Result;
+use metaphor_factory::{
+    agent,
+    audit::{AuditEvent, Cost, RunAudit, RunEntry, TokenUsage},
+    handoff::Revision,
+    limits::Limits,
+    provider::{Adapter, Role},
+    run::{Run, RunId, RunStatus},
+    store::{Store, StoreError},
+    workflow::definition,
+};
+
+use super::{Config, directory, html::Html, printable};
+use crate::queue_cli;
+
+const UNKNOWN: &str = "unknown";
+const NOT_FOUND: &str = "404 Not Found";
+const NAV: [(&str, &str); 6] = [
+    ("/", "Start"),
+    ("/projects", "Projects"),
+    ("/runs", "Runs"),
+    ("/queue", "Queue"),
+    ("/agents", "Agents"),
+    ("/limits", "Limits"),
+];
+
+#[derive(Clone, Copy)]
+enum Page {
+    Start,
+    Projects,
+    Runs(Option<RunId>),
+    Detail(RunId, i64),
+    Queue,
+    Agents,
+    Limits,
+}
+
+fn route(target: &str) -> Option<Page> {
+    match target {
+        "/" => Some(Page::Start),
+        "/projects" => Some(Page::Projects),
+        "/runs" => Some(Page::Runs(None)),
+        "/queue" => Some(Page::Queue),
+        "/agents" => Some(Page::Agents),
+        "/limits" => Some(Page::Limits),
+        _ => {
+            if let Some(value) = target.strip_prefix("/runs?before=") {
+                return Some(Page::Runs(Some(value.parse().ok()?)));
+            }
+            let tail = target.strip_prefix("/runs/")?;
+            let (id, after) = tail.split_once("?after=").unwrap_or((tail, "0"));
+            let cursor = after.parse::<i64>().ok()?;
+            (cursor >= 0).then_some(Page::Detail(id.parse().ok()?, cursor))
+        }
+    }
+}
+
+pub(super) fn render(
+    config: &Config,
+    path: &Path,
+    prefix: &str,
+    target: &str,
+) -> Result<String, &'static str> {
+    let page = route(target).ok_or(NOT_FOUND)?;
+    let mut h = Html::new(prefix);
+    let title = match page {
+        Page::Start => "Overview".into(),
+        Page::Projects => "Projects and environments".into(),
+        Page::Runs(_) => "Runs".into(),
+        Page::Detail(id, _) => format!("Run {}", id.get()),
+        Page::Queue => "Queue".into(),
+        Page::Agents => "Agents and workflows".into(),
+        Page::Limits => "Limits and usage".into(),
+    };
+    h.markup("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>");
+    h.text(&title);
+    h.markup(" · Metaphor Factory</title><style>");
+    h.markup(include_str!("style.css"));
+    h.markup("</style></head><body><a class=\"skip\" href=\"#main\">Skip to content</a><header><div><strong>Metaphor Factory</strong><nav aria-label=\"Main\">");
+    for (url, name) in NAV {
+        h.markup("<a href=\"");
+        h.url(url);
+        h.markup("\"");
+        if url == target || (url == "/runs" && target.starts_with("/runs")) {
+            h.markup(" aria-current=\"page\"");
+        }
+        h.markup(">");
+        h.text(name);
+        h.markup("</a>");
+    }
+    h.markup("</nav></div></header><main id=\"main\" tabindex=\"-1\"><div class=\"bar\"><h1>");
+    h.text(title);
+    h.markup("</h1>");
+    h.link(target, "Refresh");
+    h.markup("</div><small>Local · Read only</small>");
+    if let Err(error) = content(&mut h, page, config, path) {
+        return Err(
+            if matches!(
+                error.downcast_ref::<StoreError>(),
+                Some(StoreError::NotFound(_))
+            ) {
+                NOT_FOUND
+            } else {
+                "503 Service Unavailable"
+            },
+        );
+    }
+    h.markup("</main></body></html>");
+    Ok(h.finish())
+}
+
+fn content(h: &mut Html, page: Page, config: &Config, path: &Path) -> Result<()> {
+    let read = || -> Result<Option<Store>> {
+        let db = config.database_path();
+        Ok(db
+            .try_exists()?
+            .then(|| Store::open_for_read(&db))
+            .transpose()?)
+    };
+    match page {
+        Page::Projects => projects(h, config, read()?.as_ref())?,
+        Page::Limits => limits(h, config, read()?.as_ref())?,
+        Page::Detail(id, after) => {
+            let store = read()?.ok_or(StoreError::NotFound(id.get()))?;
+            detail(h, config, path, &store, id, after)?;
+        }
+        Page::Start => dashboard(h, read()?.as_ref())?,
+        Page::Queue => queue(h, config, path)?,
+        Page::Runs(before) => runs(h, read()?.as_ref(), before)?,
+        Page::Agents => agents(h, config, path),
+    }
+    Ok(())
+}
+
+fn factory(h: &mut Html, path: &Path, args: &str) {
+    if let Some(value) = path.to_str().filter(|s| printable(s) == *s) {
+        let quoted = value.replace('\'', "'\\''");
+        h.command(format_args!("metaphor-factory --config '{quoted}' {args}"));
+    } else {
+        h.note("Use the terminal with the original configuration path.");
+    }
+}
+
+fn project_name(project: Option<&(String, String)>) -> String {
+    project.map_or_else(
+        || UNKNOWN.into(),
+        |(workspace, name)| format!("{workspace} / {name}"),
+    )
+}
+
+fn decisions(h: &mut Html, store: Option<&Store>) -> Result<BTreeSet<i64>> {
+    h.heading("Owner decisions");
+    let decisions = store
+        .map(Store::queue_decisions)
+        .transpose()?
+        .unwrap_or_default();
+    let mut waiting = BTreeSet::new();
+    if decisions.is_empty() {
+        h.note("No decisions waiting. Check the queue for pending work.");
+    } else {
+        h.table(&["Run / DIT", "Project", "Decision", "Risk", "Waiting since"]);
+        for decision in decisions {
+            let run = decision.item.run;
+            waiting.insert(run.id.get());
+            let reason = if decision.technical_plan.is_some() {
+                "technical plan"
+            } else {
+                decision.reason
+            };
+            h.run_row(
+                &run,
+                &[
+                    &project_name(decision.project.as_ref()),
+                    reason,
+                    decision.risk,
+                    decision.waiting_since.as_deref().unwrap_or(UNKNOWN),
+                ],
+            );
+        }
+        h.end_table();
+    }
+
+    Ok(waiting)
+}
+
+enum Section {
+    Running,
+    Blocked,
+    Recent,
+}
+
+fn section(status: RunStatus, entry: &RunEntry) -> Section {
+    match status {
+        RunStatus::Implementing
+        | RunStatus::Checking
+        | RunStatus::Reviewing
+        | RunStatus::Cancelling => Section::Running,
+        RunStatus::Failed
+        | RunStatus::Interrupted
+        | RunStatus::GateHeld
+        | RunStatus::TrackerHeld
+        | RunStatus::ChangesRequired => Section::Blocked,
+        RunStatus::Registered if entry.hold_reason.is_some() => Section::Blocked,
+        _ => Section::Recent,
+    }
+}
+
+fn dashboard(h: &mut Html, store: Option<&Store>) -> Result<()> {
+    const PREVIEW: usize = 12;
+    let waiting = decisions(h, store)?;
+    let mut recent = Vec::new();
+    let mut running = Vec::new();
+    let mut blocked = Vec::new();
+    if let Some(store) = store {
+        for entry in store.run_page(None, None)? {
+            if waiting.contains(&entry.id.get()) {
+                continue;
+            }
+            // Old registrations with attempts can still be live. Avoid reading
+            // the complete evidence for every completed run in the history.
+            if entry.recorded_status != RunStatus::Registered || !entry.attempted {
+                match section(entry.recorded_status, &entry) {
+                    Section::Recent if recent.len() >= PREVIEW => continue,
+                    Section::Blocked if blocked.len() >= PREVIEW => continue,
+                    _ => {}
+                }
+            }
+            let run = store.audit(entry.id)?.run;
+            match section(run.status, &entry) {
+                Section::Running => running.push((run, entry)),
+                Section::Blocked if blocked.len() < PREVIEW => blocked.push((run, entry)),
+                Section::Recent if recent.len() < PREVIEW => recent.push((run, entry)),
+                _ => {}
+            }
+        }
+    }
+    run_table(
+        h,
+        "Running",
+        &running,
+        "Nothing running. Check the queue for pending work.",
+    );
+    run_table(
+        h,
+        "Blocked or failed",
+        &blocked,
+        "No blocks recorded. See Runs for earlier outcomes.",
+    );
+    if blocked.len() == PREVIEW {
+        h.note("Showing the latest 12. See Runs for the full history.");
+    }
+    run_table(
+        h,
+        "Recent",
+        &recent,
+        "See Runs for the full history or register a DIT issue with run register.",
+    );
+    Ok(())
+}
+
+fn run_table(h: &mut Html, title: &str, rows: &[(Run, RunEntry)], empty: &str) {
+    h.heading(title);
+    if rows.is_empty() {
+        h.note(empty);
+        return;
+    }
+    h.table(&["Run / DIT", "Project", "Status"]);
+    for (run, entry) in rows {
+        let mut status = run.status.as_str().replace('_', " ");
+        if let Some(hold) = &entry.hold_reason {
+            status.push_str(" · ");
+            status.push_str(hold);
+        }
+        h.run_row(run, &[&project_name(entry.project.as_ref()), &status]);
+    }
+    h.end_table();
+}
+
+fn runs(h: &mut Html, store: Option<&Store>, before: Option<RunId>) -> Result<()> {
+    let Some(store) = store else {
+        h.note("Use run register to link a DIT issue.");
+        return Ok(());
+    };
+    let mut entries = store.run_page(before, Some(51))?;
+    let more = entries.len() > 50;
+    entries.truncate(50);
+    let mut rows = Vec::new();
+    for entry in entries {
+        rows.push((store.audit(entry.id)?.run, entry));
+    }
+    run_table(
+        h,
+        "Run history",
+        &rows,
+        "No runs on this page. Use run register to link a DIT issue.",
+    );
+    if more && let Some((run, _)) = rows.last() {
+        h.link(&format!("/runs?before={}", run.id.get()), "Older runs");
+    }
+    if before.is_none() {
+        h.heading("Repeated findings");
+        let report = store.repeated_findings(None)?;
+        if report.groups.is_empty() {
+            h.note("No patterns across three distinct issues. Open a run to inspect its review.");
+        } else {
+            h.table(&["Tracker", "Severity", "Repeated wording", "Issues"]);
+            for group in report.groups {
+                h.row(&[
+                    &group.tracker,
+                    &group.severity,
+                    &group.cause,
+                    &group.cases.to_string(),
+                ]);
+            }
+            h.end_table();
+        }
+        if report.findings_left_out > 0 {
+            h.note(format_args!(
+                "{} findings omitted by field and secret checks.",
+                report.findings_left_out
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn projects(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
+    h.heading("Recorded projects");
+    let mut latest = BTreeMap::new();
+    if let Some(store) = store {
+        for entry in store.run_page(None, None)? {
+            if let Some(project) = entry.project {
+                latest.entry(project).or_insert(entry.id);
+            }
+        }
+        if !latest.is_empty() {
+            h.table(&["Latest run / DIT", "Workspace", "Project", "Status"]);
+            for ((workspace, project), id) in &latest {
+                let run = store.audit(*id)?.run;
+                h.run_row(&run, &[workspace, project, run.status.as_str()]);
+            }
+            h.end_table();
+        }
+    }
+    if latest.is_empty() {
+        h.note(
+            "No project targets recorded. Choose a workspace and environment when executing a run.",
+        );
+    }
+    h.heading("Environments");
+    if config.workspaces.is_empty() {
+        h.note("Add a workspace and its environments to the Factory configuration.");
+    } else {
+        h.table(&["Workspace", "Root", "Environment", "Orcargo target"]);
+        for (name, workspace) in &config.workspaces {
+            let root = workspace.root.display().to_string();
+            let mut names = workspace.environment_names().peekable();
+            if names.peek().is_none() {
+                h.row(&[name, &root, UNKNOWN, UNKNOWN]);
+            }
+            for environment in names {
+                h.row(&[
+                    name,
+                    &root,
+                    environment,
+                    workspace
+                        .orcargo_environment(environment)
+                        .unwrap_or(UNKNOWN),
+                ]);
+            }
+        }
+        h.end_table();
+    }
+    h.heading("Open a local tool");
+    h.note("Edit tasks in DIT or inspect stacks in Orcargo from the project directory.");
+    h.command("dit ui");
+    h.command("orcargo web");
+    Ok(())
+}
+
+fn queue(h: &mut Html, config: &Config, path: &Path) -> Result<()> {
+    let mut status = queue_cli::Status::default();
+    let items = queue_cli::queue_counts(config, &mut status)?;
+    h.note(if status.stopped {
+        "Queue stopped"
+    } else if status.worker_active {
+        "Worker active"
+    } else {
+        "Worker inactive"
+    });
+    h.table(&["Running", "Pending", "Paused", "Held", "Decisions"]);
+    h.row(&[
+        &status.running.to_string(),
+        &status.pending.to_string(),
+        &status.paused.to_string(),
+        &status.held.to_string(),
+        &status.decisions.to_string(),
+    ]);
+    h.end_table();
+    h.heading("Current entries");
+    let mut current = items.iter().filter(|item| item.current).peekable();
+    if current.peek().is_none() {
+        h.note("Use queue enqueue to add a registered run.");
+    } else {
+        h.table(&["Run / DIT", "Run status", "Dispatched", "Hold reason"]);
+        for item in current {
+            h.run_row(
+                &item.run,
+                &[
+                    item.run.status.as_str(),
+                    if item.dispatched { "yes" } else { "no" },
+                    item.hold_reason.as_deref().unwrap_or("none recorded"),
+                ],
+            );
+        }
+        h.end_table();
+    }
+    factory(h, path, "queue status");
+    Ok(())
+}
+
+fn timeline(h: &mut Html, id: RunId, after: i64, events: &[AuditEvent]) {
+    h.heading("Timeline");
+    if events.is_empty() {
+        h.note("No events here. Refresh after the next step.");
+    } else {
+        h.table(&["Time", "Attempt", "Stage", "Source", "Event", "Summary"]);
+        for event in events {
+            h.row(&[
+                &event.observed_at,
+                &event.attempt.to_string(),
+                &event.stage,
+                &event.source,
+                &event.name,
+                event.summary.as_deref().unwrap_or(UNKNOWN),
+            ]);
+        }
+        h.end_table();
+        if events.len() == 64
+            && let Some(last) = events.last()
+        {
+            h.link(
+                &format!("/runs/{}?after={}", id.get(), last.id),
+                "Next events",
+            );
+        }
+    }
+    if after != 0 {
+        h.link(&format!("/runs/{}", id.get()), "First events");
+    }
+}
+
+fn gates(h: &mut Html, audit: &RunAudit, events: &[AuditEvent]) {
+    h.heading("Gates");
+    if audit.baseline.is_empty() {
+        h.note("Gate outcomes unknown. Inspect local receipts in the terminal.");
+    } else {
+        h.table(&["Gate", "Baseline", "After change"]);
+        for gate in &audit.baseline {
+            h.row(&[
+                &gate.name,
+                &gate.outcome,
+                gate.after_change.as_deref().unwrap_or(UNKNOWN),
+            ]);
+        }
+        h.end_table();
+    }
+    let mut activity = events
+        .iter()
+        .filter(|e| matches!(e.name.as_str(), "gate_started" | "gate_finished"))
+        .peekable();
+    if activity.peek().is_some() {
+        h.table(&["Gate on this page", "Event", "Time"]);
+        for event in activity {
+            h.row(&[
+                event.summary.as_deref().unwrap_or(UNKNOWN),
+                &event.name,
+                &event.observed_at,
+            ]);
+        }
+        h.end_table();
+    }
+}
+
+fn detail(
+    h: &mut Html,
+    config: &Config,
+    path: &Path,
+    store: &Store,
+    id: RunId,
+    after: i64,
+) -> Result<()> {
+    let audit = store.audit(id)?;
+    let task = &audit.run.task;
+    h.note(format_args!(
+        "{} · DIT {} #{}",
+        audit.run.status.as_str(),
+        task.tracker(),
+        task.issue()
+    ));
+    for notice in [&audit.limit_hold, &audit.limit_warning]
+        .into_iter()
+        .flatten()
+    {
+        h.note(notice);
+    }
+    if let Some(plan) = &audit.technical_plan {
+        h.note(format_args!(
+            "Technical plan {} · base {} · digest {}",
+            plan.decision, plan.base, plan.digest
+        ));
+    }
+    if let Some(review) = &audit.review {
+        h.note(format_args!(
+            "Tested revision {} · environment {} · policy {}",
+            review.revision, review.environment, review.policy
+        ));
+        if let Some(notice) = &review.same_adapter_review {
+            h.note(notice);
+        }
+    }
+    for approval in &audit.approvals {
+        h.note(format_args!(
+            "Approved {} at {}",
+            approval.revision, approval.recorded_at
+        ));
+    }
+    let events = store.events_after(id, after)?;
+    timeline(h, id, after, &events);
+    gates(h, &audit, &events);
+    h.heading("Findings");
+    if let Some(review) = &audit.review {
+        h.note(format_args!(
+            "{} findings · {} blocking",
+            review.findings, review.blocking_findings
+        ));
+        let summaries = store.review_summaries(review.attempt)?;
+        if !summaries.is_empty() {
+            h.table(&["ID", "Severity", "Review summary"]);
+            for finding in &summaries {
+                h.row(&[&finding.id, &finding.severity, &finding.title]);
+            }
+            h.end_table();
+        }
+        if summaries.len() < usize::try_from(review.findings)? {
+            h.note("Some findings have no displayable summary. Inspect the local review in the terminal.");
+        }
+    } else {
+        h.note("Review unknown. Refresh when a review is recorded.");
+    }
+    attempts(h, &audit);
+    local_commands(h, config, path, store, &audit);
+    Ok(())
+}
+
+fn local_commands(h: &mut Html, config: &Config, path: &Path, store: &Store, audit: &RunAudit) {
+    let id = audit.run.id;
+    let task = &audit.run.task;
+    h.heading("Inspect locally");
+    let number = id.get();
+    let artifacts = directory(config, id);
+    if artifacts.is_dir() {
+        h.note(format_args!("Artifact directory · {}", artifacts.display()));
+    } else {
+        h.note("Artifact directory · unknown");
+    }
+    factory(h, path, &format!("console show {number} --findings"));
+    factory(h, path, &format!("console follow {number}"));
+    h.command(format_args!(
+        "dit -W {} issue show '#{}'",
+        task.tracker(),
+        task.issue()
+    ));
+    h.command(format_args!("dit -W {} ui", task.tracker()));
+
+    // Validate the revision and plan digest before putting them in a command.
+    let target = match audit.run.status {
+        RunStatus::GateHeld => audit
+            .technical_plan
+            .as_ref()
+            .filter(|plan| {
+                plan.decision == "pending"
+                    && plan.digest.len() == 64
+                    && plan.digest.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .map(|plan| (&plan.base, format!(" --plan {}", plan.digest))),
+        RunStatus::AwaitingApproval if matches!(queue_cli::is_shared(store, id), Ok(false)) => {
+            audit
+                .review
+                .as_ref()
+                .filter(|review| review.blocking_findings == 0)
+                .map(|review| (&review.revision, String::new()))
+        }
+        _ => None,
+    };
+    if let Some((base, extra)) = target
+        && let Ok(revision) = Revision::try_from(base.clone())
+    {
+        h.heading("Decide in the terminal");
+        h.note("Review the evidence and set OPERATOR to your operator name. The console asks for confirmation.");
+        factory(
+            h,
+            path,
+            &format!(
+                "console approve {number} --revision {}{extra} --operator \"$OPERATOR\"",
+                revision.as_str()
+            ),
+        );
+    }
+}
+
+fn amount<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| UNKNOWN.to_owned(), |n| n.to_string())
+}
+
+fn usage(h: &mut Html, label: &str, tokens: Option<&TokenUsage>, cost: Option<&Cost>) {
+    let cost = cost.map_or_else(
+        || UNKNOWN.into(),
+        |c| format!("{} {} ({})", c.amount, c.currency, c.source),
+    );
+    h.row(&[
+        label,
+        &amount(tokens.and_then(|t| t.input_tokens)),
+        &amount(tokens.and_then(|t| t.cached_input_tokens)),
+        &amount(tokens.and_then(|t| t.output_tokens)),
+        &amount(tokens.and_then(|t| t.reasoning_tokens)),
+        &cost,
+    ]);
+}
+
+fn attempts(h: &mut Html, audit: &RunAudit) {
+    h.heading("Attempts");
+    if audit.attempts.is_empty() {
+        h.note("No attempts recorded. Check the queue for dispatch.");
+    } else {
+        h.table(&[
+            "Attempt",
+            "Role",
+            "Provider",
+            "Reported model",
+            "Status",
+            "Seconds",
+        ]);
+        for attempt in &audit.attempts {
+            h.row(&[
+                &attempt.id.to_string(),
+                attempt.role.as_deref().unwrap_or(UNKNOWN),
+                attempt.provider.as_deref().unwrap_or(UNKNOWN),
+                attempt.reported_model.as_deref().unwrap_or(UNKNOWN),
+                &attempt.status,
+                &amount(attempt.duration_seconds),
+            ]);
+        }
+        h.end_table();
+    }
+    h.heading("Usage");
+    h.table(&[
+        "Attempt",
+        "Input",
+        "Cached input",
+        "Output",
+        "Reasoning",
+        "Cost",
+    ]);
+    for attempt in &audit.attempts {
+        let report = attempt.usage.as_ref();
+        usage(
+            h,
+            &attempt.id.to_string(),
+            report.map(|r| &r.tokens),
+            report.and_then(|r| r.cost.as_ref()),
+        );
+    }
+    usage(
+        h,
+        "Run total",
+        audit.token_usage.as_ref(),
+        audit.cost.as_ref(),
+    );
+    h.end_table();
+}
+
+fn agents(h: &mut Html, config: &Config, path: &Path) {
+    h.heading("Configured providers");
+    h.note("Availability unknown. The console does not start providers.");
+    h.table(&["Provider", "Adapter", "Implementation", "Review"]);
+    for entry in config.providers.entries() {
+        let provider = entry.install();
+        let role = |role| {
+            if provider.supports_role(role) {
+                "allowed"
+            } else {
+                "disabled"
+            }
+        };
+        h.row(&[
+            &entry.id,
+            provider.adapter_name(),
+            role(Role::Implement),
+            role(Role::Review),
+        ]);
+    }
+    h.end_table();
+    h.heading("Agents");
+    if let Ok(catalogue) = agent::Catalogue::load(&config.agents) {
+        h.table(&["Agent", "Role", "Group", "Version"]);
+        for agent in catalogue.agents() {
+            let data = agent.summary();
+            h.row(
+                &["id", "role", "group", "version"]
+                    .map(|key| data[key].as_str().unwrap_or(UNKNOWN)),
+            );
+        }
+        h.end_table();
+    } else {
+        h.note("Agent catalogue unavailable. Check the configured imports.");
+    }
+    factory(h, path, "agent list");
+    h.heading("Workflows");
+    if let Ok(catalogue) = definition::Catalogue::load(&config.workflows) {
+        h.table(&["Workflow", "Version"]);
+        for workflow in catalogue.files() {
+            let data = workflow.summary();
+            h.row(&["id", "version"].map(|key| data[key].as_str().unwrap_or(UNKNOWN)));
+        }
+        h.end_table();
+    } else {
+        h.note("Workflow catalogue unavailable. Check the configured imports.");
+    }
+    factory(h, path, "workflow list");
+}
+
+fn budgets(h: &mut Html, limits: &Limits) -> Result<()> {
+    if limits.is_empty() {
+        h.note("No budget configured here. Check provider and policy limits before dispatch.");
+        return Ok(());
+    }
+    h.table(&["Scope", "Attempts", "Seconds", "Tokens", "USD"]);
+    for (scope, budget) in limits {
+        let data = serde_json::to_value(budget)?;
+        let value = |key: &str| {
+            if data[key].is_null() {
+                "unset".to_owned()
+            } else {
+                data[key].to_string()
+            }
+        };
+        h.row(&[
+            &scope.to_string(),
+            &value("attempts"),
+            &value("wall_seconds"),
+            &value("tokens"),
+            &value("cost_usd"),
+        ]);
+    }
+    h.end_table();
+    Ok(())
+}
+
+fn limits(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
+    h.heading("Owner decisions");
+    h.note(format_args!(
+        "{} total · {} per project",
+        config.decision_limits.total, config.decision_limits.per_project
+    ));
+    h.heading("Provider budgets");
+    budgets(h, &config.provider_limits)?;
+    for entry in config.providers.entries() {
+        if let Some(extra) = entry.install().extra_limits() {
+            h.heading(&entry.id);
+            budgets(h, extra)?;
+        }
+    }
+    h.heading("Reported usage");
+    let totals = store
+        .map(Store::usage_totals)
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(providers) = totals.get("provider") {
+        h.table(&[
+            "Provider",
+            "Input",
+            "Cached input",
+            "Output",
+            "Reasoning",
+            "Cost",
+        ]);
+        for provider in providers {
+            usage(
+                h,
+                provider.key.as_deref().unwrap_or(UNKNOWN),
+                provider.token_usage.as_ref(),
+                provider.cost.as_ref(),
+            );
+        }
+        h.end_table();
+    } else {
+        h.note("Usage unknown. Open a run after a provider reports usage.");
+    }
+    h.heading("Settings");
+    h.note(format_args!(
+        "State directory · {}",
+        config.state_dir().display()
+    ));
+    h.note(format_args!(
+        "Retention in days · {}",
+        amount(config.retention_days)
+    ));
+    Ok(())
+}

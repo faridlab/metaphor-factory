@@ -18,7 +18,7 @@ use metaphor_factory::{
     handoff::Revision,
     isolation::IsolationError,
     overlap::{Inspector, Mode, Work},
-    queue::{Decision, QueueHold, QueueRequest},
+    queue::{Decision, QueueHold, QueueItem, QueueRequest},
     run::{RunId, RunStatus},
     safety,
     shared_dit::{SharedConfig, SharedTracker},
@@ -33,8 +33,8 @@ use crate::{Config, ExecuteArgs, ExecutionSpec, write_json};
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DecisionLimits {
-    total: NonZeroUsize,
-    per_project: NonZeroUsize,
+    pub(crate) total: NonZeroUsize,
+    pub(crate) per_project: NonZeroUsize,
 }
 
 impl Default for DecisionLimits {
@@ -341,17 +341,17 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
 }
 
 #[derive(Default, Serialize)]
-struct Status {
-    worker_active: bool,
+pub(crate) struct Status {
+    pub(crate) worker_active: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    stopped: bool,
+    pub(crate) stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_reason: Option<String>,
-    running: usize,
-    pending: usize,
-    paused: usize,
-    held: usize,
-    decisions: usize,
+    pub(crate) running: usize,
+    pub(crate) pending: usize,
+    pub(crate) paused: usize,
+    pub(crate) held: usize,
+    pub(crate) decisions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     decision_limit: Option<Blockers>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -379,7 +379,10 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     write_json(stdout, &summary)
 }
 
-fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
+pub(crate) fn queue_counts(
+    config: &Config,
+    summary: &mut Status,
+) -> anyhow::Result<Vec<QueueItem>> {
     let path = config.database_path();
     if path.try_exists()? {
         let store = Store::open_for_read(&path)?;
@@ -391,7 +394,8 @@ fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
         summary.decision_limit = config.decision_limits.blockers(&decisions);
         summary.stopped |= store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
-        for item in store.queue_items()?.into_iter().filter(|item| item.current) {
+        let items = store.queue_items()?;
+        for item in items.iter().filter(|item| item.current) {
             match (
                 item.dispatched,
                 item.hold_reason.as_deref(),
@@ -428,8 +432,9 @@ fn queue_counts(config: &Config, summary: &mut Status) -> anyhow::Result<()> {
                 _ => {}
             }
         }
+        return Ok(items);
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 pub(crate) fn resume(
