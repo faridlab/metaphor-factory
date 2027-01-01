@@ -9,9 +9,11 @@ use serde_json::{Value, json};
 use super::{Policy, PolicyDocument, WorkflowError, digest};
 use crate::provider::Role;
 
+mod snapshot;
+pub use snapshot::Snapshot;
 mod validate;
 
-const DEFAULT: &str = "feature.v1";
+pub const DEFAULT: &str = "feature.v1";
 const PIN_ERROR: &str = "workflow version or SHA-256 does not match the operator configuration";
 const SHIPPED: &[&str] = &[
     include_str!("../../workflows/architecture.v1.json"),
@@ -207,6 +209,12 @@ impl File {
         // Parse the original bytes so duplicate fields are rejected too.
         serde_json::from_str(&self.text)
             .map_err(|error| invalid(self, &[Problem::new("workflow", error.to_string())]))
+    }
+
+    /// The original bytes, including whitespace and the final line ending.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.text
     }
 
     #[must_use]

@@ -481,7 +481,7 @@ fn group_exit(
     Ok(status)
 }
 
-fn stop_group(
+pub(crate) fn stop_group(
     child: &mut Child,
     group: Pid,
     mut stop: impl FnMut() -> nix::Result<()>,

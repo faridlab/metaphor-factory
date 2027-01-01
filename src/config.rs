@@ -19,6 +19,9 @@ pub(crate) struct Config {
     allowed_git_filters: std::collections::BTreeSet<String>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) preview: Option<metaphor_factory::preview::Settings>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) notifications: Option<metaphor_factory::notify::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -87,6 +90,9 @@ pub(crate) enum ConfigError {
     )]
     Notifications,
     #[cfg(unix)]
+    #[error("invalid operator preview configuration: {0}")]
+    Preview(#[source] anyhow::Error),
+    #[cfg(unix)]
     #[error(transparent)]
     Extensions(#[from] metaphor_factory::agent::AgentError),
     #[error("state_dir must be a nonempty path")]
@@ -115,6 +121,10 @@ impl Config {
         }
         if config.state_dir.as_os_str().is_empty() {
             return Err(ConfigError::EmptyStateDir);
+        }
+        #[cfg(unix)]
+        if let Some(settings) = &config.preview {
+            settings.validate(&path).map_err(ConfigError::Preview)?;
         }
         #[cfg(unix)]
         if let Some(settings) = &config.notifications {

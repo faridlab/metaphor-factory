@@ -13,22 +13,24 @@ use metaphor_factory::{
     workflow::definition,
 };
 
-use super::{Config, directory, html::Html, printable};
+use super::{Config, directory, graph, html::Html, printable};
 use crate::queue_cli;
 
 const UNKNOWN: &str = "unknown";
 const NOT_FOUND: &str = "404 Not Found";
-const NAV: [(&str, &str); 6] = [
+const NAV: [(&str, &str); 7] = [
     ("/", "Start"),
     ("/projects", "Projects"),
     ("/runs", "Runs"),
     ("/queue", "Queue"),
     ("/agents", "Agents"),
+    ("/workflows", "Workflows"),
     ("/limits", "Limits"),
 ];
 
 #[derive(Clone, Copy)]
-enum Page {
+enum Page<'a> {
+    Workflows(&'a str),
     Start,
     Projects,
     Runs(Option<RunId>),
@@ -38,8 +40,9 @@ enum Page {
     Limits,
 }
 
-fn route(target: &str) -> Option<Page> {
+fn route(target: &str) -> Option<Page<'_>> {
     match target {
+        "/workflows" => Some(Page::Workflows("")),
         "/" => Some(Page::Start),
         "/projects" => Some(Page::Projects),
         "/runs" => Some(Page::Runs(None)),
@@ -47,6 +50,9 @@ fn route(target: &str) -> Option<Page> {
         "/agents" => Some(Page::Agents),
         "/limits" => Some(Page::Limits),
         _ => {
+            if let Some(tail) = target.strip_prefix("/workflows/") {
+                return Some(Page::Workflows(tail));
+            }
             if let Some(value) = target.strip_prefix("/runs?before=") {
                 return Some(Page::Runs(Some(value.parse().ok()?)));
             }
@@ -63,10 +69,12 @@ pub(super) fn render(
     path: &Path,
     prefix: &str,
     target: &str,
+    inspection: &graph::Inspection,
 ) -> Result<String, &'static str> {
     let page = route(target).ok_or(NOT_FOUND)?;
     let mut h = Html::new(prefix);
     let title = match page {
+        Page::Workflows(_) => "Workflows".into(),
         Page::Start => "Overview".into(),
         Page::Projects => "Projects and environments".into(),
         Page::Runs(_) => "Runs".into(),
@@ -84,7 +92,10 @@ pub(super) fn render(
         h.markup("<a href=\"");
         h.url(url);
         h.markup("\"");
-        if url == target || (url == "/runs" && target.starts_with("/runs")) {
+        if url == target
+            || (url == "/workflows" && matches!(page, Page::Workflows(_)))
+            || (url == "/runs" && target.starts_with("/runs"))
+        {
             h.markup(" aria-current=\"page\"");
         }
         h.markup(">");
@@ -96,7 +107,7 @@ pub(super) fn render(
     h.markup("</h1>");
     h.link(target, "Refresh");
     h.markup("</div><small>Local · Read only</small>");
-    if let Err(error) = content(&mut h, page, config, path) {
+    if let Err(error) = content(&mut h, page, config, path, inspection) {
         return Err(
             if matches!(
                 error.downcast_ref::<StoreError>(),
@@ -112,7 +123,13 @@ pub(super) fn render(
     Ok(h.finish())
 }
 
-fn content(h: &mut Html, page: Page, config: &Config, path: &Path) -> Result<()> {
+fn content(
+    h: &mut Html,
+    page: Page<'_>,
+    config: &Config,
+    path: &Path,
+    inspection: &graph::Inspection,
+) -> Result<()> {
     let read = || -> Result<Option<Store>> {
         let db = config.database_path();
         Ok(db
@@ -121,6 +138,7 @@ fn content(h: &mut Html, page: Page, config: &Config, path: &Path) -> Result<()>
             .transpose()?)
     };
     match page {
+        Page::Workflows(tail) => inspection.page(h, config, path, tail)?,
         Page::Projects => projects(h, config, read()?.as_ref())?,
         Page::Limits => limits(h, config, read()?.as_ref())?,
         Page::Detail(id, after) => {
@@ -135,7 +153,7 @@ fn content(h: &mut Html, page: Page, config: &Config, path: &Path) -> Result<()>
     Ok(())
 }
 
-fn factory(h: &mut Html, path: &Path, args: &str) {
+pub(super) fn factory(h: &mut Html, path: &Path, args: &str) {
     if let Some(value) = path.to_str().filter(|s| printable(s) == *s) {
         let quoted = value.replace('\'', "'\\''");
         h.command(format_args!("metaphor-factory --config '{quoted}' {args}"));
@@ -555,12 +573,14 @@ fn detail(
             h.note(notice);
         }
     }
+    preview(h, config, path, store, &audit)?;
     for approval in &audit.approvals {
         h.note(format_args!(
             "Approved {} at {}",
             approval.revision, approval.recorded_at
         ));
     }
+    graph::run(h, store, &audit);
     let events = store.events_after(id, after)?;
     timeline(h, id, after, &events);
     gates(h, &audit, &events);
@@ -586,6 +606,49 @@ fn detail(
     }
     attempts(h, &audit);
     local_commands(h, config, path, store, &audit);
+    Ok(())
+}
+
+fn preview(
+    h: &mut Html,
+    config: &Config,
+    path: &Path,
+    store: &Store,
+    audit: &RunAudit,
+) -> Result<()> {
+    let id = audit.run.id;
+    if let Some(view) = store.preview(id)? {
+        h.heading("Private preview");
+        let health = if view.healthy { "healthy" } else { "unhealthy" };
+        h.note(format_args!(
+            "{} · {} · {}",
+            view.address,
+            health,
+            view.revision.as_str()
+        ));
+        if view.state == "healthy"
+            && audit
+                .review
+                .as_ref()
+                .is_some_and(|r| r.revision == view.revision.as_str())
+        {
+            h.markup(r#"<p><a rel="noreferrer noopener" target="_blank" href="http://"#);
+            h.text(view.address);
+            h.markup(r#"/">Open preview</a></p>"#);
+        } else if view.state == "outdated" {
+            h.note("outdated");
+        }
+        factory(h, path, &format!("preview stop {}", id.get()));
+    } else if config.preview.is_some()
+        && audit.review.is_some()
+        && matches!(
+            audit.run.status,
+            RunStatus::AwaitingApproval | RunStatus::ChangesRequired
+        )
+    {
+        h.heading("Private preview");
+        factory(h, path, &format!("preview start {}", id.get()));
+    }
     Ok(())
 }
 
@@ -758,6 +821,7 @@ fn agents(h: &mut Html, config: &Config, path: &Path) {
     }
     factory(h, path, "agent list");
     h.heading("Workflows");
+    h.link("/workflows", "View graphs and compare versions");
     if let Ok(catalogue) = definition::Catalogue::load(&config.workflows) {
         h.table(&["Workflow", "Version"]);
         for workflow in catalogue.files() {

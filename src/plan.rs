@@ -88,6 +88,7 @@ pub(crate) enum StepKind {
     OrcargoGate,
     CiGate,
     ExtensionGate,
+    MorseGate,
     Review,
     CompletionCheck,
     HumanApproval,

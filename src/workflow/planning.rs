@@ -418,6 +418,9 @@ impl Store {
             .technical_plan(run)?
             .ok_or(ApprovalError::PlanMismatch)?;
         tx.commit()?;
+        if !approve {
+            self.end_preview(run);
+        }
         Ok(receipt)
     }
 }
