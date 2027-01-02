@@ -42,9 +42,16 @@ impl Settings {
         self.max > 1
     }
 
-    pub(super) fn configure(&self, gates: &mut [Gate]) -> Result<(), WorkflowError> {
+    pub(super) fn configure(
+        &self,
+        gates: &mut [Gate],
+        integration: Option<&mut crate::integration::IntegrationPolicy>,
+    ) -> Result<(), WorkflowError> {
         self.check_reviewers(&self.reviewers)?;
         if self.enabled() {
+            if let Some(options) = integration.and_then(|i| i.target_moved.as_mut()) {
+                options.reserve_builds();
+            }
             for gate in gates {
                 gate.reserve_build();
             }

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{Job, Policy, Revision, Store, digest, fs, git, risks, safety, save, slots, timed};
-use crate::gates::{GateRecord, Operation};
+use crate::gates::{Gate, GateRecord, Operation};
 use crate::handoff::GateOutcome;
 use crate::isolation::Worker;
 use crate::run::{RunId, RunStatus, TaskRef};
@@ -95,14 +95,14 @@ impl Full<'_> {
     }
 }
 
-pub(crate) fn recheck(
-    store: &Store,
-    policy: &Policy,
-    source: &Path,
-    revision: &Revision,
-    directory: &Path,
-    worker: Option<&crate::isolation::WorkerConfig>,
-) -> Result<(usize, Vec<String>)> {
+fn recheck_job<'a>(
+    store: &'a Store,
+    policy: &'a Policy,
+    source: &'a Path,
+    revision: &'a Revision,
+    directory: &'a Path,
+    worker: Option<&'a crate::isolation::WorkerConfig>,
+) -> Result<Full<'a>> {
     validate(policy)?;
     ensure!(
         policy.document.hidden_scenarios.is_none() || policy.hidden.is_some(),
@@ -117,7 +117,7 @@ pub(crate) fn recheck(
         );
     }
     git::check_lfs(source, revision.as_str())?;
-    let job = Full {
+    Ok(Full {
         tracker: "factory-recheck",
         weekly: None,
         source,
@@ -126,7 +126,18 @@ pub(crate) fn recheck(
         directory,
         worker,
         state: store.state_dir()?,
-    };
+    })
+}
+
+pub(crate) fn recheck(
+    store: &Store,
+    policy: &Policy,
+    source: &Path,
+    revision: &Revision,
+    directory: &Path,
+    worker: Option<&crate::isolation::WorkerConfig>,
+) -> Result<(usize, Vec<String>)> {
+    let job = recheck_job(store, policy, source, revision, directory, worker)?;
     let names = order(policy, &risks::Register::default());
     ensure!(!names.is_empty(), "no mandatory checks");
     let row = run_full(
@@ -160,6 +171,65 @@ pub(crate) fn recheck(
     Ok((names.len(), failed))
 }
 
+// All the operations see the preceding outputs, but each has a separate
+// timeout, resource reservation and private receipt.
+pub(crate) fn rebuild(
+    store: &Store,
+    policy: &Policy,
+    source: &Path,
+    revision: &Revision,
+    worker: Option<&crate::isolation::WorkerConfig>,
+    (directory, programs): (&Path, &[Gate]),
+    mut inspect: impl FnMut(usize, &Path) -> Result<()>,
+) -> Result<()> {
+    let job = recheck_job(store, policy, source, revision, directory, worker)?;
+    let cancel = AtomicBool::new(false);
+    with_suite(&job, store, &cancel, |suite| {
+        suite.with_copy(revision, &directory.join("copy"), &cancel, |checkout| {
+            crate::gates::verify_revision(checkout.path(), revision)?;
+            for (index, gate) in programs.iter().enumerate() {
+                slots::check_cancel(&cancel)?;
+                job.available()
+                    .map_err(|error| WorkflowError::Resources(error.to_string()))?;
+                let dir = directory.join(format!("program-{index}"));
+                fs::create_dir(&dir)?;
+                let record =
+                    suite.execute(gate.name(), revision, &dir, &cancel, checkout, Some(gate))?;
+                let log = record
+                    .diagnostics
+                    .as_ref()
+                    .and_then(|data| data.output_artifact.as_ref())
+                    .map_or_else(|| dir.join("receipt.json"), |path| dir.join(path));
+                let code = record
+                    .exit_code
+                    .map_or_else(|| "unavailable".into(), |n| n.to_string());
+                let problem = |reason: &str| {
+                    WorkflowError::GateHeld(format!(
+                        "{}: {reason} (exit code {code}, private log {})",
+                        gate.name(),
+                        log.display()
+                    ))
+                };
+                if record.outcome != GateOutcome::Passed {
+                    let reason = record
+                        .diagnostics
+                        .as_ref()
+                        .and_then(|data| data.failure_reason);
+                    return Err(problem(&json!(reason).to_string()));
+                }
+                checkout
+                    .check_parent(revision)
+                    .and_then(|()| checkout.check_links(&[]))
+                    .map_err(|error| problem(&error.to_string()))?;
+                inspect(index, checkout.path()).map_err(|error| problem(&format!("{error:#}")))?;
+            }
+            Ok(())
+        })?;
+        Ok(json!({"status":"green"}))
+    })?;
+    Ok(())
+}
+
 pub(super) fn run(
     job: &Job<'_>,
     store: &Store,
@@ -176,6 +246,17 @@ fn run_full(
     order: &[&str],
     cancel: &AtomicBool,
     decisions: &mut Vec<String>,
+) -> Result<Value> {
+    with_suite(job, store, cancel, |suite| {
+        suite.collect(order, cancel, decisions)
+    })
+}
+
+fn with_suite(
+    job: &Full<'_>,
+    store: &Store,
+    cancel: &AtomicBool,
+    run_checks: impl FnOnce(&Suite<'_>) -> Result<Value>,
 ) -> Result<Value> {
     let _environment = job
         .policy
@@ -209,7 +290,7 @@ fn run_full(
             run,
             worker: worker.as_ref(),
         };
-        let result = suite.collect(order, cancel, decisions);
+        let result = run_checks(&suite);
         if let (Some(worker), Some(path)) = (worker, ticket) {
             worker.finish_recorded(&path)?;
         }
@@ -357,6 +438,18 @@ impl Suite<'_> {
         dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<GateRecord, WorkflowError> {
+        self.with_copy(revision, dir, cancel, |checkout| {
+            self.execute(name, revision, dir, cancel, checkout, None)
+        })
+    }
+
+    fn with_copy<T>(
+        &self,
+        revision: &Revision,
+        dir: &Path,
+        cancel: &AtomicBool,
+        action: impl FnOnce(&Worktree) -> Result<T, WorkflowError>,
+    ) -> Result<T, WorkflowError> {
         let job = self.job;
         let _watch = crate::supervisor::watch_run(self.store, self.run, cancel)?;
         slots::check_cancel(cancel)?;
@@ -384,7 +477,7 @@ impl Suite<'_> {
             None
         };
         let checkout = Worktree::private_copy(job.source, revision, temp.path(), mount.as_ref())?;
-        let result = self.execute(name, revision, dir, cancel, &checkout);
+        let result = action(&checkout);
         if result.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
             let _ = temp.keep();
             if let Some(mount) = mount {
@@ -401,6 +494,7 @@ impl Suite<'_> {
         dir: &Path,
         cancel: &AtomicBool,
         checkout: &Worktree,
+        rebuild: Option<&Gate>,
     ) -> Result<GateRecord, WorkflowError> {
         let job = self.job;
         let policy = job.policy;
@@ -434,7 +528,9 @@ impl Suite<'_> {
                 history: crate::workflow::review_repair::History::default(),
                 artifacts: dir,
             };
-            if let Some(gate) = policy.document.gates.iter().find(|g| g.name() == name) {
+            if let Some(gate) =
+                rebuild.or_else(|| policy.document.gates.iter().find(|g| g.name() == name))
+            {
                 if let Operation::Orcargo { config, target, .. } = &gate.operation {
                     gate.verify_target(
                         checkout.path(),

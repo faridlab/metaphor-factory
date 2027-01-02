@@ -368,6 +368,7 @@ Use [change sets](docs/change-sets.md) to test and approve related revisions acr
 To [recheck an approval against a moving target](docs/moved-target.md), add
 `"target_moved": {}` to `integration` and approve without `--complete-issue`.
 Only push mode with an explicit `"merge": true` can advance the target.
+Optional [shared file rules](docs/moved-target.md#shared-files) rebuild lock files, generated files and export lists, and check migration numbers before replay.
 
 With the default policy in pull request mode, approve the run without `--complete-issue`. Factory records the
 approval in DIT and keeps the issue in review. In the other modes without rechecking, no later step can

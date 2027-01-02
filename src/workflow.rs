@@ -58,7 +58,7 @@ pub(crate) use hidden::populate as copy_revision;
 mod instructions;
 pub use decisions::DecisionSource;
 pub use hidden::mark_visible;
-mod migrations;
+pub(crate) mod migrations;
 mod morse;
 pub(crate) mod parallel;
 #[cfg(test)]
@@ -210,7 +210,7 @@ impl PolicyDocument {
     fn validate_gates(&self) -> Result<(), WorkflowError> {
         self.validate_morse()?;
         let mut gate_names = BTreeSet::new();
-        for gate in &self.gates {
+        for gate in self.all_gates() {
             gate.validate_definition()?;
             if self.gate_isolation == GateIsolation::Container && !gate.allow_sensitive().is_empty()
             {
@@ -318,7 +318,9 @@ impl Policy {
         }
         let mut document: PolicyDocument = serde_json::from_slice(bytes)?;
         document.configure_rewrite()?;
-        document.parallel.configure(&mut document.gates)?;
+        document
+            .parallel
+            .configure(&mut document.gates, document.integration.as_mut())?;
         if document
             .dependency_review
             .as_ref()
@@ -336,8 +338,7 @@ impl Policy {
             && (!settings.valid()
                 || document.gate_isolation == GateIsolation::Container
                 || document
-                    .gates
-                    .iter()
+                    .all_gates()
                     .any(|gate| gate.name().trim() == migrations::NAME))
         {
             return Err(WorkflowError::MigrationPolicy);
@@ -554,7 +555,7 @@ impl Policy {
                 "Metaphor completion and its DIT checkout".to_owned(),
             ));
         }
-        for gate in &self.document.gates {
+        for gate in self.document.all_gates() {
             gate.verify_worker()?;
         }
         Ok(())
