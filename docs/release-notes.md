@@ -1,6 +1,6 @@
 # Unreleased
 
-- [Small review findings](local-audit.md#settling-small-findings) can get a second opinion with `remediation.settle_calls`. This is off by default. Review totals and sensitive outcomes are visible before approval. Schema 52 stores private evidence and each new dismissal enters protected history.
+- [Small review findings](local-audit.md#settling-small-findings) can get a second opinion with `remediation.settle_calls`. This is off unless the policy sets it. Policies from `policy init` now allow one review repair and two such calls. Existing policies do not change. Review totals and sensitive outcomes are visible before approval. Schema 52 stores private evidence and each new dismissal enters protected history.
 
 - [Protected history](protected-history.md) links sensitive actions across runs. Use `audit verify` to check tracker references and `audit export` to save the public chain.
 - Implementation prompts now list write paths and protected checks, including with custom prompt bodies.

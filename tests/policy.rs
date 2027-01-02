@@ -76,6 +76,10 @@ fn report(dir: &TempDir, args: &[&str]) -> Result<Value> {
         assert_eq!(policy["gate_isolation"], "container");
         assert_eq!(policy["review"]["mode"], "context");
         assert_eq!(policy["review"]["require_criteria"], true);
+        assert_eq!(
+            policy["remediation"],
+            json!({"review_rounds":1,"settle_calls":2})
+        );
         assert!(policy["context"]["budget_bytes"].is_number());
         for gate in policy["gates"].as_array().unwrap() {
             assert_eq!(gate["baseline"], "must_pass");
