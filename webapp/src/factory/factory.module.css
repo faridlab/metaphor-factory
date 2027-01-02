@@ -1,8 +1,3 @@
-/* The Factory's pages write their text at 13px. The shared shell around them keeps its own size. */
-.page {
-  font-size: 13px;
-}
-
 .command {
   display: flex;
   align-items: center;

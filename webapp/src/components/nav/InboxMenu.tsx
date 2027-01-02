@@ -33,6 +33,7 @@ import {
   type InboxItem,
   type InboxMessageSource,
   inboxBadge,
+  inboxChoiceOn,
   inboxLabel,
   inboxMessageSource,
   inboxPanel,
@@ -95,6 +96,8 @@ export function InboxMenu({
 }: {
   position?: PopoverProps["position"];
 } = {}) {
+  // A product without an inbox (`setInboxChoice`) has no bell, and none of its sources is read.
+  if (!inboxChoiceOn()) return null;
   // A product whose notifications have endpoints of its own (`setInboxNotifications`) has them read here, so the
   // bell knows the count with the panel closed and a notification that arrives is announced. The read needs the
   // query client, which a bell without such a source never asks for.

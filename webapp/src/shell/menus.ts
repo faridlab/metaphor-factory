@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import { callerHolds, callerRuns } from "@/auth/callerGrants";
+import { suppliedSession } from "@/auth/suppliedSession";
 import { lockAppearance } from "@/lib/appearance";
 import type { Locale } from "@/lib/i18n/core";
 
@@ -62,7 +63,7 @@ export interface ShellMenuItem {
    */
   permission?: string;
   /**
-   * The module the entry belongs to: hidden when the store's session names the modules it runs
+   * The module (Logia context) the entry belongs to: hidden when the store's session names the modules it runs
    * and this one is not among them. Absent: never hidden for that reason.
    */
   module?: string;
@@ -127,6 +128,32 @@ export function setLogoutConfirm(on: boolean): void {
 
 /** Whether Log out asks first now. */
 export const logoutConfirmOn = (): boolean => logoutConfirm;
+
+let logoutChoice = true;
+
+/**
+ * Whether Log out is offered at all. On by default; a product whose people do not end the session from the app turns
+ * it off. With a supplied session (`setSuppliedSession`) it is never offered.
+ */
+export function setLogoutChoice(on: boolean): void {
+  logoutChoice = on;
+}
+
+/** Whether Log out is offered now. */
+export const logoutChoiceOn = (): boolean => logoutChoice && !suppliedSession();
+
+let inboxChoice = true;
+
+/**
+ * Whether the shell has an inbox: the bell on the rail, in the header bar and in the phone's bar. On by default; a
+ * product with neither notifications nor messages turns it off, and no source is read.
+ */
+export function setInboxChoice(on: boolean): void {
+  inboxChoice = on;
+}
+
+/** Whether the bell is drawn now. */
+export const inboxChoiceOn = (): boolean => inboxChoice;
 
 /**
  * How the head of the person's menu reads, beyond their name and email.

@@ -37,12 +37,12 @@ impl fmt::Display for Scope {
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sessions: Option<u64>,
-    attempts: Option<u64>,
-    wall_seconds: Option<u64>,
-    tokens: Option<u128>,
+    pub(crate) sessions: Option<u64>,
+    pub(crate) attempts: Option<u64>,
+    pub(crate) wall_seconds: Option<u64>,
+    pub(crate) tokens: Option<u128>,
     #[serde(default, deserialize_with = "price")]
-    cost_usd: Option<f64>,
+    pub(crate) cost_usd: Option<f64>,
 }
 
 fn price<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
@@ -94,19 +94,21 @@ pub(crate) fn check_usage(
 }
 
 #[derive(Default)]
-struct Total {
-    sessions: u64,
-    attempts: u64,
+pub(crate) struct Total {
+    pub(crate) sessions: u64,
+    pub(crate) attempts: u64,
     seconds: u64,
     running: Vec<(i64, i64)>,
-    tokens: u128,
-    cost: f64,
-    missing_tokens: bool,
-    missing_cost: bool,
+    pub(crate) tokens: u128,
+    pub(crate) cost: f64,
+    pub(crate) missing_tokens: bool,
+    pub(crate) missing_cost: bool,
+    pub(crate) priced: u64,
+    pub(crate) metered: u64,
 }
 
 impl Total {
-    fn wall_seconds(&self, now: i64) -> u64 {
+    pub(crate) fn wall_seconds(&self, now: i64) -> u64 {
         self.running
             .iter()
             .fold(self.seconds, |sum, &(from, deadline)| {
@@ -199,8 +201,7 @@ fn totals(
         [now],
         |row| row.get(0),
     )?;
-    let mut totals: BTreeMap<_, Total> =
-        limits.keys().map(|&key| (key, Total::default())).collect();
+    let totals: BTreeMap<_, Total> = limits.keys().map(|&key| (key, Total::default())).collect();
     let mut query = db.prepare(
         "SELECT a.run_id = current_run.id, r.tracker = current_run.tracker AND r.issue = current_run.issue,
                 u.project IS ?2, unixepoch(a.started_at), unixepoch(a.finished_at),
@@ -218,7 +219,7 @@ fn totals(
            AND (
             (?3 AND a.run_id=?1) OR (?4 AND r.tracker=current_run.tracker AND r.issue=current_run.issue)
             OR (?5 AND u.project=?2) OR (?6 AND (a.finished_at IS NULL OR unixepoch(a.finished_at)>=?7)))")?;
-    let mut rows = query.query(params![
+    let rows = query.query(params![
         id.get(),
         project,
         limits.contains_key(&Scope::Run),
@@ -228,6 +229,14 @@ fn totals(
         midnight,
         provider_id
     ])?;
+    accumulate(rows, totals, midnight)
+}
+
+fn accumulate(
+    mut rows: rusqlite::Rows<'_>,
+    mut totals: BTreeMap<Scope, Total>,
+    midnight: i64,
+) -> rusqlite::Result<BTreeMap<Scope, Total>> {
     while let Some(row) = rows.next()? {
         let start: i64 = row.get(3)?;
         let end: Option<i64> = row.get(4)?;
@@ -263,6 +272,9 @@ fn totals(
             if !row.get::<_, bool>(9)? {
                 total.attempts += 1;
             }
+            // Distinguish a partial sum from a period with no reports at all.
+            total.priced += u64::from(cost.is_some() || reserved.is_some());
+            total.metered += u64::from(input.is_some() || output.is_some() || reserved.is_some());
             if let Some(value) = reserved {
                 total.tokens += u128::from(value.tokens);
                 total.cost += value.cost_usd;
@@ -279,6 +291,54 @@ fn totals(
         }
     }
     Ok(totals)
+}
+
+// Day totals do not depend on the current run. Supply an existing row for
+// the admission query's join, even when the next run has not been registered.
+pub(crate) fn daily(db: &Connection, now: i64, provider: Option<&str>) -> rusqlite::Result<Total> {
+    use crate::store::{LIMITS_VERSION, TELEMETRY_VERSION, schema_version};
+
+    let version = schema_version(db)?;
+    if version < 2 {
+        return Ok(Total::default());
+    }
+    let Some(id) = db.query_row("SELECT min(id) FROM runs", [], |row| {
+        row.get::<_, Option<i64>>(0)
+    })?
+    else {
+        return Ok(Total::default());
+    };
+    let limits = Limits::from([(Scope::Day, Budget::default())]);
+    let mut result = if version >= LIMITS_VERSION {
+        let run = RunId::new(id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        totals(db, run, "", now, &limits, provider)?
+    } else {
+        let (midnight, _) = wait::day(db, now)?;
+        let usage = if version >= TELEMETRY_VERSION {
+            "attempt_usage"
+        } else {
+            "(SELECT NULL attempt_id,NULL input_tokens,NULL output_tokens,NULL cost_usd)"
+        };
+        let models = if version >= 8 {
+            "attempt_models"
+        } else {
+            "(SELECT NULL attempt_id,NULL provider)"
+        };
+        let mut query = db.prepare(&format!(
+            "SELECT NULL,NULL,NULL,unixepoch(a.started_at),unixepoch(a.finished_at),
+                    u.input_tokens,u.output_tokens,u.cost_usd,NULL,0,NULL
+             FROM attempts a LEFT JOIN {usage} u ON u.attempt_id=a.id
+             LEFT JOIN {models} m ON m.attempt_id=a.id
+             WHERE a.status!='not_started' AND (?1 IS NULL OR m.provider=?1)
+             AND (a.finished_at IS NULL OR unixepoch(a.finished_at)>=?2)"
+        ))?;
+        accumulate(
+            query.query((provider, midnight))?,
+            BTreeMap::from([(Scope::Day, Total::default())]),
+            midnight,
+        )?
+    };
+    Ok(result.remove(&Scope::Day).unwrap_or_default())
 }
 
 pub(crate) fn clock(db: &Connection) -> rusqlite::Result<i64> {

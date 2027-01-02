@@ -37,7 +37,7 @@
   overflow-wrap: break-word;
 }
 .drawerByline {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 20px;
   color: var(--bb-muted);
 }

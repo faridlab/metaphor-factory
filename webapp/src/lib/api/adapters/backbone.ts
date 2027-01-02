@@ -1,5 +1,12 @@
 import { isHTTPError, type KyInstance } from "ky";
 import { camelToSnake, snakeToCamel } from "@/lib/casing";
+import {
+  clearSignOut,
+  SHORT_WAIT_MS,
+  SIGN_IN_WAIT_MS,
+  SIGN_OUT_LIMIT_MS,
+  withRefreshLock,
+} from "../refreshLock";
 import type {
   SessionAdapter,
   SessionProfile,
@@ -247,6 +254,19 @@ function proofOf(answer: SignInAnswer): { code: string } | { backup_code: string
   return "code" in answer ? { code: answer.code } : { backup_code: answer.recoveryCode };
 }
 
+/**
+ * A call whose answer sets or clears the refresh cookie goes in turn with the refreshes: one under way in any tab
+ * would otherwise write its own cookie over the answer. A person is waiting, so the wait has a limit.
+ *
+ * With a session in its answer the cookie is a new one, and an earlier sign-out is not for it.
+ */
+const signInTurn = <T extends TokenAnswer>(call: () => Promise<T>) =>
+  withRefreshLock(async () => {
+    const res = await call();
+    if (res.access_token ?? res.accessToken) clearSignOut();
+    return res;
+  }, SIGN_IN_WAIT_MS);
+
 export const backboneSession: SessionAdapter = {
   name: "backbone",
   refresh: "cookie",
@@ -265,9 +285,11 @@ export const backboneSession: SessionAdapter = {
   async login(http, email, password, remember): Promise<string | SignInChallenge | SignedIn> {
     let res: TokenAnswer & { mfa_required?: boolean; mfa_token?: string; expires_in?: number };
     try {
-      res = await http
-        .post(`${signInBase}/login`, { json: { email, password, remember_me: remember } })
-        .json();
+      res = await signInTurn(() =>
+        http
+          .post(`${signInBase}/login`, { json: { email, password, remember_me: remember } })
+          .json(),
+      );
     } catch (err) {
       const held =
         isHTTPError(err) && err.response.status === 403 ? enrolmentChallenge(err.data) : null;
@@ -284,11 +306,13 @@ export const backboneSession: SessionAdapter = {
   },
 
   async completeSignIn(http, challenge, answer) {
-    const res = await http
-      .post(`${signInBase}/login/mfa`, {
-        json: { mfa_token: challenge.challenge, ...proofOf(answer) },
-      })
-      .json<TokenAnswer>();
+    const res = await signInTurn(() =>
+      http
+        .post(`${signInBase}/login/mfa`, {
+          json: { mfa_token: challenge.challenge, ...proofOf(answer) },
+        })
+        .json<TokenAnswer>(),
+    );
     return tokenOf(res);
   },
 
@@ -300,11 +324,13 @@ export const backboneSession: SessionAdapter = {
       return { secret: res.secret, otpauthUrl: res.otpauth_url };
     },
     async confirm(http, challenge, code) {
-      const res = await http
-        .post(`${signInBase}/login/mfa/enrolment/confirm`, {
-          json: { mfa_token: challenge.challenge, code },
-        })
-        .json<TokenAnswer & { backup_codes?: string[] }>();
+      const res = await signInTurn(() =>
+        http
+          .post(`${signInBase}/login/mfa/enrolment/confirm`, {
+            json: { mfa_token: challenge.challenge, code },
+          })
+          .json<TokenAnswer & { backup_codes?: string[] }>(),
+      );
       return { token: tokenOf(res), recoveryCodes: res.backup_codes ?? [] };
     },
   },
@@ -349,8 +375,16 @@ export const backboneSession: SessionAdapter = {
     };
   },
 
-  async logout(http) {
-    await http.post(`${signInBase}/logout`, { timeout: 5_000 });
+  async logout(http, sending) {
+    const send = async () => {
+      if (sending && !sending.wanted()) return;
+      // Without a scope the service ends every sign-in of the person, on their other devices too.
+      await http.post(`${signInBase}/logout`, {
+        json: { scope: "session" },
+        timeout: SIGN_OUT_LIMIT_MS,
+      });
+    };
+    await withRefreshLock(send, sending?.again ? undefined : SHORT_WAIT_MS);
   },
 };
 

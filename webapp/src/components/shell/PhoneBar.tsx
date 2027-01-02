@@ -8,6 +8,7 @@ import { useT } from "@/lib/i18n";
 import { findApp } from "@/menu";
 import { parsePath } from "@/shell/context";
 import { homeEntry } from "@/shell/mark";
+import { useWorkspaceName } from "@/shell/workspaceSwitcher";
 import { WorkspaceMark } from "./AppSidebar";
 import s from "./shell.module.css";
 
@@ -17,7 +18,9 @@ import s from "./shell.module.css";
  * the search, which otherwise lives in the drawer, and the inbox bell, so what is unread is in sight without opening it.
  */
 export function PhoneBar({ onOpen }: { onOpen: () => void }) {
-  const name = useBrand((st) => st.name);
+  const brandName = useBrand((st) => st.name);
+  // The open workspace names the bar, as it names the sidebar; the product does while none is open.
+  const name = useWorkspaceName() ?? brandName;
   const t = useT();
   const pathname = useRouterState({ select: (st) => st.location.pathname });
   const app = findApp(parsePath(pathname).appId);

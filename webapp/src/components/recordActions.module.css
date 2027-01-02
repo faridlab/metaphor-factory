@@ -83,7 +83,7 @@
 }
 .recordText b {
   overflow: hidden;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
   color: var(--bb-ink);
   text-overflow: ellipsis;
@@ -257,7 +257,7 @@
 }
 .plainBody {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 20px;
   color: var(--bb-muted);
 }

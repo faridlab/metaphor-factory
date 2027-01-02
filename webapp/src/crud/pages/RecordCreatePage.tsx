@@ -85,7 +85,11 @@ export function RecordCreatePage() {
             title={t("form.notHere.title", { noun: midSentence(resource.noun) })}
             body={t("form.notHere.body")}
             actions={
-              <Button variant="default" h={36} onClick={() => go(paths.list(appId, resourceId))}>
+              <Button
+                variant="default"
+                h="var(--bb-button-height)"
+                onClick={() => go(paths.list(appId, resourceId))}
+              >
                 {t("form.backToList")}
               </Button>
             }

@@ -33,6 +33,8 @@ cargo run -- run show 1
 
 Registration stores a run linked to the supplied DIT reference in SQLite. It prints the assigned ID and emits a JSON event on stderr. Use the returned ID to reopen the record. Provider execution and DIT state updates are separate workflow steps.
 
+Use [spending and time estimates](docs/spending.md) to check today’s balance, preview a run or see how much work remains.
+
 Set optional [provider limits](docs/local-audit.md#provider-limits) in the operator configuration to share attempt, time, token and reported cost budgets across direct and scheduled work.
 
 `run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. After a runner crash, use `run resume <id>` to continue from the last checkpoint. If Factory cannot verify that the old processes stopped, inspect them before adding `--confirmed-stopped`. Use `run recover <id> --confirmed-stopped` to clear the hold without continuing.

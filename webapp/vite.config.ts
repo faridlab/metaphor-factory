@@ -113,7 +113,7 @@ export default defineConfig({
     //
     // Branding lives here only as neutral defaults — override name/short_name/
     // description/theme_color per project (they mirror src/config.ts + theme.ts),
-    // and drop project icons into public/ (pwa-192x192.png, pwa-512x512.png).
+    // put the project's icons into public/ and name them in the manifest's `icons`.
     VitePWA({
       registerType: "prompt", // update toast, not an unexpected mid-task reload
       manifest: {
@@ -124,11 +124,8 @@ export default defineConfig({
         display: "standalone",
         theme_color: "#34b4b5", // brand[6] in src/theme.ts
         background_color: "#ffffff",
-        icons: [
-          { src: "pwa-192x192.png", sizes: "192x192", type: "image/png" },
-          { src: "pwa-512x512.png", sizes: "512x512", type: "image/png" },
-          { src: "pwa-512x512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
-        ],
+        // No `icons`: the skeleton ships none, and a name without its file is a 404 on every visit. A browser offers to
+        // install the app only once a product adds its own (192 and 512 px, plus a maskable one).
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
@@ -165,6 +162,8 @@ export default defineConfig({
   },
   resolve: {
     alias: { "@": path.resolve(import.meta.dirname, "./src") },
+    // A product may link a sibling package (`link:../ui-kit`) that keeps a React of its own: one copy for both.
+    dedupe: ["react", "react-dom"],
   },
   // `VITE_API_PROXY=http://localhost:8080 pnpm dev` points the dev server at a running backend, so calls stay
   // same-origin and need no CORS.

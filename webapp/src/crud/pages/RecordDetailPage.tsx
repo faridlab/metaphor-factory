@@ -961,7 +961,7 @@ function MissingRecord({ appId, resourceId }: { appId: string; resourceId: strin
           title={tr("record.missing.heading")}
           body={tr("record.missing.body")}
           actions={
-            <Button h={36} onClick={() => go(paths.list(appId, resourceId))}>
+            <Button h="var(--bb-button-height)" onClick={() => go(paths.list(appId, resourceId))}>
               {tr("record.missing.back")}
             </Button>
           }

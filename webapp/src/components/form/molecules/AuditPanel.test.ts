@@ -54,31 +54,31 @@ describe("auditEntries", () => {
 });
 
 describe("auditEntries with the record's own stamps", () => {
-  // A flat-column entity keeps created_at / updated_at as top-level columns and its `metadata` is a free-form
+  // A Logia entity keeps created_at / updated_at as top-level columns and its `metadata` is a free-form
   // object of the store's own, so the history has to be readable from the record itself.
-  const flat = {
+  const logia = {
     created_at: "2026-01-02T10:00:00Z",
     updated_at: "2026-03-04T12:30:00Z",
     created_by: "3f7a1c9e-1111-2222-3333-444455556666",
   };
 
   it("reads the stamps from the record when the metadata has none", () => {
-    const rows = auditEntries({ shop: { example: true } }, flat);
+    const rows = auditEntries({ shop: { example: true } }, logia);
     expect(rows).toEqual([
-      { label: "Created", at: flat.created_at, by: flat.created_by },
-      { label: "Updated", at: flat.updated_at, by: undefined },
+      { label: "Created", at: logia.created_at, by: logia.created_by },
+      { label: "Updated", at: logia.updated_at, by: undefined },
     ]);
   });
 
   it("works with no metadata at all", () => {
-    expect(auditEntries(undefined, flat).map((r) => r.label)).toEqual(["Created", "Updated"]);
+    expect(auditEntries(undefined, logia).map((r) => r.label)).toEqual(["Created", "Updated"]);
   });
 
   it("prefers the metadata's stamp over the record's, one stamp at a time", () => {
-    const rows = auditEntries({ updated_at: "2026-06-01T00:00:00Z" }, flat);
+    const rows = auditEntries({ updated_at: "2026-06-01T00:00:00Z" }, logia);
     expect(rows.find((r) => r.label === "Updated")?.at).toBe("2026-06-01T00:00:00Z");
     // The stamp the metadata lacks still comes from the record.
-    expect(rows.find((r) => r.label === "Created")?.at).toBe(flat.created_at);
+    expect(rows.find((r) => r.label === "Created")?.at).toBe(logia.created_at);
   });
 
   it("still ignores a non-string stamp on the record", () => {

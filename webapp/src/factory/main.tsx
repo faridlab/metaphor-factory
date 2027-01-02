@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { chooseAppearance, chosenAppearance } from "@/lib/appearance";
 import { localeReady, setLocale } from "@/lib/i18n";
@@ -30,7 +31,9 @@ void localeReady().then(() =>
     <StrictMode>
       <ThemeProvider>
         <QueryClientProvider client={client}>
-          <RouterProvider router={router as never} />
+          <AuthProvider>
+            <RouterProvider router={router as never} />
+          </AuthProvider>
         </QueryClientProvider>
       </ThemeProvider>
     </StrictMode>,

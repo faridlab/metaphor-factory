@@ -300,8 +300,11 @@ function PinnedRows({ isActive }: { isActive: (to: string) => boolean }) {
   );
 }
 
-/** The way home, at the top of every sidebar: the product names it (`setHomeEntry`). */
+/** The way home, at the top of every sidebar: the product names it, gives it an icon or leaves it out
+ *  (`setHomeEntry`). */
 function HomeRow({ active }: { active: boolean }) {
+  const { label, icon: Icon = IconLayoutDashboard, hidden } = homeEntry();
+  if (hidden) return null;
   return (
     <Link
       to="/"
@@ -310,9 +313,9 @@ function HomeRow({ active }: { active: boolean }) {
       aria-current={active ? "page" : undefined}
     >
       <span className={s.rowIcon}>
-        <IconLayoutDashboard size={17} />
+        <Icon size={17} />
       </span>
-      <span className={s.rowLabel}>{homeEntry().label}</span>
+      <span className={s.rowLabel}>{label}</span>
     </Link>
   );
 }

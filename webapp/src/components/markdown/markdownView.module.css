@@ -2,7 +2,7 @@
 
 .md {
   color: var(--bb-ink);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -37,7 +37,7 @@
   font-size: 15.5px;
 }
 .md h5 {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
 }
 
 .md ul,

@@ -144,6 +144,13 @@ sends one field → `service.patch` → **PATCH**. Using PUT for a single field 
   page never sees it and the auth calls send `credentials: include`. The access token lives in
   memory only and is minted again from the cookie on reload (`tryRefresh`). A 5xx or a network
   failure during refresh keeps the session; only a 401 ends it. See `src/auth/tokenStore.ts`.
+- **One refresh at a time.** The refresh cookie is spent by its first use and every tab sends the same
+  one, so tabs take turns at it: a Web Lock, or a lease in `localStorage` where there is none
+  (`src/lib/api/refreshLock.ts`). Sign-in and sign-out calls take a turn too, with a limited wait.
+- **Sign-out.** It ends this sign-in only; the person's other devices stay signed in. The local session
+  ends at once. While the service has not taken the sign-out, it is noted for every tab: no refresh uses
+  the cookie, the sign-out is sent again, and a notice says so until it is taken or somebody signs in
+  (`src/auth/signOut.ts`).
 - **What leaves with a session.** Sign-out, a refused refresh in use and a rejected account
   clear the cached profile and query data, and also what a person's work left in web storage:
   the undo journal, the record panel's tabs, recent records and unsaved uploads

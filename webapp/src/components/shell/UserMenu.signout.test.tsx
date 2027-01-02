@@ -2,7 +2,8 @@ import { MantineProvider } from "@mantine/core";
 import { ModalsProvider } from "@mantine/modals";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setLogoutConfirm } from "@/shell/menus";
+import { NoMembershipPage } from "@/features/not-found/NoMembershipPage";
+import { setLogoutChoice, setLogoutConfirm } from "@/shell/menus";
 
 const { logout } = vi.hoisted(() => ({ logout: vi.fn() }));
 vi.mock("@/auth/AuthProvider", () => ({
@@ -17,6 +18,7 @@ afterEach(() => {
   cleanup();
   logout.mockReset();
   setLogoutConfirm(false);
+  setLogoutChoice(true);
 });
 
 async function chooseLogOut() {
@@ -56,5 +58,29 @@ describe("Log out in the rail's person menu", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await gone();
     expect(logout).not.toHaveBeenCalled();
+  });
+});
+
+describe("a product with no sign-out", () => {
+  it("draws no Log out in the person's menu", async () => {
+    setLogoutChoice(false);
+    render(
+      <MantineProvider env="test">
+        <UserMenu />
+      </MantineProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Ana Putri" }));
+    expect(await screen.findByText("ana@example.test")).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Log out" })).toBeNull();
+  });
+
+  it("draws none on the screen for a person removed from the workspace either", () => {
+    setLogoutChoice(false);
+    render(
+      <MantineProvider env="test">
+        <NoMembershipPage />
+      </MantineProvider>,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

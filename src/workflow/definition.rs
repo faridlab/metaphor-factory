@@ -602,6 +602,59 @@ pub fn preview_at(
     (worker, check_environment): (Option<crate::isolation::GateLimits>, bool),
     (root, base): (&Path, &str),
 ) -> Result<Value, WorkflowError> {
+    preview_with_target(
+        bytes,
+        candidate,
+        imports,
+        registry,
+        agents,
+        (worker, check_environment),
+        (root, base),
+    )
+    .map(|(plan, _)| plan)
+}
+
+fn estimate_target(policy: &Policy, root: &Path) -> crate::estimate::Target {
+    let models = [Role::Implement, Role::Review]
+        .into_iter()
+        .map(|role| {
+            let model = policy.model(role).map(|selection| selection.model.as_str());
+            (
+                role.as_str().to_owned(),
+                crate::estimate::Selection::new(policy.provider_id(role), model),
+            )
+        })
+        .collect();
+    crate::estimate::Target {
+        workflow: policy
+            .flow
+            .identity
+            .as_ref()
+            .and_then(|v| v["id"].as_str())
+            .unwrap_or(DEFAULT)
+            .to_owned(),
+        digest: policy.flow.sha256.clone(),
+        project: root
+            .canonicalize()
+            .ok()
+            .map(|path| digest(path.as_os_str().as_encoded_bytes())),
+        models,
+    }
+}
+
+/// Resolve the preview and its history selections together. Error reports have no target.
+///
+/// # Errors
+/// Returns the same validation errors as the normal preview.
+pub fn preview_with_target(
+    bytes: &[u8],
+    candidate: Option<&File>,
+    imports: &[Import],
+    registry: &crate::registry::Registry,
+    agents: &[crate::agent::Import],
+    (worker, check_environment): (Option<crate::isolation::GateLimits>, bool),
+    (root, base): (&Path, &str),
+) -> Result<(Value, Option<crate::estimate::Target>), WorkflowError> {
     let resolved = if let Some(file) = candidate {
         file.with_scope(bytes, registry, agents, (root, base))
     } else {
@@ -612,9 +665,12 @@ pub fn preview_at(
     };
     let policy = match resolved {
         Err(WorkflowError::Routing(route)) => {
-            return Ok(json!({"route":route,"errors":["no eligible routing profile"]}));
+            return Ok((
+                json!({"route":route,"errors":["no eligible routing profile"]}),
+                None,
+            ));
         }
-        Err(WorkflowError::Definition(_, report)) => return Ok(*report),
+        Err(WorkflowError::Definition(_, report)) => return Ok((*report, None)),
         result => result?,
     };
     let mut plan = policy.plan_with_environment(check_environment);
@@ -630,5 +686,8 @@ pub fn preview_at(
         }
         plan = plan.with_worker_limits(limits);
     }
-    Ok(serde_json::to_value(plan)?)
+    Ok((
+        serde_json::to_value(plan)?,
+        Some(estimate_target(&policy, root)),
+    ))
 }

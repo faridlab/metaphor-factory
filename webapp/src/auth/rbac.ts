@@ -64,7 +64,7 @@ export function holdsPermission(
 }
 
 /**
- * Whether the store runs a module, from the contexts the session carries. Absent
+ * Whether the store runs a module (a Logia context), from the contexts the session carries. Absent
  * (`contexts` undefined: an older service, or a host with no store) filters nothing. A module that names no
  * context is never filtered. Names compare case-insensitively.
  */

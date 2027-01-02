@@ -54,7 +54,7 @@ export function callerHolds(permission: Permission): boolean {
 }
 
 /**
- * Whether the session's store runs `module`; the plain-function twin of `useAuth().runs`.
+ * Whether the session's store runs `module` (a Logia context); the plain-function twin of `useAuth().runs`.
  * True when the session names no modules (or there is no session) or `module` is left out: nothing is
  * filtered by module unless the service said which modules the store runs.
  */

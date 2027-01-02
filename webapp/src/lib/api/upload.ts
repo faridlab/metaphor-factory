@@ -4,8 +4,8 @@ import { API_BASE_URL, api } from "./client";
 
 /**
  * Generic image/file upload against the bucket module's single-shot endpoint
- * (`POST /api/v1/bucket/uploads`, multipart) exposed by the bucket module
- * (mounted from backbone-bucket's `upload_router`). Mirrors the mobile app:
+ * (`POST /api/v1/bucket/uploads`, multipart) exposed by a service that
+ * mounts backbone-bucket's `upload_router`. Mirrors the mobile app:
  *
  *  - `owner_id` is derived from the JWT server-side, never sent.
  *  - the response returns a `storage_key` (relative); we STORE that key.
