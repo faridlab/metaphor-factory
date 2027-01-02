@@ -5,13 +5,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { dataAddress } from "./api";
+import decisions from "./fixtures/decisions.json";
 import fixture from "./fixtures/work.json";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
 import { workAddress } from "./workData";
 
-function open(body: unknown, address = "/app/work") {
-  const ask = vi.fn(async (_address: string) => new Response(JSON.stringify(body)));
+function open(body: unknown, address = "/app/work", inbox: unknown = body) {
+  const ask = vi.fn(
+    async (asked: string) =>
+      new Response(JSON.stringify(asked === dataAddress("decisions") ? inbox : body)),
+  );
   vi.stubGlobal("fetch", ask);
   setUpShell();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -29,7 +33,9 @@ function open(body: unknown, address = "/app/work") {
 }
 
 const stage = (name: string) => within(screen.getByRole("region", { name }));
-const asked = (ask: ReturnType<typeof open>["ask"]) => ask.mock.calls.at(-1)?.[0];
+/** The last address of the board that was asked for; the menu and the notice ask for others. */
+const asked = (ask: ReturnType<typeof open>["ask"]) =>
+  [...ask.mock.calls].reverse().find(([address]) => /\/work(\?|$)/.test(address))?.[0];
 
 afterEach(() => {
   cleanup();
@@ -58,9 +64,8 @@ describe("Work", () => {
       "invoices · harbour",
       "Time in stage: 16 min",
       "Needs attention: high",
-      "Waiting on you",
-      "The review requires changes: 2 findings are open.",
-      "Stuck",
+      "Waiting on you: The review requires changes: 2 findings are open.",
+      "Stuck: The review did not pass 2 times in this run.",
     ]) {
       expect(within(full).getByText(words)).toBeTruthy();
     }
@@ -71,7 +76,7 @@ describe("Work", () => {
     open(fixture);
     const bare = await screen.findByRole("link", { name: /shipping #9/ });
     expect(bare.textContent).toBe(
-      "Run 35 · shipping #9Time in stage: not knownNeeds attention: lowWaiting on youApprove the reviewed change",
+      "Run 35 · shipping #9Time in stage: not knownNeeds attention: lowWaiting on you: Approve the reviewed change",
     );
   });
 
@@ -133,13 +138,39 @@ describe("Work", () => {
     open(fixture);
     await screen.findByText("21 open, 37 approved.");
     const failed = stage("Checks").getByRole("link", { name: /billing #217/ });
-    expect(within(failed).getByText("Failed")).toBeTruthy();
+    expect(
+      within(failed).getByText("Failed: The tests failed and no tries are left."),
+    ).toBeTruthy();
     const held = stage("In progress").getByRole("link", { name: /billing #215/ });
-    expect(within(held).getByText("Held")).toBeTruthy();
+    expect(
+      within(held).getByText("Held: The run's spending limit of $4.00 stopped the work."),
+    ).toBeTruthy();
     const stuck = stage("In progress").getByRole("link", { name: /billing #219/ });
-    expect(within(stuck).getByText("The same test failed 3 times in this run.")).toBeTruthy();
+    expect(
+      within(stuck).getByText("Stuck: The same test failed 3 times in this run."),
+    ).toBeTruthy();
     expect(stage("Approved").getByText("Report ready")).toBeTruthy();
-    expect(screen.getByText("Not shown here: 3 cancelled, 1 replaced.")).toBeTruthy();
+    expect(screen.getByText("Showing all 58 · not shown: 3 cancelled, 1 replaced")).toBeTruthy();
+  });
+
+  it("links to Needs you only where the decision is made there", async () => {
+    open(fixture);
+    await screen.findByText("21 open, 37 approved.");
+    const decide = (name: string) =>
+      stage(name)
+        .queryAllByRole("link", { name: "Decide on Needs you" })
+        .map((link) => link.closest("li")?.textContent?.match(/#\d+/)?.[0]);
+    // A limit hold and a review that requires changes; not a technical plan or an approval.
+    expect(decide("In progress")).toEqual(["#215"]);
+    expect(decide("Approval")).toEqual(["#212"]);
+    expect(
+      stage("Approval").getByRole("link", { name: "Decide on Needs you" }).getAttribute("href"),
+    ).toBe("/app/");
+  });
+
+  it("says when new work is paused", async () => {
+    open(fixture, "/app/work", decisions);
+    expect(await screen.findByText(/^New work is paused: 3 decisions are open/)).toBeTruthy();
   });
 
   it("keeps the state filter in the address, beside the project", async () => {
