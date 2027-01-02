@@ -692,6 +692,9 @@ fn detail(
             "Technical plan {} · base {} · digest {}",
             plan.decision, plan.base, plan.digest
         ));
+        if let Some(evidence) = plan.topic_files() {
+            h.note(format_args!("Plan topics  {}", super::printable(&evidence)));
+        }
     }
     if let Some(review) = &audit.review {
         h.note(format_args!(

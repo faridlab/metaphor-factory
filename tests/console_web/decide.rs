@@ -403,3 +403,31 @@ fn commands_follow_leases_and_current_evidence() -> Result<()> {
     assert!(!detail("17")?.to_string().contains("queue work"));
     Ok(())
 }
+
+#[test]
+fn plan_question_names_topics_without_changing_old_or_damaged_plans() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    seed(&root, &db)?;
+    let question = || -> Result<Value> {
+        Ok(terminal(&root, &["run", "9"], true)?["data"]["run"]["decision"]["question"].clone())
+    };
+    let original = "Should work follow this technical plan?";
+    assert_eq!(question()?, original);
+    let plan = json!({"approach":"edit","files":["a.sql"],"reused_code":[],"risks":[],
+        "test_plan":["check"],"open_questions":[],"estimated_lines":1,
+        "topics":[{"topic":"database","files":["a.sql"]},{"topic":"money","files":["a.sql"]}]})
+    .to_string();
+    db.execute(
+        "UPDATE technical_plans SET document=?1,digest=?2 WHERE run_id=9",
+        [&plan, &digest(plan.as_bytes())],
+    )?;
+    assert_eq!(
+        question()?,
+        "This plan touches the database and money. Should work follow it?"
+    );
+    db.execute_batch("UPDATE technical_plans SET document='[]' WHERE run_id=9")?;
+    assert_eq!(question()?, original);
+    Ok(())
+}

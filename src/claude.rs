@@ -81,7 +81,9 @@ enum OutputMode {
     #[default]
     Review,
     Implement,
-    Plan,
+    Plan {
+        topics: bool,
+    },
     Report,
 }
 
@@ -289,10 +291,16 @@ impl Adapter for Claude {
             return;
         }
         self.mode = if enabled {
-            OutputMode::Plan
+            OutputMode::Plan { topics: false }
         } else {
             OutputMode::Review
         };
+    }
+
+    fn require_plan_topics(&mut self, enabled: bool) {
+        if let OutputMode::Plan { topics } = &mut self.mode {
+            *topics = enabled;
+        }
     }
 
     fn require_report(&mut self, enabled: bool) {
@@ -480,7 +488,7 @@ impl Adapter for Claude {
                 // StructuredOutput returns the schema result and has no file access.
                 if (self.deny_tools
                     || self.reads.is_some()
-                    || matches!(self.mode, OutputMode::Plan | OutputMode::Report))
+                    || matches!(self.mode, OutputMode::Plan { .. } | OutputMode::Report))
                     && (event["tools"].as_array().is_some_and(|tools| {
                         tools.iter().any(|name| {
                             name != "StructuredOutput"
@@ -557,7 +565,7 @@ impl Claude {
                 .as_str()
                 .map(str::to_owned)
                 .ok_or(ProviderError::InvalidField("result")),
-            OutputMode::Plan => plan_output(line, event),
+            OutputMode::Plan { topics } => plan_output(line, event, topics),
             // Validation belongs to the round so malformed judgments consume the call.
             OutputMode::Review if self.required.verdicts => {
                 let output = event
@@ -589,15 +597,10 @@ impl Claude {
         command.args(["--print", "--output-format", "stream-json", "--verbose"]);
         if self.mode == OutputMode::Report {
             command.arg("--disable-slash-commands");
+        } else if let OutputMode::Plan { topics } = self.mode {
+            command.arg("--json-schema").arg(plan_schema(topics)?);
         } else {
-            command.args([
-                "--json-schema",
-                if self.mode == OutputMode::Plan {
-                    PLAN_SCHEMA
-                } else {
-                    &schema
-                },
-            ]);
+            command.args(["--json-schema", &schema]);
         }
         command.args([
             "--restricted",
@@ -705,7 +708,28 @@ fn criteria_schema() -> Result<String, ProviderError> {
     Ok(serde_json::to_string(&schema)?)
 }
 
-fn plan_output(line: &str, event: &Value) -> Result<String, ProviderError> {
+fn plan_schema(topics: bool) -> Result<String, ProviderError> {
+    if !topics {
+        return Ok(PLAN_SCHEMA.to_owned());
+    }
+    let mut schema: Value = serde_json::from_str(PLAN_SCHEMA)?;
+    schema["required"]
+        .as_array_mut()
+        .ok_or(ProviderError::InvalidField("required"))?
+        .push(Value::from("topics"));
+    schema["properties"]["topics"] = serde_json::json!({
+        "type":"array","items":{
+            "type":"object","additionalProperties":false,"required":["topic","files"],
+            "properties":{
+                "topic":{"enum":["database","money","sign_in","personal_data","contract"]},
+                "files":{"type":"array","items":{"type":"string"}}
+            }
+        }
+    });
+    Ok(schema.to_string())
+}
+
+fn plan_output(line: &str, event: &Value, topics: bool) -> Result<String, ProviderError> {
     #[derive(Deserialize)]
     struct Reply {
         structured_output: crate::provider::TechnicalPlan,
@@ -721,6 +745,13 @@ fn plan_output(line: &str, event: &Value) -> Result<String, ProviderError> {
             ProviderError::InvalidSlice,
         )
     })?;
+    if reply.structured_output.topics.is_some() != topics
+        || !reply
+            .structured_output
+            .topic_shape(&event["structured_output"])?
+    {
+        return Err(ProviderError::InvalidField("structured_output"));
+    }
     Ok(serde_json::to_string(&reply.structured_output)?)
 }
 
@@ -811,6 +842,71 @@ fn command(executable: Option<&str>) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topics_are_required_only_for_opted_in_planning_calls() -> anyhow::Result<()> {
+        let mut adapter = Claude::default();
+        adapter.require_plan(true);
+        let arguments = |provider: &Claude| -> Result<Vec<String>, ProviderError> {
+            let call = provider.invocation(
+                &Request {
+                    role: Role::Review,
+                    checkout: std::path::Path::new("."),
+                    prompt: "plan",
+                },
+                None,
+            )?;
+            Ok(call
+                .command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect())
+        };
+        let original = arguments(&adapter)?;
+        let index = original
+            .iter()
+            .position(|arg| arg == "--json-schema")
+            .unwrap()
+            + 1;
+        assert_eq!(
+            original,
+            [
+                "--print",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--json-schema",
+                PLAN_SCHEMA,
+                "--restricted",
+                "--safe-mode",
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--tools",
+                "",
+                "--permission-mode",
+                "dontAsk",
+                "--no-chrome"
+            ]
+        );
+        let event = r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"approach":"edit","files":["a"],"reused_code":[],"risks":[],"test_plan":["check"],"open_questions":[],"estimated_lines":1,"topics":[]}}"#;
+        assert!(adapter.decode(event).is_err());
+        adapter.require_plan_topics(true);
+        let schema: Value = serde_json::from_str(&arguments(&adapter)?[index])?;
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("topics"))
+        );
+        assert_eq!(
+            schema["properties"]["topics"]["items"]["properties"]["topic"]["enum"],
+            serde_json::json!(["database", "money", "sign_in", "personal_data", "contract"])
+        );
+        assert!(adapter.decode(event)?.is_some());
+        adapter.require_plan_topics(false);
+        assert_eq!(arguments(&adapter)?, original);
+        Ok(())
+    }
 
     #[test]
     fn plan_uses_the_tools_disabled_review_profile() -> anyhow::Result<()> {

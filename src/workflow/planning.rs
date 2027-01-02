@@ -23,6 +23,11 @@ pub(crate) struct Settings {
     always: bool,
     above_lines: Option<u32>,
     paths: Vec<PathBuf>,
+    #[serde(
+        deserialize_with = "crate::provider::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) topics: Option<super::plan_topics::Paths>,
 }
 
 fn normalized(path: &Path) -> bool {
@@ -41,19 +46,32 @@ fn normalized(path: &Path) -> bool {
 
 impl Settings {
     pub(super) fn validate(&self) -> Result<(), WorkflowError> {
-        if self.paths.iter().any(|path| {
-            let prefix = path.to_string_lossy();
-            !normalized(Path::new(prefix.trim_end_matches('/')))
-        }) {
+        if self
+            .paths
+            .iter()
+            .chain(
+                self.topics
+                    .iter()
+                    .flat_map(|paths| paths.values().flatten()),
+            )
+            .any(|path| {
+                let prefix = path.to_string_lossy();
+                !normalized(Path::new(prefix.trim_end_matches('/')))
+            })
+        {
             return Err(WorkflowError::InvalidPlan);
         }
         Ok(())
     }
 
     fn needs_owner(&self, plan: &TechnicalPlan, target: Option<&Target>) -> bool {
+        let plan_requires_owner = if self.topics.is_some() {
+            plan.topics.as_ref().is_none_or(|claims| !claims.is_empty())
+        } else {
+            !plan.slices.is_empty() || target.is_some_and(|t| t.exceeded(plan))
+        };
         self.always
-            || !plan.slices.is_empty()
-            || target.is_some_and(|t| t.exceeded(plan))
+            || plan_requires_owner
             || !plan.open_questions.is_empty()
             || self
                 .above_lines
@@ -71,8 +89,15 @@ impl TechnicalPlan {
         input: &Inputs<'_>,
         root: &Path,
         target: Option<&Target>,
+        stored: bool,
     ) -> Result<Self, WorkflowError> {
-        if text.len() > 32 * 1024 {
+        // Factory can repeat planned paths in up to five merged claims.
+        let limit = if stored && input.policy.topic_paths().is_some() {
+            MAX_INPUT_BYTES
+        } else {
+            32 * 1024
+        };
+        if text.len() > limit {
             return Err(WorkflowError::InvalidPlan);
         }
         let scanner = input.scanner();
@@ -87,6 +112,10 @@ impl TechnicalPlan {
                 .and_then(|value| Self::slice_error(&value))
                 .map_or(WorkflowError::InvalidPlan, WorkflowError::InvalidSlice)
         })?;
+        if plan.topics.is_some() && !plan.topic_shape(&serde_json::from_str(text)?)? {
+            return Err(WorkflowError::InvalidPlan);
+        }
+        plan.check_topics(input.policy, stored)?;
         scanner.check("technical plan", &plan.approach)?;
         if plan.approach.trim().is_empty()
             || plan.approach.len() > 4096
@@ -191,11 +220,72 @@ impl Round<'_> {
         if let Some(target) = target {
             target.prompt(&mut prompt)?;
         }
+        if input.policy.topic_paths().is_some() {
+            prompt.push_str(
+                &input
+                    .policy
+                    .document
+                    .prompts
+                    .render(crate::prompts::PLAN_TOPICS, &[])?,
+            );
+        }
         if prompt.len() > MAX_INPUT_BYTES {
             return Err(WorkflowError::Input);
         }
         input.scanner().check("planning prompt", &prompt)?;
         Ok(prompt)
+    }
+
+    fn request_plan(
+        &self,
+        reviewer: &mut impl Adapter,
+        prompt: &str,
+    ) -> Result<crate::store::RecordedAttempt, WorkflowError> {
+        let input = self.input;
+        let mut options = self.attempt_options(Role::Review, false);
+        options.round = None;
+        options.kind = crate::store::AttemptKind::Plan;
+        // The tools-disabled planning call has its own instructions.
+        options.agent = None;
+        options.templates = input
+            .policy
+            .document
+            .prompts
+            .identities(&[crate::prompts::PLANNING, crate::prompts::IMPLEMENT]);
+        let topics = input.policy.topic_paths().is_some();
+        if topics {
+            options.templates.extend(
+                input
+                    .policy
+                    .document
+                    .prompts
+                    .identities(&[crate::prompts::PLAN_TOPICS]),
+            );
+        }
+        // Supply only the scanned, committed context. No checkout or local rules
+        // need to be discoverable from the provider's working directory.
+        let empty = tempfile::tempdir()?;
+        reviewer.require_plan(true);
+        if topics {
+            reviewer.require_plan_topics(true);
+        }
+        let result = self.store.execute_round(
+            input.run,
+            reviewer,
+            &Request {
+                role: Role::Review,
+                checkout: empty.path(),
+                prompt,
+            },
+            Duration::from_secs(input.policy.document.timeout_seconds),
+            self.cancel,
+            options,
+        );
+        if topics {
+            reviewer.require_plan_topics(false);
+        }
+        reviewer.require_plan(false);
+        Ok(result?)
     }
 
     pub(super) fn plan(
@@ -209,13 +299,24 @@ impl Round<'_> {
             && link.position > 1
         {
             let saved = self.store.series_plan(&link)?;
-            return TechnicalPlan::checked(
+            let proposal = TechnicalPlan::checked(
                 &saved.document,
                 input,
                 self.checkout.path(),
                 target.as_ref(),
-            )
-            .map(Some);
+                true,
+            )?;
+            if saved.decision == "automatic"
+                && input
+                    .policy
+                    .document
+                    .planning
+                    .as_ref()
+                    .is_none_or(|settings| settings.needs_owner(&proposal, target.as_ref()))
+            {
+                return Err(WorkflowError::StalePlan);
+            }
+            return Ok(Some(proposal));
         }
         let Some(settings) = &input.policy.document.planning else {
             return Ok(None);
@@ -228,7 +329,8 @@ impl Round<'_> {
             .technical_plan(input.run)
             .map_err(StoreError::from)?
         {
-            let proposal = TechnicalPlan::checked(&saved.document, input, root, target.as_ref())?;
+            let proposal =
+                TechnicalPlan::checked(&saved.document, input, root, target.as_ref(), true)?;
             let authorized = match saved.decision.as_str() {
                 "automatic" => !settings.needs_owner(&proposal, target.as_ref()),
                 "approved" => saved.authorized(),
@@ -245,37 +347,12 @@ impl Round<'_> {
             return Ok(Some(proposal));
         }
         self.check_owner()?;
-        let mut options = self.attempt_options(Role::Review, false);
-        options.round = None;
-        options.kind = crate::store::AttemptKind::Plan;
-        // The tools-disabled planning call has its own instructions.
-        options.agent = None;
-        options.templates = input
-            .policy
-            .document
-            .prompts
-            .identities(&[crate::prompts::PLANNING, crate::prompts::IMPLEMENT]);
-        // Supply only the scanned, committed context. No checkout or local rules
-        // need to be discoverable from the provider's working directory.
-        let empty = tempfile::tempdir()?;
-        reviewer.require_plan(true);
-        let result = self.store.execute_round(
-            input.run,
-            reviewer,
-            &Request {
-                role: Role::Review,
-                checkout: empty.path(),
-                prompt: &prompt,
-            },
-            Duration::from_secs(input.policy.document.timeout_seconds),
-            self.cancel,
-            options,
-        );
-        reviewer.require_plan(false);
-        let attempt = result?;
+        let attempt = self.request_plan(reviewer, &prompt)?;
         self.check_owner()?;
         verify_revision(root, self.checkout.base())?;
-        let proposal = TechnicalPlan::checked(attempt.output(), input, root, target.as_ref())?;
+        let mut proposal =
+            TechnicalPlan::checked(attempt.output(), input, root, target.as_ref(), false)?;
+        proposal.merge_topics(self)?;
         let document = serde_json::to_string(&proposal)?;
         let pending = settings.needs_owner(&proposal, target.as_ref());
         let decision = if pending { "pending" } else { "automatic" };

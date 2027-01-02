@@ -11,6 +11,8 @@ The export identifies the run and DIT reference. It includes attempt roles, outc
 
 The allowlist excludes prompts, provider output, findings text, local checkout and artifact paths, environment variable values and operator aliases. The operator identity remains in the local approval record. Treat a tracker name, environment, or Git revision as internal project metadata when sharing the export.
 
+With [`planning.topics`](planning.md#ask-only-for-the-agreed-topics), a plan waits for a topic, an open question or an extra policy rule. A new topic in the actual change stops the run with code `plan_topic`. The implementation event `plan_topic_held` records just the topic names for the next plan on that issue.
+
 ## Progress and usage
 
 See [spending and time estimates](spending.md) for local daily totals, budgets and ranges based on earlier runs.
@@ -330,7 +332,7 @@ Set `remediation.review_rounds` to 1, 2 or 3 to let Factory repair blocking find
 
 The [same test rules](#gate-repairs) apply after a review. For example, a repair can correct the expected text in a test this run added. Bug fix and refactoring runs keep tests locked even when a finding asks for a change. The owner must then register a new run. Read the full finding in `round-N/review-details.json` under the run's artifacts. The stop uses the finding ID and location when space permits.
 
-One run slot covers all rounds. When dependency review is enabled, Factory checks the full proposal after every commit, before other checks and gates. An owner acceptance still applies if the dependency inputs are unchanged. A dependency hold stops the run before review and releases the slot. Its finding belongs to the implementation attempt and does not enter the review blocker count.
+One run slot covers all rounds. When dependency review is enabled, Factory checks the full proposal after any plan topic and migration checks and before the remaining gates. An owner acceptance still applies if the dependency inputs are unchanged. A dependency hold stops the run before review and releases the slot. Its finding belongs to the implementation attempt and does not enter the review blocker count.
 
 The implementer receives only blockers as untrusted data. Unproven required acceptance criteria always block. The reviewer receives the full change from the approved base, all findings from the preceding review and the implementation reports since that review. Each pass must return a `resolutions` array with exactly one row per previous ID, for example `{"id":"…","status":"still_open"}`. Missing, repeated or unknown IDs invalidate the review. A `still_open` from any pass that saw the file overrides `fixed`. Findings without a file apply to all groups. The final synthesis covers every ID. A new finding with the same ID or an unproven criterion keeps that ID open.
 

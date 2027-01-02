@@ -17,6 +17,47 @@ Use `"planning": {"always": true}` to review every plan. With `"planning": {}` a
 
 The size is the planner's **estimate** of additions plus deletions. Use named paths for a reliable match against proposed files. These are literal repository-relative prefixes like `write_paths`. For example, `src/auth` matches `src/auth/login.rs` and excludes `src/author.rs`. Globs are invalid. A planner can omit a file. Keep the actual write boundary in `write_paths`.
 
+## Ask only for the agreed topics
+
+Add `planning.topics` to the policy. An empty object enables the rule with just the built-in checks and the planner's claims. Use literal path prefixes to cover project-specific files.
+
+```json
+{
+  "planning": {
+    "topics": {
+      "money": ["src/billing"],
+      "personal_data": ["src/customers"]
+    }
+  }
+}
+```
+
+The plan waits if it touches any of the five topics or the planner has an open question. You can still add `always`, `above_lines` or `paths` under `planning` to ask in more cases. Slices and exceeding the size target alone no longer require a plan decision. Omit `topics` to keep the original rules.
+
+Each topic accepts the same prefixes as `planning.paths`. Factory checks files at or below those prefixes and applies the following checks even when the planner claims no topics. It splits words at punctuation and folder boundaries, between letters and digits, at changes from lower to upper case, and before a capitalized word following an acronym. It then compares whole words ignoring ASCII case. For example, `login2.ts` and `JWTAuth.java` match sign-in, while `Author.java` does not.
+
+| Topic | What Factory finds without topic prefixes |
+| --- | --- |
+| `database` | Files under `migrations.paths`, the word `migration` or `migrations` anywhere in a path, a folder named `migrate`, files ending in `.sql`, and files named `schema.prisma` or `schema.rb` |
+| `money` | Only what the planner reports about handling money |
+| `sign_in` | The words `auth`, `authentication`, `authorization`, `oauth`, `oidc`, `login`, `signin`, `permission`, `password` or `credential`, the plurals of the last three, or consecutive words `sign` and `in` |
+| `personal_data` | Only what the planner reports about handling personal data |
+| `contract` | Files ending in `.proto`, `.graphql`, `.graphqls`, `.avsc`, `.thrift` or `.wsdl`, plus `.json`, `.yaml` or `.yml` files whose file name contains `openapi`, `swagger`, `asyncapi` or the consecutive words `open api` or `async api`. Examples include `OpenAPI.yaml`, `open-api.yml` and `AsyncAPI.yaml`. |
+
+**Money or personal data in ordinary code outside configured paths is found only if the planner says so.** `plan --policy` lists gaps in `planning_warnings` and prints each warning on standard error. Factory does not infer topics from the task text or the plan's prose.
+
+The planner must return a `topics` list, for example `[{"topic":"money","files":["src/billing/total.rs"]}]`, or `[]` for none. Each topic appears at most once with at least one file from the plan. Factory adds its own matches before calculating the plan digest. Check the topics and files in `console show` before deciding.
+
+After implementation and every repair, Factory checks all changed paths since the base, including both names of a moved file. An approved topic covers other files of that topic. The reviewer still sees unplanned files. Dependency review and changes to public interfaces keep their own separate decisions.
+
+A new topic stops the run with `plan_topic` before checks or review of that revision. Inspect the kept worktree. If you want the change, register a new run for the same issue with the rule enabled.
+
+```sh
+metaphor-factory run register --tracker "$TRACKER" --issue "$ISSUE"
+```
+
+Factory carries the held topics into the new plan using its planned files, even if the planner misses them again. The plan waits for your decision. If you do not want the change, correct the task or narrow `write_paths` first. Earlier holds for the same issue still appear in the new plan.
+
 ## Decide a plan
 
 ```sh
@@ -74,7 +115,7 @@ Rejecting the finding cannot waive the limit. Acceptance records the operator, r
 
 ## Plan an ordered series
 
-Above the target, the planner should propose several independently usable slices. Start with one observable path through the system. An estimate over target without slices produces a finding at plan approval. The owner can approve the larger plan as written or reject it and revise the task. Every sliced plan also waits for owner approval.
+Above the target, the planner should propose several independently usable slices. Start with one observable path through the system. An estimate over target without slices produces a plan finding. By default, both a sliced plan and an estimate over target wait for owner approval. With `planning.topics`, use the [topic rules](#ask-only-for-the-agreed-topics) instead.
 
 A planner can add a `slices` array to the normal plan. For a task without separate checkboxes, the array might look like this.
 
@@ -101,13 +142,13 @@ A planner can add a `slices` array to the normal plan. For a task without separa
 ]
 ```
 
-Use at least two slices. Each needs a title, observable behaviour, checks, an estimated line count and expected files from the overall plan. The file count follows from that list. The first has no predecessor. Every later `after` names the immediately preceding slice by its one-based position. This gives one order with no cycles. Factory rejects obvious layer-only descriptions such as “create a database table”. The owner checks that the first slice actually demonstrates working behaviour.
+Use at least two slices. Each needs a title, observable behaviour, checks, an estimated line count and expected files from the overall plan. The file count follows from that list. The first has no predecessor. Every later `after` names the immediately preceding slice by its one-based position. This gives one order with no cycles. Factory rejects obvious layer-only descriptions such as “create a database table”. When reviewing the plan, check that the first slice demonstrates working behaviour.
 
 Use the criterion IDs supplied in the prompt. With `review.require_criteria`, they come from the DIT snapshot. Otherwise Factory reads the task's acceptance checkboxes, falling back to the single ID `task`. Each slice needs at least one ID and every ID must appear. IDs can repeat across slices. Each run receives its own slice, criteria and checks. Configured gates still run in full. Required DIT evidence covers the selected IDs, and approval still checks the complete DIT snapshot for changes.
 
 ## Continue or stop after integration
 
-1. Approve the plan and dispatch the original run as described above. This implements only the first slice. Review and approve its tested revision. Leave off `--complete-issue` until the final slice. Pull request completion also waits for the final slice.
+1. If the plan waits for approval, approve it and dispatch the original run again. Otherwise the run continues automatically. This implements only the first slice. Review and approve its tested revision. Leave off `--complete-issue` until the final slice. Pull request completion also waits for the final slice.
 2. Integrate the approved commit. Update the source checkout on the policy's integration target, or on the original branch if there is no integration policy. The branch must contain the exact approved commit. A published branch or open pull request alone is insufficient. Squash and rebase merges that discard the approved commit cannot be verified this way.
 3. At the checkpoint, choose one command.
 
@@ -117,8 +158,8 @@ metaphor-factory run next-slice "$RUN" --base "$(git rev-parse HEAD)"
 metaphor-factory run stop-series "$RUN"
 ```
 
-If a squash merge or rebase replaced the approved commit, Factory cannot recognise the slice as integrated. Both commands require that exact commit in the target history. First check that the local target branch is up to date. If the commit is still missing, review the integrated result against the approved plan and register a fresh run on the updated target for only the remaining work. Leave the old series in the audit history.
+If a squash merge or rebase replaced the approved commit, Factory cannot recognise the slice as integrated. Both commands require that exact commit in the target history. First check that the local target branch is up to date. If the commit is still missing, review the integrated result against the original plan and register a fresh run on the updated target for only the remaining work. Leave the old series in the audit history.
 
-Run the first command from the updated source checkout. It registers one linked run and prints its ID. Return the same DIT issue to pickable `todo` for the next dispatch. Use the new run ID and updated base with the usual `run execute` or `queue enqueue` command. Keep the task, policy, project, scope and environment unchanged. Factory reuses the approved plan and runs the checks and review again. There is no automatic continuation.
+Run the first command from the updated source checkout. It registers one linked run and prints its ID. Return the same DIT issue to pickable `todo` for the next dispatch. Use the new run ID and updated base with the usual `run execute` or `queue enqueue` command. Keep the task, policy, project, scope and environment unchanged. Factory reuses the original plan and runs the checks and review again. There is no automatic continuation.
 
 Stopping records the stop and prints the remaining titles. It leaves integrated commits in place and prevents another slice from being registered. `run audit` shows each run's position, series root and preceding run. Inspect the original plan with `console show` on the root run for the remaining details.

@@ -64,6 +64,7 @@ mod morse;
 pub(crate) mod parallel;
 #[cfg(test)]
 mod parallel_tests;
+mod plan_topics;
 pub(crate) mod planning;
 mod preview;
 #[cfg(test)]
@@ -1033,6 +1034,8 @@ pub enum WorkflowError {
     Cancelled,
     #[error("technical plan needs an owner decision. Inspect it with console show")]
     PlanPending,
+    #[error("{0}")]
+    PlanTopic(String),
     #[error("implementation needs an owner decision. Inspect it with run questions")]
     NeedsInput { comment: String, over_limit: bool },
     #[error(
@@ -1551,6 +1554,7 @@ fn error_status(error: &WorkflowError) -> RunStatus {
             over_limit: true, ..
         }
         | WorkflowError::GateHeld(_)
+        | WorkflowError::PlanTopic(_)
         | WorkflowError::PlanPending
         | WorkflowError::ReviewHeld(_)
         | WorkflowError::Secret(_)
@@ -2247,6 +2251,7 @@ impl Candidate {
         // Fresh and restored implementations both pass through this point.
         crate::hotfix::guard_change(round.store, input.run, checkout.path(), &changes.tested)?;
         input.policy.check_route_paths(&changes.files)?;
+        round.check_plan_topics(&changes.files, report.attempt)?;
         round.store.record_size(input, checkout.path(), &changes)?;
         let health = crate::health::Job::start(checkout.path(), &changes);
         let migration = migrations::GateRun::new(round, &changes);

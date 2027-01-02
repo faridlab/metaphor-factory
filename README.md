@@ -110,7 +110,7 @@ See [affected gates](docs/affected-gates.md) to select module tests and direct u
 
 Set the optional `commit_subject` when the project requires a descriptive subject.
 
-For work that needs an approach agreed before implementation, enable [technical planning](docs/planning.md). See the [example policy](docs/planning-policy.json). To let an implementer pause for an owner decision during the work, enable [implementation questions](docs/questions.md).
+For work that needs an approach agreed before implementation, enable [technical planning](docs/planning.md). See the [example policy](docs/planning-policy.json). Set [`planning.topics`](docs/planning.md#ask-only-for-the-agreed-topics) to ask about the five agreed topics and open questions, plus any extra approval rules you configure. To let an implementer pause for an owner decision during the work, enable [implementation questions](docs/questions.md).
 
 Enable [change explanations](docs/explanations.md) to find the reason for a line, review important areas before approval and see monthly reading counts.
 

@@ -34,16 +34,19 @@ fn plan(facts: &Value) -> String {
     if rule["always"] == true {
         return "there is a technical plan.".into();
     }
+    let topics = rule["topics"].is_object();
     let mut cases = vec![
-        "the plan has slices".to_owned(),
+        if topics {
+            "the plan touches the database, money, sign-in or permissions, personal data, or a contract other modules use"
+        } else {
+            "the plan has slices"
+        }.to_owned(),
         "it has open questions".to_owned(),
     ];
+    let size = if topics { &Value::Null } else { &facts["size"] };
     for (limit, unit) in [
-        (&facts["size"]["files"], "files in the size target"),
-        (
-            &facts["size"]["lines"],
-            "estimated lines in the size target",
-        ),
+        (&size["files"], "files in the size target"),
+        (&size["lines"], "estimated lines in the size target"),
         (&rule["above_lines"], "estimated lines"),
     ] {
         if let Some(n) = limit.as_u64() {

@@ -340,6 +340,9 @@ fn show_plan(
     }
     // Re-encode string fields on one line each. Terminal escapes unsafe Unicode.
     let document: serde_json::Value = serde_json::from_str(&plan.document)?;
+    if let Some(evidence) = plan.topic_files() {
+        writeln!(out, "Plan topics  {}", printable(&evidence))?;
+    }
     writeln!(out, "Untrusted planner JSON")?;
     serde_json::to_writer_pretty(&mut *out, &document)?;
     writeln!(out)?;

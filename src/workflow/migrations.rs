@@ -90,7 +90,7 @@ impl Settings {
         Ok(true)
     }
 
-    fn covers(&self, path: &Path) -> bool {
+    pub(super) fn covers(&self, path: &Path) -> bool {
         self.paths.iter().any(|dir| path.starts_with(dir))
     }
 }

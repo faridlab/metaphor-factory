@@ -25,6 +25,9 @@ impl Policy {
                 prompts::TEAM_REVIEW,
             ]);
         }
+        if self.topic_paths().is_some() {
+            extra.push(prompts::PLAN_TOPICS);
+        }
         if self.solutions_enabled() {
             extra.push(prompts::SOLUTIONS);
         }
