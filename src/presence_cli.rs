@@ -18,9 +18,10 @@ pub(super) fn run(action: &Action, config: &Config, out: impl Write) -> anyhow::
     let settings = config.approval.as_ref();
     let result = match action {
         Action::Status => presence::status(settings, &config.database_path())?,
-        Action::Enrol => settings
-            .context("configure approval before enrolling a key")?
-            .enrol()?,
+        Action::Enrol => metaphor_factory::history::enrol(
+            &config.database_path(),
+            settings.context("configure approval before enrolling a key")?,
+        )?,
     };
     write_json(out, &result)
 }

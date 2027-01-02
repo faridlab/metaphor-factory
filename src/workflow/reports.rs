@@ -342,8 +342,8 @@ pub(super) fn dispatch(
     let _watch = crate::supervisor::watch_run(store, run, cancel)?;
     let result = generate(store, input, author, critic, cancel, tracker);
     if let Err(error) = &result {
-        store.set_status(
-            run,
+        store.stop_workflow(
+            input,
             if error.unconfirmed_stop() {
                 RunStatus::Interrupted
             } else if error.cancelled() {
@@ -351,6 +351,7 @@ pub(super) fn dispatch(
             } else {
                 RunStatus::Failed
             },
+            error,
         )?;
     }
     result

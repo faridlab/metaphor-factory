@@ -222,16 +222,17 @@ fn incident_template_does_not_change_policy_prompts_or_arguments() -> anyhow::Re
         );
         let pinned: prompts::Catalogue = serde_json::from_value(json!({}))?;
         let render = |catalogue: &prompts::Catalogue| -> anyhow::Result<_> {
-            let prompt = catalogue.render(
-                spec,
-                &[
-                    ("agent", ""),
-                    ("access", ""),
-                    ("revision", "abc"),
-                    ("scope", "src"),
-                    ("task", "check"),
-                ],
-            )?;
+            let mut values = vec![
+                ("agent", ""),
+                ("access", ""),
+                ("revision", "abc"),
+                ("scope", "src"),
+                ("task", "check"),
+            ];
+            if spec.id == "implement" {
+                values.push(("write_scope", ""));
+            }
+            let prompt = catalogue.render(spec, &values)?;
             let request = Request {
                 role,
                 checkout: Path::new("."),
@@ -297,6 +298,31 @@ fn restarts_before_first_round_keep_one_stopped_alarm_and_gap() -> anyhow::Resul
         db.query_row("SELECT closed_at IS NOT NULL FROM notices", [], |r| r
             .get::<_, bool>(0))?
     );
+    db.execute(
+        "INSERT INTO incidents(target,production,tracker,details,deployment,marker)
+        VALUES('sample',1,'fixture','{\"recovered_at\":7}','{}','marker')",
+        [],
+    )?;
+    store.switch_off("service retired")?;
+    assert_eq!(store.watch_status()?["state"], "off");
+    assert_eq!(store.watch_status()?["incidents"], json!([]));
+    let item = store.watch_show(1, false)?;
+    assert!(item["closed_at"].is_number() && item["recovered_at"].is_null());
+    let entry: (String, String) = db.query_row(
+        "SELECT actor,action FROM history_entries ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(entry, ("operator".into(), "watch-off".into()));
+    db.execute("UPDATE watcher SET beat=42", [])?;
+    store.notify(&channel)?;
+    assert!(
+        store
+            .notices()?
+            .iter()
+            .all(|n| { serde_json::to_value(n).is_ok_and(|n| n["closed_at"].is_number()) })
+    );
+    assert!(store.switch_off("again").is_err());
     Ok(())
 }
 

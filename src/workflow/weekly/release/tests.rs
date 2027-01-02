@@ -34,7 +34,7 @@ fn script(path: &Path, body: &str) -> Result<()> {
     Ok(())
 }
 
-fn setup(root: &Path) -> Result<()> {
+pub(in crate::workflow::weekly) fn setup(root: &Path) -> Result<()> {
     let repo = root.join("repo");
     fs::create_dir(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"])?;
@@ -441,5 +441,35 @@ fn deployment_requires_the_approved_digest_tag_and_published_bytes() -> Result<(
     assert!(verify(Some("wrong")).is_err());
     assert_eq!(verify(Some(id))?["verified"], true);
     assert_eq!(verify(None)?["digest"], id);
+    Ok(())
+}
+
+#[test]
+fn release_checks_precede_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    setup(&root)?;
+    let request = Action::Approve {
+        repository: "demo".into(),
+        digest: "0".repeat(64),
+        operator: "owner".into(),
+    };
+    let state = root.join("state");
+    fs::create_dir(&state)?;
+    git(&state, &["init", "-q"])?;
+    let error = run(&root, &request).unwrap_err();
+    assert!(error.to_string().contains("outside Git"));
+    let path = state.join("factory.sqlite3");
+    assert!(!path.exists());
+    fs::rename(&state, root.join("unsafe"))?;
+    prepare(&root)?;
+    let before = crate::history::verify(&path, &[])?;
+    let error = run(&root, &request).unwrap_err();
+    assert_eq!(error.to_string(), "wrong release digest");
+    assert!(matches!(
+        error.downcast_ref::<crate::history::Refused>(),
+        Some(crate::history::Refused::Evidence(_))
+    ));
+    assert_eq!(crate::history::verify(&path, &[])?, before);
     Ok(())
 }

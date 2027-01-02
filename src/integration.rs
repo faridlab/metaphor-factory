@@ -49,6 +49,11 @@ pub struct IntegrationPolicy {
 pub enum IntegrationError {
     #[error("{0}")]
     Recheck(String),
+    #[error("{message}")]
+    Retry {
+        message: String,
+        error: anyhow::Error,
+    },
     #[error(transparent)]
     Secret(#[from] ScanError),
     #[error("run has no current approval for its integration policy")]
@@ -337,13 +342,7 @@ impl Store {
                 body.push_str("\n\n");
                 body.push_str(&safe_markdown(&notice));
             }
-            for change in crate::workflow::fallback::switches(&self.connection, run)? {
-                body.push_str("\n\n");
-                body.push_str(&safe_markdown(&format!(
-                    "Provider switch for {}",
-                    change.summary()
-                )));
-            }
+            self.disclose_switches(run, &mut body)?;
             if let Some(record) = &proof {
                 record.append(&mut body);
             }
@@ -356,7 +355,7 @@ impl Store {
         // Scans, remote lookups and pushes can each take a long time.
         verify()?;
         if let Some(record) = &mut proof {
-            record.merge(self, policy, &approved, verify)?;
+            record.merge(self, run, policy, &approved, verify)?;
         }
         let destination = if policy.mode == Mode::LocalBranch {
             None
@@ -375,16 +374,25 @@ impl Store {
             return Err(IntegrationError::PullRequest);
         }
         verify()?;
-        create_local_branch(&approved, &reference)?;
+        let delivery = crate::history::Delivery::new(self, run, approved.revision.as_str());
+        delivery.record("local-branch", || {
+            create_local_branch(&approved, &reference)
+        })?;
         let pull_request = if existing.is_some() {
             existing
         } else {
             if let Some(destination) = destination {
                 crate::safety::check()?;
-                push_branch(&approved, destination, &reference, verify)?;
+                delivery.record("branch-push", || {
+                    push_branch(&approved, destination, &reference, verify)
+                })?;
             }
-            body.map(|body| policy.create_pull_request(&approved, &branch, &body, verify))
-                .transpose()?
+            body.map(|body| {
+                delivery.record("pull-request", || {
+                    policy.create_pull_request(&approved, &branch, &body, verify)
+                })
+            })
+            .transpose()?
         };
         if let Some(pr) = pull_request
             .as_ref()
@@ -401,6 +409,18 @@ impl Store {
         };
         receipt.save(artifacts)
     }
+
+    fn disclose_switches(&self, run: RunId, body: &mut String) -> Result<(), IntegrationError> {
+        for change in crate::workflow::fallback::switches(&self.connection, run)? {
+            body.push_str("\n\n");
+            body.push_str(&safe_markdown(&format!(
+                "Provider switch for {}",
+                change.summary()
+            )));
+        }
+        Ok(())
+    }
+
     fn record_merged_pr(
         &self,
         approved: &ApprovedRun,

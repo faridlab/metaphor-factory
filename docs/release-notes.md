@@ -1,5 +1,15 @@
 # Unreleased
 
+- [Protected history](protected-history.md) links sensitive actions across runs. Use `audit verify` to check tracker references and `audit export` to save the public chain.
+- Implementation prompts now list write paths and protected checks, including with custom prompt bodies.
+- Ordinary edits outside the write paths can be undone before staging using the gate repair budget.
+- Run, queue and console views show a safe stop reason and next step, including the failing gate, protected path or scan location when safe. The patch view locates uncommitted work.
+- A lost shared tracker claim no longer appears as a pending failure publication.
+- Tracker comments distinguish blocking findings from a passing review. Commands use `"$FACTORY_CONFIG"` for private configuration paths and keep ordinary relative paths.
+- A substitute implementer keeps the remaining repair budget and gets its own chance to undo an outside edit.
+- Stop reasons identify a failed substitute or a missing independent reviewer.
+- Implementation plans show the blocking review severity.
+
 Factory lets Codex finish through recognized reconnect notices and reports connection loss when Codex gives up or exits while reconnecting.
 
 Native, Orcargo, and Metaphor completion checks now start with an allowlisted host environment. To migrate a policy, run `metaphor-factory plan --policy policy.json --check-environment` from the environment where the checks normally run. It lists variable names filtered from that shell for each check.

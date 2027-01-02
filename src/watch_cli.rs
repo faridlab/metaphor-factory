@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use metaphor_factory::{store::Store, watch::Monitor};
+use metaphor_factory::{history, store::Store, watch::Monitor};
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
@@ -82,7 +82,11 @@ pub(crate) fn run(action: &Action, path: &Path, stdout: impl Write) -> Result<()
             &Store::open_for_read(&database)?.watch_show(*incident, *evidence)?,
         ),
         Action::Off { reason } => {
-            Store::open_for_write(&database)?.watch_off(reason)?;
+            Store::open_for_write(&database)?
+                .watch_off(reason)
+                .inspect_err(|error| {
+                    history::failed_command(&database, "watch-off", None, error);
+                })?;
             write_json(stdout, &json!({"state":"off"}))
         }
     }

@@ -88,7 +88,9 @@ impl Helper {
             Some(0) => {
                 serde_json::from_slice(&output.stdout).context("invalid presence helper response")
             }
-            Some(1) => bail!("Touch ID not confirmed. Approve again at the terminal"),
+            Some(1) => bail!(super::Refused(
+                "Touch ID not confirmed. Approve again at the terminal"
+            )),
             Some(2) => bail!(
                 "presence helper could not run (exit 2). Check approval status and the key file"
             ),

@@ -353,6 +353,9 @@ fn missing_provider_and_tool_use_leave_incident_intact() -> Result<()> {
         assert_eq!(site.file("comments"), "");
         assert_eq!(site.status()["incidents"][0]["state"], "open");
         assert!(!site.root.join("called").exists());
+        let run = site.status()["incidents"][0]["run"].to_string();
+        let stop = site.view(&["run", "audit", &run])["stop"]["code"].clone();
+        assert_ne!(stop, "not_recorded");
     }
     Ok(())
 }

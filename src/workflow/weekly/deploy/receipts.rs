@@ -119,7 +119,7 @@ pub(super) fn folder(name: &str, state: &Path) -> Result<PathBuf> {
 fn read(path: &Path) -> Result<Value> {
     ensure!(
         extensions::operator_file(path) && path.metadata()?.len() <= 1024 * 1024,
-        "unsafe deployment receipt"
+        crate::history::Refused::Evidence("unsafe deployment receipt")
     );
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
@@ -133,7 +133,7 @@ pub(super) fn load(path: &Path, name: &str) -> Result<Option<Record>> {
         .map_err(|_| anyhow::anyhow!("invalid deployment receipt"))?;
     ensure!(
         record.target == name && record.view()? == view,
-        "deployment receipt changed"
+        crate::history::Refused::Evidence("deployment receipt changed")
     );
     Ok(Some(record))
 }
@@ -204,11 +204,16 @@ impl<'a> Session<'a> {
         Ok(self.current()?.is_some_and(|r| r.phase.pending()))
     }
 
-    pub fn settle(&self, id: &str, reason: &str, confirm: fn(&str) -> Result<()>) -> Result<Value> {
+    pub fn settle(
+        &self,
+        id: &str,
+        reason: &str,
+        confirm: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<Value> {
         let mut record = self.current()?.context("no deployment")?;
         ensure!(
             record.phase.pending() && record.view()?["digest"] == id,
-            "expected the current pending deployment digest"
+            crate::history::Refused::Evidence("expected the current pending deployment digest")
         );
         ensure!(
             !reason.trim().is_empty()
@@ -251,7 +256,7 @@ impl<'a> Session<'a> {
         &self,
         release: &Release,
         owner: &str,
-        confirm: fn(&str) -> Result<()>,
+        confirm: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Value> {
         ensure!(
             self.host.config.kind == Kind::Production && !self.pending()?,
@@ -282,10 +287,12 @@ impl<'a> Session<'a> {
         &self,
         release: &Release,
         previous: &str,
-        confirm: fn(&str) -> Result<()>,
+        confirm: impl FnOnce(&str) -> Result<()>,
     ) -> Result<String> {
         let path = self.root.join("approval.json");
-        let view = read(&path).map_err(|_| anyhow::anyhow!("production approval required"))?;
+        let view = read(&path).map_err(|error| {
+            crate::history::verification_error(&error, "production approval required")
+        })?;
         let approval = &view["approval"];
         let id = hash(approval)?;
         let mut expected = self.binding(release, previous);
@@ -296,7 +303,7 @@ impl<'a> Session<'a> {
             *approval == expected
                 && view["signature"] == fingerprint(Some(&self.root), &format!("approval {id}"))?
                 && !used.try_exists()?,
-            "wrong or used production approval"
+            crate::history::Refused::Evidence("wrong or used production approval")
         );
         eprintln!(
             "Start production {} from {previous} to {}",

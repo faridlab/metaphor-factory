@@ -167,11 +167,22 @@ fn matching_disconnect_keeps_usage_and_structured_limits_take_precedence() -> Re
 }
 
 fn assert_fails(line: &str) -> Result<()> {
+    assert_terminal(line, None)
+}
+
+fn assert_terminal(line: &str, minimum: Option<u32>) -> Result<()> {
     let mut adapter = Codex::default();
     let mut stream = Stream::default();
     apply(&mut adapter, &mut stream, START)?;
     let event = adapter.decode(line)?;
-    assert_eq!(event, Some(Event::Failed { usage: None }), "{line}");
+    let expected = minimum.map_or(Event::Failed { usage: None }, |at_least| {
+        Event::RateLimited {
+            usage: None,
+            terminal: true,
+            at_least,
+        }
+    });
+    assert_eq!(event, Some(expected), "{line}");
     stream.apply(event.unwrap())?;
     assert!(matches!(stream.finish(true), Err(ProviderError::Failed)));
     Ok(())
@@ -179,24 +190,40 @@ fn assert_fails(line: &str) -> Result<()> {
 
 #[test]
 fn limits_and_sign_in_errors_fail_at_the_first_notice() -> Result<()> {
-    for capture in [
-        include_str!("../fixtures/provider-events/codex-reconnect/rate-limit-hidden.jsonl"),
-        include_str!("../fixtures/provider-events/codex-reconnect/sign-in-hidden.jsonl"),
+    for (capture, minimum) in [
+        (
+            include_str!("../fixtures/provider-events/codex-reconnect/rate-limit-hidden.jsonl"),
+            Some(2),
+        ),
+        (
+            include_str!("../fixtures/provider-events/codex-reconnect/sign-in-hidden.jsonl"),
+            None,
+        ),
     ] {
-        assert_fails(capture.lines().nth(2).unwrap())?;
+        assert_terminal(capture.lines().nth(2).unwrap(), minimum)?;
     }
-    for detail in [
-        "rate limit exceeded: Rate limit reached for fixture-model.",
-        "unexpected status 401 Unauthorized: fixture",
-        "unexpected status 403 Forbidden: fixture",
-        "Quota exceeded. Check your plan and billing details.",
-        "USAGE LIMIT reached",
-        "Too Many Requests",
-        "Authentication failed",
-        "Sign-in required",
+    for (detail, minimum) in [
+        (
+            "rate limit exceeded: Rate limit reached for fixture-model.",
+            Some(0),
+        ),
+        ("unexpected status 401 Unauthorized: fixture", None),
+        ("unexpected status 403 Forbidden: fixture", None),
+        (
+            "Quota exceeded. Check your plan and billing details.",
+            Some(300),
+        ),
+        ("USAGE LIMIT reached", None),
+        ("Too Many Requests", None),
+        ("Authentication failed", None),
+        ("Sign-in required", None),
     ] {
+        let notice = format!("Reconnecting... 2/5 ({detail})");
+        assert_terminal(
+            &json!({"type":"error","message":notice}).to_string(),
+            minimum,
+        )?;
         for message in [
-            format!("Reconnecting... 2/5 ({detail})"),
             format!("Reconnecting... 2/5 (stream disconnected before completion: {detail})"),
             format!("Reconnecting... 2/5 (unexpected status 503 Service Unavailable: {detail})"),
             format!("Reconnecting... waiting for network (Connection failed: {detail})"),
@@ -204,12 +231,24 @@ fn limits_and_sign_in_errors_fail_at_the_first_notice() -> Result<()> {
             assert_fails(&json!({"type":"error", "message":message}).to_string())?;
         }
     }
-    for message in [
-        "exceeded retry limit, last status: 429 Too Many Requests. fixture",
-        "Quota exceeded. Check your plan and billing details.",
-        "Selected model is at capacity. Please try a different model.",
+    for (message, minimum) in [
+        (
+            "exceeded retry limit, last status: 429 Too Many Requests. fixture",
+            Some(0),
+        ),
+        (
+            "Quota exceeded. Check your plan and billing details.",
+            Some(300),
+        ),
+        (
+            "Selected model is at capacity. Please try a different model.",
+            None,
+        ),
     ] {
-        assert_fails(&json!({"type":"error", "message":message}).to_string())?;
+        assert_terminal(
+            &json!({"type":"error", "message":message}).to_string(),
+            minimum,
+        )?;
     }
     Ok(())
 }
@@ -241,7 +280,8 @@ fn only_the_recorded_notice_shape_can_be_waiting() -> Result<()> {
         adapter.decode(&event.to_string())?,
         Some(Event::RateLimited {
             usage: None,
-            terminal: true
+            terminal: true,
+            at_least: 0,
         })
     );
     Ok(())

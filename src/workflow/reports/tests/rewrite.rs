@@ -231,7 +231,7 @@ fn ordinary_policies_keep_the_original_templates_and_gate_arguments() -> Result<
     let plan = serde_json::to_value(policy.plan())?;
     assert!(!plan.to_string().contains("rewrite"));
     assert_eq!(
-        policy.document.prompts.fingerprint(false),
+        policy.previous_fingerprint(),
         "c88291453b5a0d05105e2e17b38fbb2f5d0648446df6951bcb91d28164fbdae2"
     );
     Ok(())

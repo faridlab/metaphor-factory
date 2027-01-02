@@ -158,6 +158,12 @@ impl Store {
             recorded == 1,
             "expected a pending run and a matching reviewed overlap estimate"
         );
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("overlap-exception", run)
+                .revision(revision)
+                .details(serde_json::json!({"operator":operator,"other":other,"reason":reason})),
+        )?;
         tx.commit()?;
         Ok(())
     }

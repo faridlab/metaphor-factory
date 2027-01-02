@@ -281,6 +281,12 @@ impl Redactor {
         args
     }
 
+    pub(crate) fn contains_value(&self, text: &str) -> bool {
+        self.values
+            .iter()
+            .any(|value| text.contains(value.as_str()))
+    }
+
     pub(crate) fn text(&self, input: &str) -> String {
         let mut state = RedactionState::default();
         input

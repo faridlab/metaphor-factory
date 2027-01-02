@@ -160,6 +160,10 @@ impl Store {
             "expected one short reason"
         );
         crate::secret_scan::Scanner::default().check("watch off", reason)?;
+        self.switch_off(reason)
+    }
+
+    pub(super) fn switch_off(&self, reason: &str) -> Result<()> {
         let _lease = self.watch_lock()?;
         let tx = write(&self.connection)?;
         gap(&tx, now())?;
@@ -175,6 +179,7 @@ impl Store {
             tx.execute("UPDATE watch_targets SET state=json_set(?2,'$.at',json_extract(state,'$.at')) WHERE name=?1",
                 (name,serde_json::to_string(&State::default())?))?;
         }
+        crate::history::watch_off(&tx, reason)?;
         tx.commit()?;
         Ok(())
     }

@@ -52,8 +52,10 @@ pub(crate) const SOLUTIONS_VERSION: u32 = 43;
 pub(crate) const RECHECK_VERSION: u32 = 44;
 pub(crate) const PRESENCE_VERSION: u32 = 45;
 pub(crate) const SWITCH_VERSION: u32 = 46;
+pub(crate) const STOP_VERSION: u32 = 47;
+pub(crate) const HISTORY_VERSION: u32 = 48;
 pub(crate) const WATCH_VERSION: u32 = 49;
-const SCHEMA_VERSION: u32 = WATCH_VERSION;
+pub(crate) const SCHEMA_VERSION: u32 = WATCH_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -443,7 +445,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 35] = [
+const ADDED_TABLES: [(u32, &str); 37] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -487,6 +489,8 @@ const ADDED_TABLES: [(u32, &str); 35] = [
     ),
     (PRESENCE_VERSION, include_str!("presence/schema.sql")),
     (SWITCH_VERSION, include_str!("workflow/fallback/schema.sql")),
+    (STOP_VERSION, include_str!("store/stops.sql")),
+    (HISTORY_VERSION, include_str!("history/schema.sql")),
     (WATCH_VERSION, include_str!("watch/schema.sql")),
 ];
 
@@ -890,7 +894,7 @@ impl Progress {
                 [attempt],
                 |row| row.get(0),
             )?;
-            crate::limits::backoff(&tx, &provider, crate::limits::clock(&tx)?)?;
+            crate::limits::backoff(&tx, &provider, crate::limits::clock(&tx)?, event.at_least)?;
             self.rate_limited = true;
         }
         // Save the report before waiting for process exit or cancellation.
@@ -999,7 +1003,16 @@ impl Store {
             .create(parent)
             .map_err(StoreError::CreateDirectory)?;
 
-        let mut connection = Connection::open(path)?;
+        let existing = path.exists();
+        let connection = Connection::open(path)?;
+        Self::migrate(connection, path, existing)
+    }
+
+    pub(crate) fn migrate(
+        mut connection: Connection,
+        path: &Path,
+        existing: bool,
+    ) -> Result<Self, StoreError> {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", true)?;
         let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1084,6 +1097,7 @@ impl Store {
                 migration.execute_batch(schema)?;
             }
         }
+        crate::history::initialize(&migration, version, existing)?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
         Ok(Self::new(connection, path))
@@ -1386,6 +1400,7 @@ impl Store {
             Some(value) => self.reserve_admission(*id, &project_id, adapter, Some(value))?,
             None => self.admission(*id, &project_id, adapter)?,
         };
+        self.attempt_stop(*id, None)?;
         let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
             params![id.get(), role],
@@ -1560,6 +1575,9 @@ impl Store {
             "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![status, attempt],
         )?;
+        if let Err(error) = outcome {
+            self.attempt_stop(id, Some(error))?;
+        }
         if started && !owner_stop && metered {
             self.note_missing_usage(&finished, id, attempt, adapter.extra_limits())?;
         }
@@ -1604,17 +1622,19 @@ impl Store {
     ) -> Result<usize, StoreError> {
         self.run(id)?;
         let _workflow = self.lock_workflow(id)?;
-        let _lock = self.lock_and_reconcile(id)?;
-        let cleaned = self.clean_stopped(id, config)?;
-        let phase = self.connection.execute(
-            "UPDATE runs SET status = 'recovered' WHERE id = ?1
+        crate::history::recovery(self, id, "recover", || {
+            let _lock = self.lock_and_reconcile(id)?;
+            let cleaned = self.clean_stopped(id, config)?;
+            let phase = self.connection.execute(
+                "UPDATE runs SET status = 'recovered' WHERE id = ?1
              AND (status IN ('implementing', 'checking', 'reviewing', 'interrupted') OR
                   (status = 'registered' AND EXISTS (
                      SELECT 1 FROM queue_entries WHERE run_id = ?1 AND dispatched = 1
                   )))",
-            [id.get()],
-        )?;
-        Ok(cleaned.max(phase))
+                [id.get()],
+            )?;
+            Ok(cleaned.max(phase))
+        })
     }
 
     #[cfg(unix)]
@@ -1628,10 +1648,15 @@ impl Store {
         let resources = crate::workflow::slots::cleanup(self, id, None)?;
         let preview = self.stop_preview(id)?;
         let cleaned = worker || resources || preview;
-        let attempts = self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        let attempts = tx.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
             [id.get()],
         )?;
+        if attempts > 0 {
+            self.attempt_stop(id, None)?;
+        }
+        tx.commit()?;
         Ok(attempts.max(usize::from(cleaned)))
     }
 
@@ -1730,11 +1755,7 @@ impl Store {
     pub(crate) fn lock_and_reconcile(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         let lock = LocalLease::open(&path.with_extension(format!("attempt-{}.lock", id.get())))?;
-        self.connection.execute(
-            "UPDATE attempts SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP
-             WHERE run_id = ?1 AND status = 'running'",
-            [id.get()],
-        )?;
+        self.reconcile_attempts(id)?;
         Ok(lock)
     }
 

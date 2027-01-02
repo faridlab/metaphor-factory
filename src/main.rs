@@ -18,6 +18,8 @@ mod findings_cli;
 #[cfg(unix)]
 mod health_cli;
 #[cfg(unix)]
+mod history_cli;
+#[cfg(unix)]
 mod instruction_cli;
 #[cfg(unix)]
 mod intake;
@@ -77,6 +79,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Verify or export protected history across all runs.
+    #[cfg(unix)]
+    Audit {
+        #[command(subcommand)]
+        action: history_cli::Action,
+    },
     /// Stop all Factory work using this state directory, including direct runs.
     #[cfg(unix)]
     Stop {
@@ -521,6 +529,7 @@ fn stop_all(config: &Config, all: bool, reason: &str, stdout: impl Write) -> any
     let state = config.state_dir();
     metaphor_factory::safety::stop(state, reason)?;
     let cleanup = metaphor_factory::safety::stop_workers(state, config.unattended_worker.as_ref());
+    metaphor_factory::history::stopped(state, true);
     write_json(
         stdout,
         &json!({"stopped":true,"stop_reason":metaphor_factory::safety::reason(state)}),
@@ -555,14 +564,26 @@ fn check_handoff(file: &std::path::Path, stdout: impl Write) -> anyhow::Result<(
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    metaphor_factory::commands::set_config(&cli.config);
     #[cfg(unix)]
-    let scope = std::cell::OnceCell::new();
-    #[cfg(unix)]
-    let config = || Config::load_monitored(&cli.config, &scope);
+    {
+        history_cli::guard(cli)
+    }
     #[cfg(not(unix))]
-    let config = || Config::load(&cli.config);
+    {
+        let path = cli.config.clone();
+        dispatch(cli, || Config::load(&path))
+    }
+}
+
+fn dispatch(
+    cli: Cli,
+    config: impl Fn() -> Result<Config, config::ConfigError>,
+) -> anyhow::Result<()> {
     let stdout = io::stdout().lock();
     match cli.command {
+        #[cfg(unix)]
+        Command::Audit { action } => history_cli::audit(&action, &config()?, stdout),
         #[cfg(unix)]
         Command::Stop { all, reason } => stop_all(&config()?, all, &reason, stdout),
         #[cfg(unix)]
@@ -703,7 +724,12 @@ fn queue(
 fn clean(config: &Config, apply: bool, stdout: impl Write) -> anyhow::Result<()> {
     write_json(
         stdout,
-        &metaphor_factory::clean::run(config.state_dir(), config.retention_days, apply)?,
+        &metaphor_factory::clean::with_history(
+            config.state_dir(),
+            config.retention_days,
+            apply,
+            config.history.as_ref(),
+        )?,
     )
 }
 
@@ -948,7 +974,7 @@ fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
     io::BufReader::new(io::stdin().lock().take(64)).read_line(&mut answer)?;
     anyhow::ensure!(
         answer.trim_end() == id.get().to_string(),
-        "provider limit change was not confirmed"
+        metaphor_factory::history::Refused::Confirmation("provider limit change was not confirmed")
     );
     Ok(())
 }
@@ -976,14 +1002,22 @@ fn register(
 
 fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
-    let run = config.audit(&store, id)?.run;
+    let audit = config.audit(&store, id)?;
     #[cfg(unix)]
-    if let Some(view) = store.preview(id)? {
-        let mut details = serde_json::to_value(run)?;
-        details["preview"] = serde_json::to_value(view)?;
-        return write_json(stdout, &details);
+    {
+        let preview = store.preview(id)?;
+        if audit.stop.is_some() || preview.is_some() {
+            let mut details = serde_json::to_value(audit.run)?;
+            if let Some(stop) = audit.stop {
+                details["stop"] = serde_json::to_value(stop)?;
+            }
+            if let Some(view) = preview {
+                details["preview"] = serde_json::to_value(view)?;
+            }
+            return write_json(stdout, &details);
+        }
     }
-    write_json(stdout, &run)
+    write_json(stdout, &audit.run)
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -1094,7 +1128,9 @@ fn recover_run(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         confirmed_stopped,
-        "verify that the earlier provider processes stopped before recovery"
+        metaphor_factory::history::Refused::Confirmation(
+            "verify that the earlier provider processes stopped before recovery"
+        )
     );
     let store = Store::open_for_write(&config.database_path())?;
     let recovered = store.confirm_stopped_with_worker(id, config.unattended_worker.as_ref())?;

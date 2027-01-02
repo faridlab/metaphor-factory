@@ -69,6 +69,7 @@ mod preview;
 mod prompt_tests;
 mod proof;
 pub mod proposal;
+mod publication;
 pub mod questions;
 mod refactor;
 mod repair;
@@ -78,6 +79,7 @@ mod roles;
 mod routing;
 #[cfg(test)]
 mod routing_tests;
+mod scope;
 mod solutions;
 pub use resume::resume;
 mod review_copy;
@@ -788,6 +790,8 @@ impl Policy {
             self.document.timeout_seconds,
             crate::plan::Implementation {
                 flow: &self.flow,
+                blocking_severity: (!self.is_report())
+                    .then_some(self.document.review.blocking_severity),
                 route: self.route(),
                 attempts: if self.document.is_report() {
                     0
@@ -1153,7 +1157,10 @@ fn execute_with_dispatch(
     let (claim, progress, archive) = match dispatch {
         Dispatch::Resume(_) | Dispatch::Substitute => {
             let mut restart = resume::check_dispatch(store, input, item.status, dispatch)?;
-            restart.take_over(store, input, tracker)?;
+            let confirmed = matches!(dispatch, Dispatch::Resume(true));
+            crate::history::resume(store, input.run, confirmed, || {
+                restart.take_over(store, input, tracker)
+            })?;
             if restart.reviewed {
                 return restart.publish(store, tracker, input, cancel);
             }
@@ -1246,33 +1253,37 @@ fn finish_dispatch(
         && let Some((worker, path)) = pending.take()
         && let Err(cleanup) = worker.finish_recorded(&path)
     {
-        store.set_status(input.run, RunStatus::Interrupted)?;
-        return Err(WorkflowError::WorkerCleanup {
+        let error = WorkflowError::WorkerCleanup {
             outcome: "cancellation requested".into(),
             cleanup,
-        });
+        };
+        store.stop_workflow(input, RunStatus::Interrupted, &error)?;
+        return Err(error);
     }
     if let Err(WorkflowError::Store(error @ StoreError::Paused { .. })) = &run {
         store
             .record_limit_hold(input.run, &error.to_string())
             .map_err(StoreError::from)?;
     }
-    let issue = store.run(input.run)?.task.issue();
-    let (status, result) = publish_result(store, tracker, input, claim, issue, cancel, run);
+    let task = store.run(input.run)?.task;
+    let (status, result, reason) =
+        publish_result(store, tracker, input, claim, &task, cancel, run)?;
     let result = match pending {
         Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
         None => result,
     };
-    finish_run(store, input.run, claim, status, result)
+    finish_run(store, input, claim, status, result, reason.as_ref())
 }
 
 fn finish_run(
     store: &Store,
-    id: RunId,
+    input: &Inputs<'_>,
     claim: &crate::dit::Claim,
     status: RunStatus,
     mut result: Result<ReviewReady, WorkflowError>,
+    reason: Option<&crate::stop_reason::Reason>,
 ) -> Result<ReviewReady, WorkflowError> {
+    let id = input.run;
     if status != RunStatus::Interrupted && safety::check().is_err() {
         let reviewed = store
             .connection
@@ -1294,10 +1305,24 @@ fn finish_run(
         || (status == RunStatus::GateHeld
             && (store.plan_pending(id)? || store.pending_question(id)?.is_some()))
     {
-        store.hold_question(id, status)?;
+        store.hold_question(
+            id,
+            status,
+            result.as_ref().err().map(|error| (error, input.scanner())),
+        )?;
         return result;
     }
-    store.set_status(id, status)?;
+    if let Err(error) = &result {
+        if let Some(saved) =
+            reason.filter(|_| !matches!(error, WorkflowError::WorkerCleanup { .. }))
+        {
+            store.finish_with_reason(input, Some(claim), status, error, saved)?;
+        } else {
+            store.finish_error(input, Some(claim), status, error)?;
+        }
+    } else {
+        store.set_status(id, status)?;
+    }
     if !matches!(status, RunStatus::Interrupted | RunStatus::TrackerHeld) {
         // Owner decisions break a failure streak, even when stored as gate_held.
         let failure = match (&result, status) {
@@ -1355,27 +1380,47 @@ fn prepare_criteria(
     Ok(Some(task))
 }
 
+type Published = (
+    RunStatus,
+    Result<ReviewReady, WorkflowError>,
+    Option<crate::stop_reason::Reason>,
+);
+
 fn publish_result(
     store: &Store,
     tracker: &Tracker<'_>,
     input: &Inputs<'_>,
     claim: &crate::dit::Claim,
-    issue: std::num::NonZeroU32,
+    task: &crate::run::TaskRef,
     cancel: &AtomicBool,
     run: Result<ReviewReady, WorkflowError>,
-) -> (RunStatus, Result<ReviewReady, WorkflowError>) {
+) -> Result<Published, WorkflowError> {
     if run.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
-        return (RunStatus::Interrupted, run);
+        return Ok((RunStatus::Interrupted, run, None));
     }
     if safety::check().is_err() {
-        return (RunStatus::TrackerHeld, Err(WorkflowError::Cancelled));
+        return Ok((RunStatus::TrackerHeld, Err(WorkflowError::Cancelled), None));
     }
+    let mut saved = None;
+    let next_step;
     let disposition = match &run {
-        Ok(_) => Disposition::ReadyForReview,
+        Ok(ready) => Disposition::reviewed(publication::blocking(&ready.review), task),
         Err(WorkflowError::PlanPending) => Disposition::PlanPending,
         Err(WorkflowError::NeedsInput { comment, .. }) => Disposition::NeedsInput(comment),
         Err(WorkflowError::NotReproduced(_)) => Disposition::NotReproduced,
-        Err(_) => Disposition::Failed,
+        Err(error) => {
+            let failure = match store.workflow_reason(input, error) {
+                Ok(Some(reason)) => saved.insert(reason),
+                Ok(None) => return Err(WorkflowError::ProviderSwitched),
+                Err(cause) => return Ok((RunStatus::Failed, Err(cause.into()), None)),
+            };
+            next_step = crate::stop_reason::failure_action(failure.code, task, input.run);
+            Disposition::Failed {
+                code: failure.code,
+                reason: &failure.sentence,
+                next_step: &next_step,
+            }
+        }
     };
     let tested = run.as_ref().ok().map(|ready| &ready.tested);
     let recorded = tracker.record_result(store, claim, input.run, disposition, tested);
@@ -1385,7 +1430,7 @@ fn publish_result(
             check_completion(
                 store,
                 tracker,
-                issue,
+                task.issue(),
                 input,
                 (&ready.worktree, &ready.tested),
                 cancel,
@@ -1393,10 +1438,11 @@ fn publish_result(
         }
         Ok(ready)
     });
-    (
+    Ok((
         final_status(&run, &recorded),
         workflow_result(run, recorded),
-    )
+        saved,
+    ))
 }
 
 fn finish_worker(
@@ -1467,32 +1513,31 @@ fn final_status(
         (_, Err(_)) => RunStatus::TrackerHeld,
         (Ok(ready), Ok(())) if !ready.review.blocks_approval() => RunStatus::AwaitingApproval,
         (Ok(_), Ok(())) => RunStatus::ChangesRequired,
-        (Err(WorkflowError::NeedsInput { over_limit, .. }), Ok(())) => {
-            if *over_limit {
-                RunStatus::GateHeld
-            } else {
-                RunStatus::NeedsInput
-            }
+        (Err(error), Ok(())) => error_status(error),
+    }
+}
+
+fn error_status(error: &WorkflowError) -> RunStatus {
+    match error {
+        WorkflowError::NeedsInput {
+            over_limit: false, ..
+        } => RunStatus::NeedsInput,
+        error if error.cancelled() => RunStatus::Cancelled,
+        WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. })) => {
+            RunStatus::Interrupted
         }
-        (Err(error), Ok(())) if error.cancelled() => RunStatus::Cancelled,
-        (
-            Err(WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. }))),
-            Ok(()),
-        ) => RunStatus::Interrupted,
-        (
-            Err(
-                WorkflowError::Store(StoreError::Limit(_) | StoreError::Paused { .. })
-                | WorkflowError::GateHeld(_)
-                | WorkflowError::PlanPending
-                | WorkflowError::ReviewHeld(_)
-                | WorkflowError::Secret(_)
-                | WorkflowError::Gate(GateError::Secret(_))
-                | WorkflowError::Approval(ApprovalError::Secret(_)),
-            ),
-            Ok(()),
-        ) => RunStatus::GateHeld,
-        (Err(WorkflowError::NotReproduced(_)), Ok(())) => RunStatus::NotReproduced,
-        (Err(_), Ok(())) => RunStatus::Failed,
+        WorkflowError::Store(StoreError::Limit(_) | StoreError::Paused { .. })
+        | WorkflowError::NeedsInput {
+            over_limit: true, ..
+        }
+        | WorkflowError::GateHeld(_)
+        | WorkflowError::PlanPending
+        | WorkflowError::ReviewHeld(_)
+        | WorkflowError::Secret(_)
+        | WorkflowError::Gate(GateError::Secret(_))
+        | WorkflowError::Approval(ApprovalError::Secret(_)) => RunStatus::GateHeld,
+        WorkflowError::NotReproduced(_) => RunStatus::NotReproduced,
+        _ => RunStatus::Failed,
     }
 }
 
@@ -1532,54 +1577,6 @@ fn claim_for_dispatch(
     }
 }
 
-impl Store {
-    fn publish_held(
-        &self,
-        tracker: &Tracker<'_>,
-        identity: String,
-        run: RunId,
-        tested: Option<&Revision>,
-    ) -> Result<(), WorkflowError> {
-        safety::check()?;
-        let question = self
-            .pending_question(run)?
-            .map(|q| q.comment())
-            .or(self.instruction_question(run)?);
-        if let Tracker::Shared(shared) = tracker {
-            let disposition = if tested.is_some() {
-                Disposition::ReadyForReview
-            } else if let Some(comment) = &question {
-                Disposition::NeedsInput(comment)
-            } else if self.held_result(run)? {
-                Disposition::OwnerStopped
-            } else if self.not_reproduced(run).map_err(StoreError::from)? {
-                Disposition::NotReproduced
-            } else if self.plan_pending(run)? {
-                Disposition::PlanPending
-            } else {
-                Disposition::Failed
-            };
-            shared.resume_result(identity, run, tested, disposition)?;
-        } else {
-            let actor = self
-                .connection
-                .query_row(
-                    "SELECT actor FROM held_results WHERE run_id=?1
-                     UNION ALL SELECT actor FROM run_checkpoints WHERE run_id=?1 LIMIT 1",
-                    [run.get()],
-                    |row| row.get(0),
-                )
-                .map_err(StoreError::from)?;
-            let claim = crate::dit::Claim {
-                actor,
-                issue_id: identity,
-            };
-            tracker.resume_local(self, &claim, run, tested, question.as_deref())?;
-        }
-        Ok(())
-    }
-}
-
 /// Publish a failed shared dispatch without preparing or running providers.
 ///
 /// # Errors
@@ -1615,20 +1612,24 @@ pub fn resume_failure(
         return Err(WorkflowError::Cancelled);
     }
     store.publish_held(tracker, identity, run, None)?;
-    let status = if store.cancel_requested(run)? {
+    let held = store.held_status(run)?;
+    let status = if store.cancel_requested(run)? || held == Some(RunStatus::Cancelled) {
         RunStatus::Cancelled
     } else if let Some(record) = store.pending_question(run)? {
-        store.hold_question(run, record.status())?;
+        store.hold_question(run, record.status(), None)?;
         return Ok(());
     } else if store.instruction_question(run)?.is_some() {
-        store.hold_question(run, RunStatus::NeedsInput)?;
+        store.hold_question(run, RunStatus::NeedsInput, None)?;
         return Ok(());
     } else if store.not_reproduced(run).map_err(StoreError::from)? {
         RunStatus::NotReproduced
     } else if store.plan_pending(run)? {
-        store.hold_question(run, RunStatus::GateHeld)?;
+        store.hold_question(run, RunStatus::GateHeld, None)?;
         return Ok(());
-    } else if store.has_dependency_hold(run)? || store.audit(run)?.limit_hold.is_some() {
+    } else if held == Some(RunStatus::GateHeld)
+        || store.has_dependency_hold(run)?
+        || store.audit(run)?.limit_hold.is_some()
+    {
         RunStatus::GateHeld
     } else {
         RunStatus::Failed
@@ -1678,7 +1679,7 @@ pub fn resume_review(
         }
         restart.take_over(store, input, tracker)?;
     }
-    store.check_workflow(input.run, input.policy)?;
+    store.check_stored_workflow(input.run, input.policy)?;
     resume_review_locked(store, tracker, input, cancel)
 }
 
@@ -1717,7 +1718,6 @@ fn resume_review_locked(
     let identity = store
         .issue_binding(input.run)?
         .ok_or(StoreError::IssueBinding)?;
-    store.publish_held(tracker, identity, input.run, Some(&tested))?;
     let unresolved = crate::finding_decisions::unresolved(
         &store.connection,
         attempt,
@@ -1726,6 +1726,12 @@ fn resume_review_locked(
         findings,
     )
     .map_err(StoreError::from)?;
+    if let Err(error) =
+        store.publish_held(tracker, identity, input.run, Some((&tested, unresolved)))
+    {
+        store.finish_error(input, None, RunStatus::TrackerHeld, &error)?;
+        return Err(error);
+    }
     if input.policy.document.metaphor_done
         && !store.completion_satisfied(input.run, tested.as_str())?
     {
@@ -1738,21 +1744,7 @@ fn resume_review_locked(
             (checkout, &tested),
             cancel,
         ) {
-            if safety::check().is_err() {
-                store.set_status(input.run, RunStatus::TrackerHeld)?;
-                return Err(WorkflowError::Cancelled);
-            }
-            match error {
-                WorkflowError::Cancelled => store.set_status(input.run, RunStatus::Cancelled)?,
-                WorkflowError::Gate(GateError::Execution(ExecutionError::Cleanup { .. })) => {
-                    store.set_status(input.run, RunStatus::Interrupted)?;
-                }
-                WorkflowError::GateHeld(_) | WorkflowError::Gate(GateError::Secret(_)) => {
-                    store.set_status(input.run, RunStatus::GateHeld)?;
-                }
-                _ => {}
-            }
-            return Err(error);
+            return resume::completion_stop(store, input, error);
         }
     }
     let status = if unresolved == 0 {
@@ -2011,6 +2003,11 @@ fn stages(
             step.resuming = true;
             round.number = step.number;
             round.history = history;
+            if archive && recheck && step.implementation.is_none() {
+                // Persist the new writer's scope history before its first attempt
+                // consumes the pending switch, in case that attempt is interrupted.
+                step.save(&round)?;
+            }
             step
         } else {
             resume::Progress::initial(&round, task[input.task.len()..].to_owned())?
@@ -2244,7 +2241,8 @@ impl Candidate {
             .find(|path| step.protected.contains(*path))
         {
             return Err(WorkflowError::GateHeld(format!(
-                "protected check or policy changed: {}",
+                "{}{}",
+                crate::stop_reason::gate::CHECK,
                 path.display()
             )));
         }
@@ -2276,8 +2274,9 @@ impl Candidate {
         let signature = repair::signature(&failure, &self.patch);
         if step.previous.as_ref() == Some(&signature) {
             return Err(WorkflowError::GateHeld(format!(
-                "{} (repeated failure and unchanged diff)",
-                failure.name
+                "{}{}",
+                failure.name,
+                crate::stop_reason::gate::REPEATED
             )));
         }
         step.previous = Some(signature);
@@ -2585,16 +2584,11 @@ impl Round<'_> {
         &mut self,
         adapter: &mut impl Adapter,
         prompt: &context::Context,
-        step: &resume::Progress,
+        step: &mut resume::Progress,
     ) -> Result<(Changes, RecordedAttempt), WorkflowError> {
-        safety::check()?;
         let policy = &self.input.policy.document;
-        self.input
-            .scanner()
-            .check("implementation prompt", &prompt.prompt)?;
+        let report = self.scoped_report(adapter, prompt, step)?;
         let parent = &step.parent;
-        let report = self.invoke(adapter, prompt, step, None)?;
-        self.check_owner()?;
         let (question, assumptions) = questions::parse(self.input, report.output())?;
         let subject = policy
             .commit_subject
@@ -2690,19 +2684,13 @@ impl Round<'_> {
         let limit = input.policy.document.attempts;
         for attempt in 1..=limit {
             store.ensure_current(input.run)?;
-            if let Some(tree) = &step.held_tree {
-                questions::restore(checkout.path(), parent, tree)?;
-            } else if self.number.is_some()
-                || input.policy.document.bugfix.is_some()
-                || input.policy.document.refactor.is_some()
-            {
-                verify_revision(checkout.path(), parent)?;
-            }
+            self.prepare_attempt(step)?;
             let paths = test_paths.unwrap_or(&input.policy.document.write_paths);
             let targets =
                 checkout.link_targets(step.held_tree.as_ref().unwrap_or(parent), paths)?;
             input.policy.recheck_skills(Role::Implement)?;
-            let (extra, kind) = self.solution_context(prompt, test_paths.is_none(), attempt)?;
+            let (extra, kind) =
+                self.solution_context(prompt, test_paths.is_none(), attempt, step)?;
             let current = extra.as_ref().unwrap_or(prompt);
             let result = store.execute_round(
                 input.run,
@@ -2717,7 +2705,10 @@ impl Round<'_> {
                 AttemptOptions {
                     templates: current.snapshot.templates.clone(),
                     kind,
-                    ..self.attempt_options(Role::Implement, test_paths.is_none() && attempt == 1)
+                    ..self.attempt_options(
+                        Role::Implement,
+                        test_paths.is_none() && attempt == 1 && !step.scope_repair,
+                    )
                 },
             );
             match result {
@@ -2736,7 +2727,7 @@ impl Round<'_> {
                         ),
                     ),
                 ) => {
-                    if attempt == limit || input.worker.is_some() {
+                    if step.scope_repair || attempt == limit || input.worker.is_some() {
                         return Err(WorkflowError::Exhausted(error));
                     }
                     checkout.verify_targets(&targets)?;

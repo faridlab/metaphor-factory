@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 use super::{
     LocalLease, Operator, Store, digest, extensions, model_policy, private_dir, release, safety,
 };
-use crate::secret_scan::Scanner;
+use crate::{
+    history::{self, Refused},
+    secret_scan::Scanner,
+};
 
 mod orcargo;
 pub(crate) mod probe;
@@ -134,7 +137,10 @@ fn confirm(expected: &str) -> Result<()> {
     eprintln!("Type {expected} to confirm");
     let mut answer = String::new();
     std::io::BufReader::new(std::io::stdin().lock().take(128)).read_line(&mut answer)?;
-    ensure!(answer.trim_end() == expected, "operation was not confirmed");
+    ensure!(
+        answer.trim_end() == expected,
+        Refused::Confirmation("operation was not confirmed")
+    );
     safety::check()?;
     Ok(())
 }
@@ -148,17 +154,17 @@ impl Target {
     ) -> Result<Release> {
         let settings = repositories
             .get(&self.repository)
-            .context("missing release configuration")?;
+            .context(Refused::Evidence("missing release configuration"))?;
         let view = settings.for_deployment(&self.repository, expected, operator)?;
         ensure!(
             view["verified"] == true && view["approval"].is_object(),
-            "published proof required"
+            Refused::Evidence("published proof required")
         );
         let record = &view["record"];
         let [major, minor, patch]: [u32; 3] = serde_json::from_value(record["base"].clone())?;
         let gates = record["checks"]["gates"]
             .as_array()
-            .context("missing full checks")?;
+            .context(Refused::Evidence("missing full checks"))?;
         let migration = gates
             .iter()
             .find(|gate| gate["name"] == crate::workflow::migrations::NAME)
@@ -230,32 +236,72 @@ impl Action {
         let store = Store::open_for_write(&operator.state.join("factory.sqlite3"))?;
         let _scope = safety::for_store(&store)?;
         let _lease = store.lock_orcargo().context("busy Orcargo environment")?;
-        match self {
-            Self::Back { digest, .. } => return session.back(digest, confirm),
-            Self::Settle { digest, reason, .. } => return session.settle(digest, reason, confirm),
-            Self::Show { .. } => return session.show(),
-            _ => {}
+        if let Some(view) = self.inspect(&session, &store)? {
+            return Ok(view);
         }
-        if session.pending()? {
-            return session.show();
-        }
-        let expected = match self {
-            Self::Start { release, .. } | Self::Approve { release, .. } => Some(release.as_str()),
-            _ => None,
+
+        history::deploy(&store, self, name, |start| {
+            // Interactive operations check their receipts before asking for confirmation.
+            let confirmed = |expected: &str| {
+                confirm(expected)?;
+                start()
+            };
+            match self {
+                Self::Back { digest, .. } => return session.back(digest, confirmed),
+                Self::Settle { digest, reason, .. } => {
+                    return session.settle(digest, reason, confirmed);
+                }
+                _ => {}
+            }
+            let expected = match self {
+                Self::Start { release, .. } | Self::Approve { release, .. } => {
+                    Some(release.as_str())
+                }
+                _ => None,
+            };
+            let proof = config
+                .verify(repositories, expected, operator)
+                .map_err(|error| {
+                    history::verification_error(
+                        &error,
+                        "check release approval, tag and published files with release verify",
+                    )
+                })?;
+            if let Self::Approve {
+                operator: owner, ..
+            } = self
+            {
+                return session.approve(&proof, store.approval_operator(owner)?, confirmed);
+            }
+            if config.kind == Kind::Production {
+                return session.start(&proof, false, confirmed);
+            }
+            start()?;
+            session.start(&proof, matches!(self, Self::Practise { .. }), confirm)
+        })
+    }
+
+    fn inspect(&self, session: &Session<'_>, store: &Store) -> Result<Option<Value>> {
+        let current = session.current()?;
+        let inspect = match self {
+            Self::Show { .. } => true,
+            Self::Back { .. } => current
+                .as_ref()
+                .is_some_and(|r| matches!(r.phase, Phase::Returning | Phase::Drilling)),
+            Self::Settle { .. } => false,
+            _ => current.as_ref().is_some_and(|r| r.phase.pending()),
         };
-        let proof = config
-            .verify(repositories, expected, operator)
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "check release approval, tag and published files with release verify"
-                )
-            })?;
-        if let Self::Approve {
-            operator: owner, ..
-        } = self
-        {
-            return session.approve(&proof, store.approval_operator(owner)?, confirm);
+        if inspect {
+            let view = session.show()?;
+            if let Some(before) = current
+                && before.phase.pending()
+                && let Some(after) = session.current()?
+            {
+                history::reconcile(store, session.name, &before.view()?, &after.view()?)?;
+            }
+            return Ok(Some(view));
         }
-        session.start(&proof, matches!(self, Self::Practise { .. }), confirm)
+
+        Ok(None)
     }
 }

@@ -177,6 +177,7 @@ metaphor-factory watch off --reason "Service retired"
 ```
 
 This silences the alarm and closes incidents without claiming recovery.
+It is recorded in the [protected history](protected-history.md).
 Pending tracker work resumes on the next run. The emergency `stop --all`
 keeps polling, evidence reads, status and notices available. It holds
 tracker writes and model calls until `start --all`. The queue stop holds

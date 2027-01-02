@@ -57,7 +57,11 @@ The value is an absolute ceiling. Usage still counts toward everyone else's tota
 
 Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
 
-Structured provider rejections start a shared pause of 5 seconds. Repeated rejections double the pause up to 300 seconds. A successful call after expiry resets it. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
+A provider rate limit during a role or compatibility check pauses every entry using that adapter. The pause starts at 5 seconds and doubles on repeat rejections, up to 300 seconds. A Codex plan or model usage limit, exhausted workspace credits, a workspace spend cap or exhausted API quota starts at 300 seconds.
+
+Codex can report these limits, HTTP 429 or a stream rate limit as plain text in an error or failed turn. Unknown wording stays a failed attempt. Only a [recognized stream delay](provider-fallback.md#rate-limits) in seconds can raise the minimum pause, up to 300 seconds. Codex prints plan clocks in its own local time without a zone. A container may use a different zone, and midnight or daylight saving changes can make the time ambiguous.
+
+A successful call after expiry resets the backoff. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
 
 ## Execution boundaries
 

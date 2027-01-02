@@ -276,6 +276,13 @@ impl Store {
                 self.approval_operator(operator)?
             ],
         )?;
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("removal-approval", run)
+                .revision(base.as_str())
+                .decision("approved")
+                .details(serde_json::json!({"operator":operator,"report":report,"digest":hash})),
+        )?;
         tx.commit()?;
         Ok(())
     }

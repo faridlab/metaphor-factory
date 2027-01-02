@@ -1,0 +1,1 @@
+The previous pass left its work uncommitted in this worktree and changed the listed files outside the write scope. First inspect the existing changes and keep the finished work inside the write scope. Restore each named existing file to its content at revision {{revision}} and delete each named new file. Do not commit. Return the complete report again in the requested format.

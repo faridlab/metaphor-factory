@@ -26,6 +26,8 @@ pub struct Report {
     dry_run: bool,
     bytes: u64,
     paths: Vec<Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_details: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -190,7 +192,22 @@ pub(crate) fn held_work(
 /// # Errors
 /// Returns an error if the state directory or run database cannot be safely read.
 pub fn run(state: &Path, days: Option<u32>, apply: bool) -> Result<Report> {
+    with_history(state, days, apply, None)
+}
+
+/// Include private history documents when the operator configured their retention.
+///
+/// # Errors
+/// Returns an error if cleanup or history cannot be accessed safely.
+pub fn with_history(
+    state: &Path,
+    days: Option<u32>,
+    apply: bool,
+    settings: Option<&crate::history::Retention>,
+) -> Result<Report> {
+    let mut history = crate::history::Cleanup::default();
     let mut report = Report {
+        history_details: settings.map(|_| 0),
         dry_run: !apply,
         bytes: 0,
         paths: Vec::new(),
@@ -241,8 +258,9 @@ pub fn run(state: &Path, days: Option<u32>, apply: bool) -> Result<Report> {
             checkout: root.join("worktrees").join(&name),
             artifacts: root.join("artifacts").join(name),
         };
-        cleanup.process(&mut report);
+        cleanup.process(&mut report, &mut history);
     }
+    report.history_details = history.complete(&store, settings, apply)?;
     Ok(report)
 }
 
@@ -271,7 +289,7 @@ struct Eligible {
 }
 
 impl Cleanup<'_> {
-    fn process(&self, report: &mut Report) {
+    fn process(&self, report: &mut Report, history: &mut crate::history::Cleanup) {
         let _lease = match self.store.lock_existing_workflow(self.id) {
             Ok(lease) => lease,
             Err(error) => {
@@ -294,7 +312,7 @@ impl Cleanup<'_> {
             }
         };
         if eligible.common.is_some() {
-            let result = self.clean_worktree(report.dry_run);
+            let result = self.clean_worktree(report.dry_run, history);
             match result {
                 Ok(bytes) => {
                     report.selected(self.id, self.checkout.clone(), eligible.reason, bytes);
@@ -309,7 +327,7 @@ impl Cleanup<'_> {
             }
         }
         for log in logs {
-            match self.clean_log(&log, report.dry_run) {
+            match self.clean_log(&log, report.dry_run, history) {
                 Ok(bytes) => report.selected(self.id, log.path, eligible.reason, bytes),
                 Err(error) => report.keep(self.id, log.path, &error.to_string()),
             }
@@ -585,7 +603,7 @@ impl Cleanup<'_> {
         Ok(common.to_path_buf())
     }
 
-    fn clean_worktree(&self, dry_run: bool) -> Result<u64> {
+    fn clean_worktree(&self, dry_run: bool, history: &mut crate::history::Cleanup) -> Result<u64> {
         let device = fs::symlink_metadata(&self.checkout)?.dev();
         let bytes = tree_bytes(&self.checkout, device)?;
         if !dry_run {
@@ -593,19 +611,21 @@ impl Cleanup<'_> {
                 .inspect()?
                 .common
                 .context("worktree disappeared before cleanup")?;
-            git(
-                self.root,
-                &common,
-                None,
-                &[
-                    "worktree",
-                    "remove",
-                    "--",
-                    self.checkout
-                        .to_str()
-                        .context("worktree path is not UTF-8")?,
-                ],
-            )?;
+            history.remove(&self.store.path, || {
+                git(
+                    self.root,
+                    &common,
+                    None,
+                    &[
+                        "worktree",
+                        "remove",
+                        "--",
+                        self.checkout
+                            .to_str()
+                            .context("worktree path is not UTF-8")?,
+                    ],
+                )
+            })?;
         }
         Ok(bytes)
     }
@@ -702,7 +722,12 @@ impl Cleanup<'_> {
         Ok(outputs)
     }
 
-    fn clean_log(&self, log: &Log, dry_run: bool) -> Result<u64> {
+    fn clean_log(
+        &self,
+        log: &Log,
+        dry_run: bool,
+        history: &mut crate::history::Cleanup,
+    ) -> Result<u64> {
         let meta = inside(self.root, &log.path)?.context("named log disappeared")?;
         ensure!(meta.is_file(), "named log is not a regular file");
         ensure!(
@@ -724,7 +749,9 @@ impl Cleanup<'_> {
                     && latest.modified()? == meta.modified()?,
                 "named log changed before cleanup"
             );
-            unlinkat(&folder, name, UnlinkatFlags::NoRemoveDir)?;
+            history.remove(&self.store.path, || {
+                Ok(unlinkat(&folder, name, UnlinkatFlags::NoRemoveDir)?)
+            })?;
         }
         Ok(file_bytes(&meta))
     }

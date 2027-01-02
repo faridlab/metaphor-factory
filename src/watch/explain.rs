@@ -14,6 +14,7 @@ use crate::run::{RunId, RunStatus};
 use crate::secret_scan::Scanner;
 use crate::store::{AttemptKind, AttemptOptions, StoreError};
 use crate::supervisor::ExecutionError;
+use crate::workflow::WorkflowError;
 
 pub(super) const WARNING: &str =
     "An estimate by a model from untrusted logs. Not verified. Nothing was carried out.";
@@ -157,13 +158,12 @@ pub(super) fn validate(text: &str, sources: &Sources) -> Result<Value> {
 }
 
 pub(super) fn reason(error: &anyhow::Error) -> &'static str {
-    if matches!(
-        error.downcast_ref::<crate::workflow::WorkflowError>(),
-        Some(crate::workflow::WorkflowError::UnknownProvider(_))
-    ) {
-        return "provider missing";
-    }
-    match error.downcast_ref::<StoreError>() {
+    let cause = match error.downcast_ref::<WorkflowError>() {
+        Some(WorkflowError::UnknownProvider(_)) => return "provider missing",
+        Some(WorkflowError::Store(error)) => Some(error),
+        _ => error.downcast_ref::<StoreError>(),
+    };
+    match cause {
         Some(StoreError::RecoveryRequired) => "local run needs recovery",
         Some(StoreError::Limit(_) | StoreError::Paused { .. }) => "provider limited",
         Some(StoreError::Execution(ExecutionError::Protocol(error))) => match error {
@@ -206,16 +206,19 @@ impl Call<'_> {
         let _lease = self.store.lock_workflow(run)?;
         let _context = safety::for_run(run);
         self.store.set_status(run, RunStatus::Checking)?;
-        let reply = self.execute(agent, run);
-        self.store.set_status(
-            run,
-            if reply.is_ok() {
-                RunStatus::ReportReady
-            } else {
-                RunStatus::Failed
+        let error = match self.execute(agent, run) {
+            Ok(reply) => {
+                self.store.set_status(run, RunStatus::ReportReady)?;
+                return Ok(reply);
+            }
+            Err(error) => match error.downcast::<StoreError>() {
+                Ok(error) => WorkflowError::Store(error),
+                Err(error) => error.downcast().unwrap_or(WorkflowError::InvalidReport),
             },
-        )?;
-        reply
+        };
+        self.store
+            .stop_with_error(run, RunStatus::Failed, &error, Scanner::default())?;
+        Err(error.into())
     }
 
     fn execute(&self, config: &Responder, run: RunId) -> Result<Value> {

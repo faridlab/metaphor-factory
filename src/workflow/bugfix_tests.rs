@@ -68,6 +68,9 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
         prompts: std::cell::RefCell::default(),
     };
     let result = exercise(&store, &input, &mut provider, &mut reviewer)?;
+    for prompt in provider.prompts.borrow().iter() {
+        assert!(prompt.contains(r#"Write scope: ["tests","answer"]"#));
+    }
     if scripts.contains(&"interrupt") || scripts.contains(&"reuse") {
         let gates: u32 = store.connection.query_row(
             "SELECT count(*) FROM attempt_events WHERE name='gate_finished'",
@@ -96,7 +99,11 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
             assert_eq!(git::status(&checkout)?.len(), 0);
         }
     }
-    if repairs > 0 {
+    if scripts.len() == 3 && scripts[1].ends_with("touch outside") {
+        assert!(provider.prompts.borrow()[2].contains(r#"["outside"]"#));
+    } else if matches!(scripts, ["outside"]) {
+        assert_eq!(provider.prompts.borrow().len(), 1);
+    } else if repairs > 0 {
         assert!(provider.prompts.borrow()[1].contains("passed on the base"));
     }
     Ok(())
@@ -150,6 +157,19 @@ fn check_proofs(
 #[test]
 fn proves_the_same_test_before_and_after_the_fix() -> Result<()> {
     scenario(&[TEST, FIX], 0, "ok")
+}
+
+#[test]
+fn scope_repair_repeats_the_strict_fix_report() -> Result<()> {
+    scenario(
+        &[
+            TEST,
+            "echo 42 >answer; touch outside",
+            "echo 42 >answer; rm outside",
+        ],
+        1,
+        "ok",
+    )
 }
 
 #[test]
@@ -208,5 +228,6 @@ fn interrupted_fix_resumes_at_the_proven_test() -> Result<()> {
 #[test]
 fn test_step_rejects_production_edits_and_oversized_reports() -> Result<()> {
     scenario(&["outside"], 0, "outside the approved paths")?;
+    scenario(&["outside"], 2, "outside the approved paths")?;
     scenario(&["too long"], 0, "not proven")
 }

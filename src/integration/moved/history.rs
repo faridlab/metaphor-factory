@@ -51,6 +51,7 @@ impl Decision {
     }
 
     pub(super) fn insert(&self, db: &Connection, run: RunId, attempt: i64) -> Result<()> {
+        let tx = crate::history::immediate(db)?;
         db.execute(
             "INSERT INTO integration_rechecks(run_id,attempt_id,approved_revision,approved_base,
             target_revision,final_revision,outcome,patch_id,detail,exception_operator,skipped_run)
@@ -69,6 +70,15 @@ impl Decision {
                 self.skipped_run
             ],
         )?;
+        if let Some(operator) = &self.exception_operator {
+            crate::history::append(
+                &tx,
+                &crate::history::Entry::run("out-of-order", run)
+                    .revision(self.approved_revision.as_str())
+                    .details(serde_json::json!({"operator":operator,"skipped":self.skipped_run})),
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }
