@@ -245,6 +245,9 @@ fn workflow_tests_gates_review_approval_retry_and_cancellation() -> Result<()> {
             _ => anyhow::bail!("unexpected fixture case"),
         }
         let status = command(&issues, "dit", &["issue", "show", &format!("#{number}")])?;
+        if let Some(stop) = store.audit(record.id)?.stop {
+            assert!(status.contains(&stop.reason));
+        }
         assert!(status.contains(if expected == "review" {
             "status: done"
         } else {
@@ -481,6 +484,11 @@ fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
         &AtomicBool::new(false),
     )?;
     assert!(ready.review.blocks_approval());
+    let history = command(&issues, "dit", &["issue", "show", "#1"])?;
+    assert!(history.contains("status: review"));
+    assert!(history.contains("blocking finding") && history.contains(ready.tested.as_str()));
+    assert!(!history.contains("ready for review"));
+    assert_eq!(store.audit(run.id)?.run.status.as_str(), "changes_required");
     assert!(matches!(
         store.approve(run.id, ready.tested.clone(), "fixture"),
         Err(metaphor_factory::approval::ApprovalError::Unresolved(_))
@@ -883,6 +891,11 @@ fn with_fixture_tracker(test: &str, cases: fn() -> Result<()>) -> Result<()> {
     fs::write(
         &dit,
         r#"#!/bin/sh
+if test -f scenario && test "$(cat scenario)" = publish-retry; then
+    if test "$3" = comment; then printf '%s\n' "$5" >>../comments; fi
+    if test "$1 $2" = "issue show"; then cat ../comments; fi
+    if test "$5" = status=review && test ! -e retried; then touch retried; exit 1; fi
+fi
 if test -f scenario && test "$(cat scenario)" = questions && test "$3" = comment; then printf '%s\n' "$5" >>../comments; fi
 if test -f scenario && test "$(cat scenario)" = hidden; then printf '%s\n' "$@" >>../dit-calls; fi
 if test -f fail-status && test "$5" = status=todo; then mv fail-status retried; exit 1; fi
@@ -1061,7 +1074,8 @@ fn repair_cases() -> Result<()> {
         "gates":[{"name":"slow","operation":{"kind":"native","program":"sleep","args":["10"]}}]
     }))?)?;
     exercise_repair("timeout", &timeout, &[1])?;
-    for case in ["scope", "rename", "delete", "weaken", "edit", "config"] {
+    exercise_repair("scope", &fail, &[1, 2, 2])?;
+    for case in ["rename", "delete", "weaken", "edit", "config"] {
         exercise_repair(case, &fail, &[1, 2])?;
     }
     exercise_repair(
@@ -1436,6 +1450,13 @@ fn console_patch_explains_when_no_patch_was_recorded() -> Result<()> {
     assert!(!output.status.success());
     let error = String::from_utf8(output.stderr)?;
     assert!(error.contains("No patch recorded for run 1."), "{error}");
+    fs::create_dir_all(root.join("worktrees/run-1"))?;
+    let output = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+        .current_dir(root)
+        .args(["--config", "config.json", "console", "patch", "1"])
+        .output()?;
+    let error = String::from_utf8(output.stderr)?;
+    assert!(error.contains("not committed") && error.contains("worktrees/run-1"));
     Ok(())
 }
 
@@ -1991,6 +2012,7 @@ fn bounded_review_repairs() -> Result<()> {
             "unchanged",
             "budget",
             "entry-budget",
+            "publish-retry",
             "dependency",
             "same",
             "off",
@@ -2031,6 +2053,17 @@ echo '{result}'
     }]))?)
 }
 
+fn dual_role_fixture(root: &Path) -> Result<()> {
+    // Simulate a dual-role adapter without granting either CLI another role.
+    rusqlite::Connection::open(root.join("factory.sqlite3"))?.execute_batch(
+            "CREATE TRIGGER dual_role AFTER INSERT ON attempt_profiles BEGIN
+                UPDATE attempt_profiles SET adapter='fixture' WHERE attempt_id=NEW.attempt_id;
+                UPDATE attempt_models SET requested_model='model-' || NEW.attempt_id WHERE attempt_id=NEW.attempt_id;
+            END;"
+        )?;
+    Ok(())
+}
+
 fn exercise_review_rounds(case: &str) -> Result<()> {
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();
@@ -2061,18 +2094,16 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
         .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
         .id;
     let policy = review_round_policy(
-        if case == "off" { 0 } else { 3 },
+        if matches!(case, "off" | "publish-retry") {
+            0
+        } else {
+            3
+        },
         u8::from(matches!(case, "gate" | "spent" | "cycle")),
     )?;
     let cancel = AtomicBool::new(false);
     if case == "same" {
-        // Simulate a dual-role adapter without granting either CLI another role.
-        rusqlite::Connection::open(root.join("factory.sqlite3"))?.execute_batch(
-            "CREATE TRIGGER dual_role AFTER INSERT ON attempt_profiles BEGIN
-                UPDATE attempt_profiles SET adapter='fixture' WHERE attempt_id=NEW.attempt_id;
-                UPDATE attempt_models SET requested_model='model-' || NEW.attempt_id WHERE attempt_id=NEW.attempt_id;
-            END;"
-        )?;
+        dual_role_fixture(root)?;
     }
     let input = Inputs {
         run,
@@ -2120,6 +2151,10 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
         )
     };
     assert_eq!(metaphor_factory::safety::reason(root), None, "{case}");
+    if case == "publish-retry" {
+        assert!(matches!(result, Err(WorkflowError::Dit(_))));
+        return retry_changes_required(&store, &tracker, &input);
+    }
     if case == "cycle" {
         assert!(
             matches!(&result, Err(WorkflowError::ReviewHeld(reason)) if reason.contains("repeated"))
@@ -2129,6 +2164,25 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
         assert!(!dir.join("gate-0.json").exists());
     }
     check_review_rounds(case, root, &store, run, result)
+}
+
+fn retry_changes_required(store: &Store, tracker: &Tracker<'_>, input: &Inputs<'_>) -> Result<()> {
+    let run = input.run;
+    let before = store.audit(run)?;
+    assert_eq!(before.run.status.as_str(), "tracker_held");
+    let stop = before.stop.unwrap();
+    assert_eq!(stop.code, "tracker");
+    assert!(stop.next_step.contains("run execute 1"));
+    let revision = workflow::resume_review(store, tracker, input, &AtomicBool::new(false))?;
+    let after = store.audit(run)?;
+    assert_eq!(after.run.status.as_str(), "changes_required");
+    assert_eq!(before.attempts.len(), after.attempts.len());
+    let note = fs::read_to_string(input.state_dir.join("comments"))?;
+    assert_eq!(note.matches("requires changes").count(), 1);
+    assert!(note.contains(&after.stop.unwrap().reason));
+    assert!(note.contains(revision.as_str()));
+    assert!(!note.contains("wrong answer"));
+    Ok(())
 }
 
 fn owner_hold_watchdog(root: &Path, case: &str) -> Result<Option<metaphor_factory::safety::Scope>> {
@@ -2561,6 +2615,7 @@ impl Adapter for Planner {
         assert_eq!(request.role, Role::Review);
         assert!(request.prompt.contains("untrusted"));
         let output = if self.planning {
+            assert!(request.prompt.contains("Write scope: "));
             assert!(request.prompt.contains("Update the answer"));
             if self.proposal["estimated_lines"] == 1500 {
                 assert!(request.prompt.contains("500") && request.prompt.contains("slices"));
@@ -2832,7 +2887,14 @@ fn decide_fixture_plan(
     run: metaphor_factory::run::RunId,
     case: &str,
 ) -> Result<()> {
-    let plan = store.audit(run)?.technical_plan.unwrap();
+    let audit = store.audit(run)?;
+    let plan = audit.technical_plan.unwrap();
+    let next = audit.stop.unwrap().next_step;
+    assert!(
+        next.contains("console approve")
+            && next.contains(&plan.digest)
+            && next.contains(base.as_str())
+    );
     assert!(
         store
             .decide_plan(
@@ -3313,11 +3375,110 @@ printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","ou
 }
 
 #[test]
+fn retry_publishes_the_saved_failure_once() -> Result<()> {
+    const OUTSIDE: &str = r#"cat >/dev/null; touch other; printf '%s\n' '{"event":"started","session":"implementation"}' '{"event":"completed","output":"updated"}'"#;
+    const SECRET: &str = r#"cat >/dev/null; printf 'ghp_%032d\n' 17 > answer.txt; printf '%s\n' '{"event":"started","session":"implementation"}' '{"event":"completed","output":"updated"}'"#;
+    with_fixture_tracker("retry_publishes_the_saved_failure_once", || {
+        for (script, gate, code, status) in [
+            (OUTSIDE, "true", "outside_paths", "failed"),
+            (CHANGE, "false", "gate", "gate_held"),
+            (SECRET, "true", "secret", "gate_held"),
+            ("cat >/dev/null; exit 1", "true", "provider", "failed"),
+        ] {
+            let (fixture, base, _) = question_fixture("retry")?;
+            let root = fixture.path().canonicalize()?;
+            let source = root.join("source");
+            fs::write(source.join("scenario"), "publish-retry")?;
+            let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+            let tracker = Tracker::Checkout(&source);
+            let run = "1".parse()?;
+            let cancel = AtomicBool::new(false);
+            let result = workflow::execute(
+                &store,
+                &tracker,
+                &Inputs {
+                    run,
+                    source: &source,
+                    workspace_root: &root,
+                    expected_base: &base,
+                    scope: Path::new("."),
+                    state_dir: &root,
+                    environment: "fixture",
+                    task: "Update the answer",
+                    brief: None,
+                    policy: &policy(gate)?,
+                    orcargo: None,
+                    worker: None,
+                },
+                &mut FixtureProvider {
+                    script,
+                    cancel_on_start: None,
+                },
+                &mut FixtureProvider {
+                    script: REVIEW,
+                    cancel_on_start: None,
+                },
+                &cancel,
+            );
+            assert!(
+                matches!(result, Err(WorkflowError::TrackerUpdate { .. })),
+                "{code}"
+            );
+            let before = store.audit(run)?;
+            assert_eq!(before.run.status.as_str(), "tracker_held");
+            let saved = before.stop.unwrap();
+            assert_eq!(saved.code, code);
+            assert!(saved.next_step.contains("run execute 1"));
+            if code == "gate" {
+                assert_eq!(saved.reason, "The gate \"required check\" did not pass.");
+            }
+            workflow::resume_failure(&store, &tracker, run, &cancel)?;
+            let after = store.audit(run)?;
+            assert_eq!(after.run.status.as_str(), status);
+            assert_eq!(after.attempts.len(), before.attempts.len());
+            let stop = after.stop.unwrap();
+            assert_eq!(stop.code, code);
+            assert_eq!(stop.reason, saved.reason);
+            assert!(
+                stop.next_step
+                    .contains("run register --tracker fixture --issue 1")
+            );
+            let history = fs::read_to_string(root.join("comments"))?;
+            assert!(history.contains(&stop.next_step));
+            assert_eq!(
+                history
+                    .matches(&format!("[{code}] {}", saved.reason))
+                    .count(),
+                1
+            );
+            assert!(!history.contains("ghp_"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn implementer_questions() -> Result<()> {
     with_fixture_tracker("implementer_questions", || {
         for case in [
-            "answer", "batch", "stale", "limit", "invalid", "control", "secret", "reason",
-            "legacy", "text", "retry", "access", "scope", "empty", "disabled", "reviewer", "long",
+            "repair-question",
+            "answer",
+            "batch",
+            "stale",
+            "limit",
+            "invalid",
+            "control",
+            "secret",
+            "reason",
+            "legacy",
+            "text",
+            "retry",
+            "access",
+            "scope",
+            "empty",
+            "disabled",
+            "reviewer",
+            "long",
         ] {
             question_case(case)?;
         }
@@ -3353,7 +3514,13 @@ fn question_output(case: &str) -> serde_json::Value {
 const ASK_WRITER: &str = r#"set -e
 cat > ../../writer-prompt
 echo '{"event":"started","session":"writer"}'
-echo partial >> answer.txt
+if test -e outside; then
+    grep -Fq '["outside"]' ../../writer-prompt
+    rm outside
+else
+    echo partial >> answer.txt
+    if test -e ../../ask-repair; then touch outside; fi
+fi
 cat ../../writer-event"#;
 const ANSWER_WRITER: &str = r#"set -e
 cat > ../../writer-prompt
@@ -3395,6 +3562,10 @@ fn question_fixture(case: &str) -> Result<(tempfile::TempDir, Revision, Policy)>
         document["questions"] = json!({"max_per_run": if case == "limit" {1} else {2},
             "allowed_reasons":["conflicting_requirement","missing_decision"]});
     }
+    if case == "repair-question" {
+        document["remediation"] = json!({"gate_attempts":1});
+        fs::write(root.join("ask-repair"), "")?;
+    }
     if matches!(case, "access" | "scope") {
         document["questions"] = json!({"max_per_run":1});
     }
@@ -3412,6 +3583,14 @@ fn question_fixture(case: &str) -> Result<(tempfile::TempDir, Revision, Policy)>
         format!("{}\n", json!({"event":"completed","output":output})),
     )?;
     Ok((fixture, base, policy))
+}
+
+fn question_script(case: &str) -> &'static str {
+    if case == "empty" {
+        r#"cat >/dev/null; echo '{"event":"started","session":"writer"}'; cat ../../writer-event"#
+    } else {
+        ASK_WRITER
+    }
 }
 
 fn question_case(case: &str) -> Result<()> {
@@ -3462,12 +3641,7 @@ fn question_case(case: &str) -> Result<()> {
         assert!(Store::open_for_read(&path)?.questions(run)?.is_empty());
         return Ok(());
     }
-    let script = if case == "empty" {
-        r#"cat >/dev/null; echo '{"event":"started","session":"writer"}'; cat ../../writer-event"#
-    } else {
-        ASK_WRITER
-    };
-    let first = execute(&policy, script, REVIEW);
+    let first = execute(&policy, question_script(case), REVIEW);
     if case == "retry" {
         retry_question(&path, &source, run)?;
     }
@@ -3484,6 +3658,9 @@ fn question_case(case: &str) -> Result<()> {
         return Ok(());
     }
     assert!(first.is_err(), "{case}");
+    if case == "repair-question" {
+        return repaired_question(&root, &store, &audit);
+    }
     assert_eq!(audit.attempts.len(), 1);
     let tree = root.join("worktrees/run-1");
     assert_eq!(
@@ -3512,6 +3689,18 @@ fn question_case(case: &str) -> Result<()> {
         return Ok(());
     }
     answer_question(&root, &base, case, &policy, execute)
+}
+
+fn repaired_question(
+    root: &Path,
+    store: &Store,
+    audit: &metaphor_factory::audit::RunAudit,
+) -> Result<()> {
+    assert_eq!(audit.attempts.len(), 2);
+    assert_eq!(audit.run.status.as_str(), "needs_input");
+    assert_eq!(store.questions(audit.run.id)?.len(), 1);
+    assert!(!root.join("worktrees/run-1/outside").exists());
+    Ok(())
 }
 
 fn answer_question(
@@ -3608,6 +3797,12 @@ fn check_wait(root: &Path, case: &str, exported: &serde_json::Value) -> Result<(
         assert!(comments.contains("must change the policy"));
     }
     assert!(exported["questions"][0]["wait_seconds"].is_number());
+    assert!(
+        exported["stop"]["next_step"]
+            .as_str()
+            .unwrap()
+            .ends_with("run questions 1")
+    );
     assert!(!exported.to_string().contains("Which output"));
     if case == "limit" {
         assert_eq!(exported["run"]["status"], "gate_held");

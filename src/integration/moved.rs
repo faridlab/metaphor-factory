@@ -75,7 +75,7 @@ impl Store {
         let (policy, digest) = execution_policy
             .integration()
             .ok_or(IntegrationError::Policy)?;
-        self.check_workflow(run, execution_policy)
+        self.check_stored_workflow(run, execution_policy)
             .map_err(|_| IntegrationError::Evidence)?;
         let approved = self.approved_integration(run, digest, policy)?;
         if let Some(settings) = &policy.target_moved {

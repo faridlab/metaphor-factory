@@ -25,6 +25,8 @@ pub struct Plan<'a> {
     policy: &'a str,
     write_paths: &'a [PathBuf],
     timeout_seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocking_severity: Option<crate::review::Severity>,
     implementation_attempts: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     remediation: Option<RepairPlan>,
@@ -63,6 +65,7 @@ struct RepairPlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     max_implementation_attempts: Option<u8>,
     rounds: Vec<u8>,
+    scope_repair: &'static str,
     on_repairable_failure: &'static str,
 }
 
@@ -135,6 +138,7 @@ impl GateIsolation {
 pub(crate) struct Implementation<'a> {
     pub flow: &'a Program,
     pub route: Option<&'a serde_json::Value>,
+    pub blocking_severity: Option<crate::review::Severity>,
     pub attempts: u8,
     pub planning: Option<&'a crate::workflow::planning::Settings>,
     pub questions: Option<&'a crate::workflow::questions::Settings>,
@@ -233,6 +237,28 @@ impl Implementation<'_> {
     }
 }
 
+fn append_tracker<'a>(
+    steps: &mut Vec<Step<'a>>,
+    id: String,
+    publish: bool,
+    completion: Option<&'a GateEnvironment>,
+    check_shell: bool,
+) {
+    if publish {
+        append(
+            steps,
+            id,
+            StepKind::Tracker,
+            "Publish the review to DIT",
+            None,
+            None,
+        );
+    }
+    if let Some(completion) = completion {
+        append_completion(steps, completion, check_shell);
+    }
+}
+
 impl<'a> Plan<'a> {
     pub(crate) fn from_workflow(
         policy: &'a str,
@@ -284,19 +310,7 @@ impl<'a> Plan<'a> {
                     None,
                 ),
                 Kind::Tracker => {
-                    if workflow.is_some() {
-                        append(
-                            &mut steps,
-                            id,
-                            StepKind::Tracker,
-                            "Publish the review to DIT",
-                            None,
-                            None,
-                        );
-                    }
-                    if let Some(completion) = completion {
-                        append_completion(&mut steps, completion, check_shell);
-                    }
+                    append_tracker(&mut steps, id, workflow.is_some(), completion, check_shell);
                 }
                 Kind::Approval => append(
                     &mut steps,
@@ -327,6 +341,7 @@ impl<'a> Plan<'a> {
             policy,
             write_paths,
             timeout_seconds,
+            blocking_severity: implementation.blocking_severity,
             implementation_attempts: implementation.attempts,
             remediation: None,
             slot: None,
@@ -413,6 +428,7 @@ impl<'a> Plan<'a> {
             review_rounds: (review_rounds > 0).then_some(review_rounds),
             max_implementation_attempts: (review_rounds > 0).then_some(maximum * self.implementation_attempts),
             rounds: (1..=maximum).collect(),
+            scope_repair: "Undoing ordinary edits outside the write paths uses gate_attempts before staging. Test-only steps stop immediately.",
             on_repairable_failure: if self.workflow.is_some() {
                 "Repair in the same worktree. Repeat all gates in workflow order and review each passing revision."
             } else if review_rounds > 0 {

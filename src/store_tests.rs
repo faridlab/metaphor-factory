@@ -4,6 +4,79 @@ use crate::provider::{Activity, Event, Role};
 use crate::{claude::Claude, codex::Codex};
 
 #[test]
+fn interruption_guidance_requires_a_saved_workflow() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.set_status(id, RunStatus::Interrupted)?;
+    assert!(
+        store
+            .audit(id)?
+            .stop
+            .unwrap()
+            .next_step
+            .contains("run recover 1 --confirmed-stopped")
+    );
+    store.connection.execute(
+        "INSERT INTO run_checkpoints(run_id, actor, inputs, request) VALUES (?1, 'fixture', '{}', '{}')",
+        [id.get()],
+    )?;
+    assert!(
+        store
+            .audit(id)?
+            .stop
+            .unwrap()
+            .next_step
+            .contains("run resume 1 --confirmed-stopped")
+    );
+    Ok(())
+}
+
+#[test]
+fn lost_claim_blocks_even_a_stored_failure() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?;
+    let id = store
+        .register(crate::run::TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.enqueue_run(id, "fixture", r#"{"shared":{}}"#)?;
+    store.connection.execute(
+        "UPDATE queue_entries SET dispatched=1 WHERE run_id=?1",
+        [id.get()],
+    )?;
+    store.set_status(id, RunStatus::TrackerHeld)?;
+    store.connection.execute(
+        "INSERT INTO held_results(run_id,actor,status) VALUES(?1,'fixture','failed')",
+        [id.get()],
+    )?;
+    assert!(store.pending_failure(id)?);
+    assert!(
+        store
+            .audit(id)?
+            .stop
+            .unwrap()
+            .next_step
+            .ends_with("queue work")
+    );
+    store.record_review_hold(id, Some(crate::queue::QueueHold::DitClaimLost))?;
+    assert!(!store.pending_failure(id)?);
+    let items = store.queue_items()?;
+    assert!(!items[0].pending_failure);
+    assert!(
+        !items[0]
+            .stop
+            .as_ref()
+            .unwrap()
+            .next_step
+            .contains("queue work")
+    );
+    assert!(store.queued_requests()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn provider_activity_excludes_text_and_arguments() -> anyhow::Result<()> {
     let mut codex = Codex::default();
     let mut claude = Claude::default();
@@ -376,6 +449,7 @@ fn reported_usage_survives_exit_failure_and_cancellation() -> anyhow::Result<()>
     let audit = Store::open_for_read(&path)?.audit(run.id)?;
     assert_eq!(audit.attempts[0].status, "failed");
     assert_eq!(audit.attempts[1].status, "cancelled");
+    assert_eq!(audit.stop.as_ref().unwrap().code, "cancelled");
     assert_eq!(
         audit.token_usage.and_then(|usage| usage.input_tokens),
         Some(6)
@@ -913,5 +987,93 @@ fn recheck_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
     upgraded
         .connection
         .prepare("SELECT outcome, final_revision FROM integration_rechecks")?;
+    Ok(())
+}
+
+#[test]
+fn stops_are_safe_and_clear_on_dispatch() -> anyhow::Result<()> {
+    use crate::supervisor::ExecutionError;
+    use crate::workflow::WorkflowError;
+    use crate::worktree::WorktreeError;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    let scanner = crate::secret_scan::Scanner::default();
+    let marker = format!("private-marker ghp_{}", "A7".repeat(16));
+    for (error, code) in [
+        (
+            WorkflowError::ProviderCompatibility(ExecutionError::Io(std::io::Error::other(
+                marker.clone(),
+            ))),
+            "provider",
+        ),
+        (WorkflowError::GateHeld(marker.clone()), "gate"),
+        (
+            WorkflowError::TrackerUpdate {
+                run: Box::new(WorkflowError::GateHeld(marker.clone())),
+                tracker: crate::dit::DitError::StaleClaim,
+            },
+            "gate",
+        ),
+        (
+            WorkflowError::Worktree(WorktreeError::OutOfScope(marker.clone().into())),
+            "outside_paths",
+        ),
+        (
+            WorkflowError::Secret(scanner.check("fixture", &marker).unwrap_err()),
+            "secret",
+        ),
+        (
+            WorkflowError::Dit(crate::dit::DitError::StaleClaim),
+            "tracker",
+        ),
+    ] {
+        store.stop_with_error(id, RunStatus::Failed, &error, scanner)?;
+        let audit = serde_json::to_value(store.audit(id)?)?;
+        assert_eq!(audit["stop"]["code"], code);
+        let next = audit["stop"]["next_step"].as_str().unwrap();
+        assert!(
+            next.contains("run register --tracker fixture --issue 1"),
+            "{next}"
+        );
+        if code == "outside_paths" {
+            assert!(next.contains("write_paths"));
+        }
+        assert!(!audit.to_string().contains("private-marker"));
+        assert!(!audit.to_string().contains("ghp_"));
+        let saved: String =
+            store
+                .connection
+                .query_row("SELECT reason FROM run_stops", [], |r| r.get(0))?;
+        assert_eq!(audit["stop"]["reason"], saved);
+        assert!(saved.len() <= 300 && !saved.chars().any(char::is_control));
+        assert!(store.queue_decisions()?.is_empty());
+        store.set_status(id, RunStatus::Implementing)?;
+        assert!(store.audit(id)?.stop.is_none());
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM run_stops", [], |r| r.get::<_, u32>(0))?,
+            0
+        );
+    }
+    store.connection.execute_batch(
+        "UPDATE runs SET status='failed'; DROP TRIGGER clear_run_stop; DROP TABLE run_stops;",
+    )?;
+    store
+        .connection
+        .pragma_update(None, "user_version", RECHECK_VERSION)?;
+    drop(store);
+    let bytes = std::fs::read(&path)?;
+    assert!(!String::from_utf8_lossy(&bytes).contains("private-marker"));
+    let old = Store::open_for_read(&path)?;
+    assert_eq!(old.audit(id)?.stop.unwrap().code, "not_recorded");
+    drop(old);
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(upgraded.audit(id)?.stop.unwrap().code, "not_recorded");
     Ok(())
 }

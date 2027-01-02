@@ -8,7 +8,7 @@ use metaphor_factory::{
     handoff::Revision,
     limits::Limits,
     provider::{Adapter, Role},
-    run::{Run, RunId, RunStatus},
+    run::{RunId, RunStatus},
     store::{Store, StoreError},
     workflow::definition,
 };
@@ -155,8 +155,8 @@ fn content(
 
 pub(super) fn factory(h: &mut Html, path: &Path, args: &str) {
     if let Some(value) = path.to_str().filter(|s| printable(s) == *s) {
-        let quoted = value.replace('\'', "'\\''");
-        h.command(format_args!("metaphor-factory --config '{quoted}' {args}"));
+        let quoted = metaphor_factory::commands::quote(value);
+        h.command(format_args!("metaphor-factory --config {quoted} {args}"));
     } else {
         h.note("Use the terminal with the original configuration path.");
     }
@@ -263,11 +263,11 @@ fn dashboard(h: &mut Html, store: Option<&Store>) -> Result<()> {
                     _ => {}
                 }
             }
-            let run = store.audit(entry.id)?.run;
-            match section(run.status, &entry) {
-                Section::Running => running.push((run, entry)),
-                Section::Blocked if blocked.len() < PREVIEW => blocked.push((run, entry)),
-                Section::Recent if recent.len() < PREVIEW => recent.push((run, entry)),
+            let audit = store.audit(entry.id)?;
+            match section(audit.run.status, &entry) {
+                Section::Running => running.push((audit, entry)),
+                Section::Blocked if blocked.len() < PREVIEW => blocked.push((audit, entry)),
+                Section::Recent if recent.len() < PREVIEW => recent.push((audit, entry)),
                 _ => {}
             }
         }
@@ -296,20 +296,26 @@ fn dashboard(h: &mut Html, store: Option<&Store>) -> Result<()> {
     Ok(())
 }
 
-fn run_table(h: &mut Html, title: &str, rows: &[(Run, RunEntry)], empty: &str) {
+fn run_table(h: &mut Html, title: &str, rows: &[(RunAudit, RunEntry)], empty: &str) {
     h.heading(title);
     if rows.is_empty() {
         h.note(empty);
         return;
     }
     h.table(&["Run / DIT", "Project", "Status"]);
-    for (run, entry) in rows {
+    for (audit, entry) in rows {
+        let run = &audit.run;
         let mut status = label(run.status.as_str());
         if let Some(hold) = &entry.hold_reason {
             status.push_str(" · ");
             status.push_str(hold);
         }
         h.run_row(run, &[&project_name(entry.project.as_ref()), &status]);
+        if let Some(stop) = &audit.stop {
+            h.markup("<tr><td colspan=\"3\">");
+            h.text(stop);
+            h.markup("</td></tr>");
+        }
     }
     h.end_table();
 }
@@ -324,7 +330,7 @@ fn runs(h: &mut Html, store: Option<&Store>, before: Option<RunId>) -> Result<()
     entries.truncate(50);
     let mut rows = Vec::new();
     for entry in entries {
-        rows.push((store.audit(entry.id)?.run, entry));
+        rows.push((store.audit(entry.id)?, entry));
     }
     run_table(
         h,
@@ -332,8 +338,11 @@ fn runs(h: &mut Html, store: Option<&Store>, before: Option<RunId>) -> Result<()
         &rows,
         "No runs on this page. Use run register to link a DIT issue.",
     );
-    if more && let Some((run, _)) = rows.last() {
-        h.link(&format!("/runs?before={}", run.id.get()), "Older runs");
+    if more && let Some((audit, _)) = rows.last() {
+        h.link(
+            &format!("/runs?before={}", audit.run.id.get()),
+            "Older runs",
+        );
     }
     if before.is_none() {
         h.heading("Repeated findings");
@@ -552,6 +561,9 @@ fn detail(
         task.tracker(),
         task.issue()
     ));
+    if let Some(stop) = &audit.stop {
+        h.note(stop);
+    }
     for notice in [&audit.limit_hold, &audit.limit_warning]
         .into_iter()
         .flatten()

@@ -539,6 +539,7 @@ fn check_handoff(file: &std::path::Path, stdout: impl Write) -> anyhow::Result<(
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    metaphor_factory::commands::set_config(&cli.config);
     #[cfg(unix)]
     let scope = std::cell::OnceCell::new();
     #[cfg(unix)]
@@ -955,14 +956,22 @@ fn register(
 
 fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
-    let run = store.audit(id)?.run;
+    let audit = store.audit(id)?;
     #[cfg(unix)]
-    if let Some(view) = store.preview(id)? {
-        let mut details = serde_json::to_value(run)?;
-        details["preview"] = serde_json::to_value(view)?;
-        return write_json(stdout, &details);
+    {
+        let preview = store.preview(id)?;
+        if audit.stop.is_some() || preview.is_some() {
+            let mut details = serde_json::to_value(audit.run)?;
+            if let Some(stop) = audit.stop {
+                details["stop"] = serde_json::to_value(stop)?;
+            }
+            if let Some(view) = preview {
+                details["preview"] = serde_json::to_value(view)?;
+            }
+            return write_json(stdout, &details);
+        }
     }
-    write_json(stdout, &run)
+    write_json(stdout, &audit.run)
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {

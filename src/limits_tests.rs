@@ -217,6 +217,14 @@ fn releasing_a_queue_hold_preserves_the_request_and_rechecks_the_budget() -> any
     ));
     assert!(store.queued_requests()?.is_empty());
     assert_eq!(store.queue_decisions()?[0].reason, "limit");
+    assert!(
+        store
+            .audit(id)?
+            .stop
+            .unwrap()
+            .next_step
+            .contains("run release-limit 1")
+    );
     store.release_limit(id)?;
     assert_eq!(store.queued_requests()?[0].request, "{}");
     assert!(store.queue_decisions()?.is_empty());

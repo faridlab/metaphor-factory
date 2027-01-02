@@ -109,6 +109,7 @@ impl Policy {
             self.context_budget()
         };
         let mut source = context::Source::new(root, scope, base);
+        source.write_scope = Some(self.write_scope(root)?);
         source.prompts = &self.document.prompts;
         source.limits = self.instruction_limits();
         source.agent = self.bound_agent(crate::provider::Role::Implement)?;

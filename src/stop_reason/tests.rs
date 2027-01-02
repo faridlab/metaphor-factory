@@ -1,0 +1,144 @@
+use super::{Reason, Scanner, WorkflowError, gate};
+use crate::{
+    provider::ProviderError, secret_scan::ScanError, store::StoreError, supervisor::ExecutionError,
+    workflow::Policy,
+};
+
+fn reason(error: &WorkflowError) -> String {
+    Reason::error(error, Scanner::default(), None).sentence
+}
+
+#[test]
+fn gate_summaries_use_only_known_names_and_factory_messages() -> anyhow::Result<()> {
+    let policy = Policy::decode(
+        br#"{"version":1,"attempts":1,"timeout_seconds":5,"write_paths":["src"],
+        "gates":[{"name":"tests","operation":{"kind":"native","program":"true","args":[]}},
+        {"name":"tests (full)","operation":{"kind":"native","program":"true","args":[]}}]}"#,
+    )?;
+    for (message, expected) in [
+        ("tests".into(), "The gate \"tests\" did not pass."),
+        (
+            "tests (full) (failed): private-marker".into(),
+            "The gate \"tests (full)\" did not pass.",
+        ),
+        (
+            "tests: private-marker".into(),
+            "The gate \"tests\" did not pass.",
+        ),
+        (
+            "tests-extra: private-marker".into(),
+            "A mandatory quality gate did not pass.",
+        ),
+        (
+            "hidden: private-marker".into(),
+            "The gate \"hidden\" did not pass.",
+        ),
+        (
+            "tests (unreliable results on repeat)".into(),
+            "inconsistent results",
+        ),
+        (
+            "tests (existing failure on base (pass/fail only))".into(),
+            "also failed on the base",
+        ),
+        (format!("tests{}", gate::BASELINE), "failed on the base"),
+        (format!("tests{}", gate::REPEATED), "unchanged diff"),
+        (format!("tests{}", gate::WORKER), "baseline worker"),
+        (
+            format!("{}private-marker", gate::UNPROVEN),
+            "fault was not proven",
+        ),
+        (gate::REVERTED.into(), "reverted the entire task"),
+        (
+            format!("{}private-marker", gate::CHAOS),
+            "required chaos gate",
+        ),
+        (
+            format!("{}tests/check.rs", gate::PROTECTED),
+            "tests/check.rs",
+        ),
+        (format!("{}checks.sh", gate::CHECK), "checks.sh"),
+    ] {
+        let error = WorkflowError::GateHeld(message);
+        let saved = Reason::error(&error, Scanner::default(), Some(&policy));
+        assert!(saved.sentence.contains(expected), "{}", saved.sentence);
+        assert!(!saved.sentence.contains("private-marker"));
+    }
+    Ok(())
+}
+
+#[test]
+fn scan_location_excludes_the_fingerprint_and_is_checked_again() {
+    let found = |file: &str| {
+        WorkflowError::Secret(ScanError::Found {
+            file: file.into(),
+            line: 12,
+            rule: "github-token",
+            fingerprint: "private-marker".into(),
+        })
+    };
+    assert_eq!(
+        reason(&found("src/a.rs")),
+        "The secret scan found a possible secret in src/a.rs:12 (rule github-token)."
+    );
+    assert!(reason(&found("bad\nfile")).contains("withheld"));
+    assert!(reason(&found(&format!("ghp_{}", "A7".repeat(16)))).contains("withheld"));
+    assert!(reason(&WorkflowError::Secret(ScanError::Key)).contains("fingerprint"));
+}
+
+#[test]
+fn held_limit_comment_uses_the_release_command() -> anyhow::Result<()> {
+    let task = crate::run::TaskRef::new("fixture".into(), 1.try_into()?)?;
+    let action = super::failure_action("provider_limit", &task, "2".parse()?);
+    assert!(action.contains("run release-limit 2"));
+    Ok(())
+}
+
+#[test]
+fn provider_summaries_keep_the_kind_without_the_diagnostic() {
+    for (cause, detail) in [
+        (
+            ProviderError::Unavailable {
+                name: "private-marker",
+                source: std::io::Error::other("private-marker"),
+            },
+            "start",
+        ),
+        (ProviderError::ProbeFailed("private-marker"), "identify"),
+        (ProviderError::AuthenticationUnavailable, "sign-in"),
+        (
+            ProviderError::ModelUnavailable {
+                provider: "private-marker".into(),
+                model: "private-marker".into(),
+            },
+            "model",
+        ),
+        (
+            ProviderError::VersionChanged {
+                provider: "private-marker".into(),
+                accepted: String::new(),
+                current: String::new(),
+            },
+            "version",
+        ),
+        (ProviderError::InvalidField("private-marker"), "format"),
+    ] {
+        let text = reason(&WorkflowError::ProviderCompatibility(
+            ExecutionError::Protocol(cause),
+        ));
+        assert!(
+            text.contains(detail) && !text.contains("private-marker"),
+            "{text}"
+        );
+    }
+    for (cause, kind) in [
+        (ExecutionError::TimedOut, "time limit"),
+        (ExecutionError::Protocol(ProviderError::Failed), "failed"),
+    ] {
+        let text = reason(&WorkflowError::Exhausted(StoreError::Execution(cause)));
+        assert!(
+            text.contains(kind) && text.contains("retry budget"),
+            "{text}"
+        );
+    }
+}

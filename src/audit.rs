@@ -20,6 +20,9 @@ pub struct RunEntry {
 pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<crate::stop_reason::Stop>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<serde_json::Value>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -925,6 +928,8 @@ impl Store {
         let version = schema_version(&db)?;
         let mut report = RunAudit {
             #[cfg(unix)]
+            stop: None,
+            #[cfg(unix)]
             route: self.saved_route(id)?,
             #[cfg(unix)]
             faults: crate::faults::run_links(&db, version, id.get())?,
@@ -1010,6 +1015,10 @@ impl Store {
             report.finding_decisions = crate::finding_decisions::history(&db, id)?;
         }
         report.read_status(self, version)?;
+        #[cfg(unix)]
+        {
+            report.stop = self.run_stop(&report, version)?;
+        }
         db.commit()?;
         Ok(report)
     }

@@ -312,7 +312,7 @@ fn baseline_plan_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
     assert_eq!(
         plan,
         json!({
-            "version": 1, "policy": digest, "write_paths": ["src"],
+            "version": 1, "policy": digest, "write_paths": ["src"], "blocking_severity":"minor",
             "gate_isolation": "trusted_local",
             "gate_guarantee": "Gates run on the host with the operator's file and network access. Environment filtering does not sandbox code.",
             "timeout_seconds": 30, "implementation_attempts": 1,

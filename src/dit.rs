@@ -15,6 +15,7 @@ use crate::{approval::Approval, store::Store};
 
 #[cfg(unix)]
 mod product;
+mod result;
 #[cfg(unix)]
 pub(crate) use product::{Candidate, Search};
 
@@ -34,39 +35,16 @@ pub struct Claim {
 pub enum Disposition<'a> {
     NeedsInput(&'a str),
     ReadyForReview,
+    #[cfg(unix)]
+    ChangesRequired(u32, &'a crate::run::TaskRef),
     PlanPending,
     NotReproduced,
-    Failed,
+    Failed {
+        code: &'a str,
+        reason: &'a str,
+        next_step: &'a str,
+    },
     OwnerStopped,
-}
-
-impl Disposition<'_> {
-    fn evidence(
-        self,
-        id: RunId,
-        tested: Option<&crate::handoff::Revision>,
-    ) -> (String, &'static str) {
-        let (message, status) = match self {
-            Self::ReadyForReview => ("is ready for review", "review"),
-            Self::NeedsInput(message) => (message, "todo"),
-            Self::NotReproduced => (
-                "could not reproduce the fault. Please provide a failing example and exact reproduction steps. See the evidence in the run audit",
-                "todo",
-            ),
-            Self::PlanPending => ("needs owner approval of the technical plan", "todo"),
-            Self::OwnerStopped => ("was stopped by the owner", "todo"),
-            Self::Failed => ("did not pass its required steps", "todo"),
-        };
-        let revision = tested.map_or_else(String::new, |value| {
-            format!(" at tested revision {}", value.as_str())
-        });
-        let evidence = format!(
-            "Factory run {} {message}{revision}. Inspect the local run history with `metaphor-factory run attempts {}`.",
-            id.get(),
-            id.get()
-        );
-        (evidence, status)
-    }
 }
 
 #[derive(Debug, Error)]
@@ -449,18 +427,10 @@ impl Tracker<'_> {
         claim: &Claim,
         run: RunId,
         tested: Option<&crate::handoff::Revision>,
-        question: Option<&str>,
+        disposition: Disposition<'_>,
     ) -> Result<(), DitError> {
         let _mutation = self.lock_mutation()?;
-        let disposition = if tested.is_some() {
-            Disposition::ReadyForReview
-        } else if let Some(comment) = question {
-            Disposition::NeedsInput(comment)
-        } else if store.not_reproduced(run)? {
-            Disposition::NotReproduced
-        } else {
-            Disposition::OwnerStopped
-        };
+        let question = matches!(disposition, Disposition::NeedsInput(_));
         let (evidence, status) = disposition.evidence(run, tested);
         let current = self.issue_context(&claim.issue_id)?;
         if current.id != claim.issue_id {
@@ -468,8 +438,8 @@ impl Tracker<'_> {
         }
         let published = match tested {
             Some(revision) => self.review_published(store, &claim.issue_id, run, revision)?,
-            None if question.is_some() => self.question_posted(store, claim, run)?,
-            None => false,
+            None if question => self.question_posted(store, claim, run)?,
+            None => self.has_return_comment(&claim.issue_id, &evidence)?,
         };
         let result = if current.status == status && (published || tested.is_none()) {
             match current.claim {
@@ -481,7 +451,11 @@ impl Tracker<'_> {
             }
         } else {
             self.verify_local_claim_locked(claim)?;
-            if !published {
+            // A lost reply can leave a committed comment without a receipt.
+            // Check the exact text only after verifying the current claim.
+            if !published
+                && (tested.is_none() || !self.has_return_comment(&claim.issue_id, &evidence)?)
+            {
                 self.invoke(
                     Some(&claim.actor),
                     "issue",
@@ -489,7 +463,7 @@ impl Tracker<'_> {
                 )?;
                 if let Some(revision) = tested {
                     self.save_review_receipt(store, &claim.issue_id, run, revision)?;
-                } else if question.is_some() {
+                } else if question {
                     Self::mark_question_posted(store, run)?;
                 }
             }

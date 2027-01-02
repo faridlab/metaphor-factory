@@ -1,5 +1,12 @@
 # Unreleased
 
+- Implementation prompts now list write paths and protected checks, including with custom prompt bodies.
+- Ordinary edits outside the write paths can be undone before staging using the gate repair budget.
+- Run, queue and console views show a safe stop reason and next step, including the failing gate, protected path or scan location when safe. The patch view locates uncommitted work.
+- A lost shared tracker claim no longer appears as a pending failure publication.
+- Tracker comments distinguish blocking findings from a passing review and include the supplied nondefault configuration path in commands.
+- Implementation plans show the blocking review severity.
+
 Native, Orcargo, and Metaphor completion checks now start with an allowlisted host environment. To migrate a policy, run `metaphor-factory plan --policy policy.json --check-environment` from the environment where the checks normally run. It lists variable names filtered from that shell for each check.
 
 Add required project-specific names to that gate's `environment_variables` array. Use `completion_environment_variables` at the policy root for `metaphor done`. Orcargo uses the array on its own gate entry. Plans flag secret-like names that will be withheld. Receipts contain names of forwarded extras. Values stay out of the plan and receipt.

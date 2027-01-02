@@ -183,6 +183,7 @@ fn earlier_schema_survives_and_restart_holds_a_stale_attempt() -> anyhow::Result
             .map(|attempt| attempt.status.as_str()),
         Some("interrupted")
     );
+    assert_eq!(store.audit(run.id)?.stop.unwrap().code, "interrupted");
     let independent = store.register(TaskRef::new("metaphor-dit".to_owned(), 19.try_into()?)?)?;
     adapter.script = r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"independent"}' '{"event":"completed","output":"ready"}'"#;
     let result = store.execute(
@@ -207,6 +208,7 @@ fn earlier_schema_survives_and_restart_holds_a_stale_attempt() -> anyhow::Result
             .map(|attempt| attempt.status.as_str()),
         Some("recovered")
     );
+    assert!(store.audit(run.id)?.stop.is_none());
     Ok(())
 }
 
