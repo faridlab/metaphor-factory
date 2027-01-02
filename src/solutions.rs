@@ -161,6 +161,7 @@ impl Record {
 }
 
 struct Book<'a> {
+    store: &'a Store,
     db: &'a Connection,
     root: PathBuf,
     project: String,
@@ -224,6 +225,7 @@ impl<'a> Book<'a> {
             .map(|p| (identity(&p.root), p))
             .collect();
         Ok(Self {
+            store,
             db: &store.connection,
             project: identity(&root),
             root,

@@ -154,9 +154,10 @@ impl Adapter for Codex {
         state: &std::path::Path,
         tracker: &crate::dit::Tracker<'_>,
         cancel: &AtomicBool,
+        approval: Option<&crate::presence::Settings>,
     ) -> Result<(), crate::isolation::IsolationError> {
         if matches!(self.execution, ProviderExecution::Host) {
-            self.verify_executable(state, tracker, cancel, None)?;
+            self.verify_executable(state, tracker, cancel, None, approval)?;
         }
         Ok(())
     }
@@ -168,9 +169,10 @@ impl Adapter for Codex {
         tracker: &crate::dit::Tracker<'_>,
         cancel: &AtomicBool,
         file: &std::path::Path,
+        approval: Option<&crate::presence::Settings>,
     ) -> Result<(), crate::isolation::IsolationError> {
         if matches!(self.execution, ProviderExecution::Host) {
-            self.verify_executable(state, tracker, cancel, Some(file))?;
+            self.verify_executable(state, tracker, cancel, Some(file), approval)?;
         }
         Ok(())
     }

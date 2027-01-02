@@ -50,7 +50,8 @@ pub(crate) const SELECTION_VERSION: u32 = 40;
 pub(crate) const FAULTS_VERSION: u32 = 41;
 pub(crate) const SOLUTIONS_VERSION: u32 = 43;
 pub(crate) const RECHECK_VERSION: u32 = 44;
-const SCHEMA_VERSION: u32 = RECHECK_VERSION;
+pub(crate) const PRESENCE_VERSION: u32 = 45;
+const SCHEMA_VERSION: u32 = PRESENCE_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -440,7 +441,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 32] = [
+const ADDED_TABLES: [(u32, &str); 33] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -482,6 +483,7 @@ const ADDED_TABLES: [(u32, &str); 32] = [
         RECHECK_VERSION,
         include_str!("integration/moved/schema.sql"),
     ),
+    (PRESENCE_VERSION, include_str!("presence/schema.sql")),
 ];
 
 #[derive(Debug, Error)]

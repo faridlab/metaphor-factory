@@ -148,7 +148,7 @@ impl Store {
         &self,
         report: RunId,
         list: &Inventory,
-        removal: Option<&Revision>,
+        removal: Option<(&Revision, Option<&crate::presence::Settings>)>,
     ) -> Result<Value> {
         let approved = list.approved()?;
         let source = self.report_source(report)?;
@@ -181,10 +181,11 @@ impl Store {
                 // Never fall back to a previous proof if the latest run lost its evidence.
                 let review = cache.entry(number).or_insert_with(|| {
                     let receipt = self.current_receipt(run).ok()?;
-                    if let Some(base) = removal {
+                    if let Some((base, settings)) = removal {
                         if !receipt.approved {
                             return None;
                         }
+                        self.check_presence(run, &receipt.revision, settings).ok()?;
                         integrated(&source, &receipt.revision, base.as_str()).ok()?;
                     }
                     Some((receipt.read(self, &source).ok()?, receipt.revision))
@@ -232,9 +233,10 @@ impl Store {
         report: RunId,
         list: &Inventory,
         base: &Revision,
+        settings: Option<&crate::presence::Settings>,
     ) -> Result<()> {
         ensure!(
-            self.progress(report, list, Some(base))?["open"] == 0,
+            self.progress(report, list, Some((base, settings)))?["open"] == 0,
             "removal requires current proof and integrated, approved runs for every retained item"
         );
         Ok(())
@@ -251,6 +253,7 @@ impl Store {
         hash: &str,
         base: &Revision,
         operator: &str,
+        settings: Option<&crate::presence::Settings>,
     ) -> Result<()> {
         let _lease = self.lock_workflow(run)?;
         let tx = self.connection.unchecked_transaction()?;
@@ -261,7 +264,7 @@ impl Store {
         );
         let list = self.approved_inventory(report, hash)?;
         super::super::unchanged(&self.report_source(report)?, base)?;
-        self.ready_for_removal(report, &list, base)?;
+        self.ready_for_removal(report, &list, base, settings)?;
         tx.execute(
             "INSERT INTO rewrite_runs(run_id,report_id,hash,base,ids,operator)
             VALUES(?1,?2,?3,?4,'[]',?5)",

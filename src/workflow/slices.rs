@@ -409,7 +409,11 @@ impl Store {
         Ok(self.slice(run)?.is_some_and(|s| s.position < s.total))
     }
 
-    fn integrated_slice(&self, run: RunId) -> anyhow::Result<(Slice, String)> {
+    fn integrated_slice(
+        &self,
+        run: RunId,
+        settings: Option<&crate::presence::Settings>,
+    ) -> anyhow::Result<(Slice, String)> {
         self.ensure_current(run)?;
         self.ensure_resources_released(run)?;
         let link = self
@@ -431,6 +435,7 @@ impl Store {
             (run.get(), link.root),
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?.ok_or_else(|| anyhow::anyhow!("slice requires current approval and completed publication"))?;
+        self.check_presence(run, &revision, settings)?;
         let repo = Path::new(&source);
         let head = git::text(repo, &["--no-replace-objects", "rev-parse", "HEAD"])?;
         let base = head.trim();
@@ -460,10 +465,15 @@ impl Store {
     ///
     /// # Errors
     /// Rejects stale or missing approvals, unmerged revisions and stopped or complete series.
-    pub fn next_slice(&self, run: RunId, base: &Revision) -> anyhow::Result<Run> {
+    pub fn next_slice(
+        &self,
+        run: RunId,
+        base: &Revision,
+        settings: Option<&crate::presence::Settings>,
+    ) -> anyhow::Result<Run> {
         let _lease = self.lock_workflow(run)?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let (link, head) = self.integrated_slice(run)?;
+        let (link, head) = self.integrated_slice(run, settings)?;
         ensure!(
             base.as_str() == head,
             "base must match the integration branch"
@@ -489,10 +499,14 @@ impl Store {
     ///
     /// # Errors
     /// Rejects a stale run or a slice without an integrated approval.
-    pub fn stop_series(&self, run: RunId) -> anyhow::Result<Stopped> {
+    pub fn stop_series(
+        &self,
+        run: RunId,
+        settings: Option<&crate::presence::Settings>,
+    ) -> anyhow::Result<Stopped> {
         let _lease = self.lock_workflow(run)?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let (link, _) = self.integrated_slice(run)?;
+        let (link, _) = self.integrated_slice(run, settings)?;
         let remaining = tx.prepare(
             "SELECT json_extract(value,'$.title') FROM technical_plans,json_each(document,'$.slices')
              WHERE run_id=?1 AND key>=?2 ORDER BY key",

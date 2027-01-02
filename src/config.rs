@@ -15,6 +15,8 @@ pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
     #[cfg(unix)]
+    pub(crate) approval: Option<metaphor_factory::presence::Settings>,
+    #[cfg(unix)]
     #[serde(default)]
     allowed_git_filters: std::collections::BTreeSet<String>,
     #[cfg(unix)]
@@ -193,6 +195,12 @@ impl Config {
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
         #[cfg(unix)]
+        if let Some(settings) = &mut config.approval {
+            settings
+                .bind(&path, &config.state_dir)
+                .map_err(ConfigError::Cli)?;
+        }
+        #[cfg(unix)]
         config
             .providers
             .bind_cli(&path, &config.state_dir, config.unattended_worker.as_ref())
@@ -221,6 +229,18 @@ impl Config {
             workspace.root = parent.join(&workspace.root);
         }
         Ok(config)
+    }
+
+    pub(crate) fn audit(
+        &self,
+        store: &metaphor_factory::store::Store,
+        id: metaphor_factory::run::RunId,
+    ) -> Result<metaphor_factory::audit::RunAudit, metaphor_factory::store::StoreError> {
+        store.audit_with_presence(
+            id,
+            #[cfg(unix)]
+            self.approval.as_ref(),
+        )
     }
 
     pub(crate) fn database_path(&self) -> PathBuf {

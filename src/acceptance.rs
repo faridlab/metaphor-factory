@@ -156,7 +156,7 @@ impl Store {
         let issue = self.run(input.run)?.task.issue();
         let mut criteria = tracker.criteria(issue, reference)?;
         self.bind_rewrite(input)?;
-        criteria.extend(self.rewrite_criteria(input.run)?);
+        criteria.extend(self.rewrite_criteria(input.run, input.policy.approval.as_ref())?);
         if criteria.is_empty() {
             return Err(WorkflowError::MissingCriteria);
         }
@@ -235,6 +235,7 @@ impl Store {
         run: RunId,
         attempt: i64,
         shared: Option<&SharedTracker>,
+        settings: Option<&crate::presence::Settings>,
     ) -> Result<Criteria, ApprovalError> {
         let snapshot: Option<(String, String, bool)> = self
             .connection
@@ -245,7 +246,7 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let rewrite = self.rewrite_criteria(run)?;
+        let rewrite = self.rewrite_criteria(run, settings)?;
         let Some((source, saved, reviewed)) = snapshot else {
             if !rewrite.is_empty() {
                 return Err(ApprovalError::Evidence);

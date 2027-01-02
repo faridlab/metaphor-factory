@@ -39,13 +39,14 @@ impl<'a> Prepared<'a> {
     ) -> anyhow::Result<Self> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
-        let mut decoded = Policy::decode_scoped(
+        let mut decoded = Policy::decode_for_execution(
             &policy,
             &config.workflows,
             &config.providers,
             &selected.project_root,
             &spec.base,
             saved,
+            config.approval.as_ref(),
         )?;
         if spec.full {
             decoded.force_full();
@@ -175,7 +176,7 @@ impl<'a> Prepared<'a> {
             metaphor_factory::run::RunStatus::NeedsInput
                 | metaphor_factory::run::RunStatus::GateHeld
         ) && {
-            let audit = store.audit(id)?;
+            let audit = self.config.audit(store, id)?;
             audit
                 .questions
                 .last()
@@ -231,7 +232,8 @@ impl<'a> Prepared<'a> {
             && !self.policy.requires_criteria()
             && !self.policy.checks_instructions()
         {
-            implementation.verify_worker_host(self.config.state_dir(), tracker, cancel)?;
+            let approval = self.config.approval.as_ref();
+            implementation.verify_worker_host(inputs.state_dir, tracker, cancel, approval)?;
         }
         if let Some(confirmed) = resume {
             return Ok(workflow::resume(

@@ -16,6 +16,7 @@ use crate::{
     gates::GateRecord,
     git::{self, GitError},
     handoff::{EvidenceSource, GateOutcome, Handoff, Revision},
+    presence::{Check, Details, Helper, Proof as PresenceProof, Settings, Signer},
     review::{Finding, Proof, RecordedFinding, ReviewOutput, Severity},
     run::RunId,
     secret_scan::{ScanError, Scanner},
@@ -48,8 +49,20 @@ pub struct ReviewInput<'a> {
     pub reviewed_context: &'a [crate::context::InstructionSource],
 }
 
+pub(crate) struct Request<'a> {
+    pub run: RunId,
+    pub tested: Revision,
+    pub operator: &'a str,
+    pub shared: Option<&'a crate::shared_dit::SharedTracker>,
+    pub reading: Option<Choice>,
+}
+
 #[derive(Serialize)]
 pub struct Approval {
+    #[serde(skip)]
+    pub(crate) attempt: i64,
+    #[serde(flatten)]
+    pub(crate) proof: Option<Details>,
     pub run: RunId,
     pub tested: Revision,
     pub policy: String,
@@ -71,6 +84,8 @@ pub struct Approval {
 
 #[derive(Debug, Error)]
 pub enum ApprovalError {
+    #[error(transparent)]
+    Presence(#[from] anyhow::Error),
     #[error(transparent)]
     Secret(#[from] ScanError),
     #[error("the revision or clean worktree no longer matches the review")]
@@ -400,6 +415,8 @@ impl Store {
     }
 
     /// Record explicit human approval of the current reviewed revision.
+    /// This wrapper applies no presence requirement. The command line uses
+    /// `approve_with_reading` with the operator settings.
     ///
     /// # Errors
     /// Returns an error for stale revisions, unresolved findings, or missing review/approval data.
@@ -409,7 +426,7 @@ impl Store {
         tested: Revision,
         operator: &str,
     ) -> Result<Approval, ApprovalError> {
-        self.approve_with_reading(run, tested, operator, None)
+        self.approve_with_reading(run, tested, operator, None, None)
     }
 
     /// Approve locally with the operator's choice for any reading questions.
@@ -422,12 +439,16 @@ impl Store {
         tested: Revision,
         operator: &str,
         reading: Option<Choice>,
+        settings: Option<&Settings>,
     ) -> Result<Approval, ApprovalError> {
-        let tx = self.connection.unchecked_transaction()?;
-        let approval = self.approve_current(run, tested, operator, None, reading)?;
-        tx.commit()?;
-        self.end_preview(run);
-        Ok(approval)
+        let request = Request {
+            run,
+            tested,
+            operator,
+            reading,
+            shared: None,
+        };
+        Ok(self.approve_request(&request, settings, false)?.0)
     }
 
     pub(crate) fn approval_operator<'a>(
@@ -444,12 +465,17 @@ impl Store {
 
     fn approve_current(
         &self,
-        run: RunId,
-        tested: Revision,
-        operator: &str,
-        shared: Option<&crate::shared_dit::SharedTracker>,
-        reading: Option<Choice>,
+        request: &Request<'_>,
+        save: bool,
+        settings: Option<&Settings>,
     ) -> Result<Approval, ApprovalError> {
+        let Request {
+            run,
+            ref tested,
+            operator,
+            shared,
+            reading,
+        } = *request;
         self.ensure_current(run)?;
         self.ensure_resources_released(run)?;
         let operator = self.approval_operator(operator)?;
@@ -472,20 +498,10 @@ impl Store {
         if !self.completion_satisfied(run, &revision)? {
             return Err(ApprovalError::CompletionRequired);
         }
-        let criteria = self.verify_criteria(run, attempt, shared)?;
-        let bugfix = self.approved_proof(run, attempt, &tested, &policy)?;
+        let criteria = self.verify_criteria(run, attempt, shared, settings)?;
+        let bugfix = self.approved_proof(run, attempt, tested, &policy)?;
         verify_checkout(Path::new(&checkout), &revision)?;
-        let reason = self.record_reading(attempt, reading, operator)?;
-        self.connection.execute(
-            "INSERT INTO approvals (run_id, attempt_id, revision, policy, operator) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(run_id, attempt_id) DO NOTHING",
-            params![run.get(), attempt, revision, policy, operator],
-        )?;
-        let (operator, recorded_at) = self.connection.query_row(
-            "SELECT operator, recorded_at FROM approvals WHERE run_id = ?1 AND attempt_id = ?2",
-            params![run.get(), attempt],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let reason = self.record_reading(save, attempt, reading, operator)?;
         let mut accepted_findings = BTreeMap::new();
         for decision in finding_decisions::history(&self.connection, run)? {
             if decision.attempt == attempt
@@ -496,15 +512,15 @@ impl Store {
                 *accepted_findings.entry(decision.severity).or_default() += 1;
             }
         }
-        let skipped_gates = self.connection.prepare(
-            "SELECT gate FROM gate_decisions WHERE run_id=?1 AND revision=?2 AND outcome='skipped' ORDER BY gate"
-        )?.query_map((run.get(), &revision), |row|row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let skipped_gates = crate::presence::skipped(&self.connection, run.get(), &revision)?;
         Ok(Approval {
             run,
-            tested,
+            attempt,
+            proof: None,
+            tested: tested.clone(),
             policy,
-            operator,
-            recorded_at,
+            operator: operator.to_owned(),
+            recorded_at: String::new(),
             accepted_findings,
             skipped_gates,
             bugfix,
@@ -515,6 +531,8 @@ impl Store {
     }
 
     /// Record local approval and reserve DIT publication in one transaction.
+    /// This wrapper applies no presence requirement. The command line uses
+    /// `approve_for_tracker_with_reading` with the operator settings.
     ///
     /// # Errors
     /// Returns an error if approval is stale or the run cannot be published.
@@ -524,10 +542,12 @@ impl Store {
         tested: Revision,
         operator: &str,
     ) -> Result<(Approval, Publication), ApprovalError> {
-        self.approve_for_tracker(run, tested, operator, None)
+        self.approve_for_tracker_with_reading(run, tested, operator, None, None, None)
     }
 
     /// Approve for publication, using the queued remote for a shared issue.
+    /// This wrapper applies no presence requirement. The command line uses
+    /// `approve_for_tracker_with_reading` with the operator settings.
     ///
     /// # Errors
     /// Returns an error for stale reviews or unavailable issue evidence.
@@ -538,7 +558,7 @@ impl Store {
         operator: &str,
         shared: Option<&crate::shared_dit::SharedTracker>,
     ) -> Result<(Approval, Publication), ApprovalError> {
-        self.approve_for_tracker_with_reading(run, tested, operator, shared, None)
+        self.approve_for_tracker_with_reading(run, tested, operator, shared, None, None)
     }
 
     /// Approve with the reading choice and reserve publication atomically.
@@ -552,13 +572,94 @@ impl Store {
         operator: &str,
         shared: Option<&crate::shared_dit::SharedTracker>,
         reading: Option<Choice>,
+        settings: Option<&Settings>,
     ) -> Result<(Approval, Publication), ApprovalError> {
-        if let Some(remote) = shared {
-            remote.verify_approval(self.run(run)?.task.issue(), &tested)?;
+        let request = Request {
+            run,
+            tested,
+            operator,
+            shared,
+            reading,
+        };
+        let (approval, publication) = self.approve_request(&request, settings, true)?;
+        Ok((approval, publication.ok_or(StoreError::IssueBinding)?))
+    }
+
+    fn approve_request(
+        &self,
+        request: &Request<'_>,
+        settings: Option<&Settings>,
+        publish: bool,
+    ) -> Result<(Approval, Option<Publication>), ApprovalError> {
+        if let Some(config) = settings {
+            crate::safety::require_operator()?;
+            let helper = Helper::new(config)?;
+            self.record_approval(request, Some((config, &helper)), publish)
+        } else {
+            self.record_approval(request, None, publish)
         }
+    }
+
+    pub(crate) fn record_approval(
+        &self,
+        request: &Request<'_>,
+        presence: Option<(&Settings, &dyn Signer)>,
+        publish: bool,
+    ) -> Result<(Approval, Option<Publication>), ApprovalError> {
+        let run = request.run;
+        let verify_remote = || -> Result<(), ApprovalError> {
+            if let Some(remote) = request.shared {
+                remote.verify_approval(self.run(run)?.task.issue(), &request.tested)?;
+            }
+            Ok(())
+        };
+        verify_remote()?;
+        // Release the read snapshot before the prompt. Compare the signed fields
+        // with a fresh snapshot before committing either row.
+        let proof = if let Some((config, signer)) = presence {
+            let snapshot = self.connection.unchecked_transaction()?;
+            let approval = self.approve_current(request, false, Some(config))?;
+            if publish && self.issue_binding(run)?.is_none() {
+                return Err(StoreError::IssueBinding.into());
+            }
+            let mut proof = PresenceProof::prepare(&snapshot, &approval, config)?;
+            snapshot.commit()?;
+            proof.confirm(&approval, signer)?;
+            verify_remote()?;
+            Some((proof, config))
+        } else {
+            None
+        };
         let tx = self.connection.unchecked_transaction()?;
-        let approval = self.approve_current(run, tested, operator, shared, reading)?;
-        let publication = self.prepare_publication(run)?;
+        let settings = presence.map(|(config, _)| config);
+        let mut approval = self.approve_current(request, true, settings)?;
+        let attempt = approval.attempt;
+        tx.execute(
+            "INSERT INTO approvals(run_id,attempt_id,revision,policy,operator) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(run_id,attempt_id) DO UPDATE SET revision=excluded.revision,
+                policy=excluded.policy,operator=excluded.operator,recorded_at=CURRENT_TIMESTAMP WHERE ?6",
+            params![run.get(),attempt,approval.tested.as_str(),approval.policy,approval.operator,proof.is_some()],
+        )?;
+        (approval.operator, approval.recorded_at) = tx.query_row(
+            "SELECT operator,recorded_at FROM approvals WHERE run_id=?1 AND attempt_id=?2",
+            (run.get(), attempt),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if let Some((row, config)) = proof {
+            approval.proof = Some(row.save(&tx, &approval, config)?);
+            tx.execute(
+                "UPDATE run_coordination SET published_at=NULL WHERE run_id=?1",
+                [run.get()],
+            )?;
+        } else {
+            Check {
+                store: self,
+                run,
+                settings,
+            }
+            .attach(&mut approval)?;
+        }
+        let publication = publish.then(|| self.prepare_publication(run)).transpose()?;
         tx.commit()?;
         self.end_preview(run);
         Ok((approval, publication))
