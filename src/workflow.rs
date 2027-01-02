@@ -199,6 +199,10 @@ impl PolicyDocument {
         let mut gate_names = BTreeSet::new();
         for gate in &self.gates {
             gate.validate_definition()?;
+            if self.gate_isolation == GateIsolation::Container && !gate.allow_sensitive().is_empty()
+            {
+                gate.verify_worker().map_err(GateError::from)?;
+            }
             if !gate_names.insert(gate.name().trim()) {
                 return Err(WorkflowError::DuplicateGate(gate.name().to_owned()));
             }

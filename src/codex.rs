@@ -21,7 +21,7 @@ use crate::model_policy::{ModelSelection, Provider};
 mod sandbox;
 
 const EXECUTABLE: &str = "codex";
-const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"];
+pub(crate) const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"];
 
 /// Construct a fresh adapter for each provider run.
 #[derive(Default)]
