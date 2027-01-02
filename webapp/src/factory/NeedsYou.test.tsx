@@ -1,13 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import fixture from "./fixtures/decisions.json";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
-
-vi.mock("@/auth/AuthProvider", async () => await import("./session"));
 
 function open(body: unknown, address = "/app/") {
   vi.stubGlobal(
@@ -19,9 +18,11 @@ function open(body: unknown, address = "/app/") {
   render(
     <ThemeProvider>
       <QueryClientProvider client={client}>
-        <RouterProvider
-          router={buildRouter(createMemoryHistory({ initialEntries: [address] })) as never}
-        />
+        <AuthProvider>
+          <RouterProvider
+            router={buildRouter(createMemoryHistory({ initialEntries: [address] })) as never}
+          />
+        </AuthProvider>
       </QueryClientProvider>
     </ThemeProvider>,
   );
@@ -49,6 +50,15 @@ describe("Needs you", () => {
   it("says when nothing waits", async () => {
     open({ ...fixture, data: { decisions: [] } });
     expect(await screen.findByText("No decisions waiting")).toBeTruthy();
+  });
+
+  it("offers no sign-out and no inbox, and does not make up who is looking", async () => {
+    open(fixture);
+    await screen.findByText("3 decisions are waiting.");
+    expect(screen.queryByRole("button", { name: /inbox/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+    expect(await screen.findByText("Appearance")).toBeTruthy();
+    expect(screen.queryByText("Log out")).toBeNull();
   });
 
   it("lists the four pages in the menu and says which are not built", async () => {
