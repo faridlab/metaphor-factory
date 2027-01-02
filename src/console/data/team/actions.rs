@@ -4,7 +4,7 @@ use metaphor_factory::workflow::weekly::deploy::Target;
 
 type Policies = [(String, Value)];
 const OWNER: Words = Words::new("always_owner", "Always asks you");
-const ASK: Words = Words::new("asks_when", "Asks when:");
+const ASK: Words = Words::new("asks_when", "Asks when");
 const AUTO: Words = Words::new("no_ask", "Does not ask");
 const OPEN: Words = Words::new("by_policy", "The policy decides");
 const OFF: Words = Words::new("not_done", "The Factory does not do this");
@@ -191,7 +191,12 @@ fn configured(config: &Config, file: &str) -> Vec<Value> {
             .any(metaphor_factory::limits::Budget::configured)
     };
     let global = has_limits(&config.provider_limits);
+    let workspace = config
+        .workspace_limits
+        .values()
+        .any(|budget| has_limits(&budget.limits()));
     let limited = global
+        || workspace
         || config
             .providers
             .entries()
@@ -220,7 +225,7 @@ fn configured(config: &Config, file: &str) -> Vec<Value> {
         row("spend_past_limit","Make a call after reaching a limit",if limited {ASK}else{AUTO},
             limited.then_some("A call would exceed a limit. Factory holds the run. The owner can raise a global limit for one run."),
             if limited {"Admission checks each applicable limit, including reservations."} else {"No provider limit is set."},
-            Some((Some(file),if global || !limited {config.limits_key}else{"providers"})),None),
+            Some((Some(file),if global || !limited {config.limits_key}else if workspace{"workspace_limits"}else{"providers"})),None),
         recovery(config,file),
         row("next_run","Start another queued run",AUTO,None,&queue,Some((Some(file),"decision_limits")),None),
         row("merge","Merge a pull request automatically",OFF,None,
