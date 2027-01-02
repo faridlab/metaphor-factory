@@ -36,6 +36,7 @@ async function section(name: RegExp) {
   await screen.findByRole("tab", { name, selected: true });
 }
 const none = { items: [], total: 0 };
+const needsALook = () => screen.queryByRole("region", { name: "Needs a look" });
 
 afterEach(() => {
   cleanup();
@@ -65,7 +66,9 @@ describe("Tools and access", () => {
     expect(roles.getByRole("rowheader", { name: "Implementer" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Error tracker/ }));
     const errors = within(await screen.findByRole("region", { name: "Sign-in: Error tracker" }));
-    expect(errors.getByText(/Given by not known, not known · uses not known/)).toBeTruthy();
+    expect(
+      errors.getByText("Who gave it, when, and how often it was used are not recorded yet."),
+    ).toBeTruthy();
     expect(errors.getByText("Who it was used for: not known.")).toBeTruthy();
     expect(errors.getByText("End not known")).toBeTruthy();
     expect(history.location.search).toContain("signin=error_tracker");
@@ -167,8 +170,8 @@ describe("Tools and access", () => {
     });
     empty.data.held.outputs = none as never;
     open(empty);
-    await read();
-    expect(screen.getByText("Nothing here needs a look.")).toBeTruthy();
+    await screen.findByText("Nothing needs a look.");
+    expect(needsALook()).toBeNull();
     expect(screen.getByText("No sign-in is recorded")).toBeTruthy();
     await section(/^Tools/);
     expect(screen.getByText("No role's tools are recorded")).toBeTruthy();
@@ -203,21 +206,53 @@ describe("Tools and access", () => {
     });
     open(bare);
     const recorded = "The Factory does not record this yet.";
-    await read();
-    expect(region("Needs a look").getByText(recorded)).toBeTruthy();
+    await screen.findByRole("region", { name: "Sign-in: Git host" });
+    expect(needsALook()).toBeNull();
+    expect(
+      region("Sign-in: Git host").getByText(
+        "Who gave it, when, and how often it was used are not recorded yet.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/last use not known/)).toBeNull();
+    expect(region("Access the Factory uses").getByText("End not known")).toBeTruthy();
+    for (const name of ["Access mode", "Held back", "Access requests"]) {
+      expect(screen.getByRole("tab", { name: new RegExp(`^${name}\\s*not yet$`) })).toBeTruthy();
+    }
     expect(region("Sign-in: Git host").getByText(recorded)).toBeTruthy();
     expect(region("Sign-in: Git host").queryByText(/When it ends/)).toBeNull();
     expect(region("Sign-in: Git host").getByText(/asked for a short pause/)).toBeTruthy();
     expect(region("Who it is used for, by role").getByText(recorded)).toBeTruthy();
     expect(screen.queryByText(/Each one ends by itself/)).toBeNull();
     await section(/^Access mode/);
-    expect(region("How much a build may do without asking").getByText(recorded)).toBeTruthy();
+    expect(
+      region("How much a build may do without asking").getByText(
+        "The Factory does not record an access mode yet.",
+      ),
+    ).toBeTruthy();
     await section(/^Tools/);
     expect(region("Connections").getAllByText(recorded)).toHaveLength(2);
     await section(/^Held/);
-    expect(region("Held back").getByText(recorded)).toBeTruthy();
+    expect(
+      region("Held back").getByText("The Factory does not hold back or record outputs yet."),
+    ).toBeTruthy();
     await section(/^Access requests/);
-    expect(region("Waiting requests").getByText(recorded)).toBeTruthy();
+    expect(
+      region("Waiting requests").getByText("The Factory does not record access requests yet."),
+    ).toBeTruthy();
+  });
+
+  it("keeps the one unknown of a sign-in row, and only what is recorded of its history", async () => {
+    const partly = structuredClone(fixture);
+    Object.assign(partly.data.sign_ins.items[0], {
+      given_by: null,
+      given_at: null,
+      uses: 3,
+      recent: none,
+    });
+    open(partly);
+    await read();
+    expect(region("Sign-in: Git host").getByText("Used 3 times")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Git host.*last use not known/ })).toBeTruthy();
   });
 
   it("counts no connection as connected when none is checked", async () => {

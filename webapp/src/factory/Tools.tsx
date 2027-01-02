@@ -43,12 +43,14 @@ const DAY = 86_400_000;
 
 const NOT_RECORDED = "The Factory does not record this yet.";
 
+const NOT_YET = "not yet";
+
 const Unrecorded = () => <p className={s.quiet}>{NOT_RECORDED}</p>;
 
 /** In place of a whole section the program records nothing for. */
-const Missing = ({ title }: { title: string }) => (
+const Missing = ({ title, sentence = NOT_RECORDED }: { title: string; sentence?: string }) => (
   <Card title={title} aria-label={title}>
-    <Unrecorded />
+    <p className={s.quiet}>{sentence}</p>
   </Card>
 );
 
@@ -106,37 +108,32 @@ function RunRef({
 const finder = (by: Finder) =>
   [by.name ?? `name ${NOT_KNOWN}`, by.role ? by.role : null].filter(Boolean).join(", ");
 
-function NeedsALook({ looks }: { looks: List<Look> | null }) {
-  if (looks === null) return <Missing title="Needs a look" />;
+function NeedsALook({ looks }: { looks: List<Look> }) {
   return (
     <Card
       title="Needs a look"
       aria-label="Needs a look"
       description="Also on Needs you, most urgent first."
     >
-      {looks.total === 0 ? (
-        <p className={s.quiet}>Nothing here needs a look.</p>
-      ) : (
-        <ul className={s.looks}>
-          {looks.items.map((look) => (
-            <li key={look.code}>
-              <h3>
-                <Anchor
-                  component={Link}
-                  to={"/tools" as never}
-                  search={{ section: look.section } as never}
-                  fz="inherit"
-                >
-                  {look.sentence}
-                </Anchor>
-              </h3>
-              {look.detail ? <p className={s.small}>{look.detail}</p> : null}
-              {look.recommended ? <Recommended of={look.recommended} /> : null}
-              <p className={s.act}>{toNeedsYou}</p>
-            </li>
-          ))}
-        </ul>
-      )}
+      <ul className={s.looks}>
+        {looks.items.map((look) => (
+          <li key={look.code}>
+            <h3>
+              <Anchor
+                component={Link}
+                to={"/tools" as never}
+                search={{ section: look.section } as never}
+                fz="inherit"
+              >
+                {look.sentence}
+              </Anchor>
+            </h3>
+            {look.detail ? <p className={s.small}>{look.detail}</p> : null}
+            {look.recommended ? <Recommended of={look.recommended} /> : null}
+            <p className={s.act}>{toNeedsYou}</p>
+          </li>
+        ))}
+      </ul>
       <More list={looks} />
     </Card>
   );
@@ -196,10 +193,15 @@ function SignInList({
                   <span className={s.name}>{signIn.service}</span>
                   {signIn.paused ? <span className={s.warn}>Paused</span> : null}
                   <span className={s.small}>
-                    {scopeOf(signIn)} ·{" "}
-                    {last
-                      ? `${last.sentence}, ${formatDateTime(last.at)}`
-                      : `last use ${NOT_KNOWN}`}
+                    {[
+                      scopeOf(signIn),
+                      last
+                        ? `${last.sentence}, ${formatDateTime(last.at)}`
+                        : // Said only when it is the row's one unknown; the end has its own note.
+                          signIn.ends_at && `last use ${NOT_KNOWN}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 </span>
                 <span className={s.left}>
@@ -220,14 +222,25 @@ function SignInList({
   );
 }
 
+/** Who gave a sign-in, when, and how often it was used, as far as that is recorded. */
+function history({ given_by, given_at, uses }: SignIn) {
+  const given =
+    given_by || given_at
+      ? `Given${given_by ? ` by ${given_by}` : ""}${given_at ? `, ${timeText(given_at)}` : ""}`
+      : null;
+  const used = uses === null ? null : `${given ? "used" : "Used"} ${uses} times`;
+  return (
+    [given, used].filter(Boolean).join(" · ") ||
+    "Who gave it, when, and how often it was used are not recorded yet."
+  );
+}
+
 function SignInDetail({ signIn, readAt }: { signIn: SignIn; readAt: string }) {
   const left = timeLeft(signIn, readAt);
   return (
     <Card
       title={signIn.service}
-      description={`Given by ${signIn.given_by ?? NOT_KNOWN}, ${timeText(signIn.given_at)} · ${
-        signIn.uses === null ? `uses ${NOT_KNOWN}` : `used ${signIn.uses} times`
-      }`}
+      description={history(signIn)}
       actions={<StatusPill status={left.text} tone={left.soon ? "warn" : "neutral"} />}
       aria-label={`Sign-in: ${signIn.service}`}
     >
@@ -390,7 +403,14 @@ function SignInsSection({
 
 function ModeSection({ tools }: { tools: ToolsData }) {
   const mode = tools.access_mode;
-  if (mode === null) return <Missing title="How much a build may do without asking" />;
+  if (mode === null) {
+    return (
+      <Missing
+        title="How much a build may do without asking"
+        sentence="The Factory does not record an access mode yet."
+      />
+    );
+  }
   const current = mode.modes.find((one) => one.code === mode.current);
   return (
     <div className={`${s.columns} ${s.wideRight} ${s.level}`}>
@@ -751,7 +771,11 @@ function Planted({ found }: { found: PlantedInstruction }) {
 }
 
 function HeldSection({ tools }: { tools: ToolsData }) {
-  if (tools.held === null) return <Missing title="Held back" />;
+  if (tools.held === null) {
+    return (
+      <Missing title="Held back" sentence="The Factory does not hold back or record outputs yet." />
+    );
+  }
   const { outputs, instructions, reviewed, window_hours } = tools.held;
   return (
     <>
@@ -840,7 +864,14 @@ function Request({ request }: { request: AccessRequest }) {
 }
 
 function RequestsSection({ tools }: { tools: ToolsData }) {
-  if (tools.requests === null) return <Missing title="Waiting requests" />;
+  if (tools.requests === null) {
+    return (
+      <Missing
+        title="Waiting requests"
+        sentence="The Factory does not record access requests yet."
+      />
+    );
+  }
   const { waiting, requirements, unanswered, ending_early, last_30_days } = tools.requests;
   return (
     <div className={`${s.columns} ${s.wideLeft} ${s.level}`}>
@@ -935,7 +966,7 @@ export function Tools() {
       {!data && !error ? <CardSkeleton label="Reading the tools and access" /> : null}
       {tools && data ? (
         <>
-          <NeedsALook looks={tools.looks} />
+          {tools.looks?.total ? <NeedsALook looks={tools.looks} /> : null}
           <CountTabs<Section>
             label="Sections"
             value={section}
@@ -943,10 +974,18 @@ export function Tools() {
             variant="segment"
             items={[
               { value: "signins", label: "Sign-ins", count: tools.sign_ins.total },
-              { value: "mode", label: "Access mode" },
+              {
+                value: "mode",
+                label: "Access mode",
+                count: tools.access_mode ? undefined : NOT_YET,
+              },
               { value: "tools", label: "Tools and connections" },
-              { value: "held", label: "Held back", count: tools.held?.outputs.total },
-              { value: "requests", label: "Access requests", count: tools.requests?.waiting.total },
+              { value: "held", label: "Held back", count: tools.held?.outputs.total ?? NOT_YET },
+              {
+                value: "requests",
+                label: "Access requests",
+                count: tools.requests?.waiting.total ?? NOT_YET,
+              },
             ]}
           />
           {section === "signins" ? (
