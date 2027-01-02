@@ -8,6 +8,7 @@ import {
 import { AppLayout } from "@/components/AppLayout";
 import { Cost } from "./Cost";
 import { FactoryNow } from "./FactoryNow";
+import { Knowledge } from "./Knowledge";
 import { NeedsYou } from "./NeedsYou";
 import { OneRun } from "./OneRun";
 import { Production } from "./Production";
@@ -31,6 +32,7 @@ export function buildRouter(history?: RouterHistory, basepath = "/app") {
     page("/work", Work),
     page("/run", OneRun),
     page("/cost", Cost),
+    page("/knowledge", Knowledge),
     page("/releases", Releases),
     page("/team", Team),
     page("/workspaces", Workspaces),

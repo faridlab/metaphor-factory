@@ -58,6 +58,7 @@ describe("the menu", () => {
       "Releases",
       "Improve",
       "Cost",
+      "Knowledge",
       "Set up",
       "Workspaces",
       "Team and rules",
