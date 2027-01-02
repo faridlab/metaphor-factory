@@ -629,7 +629,13 @@ fn agent_catalogue_and_policy_checks() -> Result<()> {
     assert!(factory(&config, &["agent", "check", arg])?.status.success());
     file["tool_permissions"]["review"] = json!("filtered_read");
     fs::write(&path, serde_json::to_vec(&file)?)?;
-    assert!(!factory(&config, &["agent", "check", arg])?.status.success());
+    let default = factory(&config, &["agent", "check", arg])?;
+    assert!(!default.status.success());
+    check_review_refusal(&default, arg, "assumed", true);
+    assert!(String::from_utf8_lossy(&default.stderr).contains(&format!(
+        "metaphor-factory --config {} agent check",
+        metaphor_factory::commands::quote(config.to_str().unwrap())
+    )));
     let policy = dir.path().join("policy.json");
     let policy_arg = policy.to_str().unwrap();
     let mut doc = json!({
@@ -643,6 +649,12 @@ fn agent_catalogue_and_policy_checks() -> Result<()> {
             .status
             .success()
     );
+    doc["review"]["mode"] = json!("patch_only");
+    fs::write(&policy, serde_json::to_vec(&doc)?)?;
+    let explicit = factory(&config, &["agent", "check", arg, "--policy", policy_arg])?;
+    assert_eq!(explicit.status.code(), default.status.code());
+    check_review_refusal(&explicit, arg, "policy", true);
+    doc["review"]["mode"] = json!("context");
     for assignments in [
         json!({"implement":"security-engineer"}),
         json!({"review":"database-engineer"}),
@@ -656,6 +668,77 @@ fn agent_catalogue_and_policy_checks() -> Result<()> {
                 .success()
         );
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_review_refusal(output: &Output, file: &str, detail: &str, policy_help: bool) {
+    let error = String::from_utf8_lossy(&output.stderr);
+    for expected in [
+        "agent permissions exceed the policy or provider profile",
+        "security-engineer",
+        "tool_permissions.review = filtered_read",
+        detail,
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
+    if policy_help {
+        assert!(
+            error.contains("patch_only") && error.contains("context"),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!(
+                "agent check '{}' --policy POLICY",
+                file.replace('\'', "'\\''")
+            )),
+            "{error}"
+        );
+    } else {
+        assert!(!error.contains("--policy"), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_check_explains_the_codex_reviewer_profile() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    let candidate = dir.path().join("review.json");
+    let policy = dir.path().join("policy.json");
+    fs::write(
+        &config,
+        r#"{"version":1,"state_dir":"state","providers":[
+            {"id":"writer","adapter":"claude","roles":["implement"]},
+            {"id":"reader","adapter":"codex","roles":["review"]}]}"#,
+    )?;
+    let mut file: Value =
+        serde_json::from_str(include_str!("../agents/quality/security-engineer.json"))?;
+    file["tool_permissions"]["review"] = json!("filtered_read");
+    fs::write(&candidate, serde_json::to_vec(&file)?)?;
+    let doc = json!({
+        "version":1,"write_paths":["src"],"timeout_seconds":10,"attempts":1,
+        "review":{"mode":"patch_only"},
+        "providers":{"current":{
+            "implement":{"provider":"writer","model":"sample","accepted_tool_version":"1"},
+            "review":{"provider":"reader","model":"sample","accepted_tool_version":"1"}
+        }},
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+    });
+    let arg = candidate.to_str().unwrap();
+    fs::write(&policy, serde_json::to_vec(&doc)?)?;
+    let output = factory(
+        &config,
+        &["agent", "check", arg, "--policy", policy.to_str().unwrap()],
+    )?;
+    assert!(!output.status.success());
+    check_review_refusal(
+        &output,
+        arg,
+        "Codex reviewer profile has no file tools",
+        false,
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("patch_only"));
     Ok(())
 }
 
