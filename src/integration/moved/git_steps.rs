@@ -218,21 +218,38 @@ pub(super) fn rebase(
     state: &Path,
     run: RunId,
 ) -> Result<Replay> {
-    let root = &approved.worktree;
+    replay(
+        &approved.worktree,
+        &approved.revision,
+        base,
+        tip,
+        state,
+        run,
+        false,
+    )
+}
+
+pub(super) fn replay(
+    root: &Path,
+    revision: &Revision,
+    base: &Revision,
+    tip: &Revision,
+    state: &Path,
+    run: RunId,
+    keep_empty: bool,
+) -> Result<Replay> {
     let path = prepare(root, state, run)?;
     let checkout = path.join("checkout");
     let name = checkout.to_str().context("invalid recheck path")?;
     git::check_lfs(root, tip.as_str())?;
     git::output(
         root,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            name,
-            approved.revision.as_str(),
-        ],
+        &["worktree", "add", "--detach", name, revision.as_str()],
     )?;
+    let mut args = vec!["rebase", "--onto", tip.as_str(), base.as_str()];
+    if keep_empty {
+        args.extend(["--keep-empty", "--empty=keep", "--reapply-cherry-picks"]);
+    }
     let replay = git::guarded(
         || {
             let mut cmd = git::command(&checkout);
@@ -244,7 +261,7 @@ pub(super) fn rebase(
             ]);
             cmd
         },
-        &["rebase", "--onto", tip.as_str(), base.as_str()],
+        &args,
     )?
     .output()?;
     let result = if replay.status.success() {

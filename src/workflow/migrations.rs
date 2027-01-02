@@ -357,7 +357,7 @@ fn tree(
     Ok(result)
 }
 
-fn pair(path: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn pair(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let name = path.file_name()?.to_str()?;
     let stem = name
         .strip_suffix(".up.sql")
@@ -368,13 +368,14 @@ fn pair(path: &Path) -> Option<(PathBuf, PathBuf)> {
     ))
 }
 
+pub(crate) fn version(path: &Path) -> Option<Vec<u128>> {
+    let name = path.file_name()?.to_str()?;
+    let prefix = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+    let numbers = name[..name.len() - prefix.len()].trim_end_matches('_');
+    numbers.split('_').map(|part| part.parse().ok()).collect()
+}
+
 fn out_of_order(old: &Path, new: &Path) -> bool {
-    fn version(path: &Path) -> Option<Vec<u128>> {
-        let name = path.file_name()?.to_str()?;
-        let prefix = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
-        let numbers = name[..name.len() - prefix.len()].trim_end_matches('_');
-        numbers.split('_').map(|part| part.parse().ok()).collect()
-    }
     match (version(old), version(new)) {
         (Some(a), Some(b)) => a >= b,
         _ => old >= new,

@@ -14,7 +14,7 @@ use super::{Policy, ResourceLimits, Revision, Store, definition, digest, slots};
 use crate::{extensions, git, model_policy, notify, safety, store::LocalLease};
 
 mod checks;
-pub(crate) use checks::recheck;
+pub(crate) use checks::{rebuild, recheck};
 pub mod deploy;
 mod maintenance;
 pub mod release;

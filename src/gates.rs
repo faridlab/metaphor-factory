@@ -69,6 +69,8 @@ impl Operation {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
+    #[serde(skip)]
+    pub(crate) rebuilding: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) inputs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -501,6 +503,7 @@ impl Gate {
             },
             baseline: None,
             reuse_on_resume: false,
+            rebuilding: false,
             environment_variables: GateEnvironment::default(),
             allow_sensitive: Vec::new(),
             resources: Vec::new(),
@@ -915,6 +918,17 @@ impl Gate {
         )
     }
 
+    fn verify_checkout(&self, root: &Path, revision: &Revision) -> Result<(), GateError> {
+        if !self.rebuilding {
+            return verify_revision(root, revision);
+        }
+        let head = git::text(root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        if head.trim() != revision.as_str() {
+            return Err(GateError::StaleRevision);
+        }
+        Ok(())
+    }
+
     pub(crate) fn run_in_slot(
         &self,
         root: &Path,
@@ -933,7 +947,7 @@ impl Gate {
         }
         scanner.check("gate name", &self.name)?;
         scanner.check("gate environment", environment)?;
-        verify_revision(root, revision)?;
+        self.verify_checkout(root, revision)?;
         let stdout = match &self.operation {
             Operation::Extension(_) => {
                 if worker.is_some() {
@@ -989,7 +1003,7 @@ impl Gate {
             failure,
             Some(GateFailure::Cancelled | GateFailure::MemoryLimit)
         ) {
-            match verify_revision(root, revision) {
+            match self.verify_checkout(root, revision) {
                 Err(GateError::StaleRevision) => {
                     outcome = GateOutcome::Unavailable;
                     failure = Some(GateFailure::StaleRevision);
