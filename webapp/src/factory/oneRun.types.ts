@@ -1,0 +1,86 @@
+/** The answer of `runs/<id>`. Unknown values are null; a list says its total beside the items it carries. */
+
+export interface Said {
+  code: string;
+  sentence: string;
+}
+
+export interface Listed<T> {
+  items: T[];
+  total: number;
+}
+
+export interface Money {
+  usd: number | null;
+  calls_with_cost: number;
+  calls_without_cost: number;
+}
+
+export interface Run {
+  run_id: number;
+  tracker: string;
+  issue: number;
+  title: string | null;
+  project: string | null;
+  workspace: string | null;
+  state: Said;
+  stage: Said | null;
+  started_at: string | null;
+  finished_at: string | null;
+  elapsed_seconds: number | null;
+  estimate: { low_seconds: number; high_seconds: number; runs_compared: number } | null;
+  cost: Money;
+  cost_estimate: { low_usd: number; high_usd: number; runs_compared: number } | null;
+  held: Said | null;
+  decision:
+    | (Said & {
+        risk: "high" | "medium" | "low" | null;
+        waiting_since: string | null;
+        command: string;
+      })
+    | null;
+}
+
+export interface Step {
+  code: string;
+  sentence: string;
+  state: Said;
+  role: string | null;
+  provider: string | null;
+  started_at: string | null;
+  duration_seconds: number | null;
+  attempts: number;
+}
+
+export interface Finding {
+  title: string;
+  severity: string;
+  state: string;
+  sentence: string | null;
+}
+
+export interface Evidence {
+  kind: string;
+  sentence: string;
+  passed: boolean | null;
+  recorded_at: string | null;
+}
+
+export interface Message {
+  id: number;
+  kind: string;
+  sender: string;
+  receiver: string;
+  reason: string | null;
+  settled: boolean;
+  created_at: string | null;
+}
+
+export interface RunAnswer {
+  run: Run;
+  steps: Listed<Step>;
+  findings: Listed<Finding>;
+  evidence: Listed<Evidence>;
+  messages: Listed<Message> & { open_disagreements: number };
+  commands: { label: string; command: string }[];
+}
