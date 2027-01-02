@@ -215,11 +215,8 @@ impl Config {
             watch.bind_hotfixes(parent);
         }
         #[cfg(unix)]
-        if let Some(settings) = &mut config.approval {
-            settings
-                .bind(&path, &config.state_dir)
-                .map_err(ConfigError::Cli)?;
-        }
+        metaphor_factory::presence::configure(&mut config.approval, &path, &config.state_dir)
+            .map_err(ConfigError::Cli)?;
         #[cfg(unix)]
         config
             .providers

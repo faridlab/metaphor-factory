@@ -58,6 +58,7 @@ pub(super) fn allow(
     let settings = controls
         .approval
         .context(Refused::Evidence("configure approval first"))?;
+    crate::presence::check_requirement(Some(settings))?;
     let owner = store.approval_operator(operator)?;
     let mut steps = steps.to_vec();
     steps.sort_unstable();

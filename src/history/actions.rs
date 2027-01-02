@@ -338,15 +338,13 @@ pub fn run_start(
         stop(&tx, state, false)?;
         tx.commit()?;
     }
-    let enrolment = settings.map(|s| {
-        let path = &s.enrolment;
-        if crate::extensions::operator_file(path)
-            && let Ok(bytes) = std::fs::read(path)
-        {
-            Configuration::new(path, &bytes)
-        } else {
-            Configuration::new(path, b"enrolment unavailable")
-        }
+    let enrolment = settings.and_then(|s| {
+        let path = s.enrolment_path()?;
+        let bytes = s.enrolment_bytes();
+        Some(Configuration::new(
+            path,
+            bytes.as_deref().unwrap_or(b"enrolment unavailable"),
+        ))
     });
     observe(
         &store.connection,
@@ -556,7 +554,7 @@ pub(crate) fn resume<T, E: From<crate::store::StoreError>>(
 /// # Errors
 /// Propagates a failed enrolment or history write.
 pub fn enrol(path: &Path, settings: &crate::presence::Settings) -> anyhow::Result<Value> {
-    crate::safety::require_operator()?;
+    settings.require_operator()?;
     let store = Store::open_for_write(path)?;
     receipt(&store, "approval-key", None, None, Value::Null, |start| {
         start()?;

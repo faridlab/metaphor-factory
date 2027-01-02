@@ -700,3 +700,43 @@ fn recorded_release_does_not_trust_a_changed_file() -> Result<()> {
     assert!(read_page().is_err());
     Ok(())
 }
+
+#[test]
+fn administrator_blocks_release_confirmation_and_verification() -> Result<()> {
+    use crate::presence::tests::{blocked, refused, software};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    setup(&root)?;
+    let prepared = prepare(&root)?;
+    let folder = Path::new(prepared["record"]["directory"].as_str().unwrap());
+    let path = root.join("factory.json");
+    let repo: Settings = serde_json::from_slice(&fs::read(&path)?)?;
+    let request = Action::Approve {
+        repository: "demo".into(),
+        digest: prepared["digest"].as_str().unwrap().into(),
+        operator: "owner".into(),
+    };
+    let denied = blocked(&root)?;
+    let settings = software(&root, 7)?;
+    let mut operator = Operator {
+        config: &path,
+        state: &root.join("state"),
+        limits: &ResourceLimits::default(),
+        approval: Some(&denied),
+        worker: None,
+        workflows: &[],
+        notifications: None,
+        retention_days: None,
+    };
+    refused(repo.process(&request, &operator, |_| panic!("unexpected prompt")));
+    assert!(!folder.join("approval.json").exists());
+    operator.approval = Some(&settings);
+    repo.process(&request, &operator, |_| panic!("unexpected prompt"))?;
+    operator.approval = Some(&denied);
+    let verify = Action::Verify {
+        repository: "demo".into(),
+        folder: Some(folder.join("files")),
+    };
+    refused(repo.process(&verify, &operator, |_| panic!("unexpected prompt")));
+    Ok(())
+}

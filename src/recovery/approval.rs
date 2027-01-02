@@ -170,6 +170,7 @@ impl Grant {
 }
 
 fn method<'a>(controls: &'a Controls<'_>, production: bool) -> Result<&'a presence::Settings> {
+    presence::check_requirement(controls.approval)?;
     ensure!(
         !production || controls.approval.is_some_and(presence::Settings::touch),
         Refused::Evidence(

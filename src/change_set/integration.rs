@@ -206,6 +206,7 @@ impl ChangeSets<'_> {
     }
 
     fn advance(&self, name: &str, publish: &Publish<'_>) -> Result<bool> {
+        crate::presence::check_requirement(self.settings)?;
         let state = self.load(name)?;
         let approved = self
             .verify(&state)
