@@ -105,7 +105,8 @@ impl Source {
             Err(Errno::ENOENT) => return Ok(None),
             Err(error) => return Err(opened(&self.anchor, error, true)),
         };
-        metadata(&anchor, &self.anchor, self.owner)?;
+        // Without the file there is no requirement, whoever owns the folders.
+        let mut unsafe_folder = metadata(&anchor, &self.anchor, self.owner).err();
         let mut current = self.anchor.clone();
         let mut parent = anchor;
         #[cfg(target_os = "macos")]
@@ -130,6 +131,9 @@ impl Source {
                 folders.push((previous, parent));
             }
             if !folder {
+                if let Some(error) = unsafe_folder {
+                    return Err(error);
+                }
                 let bytes = contents(&file, path, self.owner, limit)?;
                 #[cfg(target_os = "macos")]
                 if CHECK_ACL {
@@ -138,7 +142,9 @@ impl Source {
                 }
                 return Ok(Some(bytes));
             }
-            metadata(&file, &current, self.owner)?;
+            if let Err(error) = metadata(&file, &current, self.owner) {
+                unsafe_folder.get_or_insert(error);
+            }
             parent = file;
         }
         anyhow::bail!("{} needs a file name", path.display())

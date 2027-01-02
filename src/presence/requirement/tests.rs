@@ -31,6 +31,9 @@ fn only_missing_components_count_as_absent() -> Result<()> {
     fs::remove_file(&parent)?;
     fs::create_dir(&parent)?;
     assert!(reader.read(&file, 4)?.is_none());
+    mode(&parent, 0o777)?;
+    assert!(reader.read(&file, 4)?.is_none(), "no file, no requirement");
+    mode(&parent, 0o755)?;
     assert!(reader.read(&parent, 4).is_err());
     fs::write(&file, "good")?;
     assert_eq!(reader.read(&file, 4)?.unwrap(), b"good");

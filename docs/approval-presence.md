@@ -86,7 +86,7 @@ without listing ACLs again. Inspect the entry lines even if the mode ends in `@`
 The check rejects a mask that permits writing.
 
 Only a missing requirement file or missing folder on the way to it leaves the old
-behaviour in place. A bad or unreadable requirement, an unsafe path, a missing or
+behaviour in place. The owner and mode of the folders count only when the file exists. A bad or unreadable requirement, an unsafe path, a missing or
 bad pinned file, or weaker settings block both new approvals and use of saved ones.
 This applies to run and console approval, integration (including moved targets),
 publishing approval and pull request evidence, completing tracker issues and retrying
