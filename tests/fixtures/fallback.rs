@@ -1628,3 +1628,6 @@ fn queued_report_restarts_after_a_limit_at_the_final_author_or_critic() -> Resul
     }
     Ok(())
 }
+
+#[path = "fallback_baseline.rs"]
+mod baseline;

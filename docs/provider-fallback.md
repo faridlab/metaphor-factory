@@ -90,4 +90,6 @@ A switch appears in the audit without stopping the run. If a substitute fails or
 
 The substitute receives fresh context at the last checkpointed commit, or the approved base before the first commit. A reviewer change keeps the implemented revision. Factory preserves unfinished tracked and untracked edits under `run-<id>-held-*/worktree` in the state directory. **Review these archives manually for retention and sensitive content.** Keep useful work before removing any archive.
 
+If a provider check triggers a switch before the first checkpoint, Factory reuses a native baseline only when its inputs, receipt and log still match. A pass qualifies for either baseline mode. An ordinary nonzero exit also qualifies for `observe`. Other results and external checks run again. Progress shows `reused`, and `reused_from` in the new receipt points to the archived source. An interrupted run resumed before that checkpoint, a released limit or a fresh dispatch runs the baseline again.
+
 After an interruption, use `metaphor-factory run resume "$RUN"` for a claimed run. A queued dispatch and a run restarted after `run release-limit` also use the recorded choices. A crash before a switch commits leaves the previous choice in effect. Restore the approved policy and registry if a recorded ID is missing or a pinned input changed. See [recovery](recovery.md) for process checks.

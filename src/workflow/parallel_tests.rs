@@ -168,6 +168,7 @@ fn scenario(mut policy: Value, resume: bool, limits: Value) -> Result<Case> {
                 writer: RepositoryWriter::acquire(&source)?,
                 progress,
                 archive,
+                substitute: false,
             },
             &mut provider,
             &mut reviewer,

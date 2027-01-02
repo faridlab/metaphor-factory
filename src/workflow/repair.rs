@@ -65,7 +65,7 @@ impl Round<'_> {
         Ok(task)
     }
 
-    pub(super) fn baseline_task(&self) -> Result<String, WorkflowError> {
+    pub(super) fn baseline_task(&self, prior: Option<&Path>) -> Result<String, WorkflowError> {
         let input = self.input;
         let directory = self.artifacts.join("baseline");
         std::fs::create_dir(input.state_dir.join(&directory))?;
@@ -76,7 +76,7 @@ impl Round<'_> {
             let Some(mode) = gate.baseline else { continue };
             self.check_owner()?;
             let artifact = directory.join(format!("gate-{index}.json"));
-            let receipt = self.run_gate(gate, base, &artifact, None);
+            let receipt = self.baseline_gate(gate, index, &artifact, prior);
             // A gate may leave generated files even on timeout or cancellation.
             crate::safety::check()?;
             self.checkout.restore_baseline()?;

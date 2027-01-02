@@ -37,6 +37,7 @@ use crate::{
 
 pub(crate) mod affected;
 mod agents;
+mod baseline_reuse;
 pub(crate) mod browser;
 mod comparison;
 pub use comparison::compare_fixture;
@@ -1202,6 +1203,7 @@ fn execute_with_dispatch(
         writer,
         progress,
         archive,
+        substitute: dispatch == Dispatch::Substitute,
     };
     let repairs = input.policy.document.remediation.enabled();
     let mut pending = None;
@@ -1948,6 +1950,7 @@ struct StageStart {
     writer: RepositoryWriter,
     progress: Option<resume::Saved>,
     archive: bool,
+    substitute: bool,
 }
 
 fn stages(
@@ -1970,7 +1973,9 @@ fn stages(
         writer,
         progress: saved,
         archive,
+        substitute,
     } = start;
+    let mut prior = None;
     if saved.is_none() && (archive || store.restarting(input.run).map_err(StoreError::from)?) {
         // A direct retry must not disable planning or change the approved policy
         // before the baseline gates run again.
@@ -1981,8 +1986,12 @@ fn stages(
         {
             return Err(WorkflowError::StalePlan);
         }
-        crate::clean::archive_held_work(store, input.run, input.source, input.state_dir)
-            .map_err(std::io::Error::other)?;
+        let folder =
+            crate::clean::archive_held_work(store, input.run, input.source, input.state_dir)
+                .map_err(std::io::Error::other)?;
+        if substitute {
+            prior = folder;
+        }
     }
     let check_providers = |implementation: &mut _, reviewer: &mut _| {
         input.policy.check_providers_before_run(
@@ -2015,7 +2024,7 @@ fn stages(
         let task = if let Some((progress, _)) = &saved {
             round.resumed_task(progress)?
         } else if baseline {
-            let task = round.baseline_task()?;
+            let task = round.baseline_task(prior.as_deref())?;
             check_providers(implementation, reviewer)?;
             task
         } else {
