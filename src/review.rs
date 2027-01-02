@@ -53,9 +53,9 @@ pub(crate) struct ReviewPolicy {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ReviewOutput {
+pub struct ReviewOutput {
     pub(crate) summary: String,
-    pub(crate) findings: Vec<ReportedFinding>,
+    pub findings: Vec<ReportedFinding>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

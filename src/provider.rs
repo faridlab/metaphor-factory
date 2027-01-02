@@ -388,6 +388,8 @@ pub enum ProviderError {
     ReviewContext,
     #[error("the reviewer attempted a forbidden operation")]
     ReviewOperation,
+    #[error("the provider started with tools, servers or settings outside the approved profile")]
+    ToolBoundary,
     #[error("provider does not support role {0:?}")]
     UnsupportedRole(Role),
     #[error("provider reports that authentication is unavailable")]
