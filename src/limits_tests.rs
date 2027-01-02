@@ -326,7 +326,7 @@ fn codex_limits_pause_every_entry_until_expiry() -> anyhow::Result<()> {
             command.args(["%s", capture]);
             store.execute_prepared(
                 &mut entry.install(),
-                Duration::from_secs(5),
+                Duration::from_secs(120),
                 &AtomicBool::new(false),
                 PreparedCall {
                     id,

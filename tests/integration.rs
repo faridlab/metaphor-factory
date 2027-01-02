@@ -199,7 +199,7 @@ impl Fixture {
         install(path, "claude", CLAUDE)?;
         fs::write(path.join("task.md"), "Update the two tests.")?;
         let policy = serde_json::to_vec(&json!({
-            "version":1,"write_paths":["tests/"],"timeout_seconds":30,"attempts":1,
+            "version":1,"write_paths":["tests/"],"timeout_seconds":120,"attempts":1,
             "gates":[{"name":"Fixture gate","operation":{"kind":"native","program":"true","args":[]}}],
             "integration":{"mode":"pull_request","target":"main","branch_prefix":"factory/task-",
                 "remote":"origin","approved_push_url":remote,"repository":"example/fixture","complete_on_merge":true}

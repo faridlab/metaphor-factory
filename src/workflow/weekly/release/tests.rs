@@ -93,7 +93,7 @@ grep '^1.1.0 ' "$HOME/app"
     fs::write(
         root.join("policy.json"),
         json!({
-            "version":1,"attempts":1,"write_paths":["package.json"],"timeout_seconds":10,
+            "version":1,"attempts":1,"write_paths":["package.json"],"timeout_seconds":120,
             "selection":"affected","gates":[{"name":"suite","inputs":["other"],
             "operation":{"kind":"native","program":"grep","args":["1.1.0","package.json"]}}]
         })

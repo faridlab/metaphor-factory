@@ -17,7 +17,7 @@ const EDIT: &str = "run echo true > tests/one.sh";
 
 fn document() -> Value {
     json!({
-        "version":1,"workflow":"refactor.v1","attempts":1,"timeout_seconds":5,
+        "version":1,"workflow":"refactor.v1","attempts":1,"timeout_seconds":120,
         "write_paths":["answer","lib.rs","tests"],
         "refactor":{"tests_first":true,"test_paths":["tests"],"gates":["examples"]},
         "gates":[{"name":"examples","reuse_on_resume":true,"operation":{

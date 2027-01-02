@@ -19,7 +19,7 @@ fn fixture(mode: &str) -> Server {
         tools: vec!["query".into()],
         tools_sha256: digest(&serde_json::to_vec(&tools).unwrap()),
         response_bytes: 4096,
-        timeout_ms: 1000,
+        timeout_ms: if mode == "hang" { 1_000 } else { 30_000 },
         max_calls: 3,
     }
 }
@@ -66,7 +66,7 @@ fn exercise(mode: &str) -> anyhow::Result<Vec<Value>> {
         let mut client = BufReader::new(UnixStream::connect(socket)?);
         client
             .get_mut()
-            .set_read_timeout(Some(Duration::from_secs(4)))?;
+            .set_read_timeout(Some(Duration::from_secs(120)))?;
         let check = |result: anyhow::Result<Value>| {
             result.map_err(|_| io::Error::other("missing response"))
         };

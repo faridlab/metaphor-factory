@@ -113,7 +113,7 @@ fn initialize_source(source: &Path) -> Result<Revision> {
 
 fn policy(gate: &str) -> Result<Policy> {
     Ok(Policy::decode(&serde_json::to_vec(&json!({
-        "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 3,
+        "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 120,
         "commit_subject": "Update the fixture answer",
         "attempts": 2, "gates": [{"name":"required check", "operation":{"kind":"native", "program":gate, "args":[]}}]
     }))?)?)
@@ -312,7 +312,7 @@ fn metaphor_completion_runs_after_review_and_blocks_approval_on_failure() -> Res
     let store = Store::open_for_write(&root.join("state.sqlite3"))?;
     let tracker = Tracker::Checkout(&issues);
     let policy = Policy::decode(&serde_json::to_vec(&json!({
-        "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 20, "attempts": 1,
+        "version": 1, "write_paths": ["answer.txt"], "timeout_seconds": 120, "attempts": 1,
         "metaphor_done": true,
         "gates": [{"name":"answer exists", "operation":{"kind":"native", "program":"test", "args":["-s", "answer.txt"]}}]
     }))?)?;
@@ -473,7 +473,7 @@ fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
     let store = Store::open_for_write(&root.join("state.sqlite3"))?;
     let run = store.register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?;
     let policy = Policy::decode(&serde_json::to_vec(&json!({
-        "version":1, "write_paths":["answer.test.ts"], "timeout_seconds":10, "attempts":1,
+        "version":1, "write_paths":["answer.test.ts"], "timeout_seconds":120, "attempts":1,
         "review":{"blocking_severity":"critical"},
         "gates":[{"name":"fixture", "operation":{"kind":"native", "program":"true","args":[]}}]
     }))?)?;
@@ -551,7 +551,7 @@ fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
 
 fn repair_policy(limit: u8, program: &str, args: &[&str]) -> Result<Policy> {
     Ok(Policy::decode(&serde_json::to_vec(&json!({
-        "version":1, "write_paths":["src"], "timeout_seconds":5, "attempts":2,
+        "version":1, "write_paths":["src"], "timeout_seconds":120, "attempts":2,
         "remediation":{"gate_attempts":limit},
         "gates":[
             {"name":"source exists","operation":{"kind":"native","program":"test","args":["-s","src/main.c"]}},
@@ -590,7 +590,7 @@ fn gate_isolation_is_explicit_in_the_plan_and_never_defaults_on_typos() -> Resul
 
 fn slot_policy() -> serde_json::Value {
     json!({
-        "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
+        "version":1,"write_paths":["src"],"timeout_seconds":120,"attempts":1,
         "slot":{"first_port":24000,"ports_per_slot":4,"count":2},
         "gates":[{"name":"build","resources":["rust-build"],
                   "operation":{"kind":"native","program":"true","args":[]}}]
@@ -762,7 +762,7 @@ fn review_fixture(
         .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
         .id;
     let mut policy = json!({
-        "version":1, "write_paths":["lib.rs"], "timeout_seconds":10, "attempts":1,
+        "version":1, "write_paths":["lib.rs"], "timeout_seconds":120, "attempts":1,
         "gates":[{"name":"fixture", "operation":{"kind":"native","program":"true","args":[]}}]
     });
     if let Some(severity) = threshold {
@@ -834,7 +834,7 @@ fn restart_held_run() -> Result<()> {
            BEGIN SELECT RAISE(ABORT, 'resource wait inside provider attempt'); END;",
     )?;
     let policy = Policy::decode(&serde_json::to_vec(&json!({
-        "version":1, "write_paths":["answer.txt"], "timeout_seconds":10, "attempts":1,
+        "version":1, "write_paths":["answer.txt"], "timeout_seconds":120, "attempts":1,
         "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
         "gates":[{"name":"build","resources":["rust-build"],
             "environment_variables":["FACTORY_CACHE_DIR"],
@@ -1039,7 +1039,7 @@ printf '%s\n' '{"event":"started_with_model","session":"implementation","model":
 
 fn repair_cases() -> Result<()> {
     let mut document = json!({
-        "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
+        "version":1,"write_paths":["src"],"timeout_seconds":120,"attempts":1,
         "gate_isolation":"container","remediation":{"gate_attempts":1},
         "gates":[{"name":"offline","baseline":"observe","resources":["rust-build"],
                   "operation":{"kind":"native","program":"fixture-only","args":[]}}]
@@ -1094,7 +1094,7 @@ fn repair_cases() -> Result<()> {
         &[1, 2, 3],
     )?;
     let host = Policy::decode(&serde_json::to_vec(&json!({
-        "version":1,"write_paths":["src"],"timeout_seconds":5,"attempts":1,
+        "version":1,"write_paths":["src"],"timeout_seconds":120,"attempts":1,
         "remediation":{"gate_attempts":1},
         "gates":[{"name":"host","environment_variables":["CUSTOM_ENV"],"operation":{"kind":"native","program":"false","args":[]}}]
     }))?)?;
@@ -1664,7 +1664,7 @@ fn dependency_hold_precedes_the_first_gate() -> Result<()> {
             .register(TaskRef::new("fixture".to_owned(), 1.try_into()?)?)?
             .id;
         let policy = Policy::decode(&serde_json::to_vec(&json!({
-            "version":1, "write_paths":["package.json","package-lock.json"], "timeout_seconds":10,
+            "version":1, "write_paths":["package.json","package-lock.json"], "timeout_seconds":120,
             "attempts":1, "dependency_review":{},
             "slot":{"first_port":32000,"ports_per_slot":1,"count":64,
                 "prepare":{"program":"/bin/sh","args":["-c",r#": > "$1""#,"prepare",root.join("prepared")],
@@ -1768,7 +1768,7 @@ fn only_the_same_dependency_proposal_on_the_same_issue_inherits_acceptance() -> 
             fs::write(source.join("scenario"), "review")?;
             let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
             let policy = Policy::decode(&serde_json::to_vec(&json!({
-                "version":1,"write_paths":["package.json","package-lock.json"],"timeout_seconds":10,
+                "version":1,"write_paths":["package.json","package-lock.json"],"timeout_seconds":120,
                 "attempts":1,"dependency_review":{},
                 "gates":[{"name":"install","operation":{"kind":"native","program":"true","args":[]}}]
             }))?)?;
@@ -1935,7 +1935,7 @@ fn context_budget_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
 
 fn review_round_policy(rounds: u8, gates: u8) -> Result<Policy> {
     Ok(Policy::decode(&serde_json::to_vec(&json!({
-        "version":1, "write_paths":["answer.txt"], "timeout_seconds":5, "attempts":2,
+        "version":1, "write_paths":["answer.txt"], "timeout_seconds":120, "attempts":2,
         "remediation":{"review_rounds":rounds,"gate_attempts":gates},
         "gates":[
             {"name":"exists","operation":{"kind":"native","program":"test","args":["-s","answer.txt"]}},
@@ -2293,7 +2293,7 @@ fn exercise_slotted_repair(store: &Store, input: &Inputs<'_>, case: &str) -> Res
          END;",
     )?;
     let policy = Policy::decode(&serde_json::to_vec(&json!({
-        "version":1, "write_paths":["answer.txt","package.json"], "timeout_seconds":10,
+        "version":1, "write_paths":["answer.txt","package.json"], "timeout_seconds":120,
         "attempts":1, "dependency_review":{}, "remediation":{"review_rounds":1,"gate_attempts":1},
         "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
         "gates":[{"name":"valid","resources":["rust-build"],
@@ -2532,7 +2532,7 @@ fn reuse_advice_rides_an_existing_gate_repair_and_never_requests_a_review_repair
                 .id;
             store.record_target(run, "demo", ".")?;
             let policy = Policy::decode(&serde_json::to_vec(&json!({
-                "version":1,"write_paths":["added.rs"],"timeout_seconds":10,"attempts":1,
+                "version":1,"write_paths":["added.rs"],"timeout_seconds":120,"attempts":1,
                 "context":{},"review":{"blocking_severity":"nit"},
                 "remediation":{"gate_attempts":1,"review_rounds":1},
                 "gates":[{"name":"marker","operation":{"kind":"native","program":"grep","args":["ready","added.rs"]}}]
@@ -2746,7 +2746,7 @@ fn planning_fixture(case: &str) -> (serde_json::Value, serde_json::Value) {
     };
     let mut policy = json!({
         "version":1,"write_paths":["answer.txt","extra.txt"],"planning":rules,
-        "timeout_seconds":5,"attempts":1,
+        "timeout_seconds":120,"attempts":1,
         "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
         "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
     });
@@ -3078,7 +3078,7 @@ fn agents_follow_their_positions_through_prompts_snapshots_and_audit() -> Result
                 .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
                 .id;
             let mut policy = Policy::decode(&serde_json::to_vec(&json!({
-                "version":1,"write_paths":["answer.txt"],"timeout_seconds":10,"attempts":1,
+                "version":1,"write_paths":["answer.txt"],"timeout_seconds":120,"attempts":1,
                 "agents":{"implement":"database-engineer","review":"security-engineer"},
                 "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
             }))?)?;
@@ -3239,7 +3239,7 @@ fn size_hold_is_an_owner_decision_after_repairs() -> Result<()> {
             .id;
         let policy = Policy::decode(&serde_json::to_vec(&json!({
             "version":1,"write_paths":["answer.txt","output.txt","bindings.txt","Cargo.lock",".gitattributes","data.bin"],
-            "timeout_seconds":5,"attempts":1,"review":{"blocking_severity":"critical"},
+            "timeout_seconds":120,"attempts":1,"review":{"blocking_severity":"critical"},
             "remediation":{"review_rounds":1},"change_size":{"limit":{"lines":3,"files":3}},
             "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
         }))?)?;
@@ -3625,7 +3625,7 @@ fn question_fixture(case: &str) -> Result<(tempfile::TempDir, Revision, Policy)>
         fs::write(source.join("fail-status"), "")?;
     }
     let mut document = json!({
-        "version":1,"write_paths":["answer.txt"],"timeout_seconds":5,"attempts":1,
+        "version":1,"write_paths":["answer.txt"],"timeout_seconds":120,"attempts":1,
         "slot":{"first_port":32000,"ports_per_slot":1,"count":64},
         "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
     });

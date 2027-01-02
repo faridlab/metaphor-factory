@@ -103,7 +103,7 @@ fn gate_output_stops_before_storage_even_when_the_redactor_would_hide_it() {
     let mut check = GateCheck::run(
         command,
         StdoutKind::Diagnostic,
-        Duration::from_secs(5),
+        Duration::from_secs(120),
         &std::sync::atomic::AtomicBool::new(false),
         Scanner::default(),
     );

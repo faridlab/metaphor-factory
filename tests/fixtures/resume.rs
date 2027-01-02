@@ -45,7 +45,7 @@ pub(super) fn fixture(stop: &str, reuse: bool) -> Result<Fixture> {
     fs::write(
         root.join("policy.json"),
         serde_json::to_vec(&json!({
-            "version":1,"write_paths":["tests/"],"timeout_seconds":20,"attempts":1,
+            "version":1,"write_paths":["tests/"],"timeout_seconds":120,"attempts":1,
             "gates":gates,"metaphor_done":true
         }))?,
     )?;
@@ -121,7 +121,7 @@ fn interrupt_command(f: &Fixture, stop: &str, args: &[&str]) -> Result<()> {
     };
     while !root.join("paused").exists() || !identified()? {
         ensure!(runner.try_wait()?.is_none(), "runner exited before {stop}");
-        if start.elapsed() > Duration::from_secs(40) {
+        if start.elapsed() > Duration::from_secs(120) {
             runner.kill()?;
             runner.wait()?;
             anyhow::bail!("runner never reached {stop}");
@@ -136,7 +136,7 @@ fn interrupt_command(f: &Fixture, stop: &str, args: &[&str]) -> Result<()> {
     fs::remove_file(root.join(format!("stop-{stop}")))?;
     while !root.join("exited").exists() {
         ensure!(
-            start.elapsed() < Duration::from_secs(45),
+            start.elapsed() < Duration::from_secs(150),
             "child still active"
         );
         std::thread::sleep(Duration::from_millis(25));

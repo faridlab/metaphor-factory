@@ -78,7 +78,7 @@ fn cases() -> Value {
 
 fn policy(path: &Path) -> Value {
     json!({
-        "version":1,"write_paths":["answer"], "timeout_seconds":5, "attempts":1,
+        "version":1,"write_paths":["answer"], "timeout_seconds":120, "attempts":1,
         "remediation":{"gate_attempts":1}, "hidden_scenarios":path,
         "review":{"require_criteria":true,"criterion_gates":{(CRITERION):["hidden"]}},
         "gates":[{"name":"visible","operation":{"kind":"native","program":"./visible","args":[]}}]

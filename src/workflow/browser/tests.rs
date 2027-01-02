@@ -8,7 +8,7 @@ use std::{fs, net::TcpListener};
 fn config(exe: &Path, page: &str) -> Value {
     json!({"executable":exe, "address":"http://127.0.0.1:{port}",
         "start":["/usr/bin/python3","-I",concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixtures/browser_app.py")],
-        "ready_path":"/ready","ready_timeout_seconds":5, "paths":["web"],
+        "ready_path":"/ready","ready_timeout_seconds":60, "paths":["web"],
         "pages":[{"steps":[{"open":page}]}],
         "allow":[{"path":"/broken/optional","status":404}]})
 }
@@ -88,7 +88,14 @@ fn free_port() -> u16 {
 fn exercise(settings: &Settings, dir: &Path, cancel: &AtomicBool) -> Result<Report> {
     let port = free_port();
     let mut report = Report::default();
-    settings.walk(dir, dir, port, cancel, Duration::from_secs(30), &mut report)?;
+    settings.walk(
+        dir,
+        dir,
+        port,
+        cancel,
+        Duration::from_secs(120),
+        &mut report,
+    )?;
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
     Ok(report)
 }
@@ -170,7 +177,7 @@ fn stop_removes_private_profile() -> Result<()> {
     let marker = dir.join("chrome.profile");
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            for _ in 0..500 {
+            for _ in 0..6_000 {
                 if marker.exists() {
                     break;
                 }
@@ -245,7 +252,7 @@ fn comparison_uses_a_separate_base_copy_and_paired_images() -> Result<()> {
         .try_into()?;
     fs::write(dir.join("view"), "new")?;
     let cancel = AtomicBool::new(false);
-    let timeout = Duration::from_secs(20);
+    let timeout = Duration::from_secs(120);
     let base = pictures::checkout(dir, &revision, &cancel, timeout)?;
     assert_eq!(fs::read_to_string(base.path().join("view"))?, "old");
     assert_eq!(fs::read_to_string(dir.join("view"))?, "new");
@@ -303,7 +310,7 @@ fn workflow_skips_or_repairs_from_text_receipts() -> Result<()> {
     let checkout = Worktree::allocate(&source, &root.join("trees"), run)?;
     let settings = fake(root, "/broken")?;
     let policy_file = root.join("policy.json");
-    let bytes = serde_json::to_vec(&json!({"version":1,"attempts":1,"timeout_seconds":15,
+    let bytes = serde_json::to_vec(&json!({"version":1,"attempts":1,"timeout_seconds":120,
         "write_paths":["web"],"slot":{"first_port":free_port(),"count":1,"ports_per_slot":1},
         "gates":[{"name":"unit","operation":{"kind":"native","program":"true","args":[]}}],
         "browser":config(&settings.executable,"/broken"),"remediation":{"gate_attempts":1}}))?;

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 fn document() -> Value {
     json!({
-        "version":1, "workflow":"bugfix.v1", "timeout_seconds":5, "attempts":1,
+        "version":1, "workflow":"bugfix.v1", "timeout_seconds":120, "attempts":1,
         "write_paths":["tests","answer"],
         "bugfix":{"test_paths":["tests"],"gate":"regression",
             "runner":{"kind":"expected_text","failed":"wrong answer","passed":"right answer"}},

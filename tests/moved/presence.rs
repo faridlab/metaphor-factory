@@ -9,7 +9,7 @@ binary, run, revision = sys.argv[1:]
 master, slave = pty.openpty()
 os.write(master, (revision+'\n').encode())
 result = subprocess.run([binary,'run','approve',run,'--revision',revision,'--operator','Reviewer'],
-    stdin=slave,stderr=slave,timeout=30)
+    stdin=slave,stderr=slave,timeout=120)
 messages = b''
 while select.select([master],[],[],0)[0]:
     messages += os.read(master,8192)

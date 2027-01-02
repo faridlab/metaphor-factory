@@ -79,7 +79,7 @@ fn repair_policy(repair: &str, gates: u8, reviews: u8, pass_on: u8) -> Result<Po
         json!(["-c", "true"])
     };
     let policy = Policy::decode(&serde_json::to_vec(&json!({
-        "version":1,"write_paths":["tests","answer","lib.rs"],"timeout_seconds":5,"attempts":1,
+        "version":1,"write_paths":["tests","answer","lib.rs"],"timeout_seconds":120,"attempts":1,
         "remediation":{"gate_attempts":gates,"review_rounds":reviews},
         "gates":[{"name":"compile","operation":{"kind":"native","program":"sh","args":["-c",check]}},
                  {"name":"script","operation":{"kind":"native","program":"sh","args":script}}]

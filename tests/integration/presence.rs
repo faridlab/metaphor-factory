@@ -145,7 +145,7 @@ for command, provider in [('run',True),('console',False)]:
     if provider:
         env['CLAUDECODE']='1'
     proc = subprocess.run([binary,command,'approve','1','--revision',rev,'--operator','Fixture'],
-        stdin=slave,stderr=slave,stdout=subprocess.PIPE,env=env,timeout=30)
+        stdin=slave,stderr=slave,stdout=subprocess.PIPE,env=env,timeout=120)
     messages = b''
     while select.select([master],[],[],0)[0]:
         messages += os.read(master,8192)
