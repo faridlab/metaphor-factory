@@ -41,7 +41,7 @@ export interface MenuItem {
   /** The sidebar icon of a screen item; a resource item has its resource's icon. */
   icon?: ComponentType<{ size?: number | string }>;
   /**
-   * The module a screen item of the product's own belongs to. The screen is hidden when the
+   * The module (Logia context) a screen item of the product's own belongs to. The screen is hidden when the
    * store's session names the modules it runs and this one is not among them. A resource item takes its module
    * from its resource, and needs none here. Absent: never hidden for that reason.
    */

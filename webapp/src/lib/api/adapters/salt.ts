@@ -12,7 +12,7 @@ import {
  * `/api/v1/{collection}`, and laravel-search-query filters on every model (`field[op]=value`).
  *
  * The generated clients are Backbone-shaped (`/api/v1/<module>/<collection>[/…]`, `field[op]=value`, `page`,
- * `limit`, `{ success, data, meta }`), so this adapter translates at the transport. What
+ * `limit`, `{ success, data, meta }`), so this adapter translates at the transport, as the Logia one does. What
  * salt-laravel does was read from its source (salt-laravel `routes/api.php`, `Controllers/Traits`, and
  * laravel-search-query `Filters`); `docs/reference/transport-adapters.md` records it.
  *

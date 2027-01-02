@@ -180,22 +180,25 @@ export function NavSidebar() {
     />
   );
   const home = pathname === "/";
+  const { label: homeLabel, icon: HomeIcon = IconHome, hidden: noHome } = homeEntry();
   const foot = apps.filter((app) => app.rail === "foot");
   return (
     <nav className={x.nav} aria-label={t("shell.navigation")}>
       <ProductWordmark />
       <div className={x.navBody}>
-        <Link
-          to="/"
-          className={x.row}
-          data-active={home || undefined}
-          aria-current={home ? "page" : undefined}
-        >
-          <span className={x.rowIcon}>
-            <IconHome size={20} />
-          </span>
-          <span className={x.rowLabel}>{homeEntry().label}</span>
-        </Link>
+        {noHome ? null : (
+          <Link
+            to="/"
+            className={x.row}
+            data-active={home || undefined}
+            aria-current={home ? "page" : undefined}
+          >
+            <span className={x.rowIcon}>
+              <HomeIcon size={20} />
+            </span>
+            <span className={x.rowLabel}>{homeLabel}</span>
+          </Link>
+        )}
         {apps.filter((app) => app.rail !== "foot").map(row)}
         {/* In the same scroll as the apps above, pushed to the bottom while there is room: an open foot app's
             screens then scroll with the rest instead of pushing the apps above out of view. */}
@@ -280,7 +283,7 @@ export function SidebarHeaderShell() {
         padding={0}
         withCloseButton={false}
         hiddenFrom="sm"
-        aria-label={t("shell.navigation")}
+        attributes={{ content: { "aria-label": t("shell.navigation") } }}
         styles={{ body: { height: "100%", padding: 0 } }}
       >
         <NavSidebar />

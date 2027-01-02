@@ -84,7 +84,7 @@
 
 .placement {
   margin-top: 5px;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   color: var(--bb-muted);
   /* One line, cut with an ellipsis (the whole of it on hover): a long slug or code never wraps into a second
      line beside the moves. */
@@ -147,7 +147,7 @@
 
 .fact dd {
   margin: 6px 0 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
   color: var(--bb-ink);
   overflow-wrap: break-word;

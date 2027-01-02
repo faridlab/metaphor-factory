@@ -71,7 +71,7 @@
   min-height: 44px;
   padding: 0 4px;
   border-bottom: 1px solid var(--bb-rule);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   color: var(--bb-text);
 }
 .sheetRow[data-on] {

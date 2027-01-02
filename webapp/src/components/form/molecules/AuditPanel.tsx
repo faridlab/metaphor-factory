@@ -48,7 +48,7 @@ export function shortActor(id: string): string {
  * The rows worth rendering: those whose timestamp is actually present.
  *
  * Where the stamps live depends on the service. A Backbone entity keeps them in its `metadata` audit
- * object; a flat-column entity has them as top-level `created_at` / `updated_at` columns and its `metadata` is a
+ * object; a Logia entity has them as top-level `created_at` / `updated_at` columns and its `metadata` is a
  * free-form object of the store's own. So a stamp is read from `metadata` first and, when that has none,
  * from the record itself: each service's record shows its history without the other's shape.
  */

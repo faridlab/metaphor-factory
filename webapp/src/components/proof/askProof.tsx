@@ -4,31 +4,40 @@ import { type FormEvent, useState } from "react";
 import type { PeopleProof } from "@/lib/api/adapters/types";
 import { toApiError } from "@/lib/api/client";
 import { useT } from "@/lib/i18n";
-import { NO_PROOF, ProofField, type ProofState, proofOf, proofReady } from "./ProofField";
+import { emptyProof, ProofField, type ProofState, proofOf, proofReady } from "./ProofField";
 
-/** The refusals that mean "this act needs the person's password or code, and none was sent (or it was wrong)". */
-const PROOF_REFUSALS = ["current_password_invalid", "two_factor_invalid"] as const;
+/**
+ * The kind of proof a refusal asks for, when it means "this act needs the person's password or code, and none was
+ * sent (or it was wrong)"; null for any other refusal.
+ */
+export function proofModeOf(error: unknown): ProofState["mode"] | null {
+  const code = toApiError(error).code;
+  if (code === "current_password_invalid") return "password";
+  return code === "two_factor_invalid" ? "code" : null;
+}
 
 /** Whether a refusal asks the person to prove it is them. */
 export function asksForProof(error: unknown): boolean {
-  const code = toApiError(error).code;
-  return code !== undefined && (PROOF_REFUSALS as readonly string[]).includes(code);
+  return proofModeOf(error) !== null;
 }
 
 function ProofPrompt({
   body,
   wrong,
+  mode,
   onSubmit,
   onCancel,
 }: {
   body: string;
   /** The last try was refused: say so under the field. */
   wrong: boolean;
+  /** The kind of proof the service asked for, when it said. */
+  mode?: ProofState["mode"];
   onSubmit: (proof: PeopleProof) => void;
   onCancel: () => void;
 }) {
   const t = useT();
-  const [proof, setProof] = useState<ProofState>(NO_PROOF);
+  const [proof, setProof] = useState<ProofState>(() => emptyProof(mode ?? "password"));
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (proofReady(proof)) onSubmit(proofOf(proof));
@@ -44,7 +53,7 @@ function ProofPrompt({
               : t("people.error.two_factor_invalid")}
           </Alert>
         ) : null}
-        <ProofField value={proof} onChange={setProof} autoFocus />
+        <ProofField value={proof} onChange={setProof} only={mode} autoFocus />
         <Group justify="flex-end" gap={8}>
           <Button variant="subtle" color="gray" onClick={onCancel}>
             {t("common.cancel")}
@@ -66,6 +75,7 @@ export function askProof(opts: {
   title: string;
   body: string;
   wrong?: boolean;
+  mode?: ProofState["mode"];
 }): Promise<PeopleProof | null> {
   return new Promise((resolve) => {
     let settled = false;
@@ -81,6 +91,7 @@ export function askProof(opts: {
         <ProofPrompt
           body={opts.body}
           wrong={opts.wrong === true}
+          mode={opts.mode}
           onSubmit={(proof) => {
             finish(proof);
             modals.close(id);
@@ -95,7 +106,7 @@ export function askProof(opts: {
 /**
  * Runs a write that may need the person's proof. `send` is called first without it; when the service refuses with
  * `current_password_invalid` or `two_factor_invalid` (it asks for proof beside the values), the person is asked in a
- * dialog and `send` is called again with what they typed, until it is accepted, refused for another reason, or they
+ * dialog for the kind that refusal names and `send` is called again with what they typed, until it is accepted, refused for another reason, or they
  * close the dialog (then the first refusal is thrown). Where the service asks for no proof, `send` runs once.
  */
 export async function withProof<T>(
@@ -108,10 +119,11 @@ export async function withProof<T>(
     try {
       return await send(proof);
     } catch (error) {
-      if (!asksForProof(error)) throw error;
+      const mode = proofModeOf(error);
+      if (mode === null) throw error;
       const first = refused === undefined;
       refused ??= error;
-      const next = await askProof({ ...prompt, wrong: !first });
+      const next = await askProof({ ...prompt, wrong: !first, mode });
       if (next === null) throw refused;
       proof = next;
     }

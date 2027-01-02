@@ -3,6 +3,10 @@ import type { shared as en } from "../en/shared";
 
 /** Bagian bersama yang dipakai layar buatan tangan: bilah aksi, editor baris dan chip, salin, isian tanggal, bilah simpan, peringatan saat keluar, dan indeks bagian. */
 export const shared: Record<keyof typeof en, Message> = {
+  "shared.choice.recommended": "Disarankan",
+  "shared.choice.why": "Alasan:",
+  "shared.choice.chosen": "Dipilih",
+  "shared.suggested.label": "Saran",
   "shared.actionBar.more": "Aksi lainnya",
   "shared.rows.remove": "Hapus {what} {number}",
   "shared.rows.choose": "Pilih…",

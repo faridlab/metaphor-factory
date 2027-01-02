@@ -1,3 +1,4 @@
+import { notificationsStore } from "@mantine/notifications";
 import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,6 +40,7 @@ const { tokenStore } = await import("@/auth/tokenStore");
 const { createQueryPersister } = await import("@/lib/query/persister");
 const { ApiError } = await import("@/lib/api/client");
 const { useUndoJournal } = await import("@/crud/undoJournal");
+const { t } = await import("@/lib/i18n/core");
 const { usePanel } = await import("@/shell/panel");
 const { useRecents, noteRecord } = await import("@/shell/recents");
 
@@ -66,6 +68,11 @@ const start = () =>
       <Probe />
     </AuthProvider>,
   );
+/** What the person is told in a notice that stays. */
+const notices = () => {
+  const { notifications, queue } = notificationsStore.getState();
+  return [...notifications, ...queue].filter((notice) => notice.id === "sign-out-pending");
+};
 const settled = () => screen.getByTestId("status").textContent;
 const reaches = (state: string) => waitFor(() => expect(settled()).toBe(state));
 
@@ -207,12 +214,110 @@ describe("signing out", () => {
     }
   });
 
+  it("shows signed out at once, and still sends the bearer to a service that has not answered yet", async () => {
+    await signedIn();
+    let bearer: string | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        bearer = request.headers.get("authorization");
+        return new Promise<Response>(() => {});
+      }),
+    );
+    service.logout.mockImplementation((http) => http.post("api/v1/auth/logout"));
+    fireEvent.click(screen.getByText("out"));
+    await reaches("unauthenticated:-");
+    expect(tokenStore.getAccess()).toBeNull();
+    await waitFor(() => expect(bearer).toBe("Bearer fresh-access"));
+    vi.unstubAllGlobals();
+  });
+
   it("still signs out here when the service cannot be reached", async () => {
     await signedIn();
     service.logout.mockRejectedValue(new TypeError("failed to fetch"));
     fireEvent.click(screen.getByText("out"));
     await reaches("unauthenticated:-");
     expect(tokenStore.getCachedUser()).toBeNull();
+  });
+
+  it("says that the service has not recorded it, and sends it again when the app is opened next", async () => {
+    await signedIn();
+    service.logout.mockRejectedValue(new TypeError("failed to fetch"));
+    fireEvent.click(screen.getByText("out"));
+    await waitFor(() => expect(notices()).toHaveLength(1));
+    cleanup();
+    service.logout.mockReset().mockResolvedValue(undefined);
+    tryRefresh.mockResolvedValue("invalid");
+    start();
+    await reaches("unauthenticated:-");
+    expect(service.logout).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(notices()).toHaveLength(0));
+    cleanup();
+    start();
+    await reaches("unauthenticated:-");
+    expect(service.logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("is over with the next sign-in: the session it begins is left alone", async () => {
+    await signedIn();
+    service.logout.mockRejectedValue(new TypeError("failed to fetch"));
+    fireEvent.click(screen.getByText("out"));
+    await waitFor(() => expect(service.logout).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText("in-keep"));
+    await reaches("authenticated:u1");
+    await waitFor(() => expect(notices()).toHaveLength(0));
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    expect(service.logout).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a sign-out in another tab", () => {
+  const told = (newValue: string | null) =>
+    act(
+      () =>
+        void window.dispatchEvent(
+          new StorageEvent("storage", { key: "backbone.refresh.signOut", newValue }),
+        ),
+    );
+
+  it("signs this one out too: the session they share is over", async () => {
+    reopenedTab();
+    refreshGrants();
+    start();
+    await reaches("authenticated:u1");
+    told("true");
+    await reaches("unauthenticated:-");
+    expect(tokenStore.getAccess()).toBeNull();
+    expect(tokenStore.getCachedUser()).toBeNull();
+    expect(service.logout).not.toHaveBeenCalled();
+  });
+
+  it("takes the notice away once another tab's sign-in, or the service, ended the waiting", async () => {
+    tryRefresh.mockResolvedValue("invalid");
+    localStorage.setItem("backbone.refresh.signOut", "true");
+    service.logout.mockRejectedValue(new TypeError("failed to fetch"));
+    start();
+    await waitFor(() => expect(notices()).toHaveLength(1));
+    localStorage.removeItem("backbone.refresh.signOut");
+    told(null);
+    await waitFor(() => expect(notices()).toHaveLength(0));
+  });
+});
+
+describe("a sign-out the service keeps refusing", () => {
+  it("says so, with what helps on a shared device", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    tryRefresh.mockResolvedValue("invalid");
+    localStorage.setItem("backbone.refresh.signOut", "true");
+    service.logout.mockRejectedValue(new ApiError(403, "refused"));
+    start();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(service.logout).toHaveBeenCalledTimes(3);
+    expect(notices().map((notice) => notice.message)).toEqual([t("auth.signOut.refused")]);
+    vi.useRealTimers();
   });
 });
 

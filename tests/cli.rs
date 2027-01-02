@@ -111,6 +111,14 @@ fn run_can_be_read_by_a_new_process() -> Result<()> {
         "{}",
         String::from_utf8_lossy(&reopened.stderr)
     );
+    let run = {
+        let mut expected = run;
+        expected["remaining"] = json!({
+            "version":1,"state":"not_started","seconds":null,
+            "reason":"The stored policy is unavailable.","step":null,"basis":null
+        });
+        expected
+    };
     assert_eq!(serde_json::from_slice::<Value>(&reopened.stdout)?, run);
     Ok(())
 }

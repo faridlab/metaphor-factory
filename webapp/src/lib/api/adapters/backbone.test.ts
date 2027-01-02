@@ -258,7 +258,8 @@ describe("backbone session on a host's own paths", () => {
       expect(backboneSession.refreshPath?.()).toBe("auth/refresh");
       const { http, sent } = sapiens(new Response(null, { status: 202 }));
       await backboneSession.logout(http);
-      expect(sent.map((call) => call.url)).toEqual(["/auth/logout"]);
+      // This sign-in only: the person's phone stays signed in.
+      expect(sent).toEqual([{ url: "/auth/logout", body: { scope: "session" } }]);
     } finally {
       setBackboneSignInBase("api/v1/auth");
     }

@@ -77,7 +77,7 @@
   padding: 10px 14px 14px;
   outline: none;
   color: var(--bb-ink);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 1.6;
 }
 

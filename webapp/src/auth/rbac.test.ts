@@ -54,7 +54,7 @@ describe("holdsPermission: a permission list the service sent, or none", () => {
     expect(holdsPermission([], listed, "product:read")).toBe(true);
     expect(holdsPermission(["owner"], listed, "product:update")).toBe(false);
     expect(holdsPermission([], listed, "order:ship")).toBe(true);
-    // A raw backend spelling is just another string in the set.
+    // A raw Logia spelling is just another string in the set.
     expect(holdsPermission([], new Set(["commerce.orders.ship"]), "commerce.orders.ship")).toBe(
       true,
     );

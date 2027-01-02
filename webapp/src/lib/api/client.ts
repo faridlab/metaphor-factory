@@ -20,6 +20,13 @@ import {
   fieldErrorsFromViolations,
   type Violation,
 } from "./fieldErrors";
+import {
+  clearRefreshRefused,
+  noteRefreshRefused,
+  refreshRefusedSince,
+  signOutPending,
+  withRefreshLock,
+} from "./refreshLock";
 import { refusalText, serverRuleText, serverSentenceText } from "./serverSentences";
 
 /**
@@ -137,8 +144,28 @@ export async function withBackoff<T>(call: () => Promise<T>): Promise<T> {
  * however many requests were refused). Dispatched on `window` so this module needs no UI of its own.
  */
 export const TOO_MANY_REQUESTS_EVENT = "api:too-many-requests";
+/** How many calls are running whose screen says a rate limit in its own words. */
+let ownRateLimitWords = 0;
 function announceTooManyRequests(): void {
+  if (ownRateLimitWords > 0) return;
   window.dispatchEvent(new Event(TOO_MANY_REQUESTS_EVENT));
+}
+
+/**
+ * Run a call whose screen says in its own words that the service refuses for now (a form that names what to wait
+ * for): the shell's general notice stays away while the call runs, so the person reads one message, not two.
+ *
+ * ```ts
+ * await withOwnRateLimitWords(() => session.forgotPassword(api, email));
+ * ```
+ */
+export async function withOwnRateLimitWords<T>(call: () => Promise<T>): Promise<T> {
+  ownRateLimitWords += 1;
+  try {
+    return await call();
+  } finally {
+    ownRateLimitWords -= 1;
+  }
 }
 
 /**
@@ -201,12 +228,43 @@ async function exchangeToken(): Promise<string> {
   return session.exchange(http, current);
 }
 
+/**
+ * The cookie is not to be sent: another tab was refused with it while this one waited its turn, or the person signed
+ * out and the service has not taken that yet.
+ */
+class RefusedElsewhere extends Error {
+  constructor(readonly code: string | undefined) {
+    super("refresh refused in another tab");
+  }
+}
+
+/** The cookie refresh in this tab's turn (see `refreshLock.ts`). */
+function cookieRefreshInTurn(): Promise<unknown> {
+  const since = Date.now();
+  return withRefreshLock(async () => {
+    if (signOutPending()) throw new RefusedElsewhere(undefined);
+    const refused = refreshRefusedSince(since);
+    if (refused) throw new RefusedElsewhere(refused.code);
+    try {
+      const token = await cookieRefresh();
+      clearRefreshRefused();
+      return token;
+    } catch (err) {
+      if (isHTTPError(err) && err.response.status < 500 && !isRateLimited(err)) {
+        noteRefreshRefused(refusalCodeOf(err));
+      }
+      throw err;
+    }
+  });
+}
+
 export async function tryRefresh(): Promise<RefreshResult> {
   // A backend with no refresh token (a long-lived bearer token) has no session to mint again:
   // a 401 there is the end of the session, not something a refresh can repair.
   if (session.refresh === "none") return "invalid";
   if (!refreshing) {
     refreshing = (async () => {
+      const signedOutBefore = tokenStore.timesCleared();
       try {
         // The raw ky call skips the casing bridge (the response arrives
         // camelCase) and the shared hooks, so two things are named here: the
@@ -214,13 +272,18 @@ export async function tryRefresh(): Promise<RefreshResult> {
         // machine (tenant from VITE_TENANT_SLUG, not the host) is answered 401
         // and every reload signed the user out.
         const next = await withBackoff(() =>
-          session.refresh === "token" ? exchangeToken() : cookieRefresh(),
+          session.refresh === "token" ? exchangeToken() : cookieRefreshInTurn(),
         );
         // A 200 without a token is not a session: without this check the
         // bootstrap would carry on with no bearer and read the next 401 as a
         // session rejection.
         if (typeof next !== "string" || !next) {
           throw new Error("refresh answered without an access token");
+        }
+        // Signed out while this refresh was on its way: its token must not sign the person in again. A sign-in
+        // made since then stands.
+        if (tokenStore.timesCleared() !== signedOutBefore) {
+          return tokenStore.getAccess() ? "ok" : "invalid";
         }
         tokenStore.set(next);
         return "ok";
@@ -255,7 +318,7 @@ export async function tryRefresh(): Promise<RefreshResult> {
         }
         // A service that ends a session for a reason worth saying (an idle limit) names it in the refusal:
         // the sign-in page says it.
-        const code = refusalCodeOf(err);
+        const code = err instanceof RefusedElsewhere ? err.code : refusalCodeOf(err);
         if (endsSession(code)) noteSessionEnded(code as string);
         tokenStore.dropAccess();
         return "invalid";
@@ -534,7 +597,7 @@ const rawGeneratedHttp = ky.create({
  *
  * Each request and response passes through the backend's wire adapter
  * (`@/lib/api/adapters`), which is where backends differ: the Backbone one bridges casing
- * (snake_case webapp, camelCase API), the salt one translates paths, queries and envelopes.
+ * (snake_case webapp, camelCase API), the Logia one translates paths, queries and envelopes.
  */
 export const generatedHttp = async (
   input: RequestInfo | URL,

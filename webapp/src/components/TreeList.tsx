@@ -16,7 +16,7 @@ import s from "./treeList.module.css";
  *  them, and past this the list screen's filters are the better tool. */
 export const TREE_LIMIT = 1000;
 
-/** Rows asked for per read: a service may cap a page at 100, so the tree reads page by page. */
+/** Rows asked for per read: a service may cap a page (Logia answers at most 100), so the tree reads page by page. */
 export const TREE_PAGE = 100;
 
 /**

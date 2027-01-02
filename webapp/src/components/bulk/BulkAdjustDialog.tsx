@@ -200,7 +200,7 @@ export function BulkAdjustDialog({
       radius="lg"
       padding={0}
       size={560}
-      aria-label={title}
+      attributes={{ content: { "aria-label": title } }}
     >
       <div className={s.dialog} data-bulk-adjust>
         <header className={s.head}>
@@ -420,15 +420,25 @@ export function BulkAdjustDialog({
 
         <footer className={s.foot}>
           {changed !== null ? (
-            <Button h={36} variant="default" ml="auto" onClick={onClose}>
+            <Button h="var(--bb-button-height)" variant="default" ml="auto" onClick={onClose}>
               {tr("common.close")}
             </Button>
           ) : (
             <>
-              <Button variant="default" h={36} disabled={busy} onClick={onClose}>
+              <Button
+                variant="default"
+                h="var(--bb-button-height)"
+                disabled={busy}
+                onClick={onClose}
+              >
                 {tr("common.cancel")}
               </Button>
-              <Button h={36} disabled={blocked} loading={busy} onClick={() => void submit()}>
+              <Button
+                h="var(--bb-button-height)"
+                disabled={blocked}
+                loading={busy}
+                onClick={() => void submit()}
+              >
                 {refused || failure
                   ? tr("common.retry")
                   : changes.length > 0

@@ -1,0 +1,336 @@
+//! Read provider usage and the admission counters in a single snapshot.
+use anyhow::{Result, ensure};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    limits::{self, Budget, Limits, Scope},
+    registry::Registry,
+    store::{CONTROL_VERSION, Store, TELEMETRY_VERSION, WAIT_VERSION, schema_version},
+};
+
+pub(crate) fn money(amount: f64) -> f64 {
+    if amount == 0.0 {
+        return 0.0;
+    }
+    if !(0.0..1e15).contains(&amount) {
+        return amount;
+    }
+    ((amount * 1e6).round() / 1e6).max(0.000_001)
+}
+
+#[derive(Default)]
+struct Sum {
+    attempts: u64,
+    running: u64,
+    without_cost: u64,
+    cost: Option<f64>,
+    tokens: Option<u128>,
+    missing_tokens: u64,
+}
+
+struct Usage {
+    running: bool,
+    input: Option<i64>,
+    output: Option<i64>,
+    cost: Option<f64>,
+}
+
+impl Usage {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            running: row.get(0)?,
+            input: row.get(1)?,
+            output: row.get(2)?,
+            cost: row.get(3)?,
+        })
+    }
+}
+
+impl Sum {
+    fn add(&mut self, call: &Usage) {
+        self.attempts += 1;
+        self.running += u64::from(call.running);
+        if let Some(price) = call.cost {
+            *self.cost.get_or_insert_default() += price;
+        } else {
+            self.without_cost += 1;
+        }
+        self.missing_tokens += u64::from(call.input.is_none() || call.output.is_none());
+        for count in [call.input, call.output].into_iter().flatten() {
+            *self.tokens.get_or_insert_default() += u128::from(count.unsigned_abs());
+        }
+    }
+
+    fn value(&self) -> Value {
+        let empty = self.attempts == 0;
+        let reason = match (self.without_cost > 0, self.missing_tokens > 0) {
+            (true, true) => Some("Some calls lack cost and some lack tokens."),
+            (true, false) => Some("Some calls lack cost."),
+            (false, true) => Some("Some calls lack tokens."),
+            (false, false) => None,
+        };
+        json!({"attempts":self.attempts,"running":self.running,
+          "cost_usd":self.cost.map(money).or(empty.then_some(0.0)),
+          "complete":self.without_cost==0,"without_cost":self.without_cost,
+          "tokens":self.tokens.or(empty.then_some(0)),"tokens_complete":self.missing_tokens==0,
+          "without_tokens":self.missing_tokens,"reason":reason})
+    }
+}
+
+fn groups<K>(values: BTreeMap<K, Sum>, fields: impl Fn(K) -> Value) -> Vec<Value> {
+    let mut rows: Vec<_> = values.into_iter().collect();
+    // Stable sort preserves key order for equal amounts, including unknowns.
+    rows.sort_by(|a, b| {
+        b.1.cost
+            .partial_cmp(&a.1.cost)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rows.into_iter()
+        .map(|(key, sum)| {
+            let mut item = sum.value();
+            if let Value::Object(fields) = fields(key) {
+                for (name, value) in fields {
+                    item[name] = value;
+                }
+            }
+            item
+        })
+        .collect()
+}
+
+type Label = Option<String>;
+type Feature = (String, u32);
+#[derive(Default)]
+struct Breakdown {
+    total: Sum,
+    roles: BTreeMap<(Label, Label), Sum>,
+    models: BTreeMap<(Label, Label, Option<&'static str>), Sum>,
+    projects: BTreeMap<(Label, Label), Sum>,
+    features: BTreeMap<Feature, Sum>,
+    runs: BTreeMap<Feature, BTreeSet<i64>>,
+    checks: Sum,
+}
+
+impl Breakdown {
+    fn record(&mut self, row: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
+        let call = Usage::read(row)?;
+        let requested: Label = row.get(7)?;
+        let reported: Label = row.get(8)?;
+        let source = if requested.is_some() {
+            Some("requested")
+        } else {
+            reported.as_ref().map(|_| "reported")
+        };
+        let feature = (row.get(9)?, row.get(10)?);
+        self.total.add(&call);
+        self.roles
+            .entry((row.get(4)?, row.get(5)?))
+            .or_default()
+            .add(&call);
+        self.models
+            .entry((row.get(6)?, requested.or(reported), source))
+            .or_default()
+            .add(&call);
+        self.projects
+            .entry((row.get(12)?, row.get(13)?))
+            .or_default()
+            .add(&call);
+        self.runs
+            .entry(feature.clone())
+            .or_default()
+            .insert(row.get(11)?);
+        self.features.entry(feature).or_default().add(&call);
+        Ok(())
+    }
+
+    fn load(db: &Connection, from: i64, until: i64) -> rusqlite::Result<Self> {
+        let mut totals = Self::default();
+        let version = schema_version(db)?;
+        if version >= 2 {
+            let mut query = db.prepare(&calls(version))?;
+            let mut rows = query.query((from, until))?;
+            while let Some(row) = rows.next()? {
+                totals.record(row)?;
+            }
+        }
+        if version >= WAIT_VERSION {
+            let mut query = db.prepare(
+                "SELECT finished_at IS NULL,input_tokens,output_tokens,cost_usd
+                FROM provider_wait_checks WHERE started_at>=?1 AND started_at<?2 ORDER BY id",
+            )?;
+            for check in query.query_map((from, until), Usage::read)? {
+                totals.checks.add(&check?);
+            }
+        }
+        Ok(totals)
+    }
+}
+
+fn calls(version: u32) -> String {
+    let role = if version >= 3 { "a.role" } else { "NULL" };
+    let (models, model_join) = if version >= 8 {
+        (
+            "m.provider,nullif(m.requested_model,'unknown'),nullif(m.reported_model,'unknown')",
+            "LEFT JOIN attempt_models m ON m.attempt_id=a.id",
+        )
+    } else {
+        ("NULL,NULL,NULL", "")
+    };
+    let (usage, agent, usage_join) = if version >= TELEMETRY_VERSION {
+        ("u.input_tokens,u.output_tokens,u.cost_usd",
+         "(SELECT json_extract(d.summary,'$.id') FROM attempt_events e JOIN event_details d ON d.event_id=e.id
+           WHERE e.attempt_id=a.id AND e.name='agent' AND json_valid(d.summary))",
+         "LEFT JOIN attempt_usage u ON u.attempt_id=a.id")
+    } else {
+        ("NULL,NULL,NULL", "NULL", "")
+    };
+    let (names, joins) = if version >= CONTROL_VERSION {
+        (
+            crate::queue::TARGET_COLUMNS,
+            "LEFT JOIN queue_entries q ON q.run_id=r.id LEFT JOIN run_controls x ON x.run_id=r.id",
+        )
+    } else if version >= 6 {
+        (
+            crate::queue::TARGET_COLUMNS,
+            "LEFT JOIN queue_entries q ON q.run_id=r.id CROSS JOIN (SELECT NULL workspace,NULL project) x",
+        )
+    } else {
+        ("NULL,NULL", "")
+    };
+    format!("SELECT a.finished_at IS NULL,{usage},{role},{agent},{models},r.tracker,r.issue,r.id,{names}
+        FROM attempts a JOIN runs r ON a.run_id=r.id {model_join} {usage_join} {joins}
+        WHERE a.status!='not_started' AND unixepoch(a.started_at)>=?1 AND unixepoch(a.started_at)<?2 ORDER BY a.id")
+}
+
+fn today(db: &Connection, now: i64) -> rusqlite::Result<String> {
+    db.query_row("SELECT date(?1,'unixepoch','localtime')", [now], |r| {
+        r.get(0)
+    })
+}
+
+fn metrics(
+    db: &Connection,
+    now: i64,
+    cap: Budget,
+    provider: Option<&str>,
+) -> rusqlite::Result<Value> {
+    let total = limits::daily(db, now, provider)?;
+    let integer = |limit: Option<u128>, used: u128, complete: bool, known: bool| {
+        limit.map(|max| {
+            json!({"limit":max, "used":known.then_some(used),
+                "left":max.saturating_sub(used), "complete":complete, "reached":used>=max,
+                "reason":(!complete).then_some("Some calls lack token counts.")})
+        })
+    };
+    let cost = cap.cost_usd.map(|max| {
+        let known = !total.missing_cost || total.priced>0;
+        json!({"limit":money(max), "used":known.then(||money(total.cost)),
+            "left":money((max-total.cost).max(0.0)), "complete":!total.missing_cost,
+            "reached":total.cost>=max, "reason":total.missing_cost.then_some("Some calls lack cost.")})
+    });
+    let tokens = integer(
+        cap.tokens,
+        total.tokens,
+        !total.missing_tokens,
+        !total.missing_tokens || total.metered > 0,
+    );
+    let count = |max: Option<u64>, used: u64| integer(max.map(u128::from), used.into(), true, true);
+    Ok(json!({"cost_usd":cost, "tokens":tokens,
+        "attempts":count(cap.attempts,total.attempts),
+        "sessions":count(cap.sessions,total.sessions),
+        "wall_seconds":count(cap.wall_seconds,total.wall_seconds(now))}))
+}
+
+pub(crate) fn budget(
+    db: &Connection,
+    now: i64,
+    limits: &Limits,
+    registry: &Registry,
+) -> rusqlite::Result<Value> {
+    let mut result = metrics(
+        db,
+        now,
+        limits.get(&Scope::Day).copied().unwrap_or_default(),
+        None,
+    )?;
+    let mut providers = Vec::new();
+    for entry in registry.entries() {
+        if let Some(&cap) = entry.limits.get(&Scope::Day) {
+            let mut item = metrics(db, now, cap, Some(&entry.id))?;
+            if item
+                .as_object()
+                .is_some_and(|o| o.values().any(|v| !v.is_null()))
+            {
+                item["provider"] = json!(entry.id);
+                providers.push(item);
+            }
+        }
+    }
+    let configured = !providers.is_empty()
+        || result
+            .as_object()
+            .is_some_and(|o| o.values().any(|v| !v.is_null()));
+    result["day"] = json!(today(db, now)?);
+    result["providers"] = Value::Array(providers);
+    result["when_reached"] = json!(configured.then_some(concat!(
+        "Factory refuses the next call. Running calls may finish. ",
+        "The run stays gate_held until an operator uses run release-limit or run raise-limit."
+    )));
+    Ok(result)
+}
+
+/// Summarize a local day or month. An absent store has no recorded calls.
+///
+/// # Errors
+/// Returns an error for invalid calendar dates or unreadable history.
+pub fn report(
+    store: Option<&Store>,
+    day: Option<&str>,
+    month: Option<&str>,
+    limits: &Limits,
+    registry: &Registry,
+) -> Result<Value> {
+    ensure!(day.is_none() || month.is_none(), "choose a day or a month");
+    let empty;
+    let connection = if let Some(store) = store {
+        &store.connection
+    } else {
+        empty = Connection::open_in_memory()?;
+        &empty
+    };
+    let db = connection.unchecked_transaction()?;
+    let now = limits::clock(&db)?;
+    let local = today(&db, now)?;
+    let (kind, value, date, step) = if let Some(month) = month {
+        ("month", month, format!("{month}-01"), "+1 month")
+    } else {
+        let day = day.unwrap_or(&local);
+        ("day", day, day.to_owned(), "+1 day")
+    };
+    let valid: bool = db.query_row("SELECT date(?1,'+0 days') IS ?1", [&date], |r| r.get(0))?;
+    ensure!(
+        valid && date.len() == 10,
+        "expected a valid local day YYYY-MM-DD or month YYYY-MM"
+    );
+    let (from, until, start, end): (i64, i64, String, String) = db.query_row(
+        "SELECT unixepoch(?1,'utc'),unixepoch(?1,?2,'utc'),
+          strftime('%FT%TZ',?1,'utc'),strftime('%FT%TZ',?1,?2,'utc')",
+        (&date, step),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let usage = Breakdown::load(&db, from, until)?;
+    let features = groups(
+        usage.features,
+        |key| json!({"tracker":key.0,"issue":key.1,"runs":usage.runs[&key].len()}),
+    );
+    Ok(
+        json!({"version":1,"period":{"kind":kind,"value":value,"from":start,"until":end,"timezone":"local"},
+      "total":usage.total.value(),"limit_checks":usage.checks.value(),
+      "by_role":groups(usage.roles,|(role,agent)|json!({"role":role,"agent":agent})),
+      "by_model":groups(usage.models,|(provider,model,source)|json!({"provider":provider,"model":model,"model_source":source})),
+      "by_project":groups(usage.projects,|(workspace,project)|json!({"workspace":workspace,"project":project})),
+      "by_feature":features,"budget":budget(&db,now,limits,registry)?}),
+    )
+}

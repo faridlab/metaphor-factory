@@ -854,6 +854,13 @@ describe("the phone's drawer", () => {
     return document.querySelector(".mantine-Drawer-content") as HTMLElement;
   };
 
+  it("is a dialog with a name, in the language in use", async () => {
+    await renderAt("/");
+    const drawer = await open();
+    expect(drawer.getAttribute("role")).toBe("dialog");
+    expect(drawer.getAttribute("aria-label")).toBe("Navigation");
+  });
+
   it("is one column on the home screen: the sidebar lists the apps, with no rail beside it", async () => {
     await renderAt("/");
     const drawer = await open();

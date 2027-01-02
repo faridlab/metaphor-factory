@@ -422,6 +422,7 @@ export function ChatKitFixture({ status = "attention" }: { status?: PaneStatusTo
                                   label: "Report message",
                                   icon: <IconFlag size={16} stroke={1.8} />,
                                   danger: true,
+                                  group: 1,
                                   onSelect: () => undefined,
                                 },
                               ]),

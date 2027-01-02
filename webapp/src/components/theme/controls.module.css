@@ -21,6 +21,12 @@
   transform: translateY(0.5px);
 }
 
+/* An ordinary button is as tall as the product's buttons (`--bb-button-height`). The doubled class outranks the
+   sheet Mantine sets its height scale on, whichever loads last. */
+.button.button {
+  --button-height-sm: var(--bb-button-height);
+}
+
 /* The case of an action's words (`--bb-button-case`), on the filled and outlined actions only (a button that names no
    variant is filled): the quieter buttons that work a list (its filters, its sort, its pager) keep their words as
    written. Sentence case by default. */

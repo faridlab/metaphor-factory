@@ -53,6 +53,12 @@ function setup(options: Partial<OfflineQueueOptions> = {}) {
   };
 }
 
+/**
+ * The clock of a queue a test builds by hand to read what an earlier one kept: an hour after the moves were made.
+ * With the real clock such a queue would drop them as older than the retention from 30 days after that date.
+ */
+const anHourLater = () => new Date(Date.UTC(2026, 11, 4, 10, 0, 0));
+
 const step = (path: string, extra: Partial<QueuedRequest> = {}) => ({
   kind: "courier.step",
   subject: path,
@@ -356,6 +362,7 @@ describe("whose moves they are", () => {
       },
       owner: () => owner,
       isOnline: () => true,
+      now: anHourLater,
     });
     await second.load();
     await second.flush();
@@ -402,6 +409,7 @@ describe("after the app was closed", () => {
       },
       owner: () => "courier-1",
       isOnline: () => true,
+      now: anHourLater,
     });
     await after.flush();
 

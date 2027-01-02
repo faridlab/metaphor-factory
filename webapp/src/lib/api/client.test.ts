@@ -255,7 +255,7 @@ describe("the refusal's stable code", () => {
       vi.fn(async () =>
         json(
           {
-            type: "https://api.example.test/problems/already_member",
+            type: "https://logia.dev/problems/already_member",
             status: 422,
             code: "already_member",
             detail: "That person is already a member.",
@@ -283,7 +283,7 @@ describe("the refusal's stable code", () => {
     };
     // The service named the refusal's kind but gave no sentence and only the label `Error`.
     const bare = await refusedWith(
-      { type: "https://api.example.test/problems/method_not_allowed", title: "Error", status: 405 },
+      { type: "https://logia.dev/problems/method_not_allowed", title: "Error", status: 405 },
       405,
     );
     expect(bare.status).toBe(405);

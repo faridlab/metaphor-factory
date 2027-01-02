@@ -9,7 +9,7 @@ import { z } from "zod";
 import { RHFPasswordInput, RHFTextInput } from "@/components/form/inputs";
 import { StateArt } from "@/components/stateArt";
 import { session } from "@/lib/api/adapters";
-import { api, getErrorMessage } from "@/lib/api/client";
+import { api, getErrorMessage, isRateLimited, withOwnRateLimitWords } from "@/lib/api/client";
 import { type Translate, useT } from "@/lib/i18n";
 import { AuthCard } from "./AuthCard";
 import s from "./AuthCard.module.css";
@@ -66,6 +66,10 @@ export function ResetPasswordByCode({
   });
   const [done, setDone] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // Why a new code was not sent: asked too often (the page says to wait), or the service's own words.
+  const [unsent, setUnsent] = useState<
+    { limited: true } | { limited: false; words: string } | null
+  >(null);
   const [wait, setWait] = useState(() =>
     sent ? (session.forgotPasswordResendSeconds ?? forgotResendSeconds()) : 0,
   );
@@ -139,12 +143,16 @@ export function ResetPasswordByCode({
     if (wait > 0 || !(await trigger("email"))) return;
     const email = getValues("email").trim();
     setResending(true);
+    setUnsent(null);
     try {
-      await session.forgotPassword?.(api, email);
+      // A refusal for asking too often is said below the button, so the shell's general notice stays away.
+      await withOwnRateLimitWords(async () => session.forgotPassword?.(api, email));
       setWait(session.forgotPasswordResendSeconds ?? forgotResendSeconds());
       notifications.show({ color: "teal", message: t("auth.resetCode.resent", { email }) });
     } catch (err) {
-      setFailed(getErrorMessage(err));
+      setUnsent(
+        isRateLimited(err) ? { limited: true } : { limited: false, words: getErrorMessage(err) },
+      );
     } finally {
       setResending(false);
     }
@@ -214,6 +222,18 @@ export function ResetPasswordByCode({
             ? t("auth.resetCode.resendIn", { time: clock(wait) })
             : t("auth.resetCode.resend")}
         </Button>
+        <Text size="xs" c="var(--bb-text)">
+          {t("auth.resetCode.noCode")}
+        </Text>
+        {unsent?.limited ? (
+          <Alert color="yellow" role="alert">
+            {t("auth.forgotCode.tooMany")}
+          </Alert>
+        ) : unsent ? (
+          <Alert color="red" title={t("auth.forgot.failed")} role="alert">
+            {unsent.words}
+          </Alert>
+        ) : null}
         <RHFPasswordInput
           control={control}
           name="password"

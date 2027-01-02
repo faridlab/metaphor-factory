@@ -29,7 +29,7 @@ vi.mock("@/auth/AuthProvider", async () => (await import("@/test/auth")).signedI
  */
 const ID = "c4508048-9750-4fe5-b86a-5c6ee5489960";
 const REGION_ID = "1b0a6d2f-3c44-4a91-9f0e-77c2ab1d5e83";
-const FLAT_REGION_ID = "9d2e41aa-5b7c-4c1e-8f30-0a6b6f1c2d77";
+const LOGIA_REGION_ID = "9d2e41aa-5b7c-4c1e-8f30-0a6b6f1c2d77";
 
 const territorySchema = z.object({
   id: z.string(),
@@ -46,9 +46,9 @@ const regionSchema = z.object({
 const meta = { created_at: "2026-08-12T09:00:00Z", updated_at: "2026-08-27T09:00:00Z" };
 const TERRITORY = { id: ID, name: "Malaysia", isocode: "MY", phonecode: 60, metadata: meta };
 const REGION = { id: REGION_ID, name: "Selangor", territory_id: ID, metadata: meta };
-// A flat-column record: the stamps are top-level columns and `metadata` is the store's own free-form object.
-const FLAT_REGION = {
-  id: FLAT_REGION_ID,
+// A Logia-shaped record: the stamps are top-level columns and `metadata` is the store's own free-form object.
+const LOGIA_REGION = {
+  id: LOGIA_REGION_ID,
   name: "Riau",
   territory_id: ID,
   created_at: "2026-08-12T09:00:00Z",
@@ -163,7 +163,7 @@ beforeAll(async () => {
 beforeEach(() => {
   for (const repo of [territories, regions]) {
     repo.findById.mockReset().mockImplementation(async (id: string) => {
-      const found = [TERRITORY, REGION, FLAT_REGION].find((r) => r.id === id);
+      const found = [TERRITORY, REGION, LOGIA_REGION].find((r) => r.id === id);
       return found ? { ...found } : undefined;
     });
     repo.findAll.mockReset().mockResolvedValue(emptyPage([TERRITORY]));
@@ -379,10 +379,10 @@ describe("a record's history", () => {
     expect(screen.queryByText(/No history recorded/)).toBeNull();
   });
 
-  it("reads the stamps from the columns of a flat-column record, whose metadata is not an audit object", async () => {
+  it("reads the stamps from the columns of a Logia record, whose metadata is not an audit object", async () => {
     // It said "This record carries no created, updated, or deleted stamp from the server" about a record
     // that carries both: the history was read from `metadata` alone.
-    await renderAt(paths.record("geo", "region", FLAT_REGION_ID));
+    await renderAt(paths.record("geo", "region", LOGIA_REGION_ID));
     await named("Riau");
     await openHistory();
     await screen.findByText("Riau created", undefined, { timeout: 5000 });

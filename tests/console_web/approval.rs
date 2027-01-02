@@ -98,9 +98,12 @@ fn required_proof_is_visible_across_run_views() -> Result<()> {
     let plain = r#"{"version":1,"state_dir":"state"}"#;
     fs::write(&config, plain)?;
     let before = cli(root, &["run", "show", "1"])?;
+    let mut shown: serde_json::Value = serde_json::from_str(&before)?;
+    assert_eq!(shown["remaining"]["state"], "finished");
+    shown.as_object_mut().unwrap().remove("remaining");
     assert_eq!(
-        before,
-        "{\"id\":1,\"task\":{\"tracker\":\"fixture\",\"issue\":1},\"status\":\"approved\"}\n"
+        shown,
+        json!({"id":1,"task":{"tracker":"fixture","issue":1},"status":"approved"})
     );
     let overview = cli(root, &["console"])?;
     assert!(overview.contains("1  approved  fixture #1"));

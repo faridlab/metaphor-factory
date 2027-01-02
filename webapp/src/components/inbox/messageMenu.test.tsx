@@ -1,10 +1,18 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { MantineProvider } from "@mantine/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import { LONG_PRESS_MS } from "@/components/datatable/longPress";
 import { setLocale } from "@/lib/i18n";
-import { Bubble, type BubbleMenu, type ReactionOption, type ReactionPillData } from "../shared";
+import {
+  Bubble,
+  type BubbleMenu,
+  type ReactionOption,
+  type ReactionPillData,
+  ThreadView,
+} from "../shared";
 
 afterEach(() => {
   cleanup();
@@ -374,5 +382,94 @@ describe("reaction pills", () => {
     expect(
       (screen.getByRole("button", { name: "Alpha, 3 people" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+});
+
+describe("the menu's rows", () => {
+  const grouped: BubbleMenu = {
+    items: [
+      { id: "one", label: "First move", onSelect: () => {} },
+      { id: "two", label: "Second move", onSelect: () => {} },
+      { id: "three", label: "Report move", onSelect: () => {}, danger: true, group: 1 },
+    ],
+  };
+
+  it("divides a group from the one before it with one hairline", () => {
+    show(
+      <Bubble side="start" menu={{ ...grouped, opened: true }}>
+        Hello there
+      </Bubble>,
+    );
+    expect(document.querySelectorAll("[data-menu] hr")).toHaveLength(1);
+  });
+
+  it("moves between the rows with the arrows, Home, End and a typed letter", () => {
+    show(
+      <Bubble side="start" menu={{ ...grouped, opened: true }}>
+        Hello there
+      </Bubble>,
+    );
+    const row = (name: string) => screen.getByRole("button", { name });
+    row("First move").focus();
+    fireEvent.keyDown(row("First move"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(row("Second move"));
+    fireEvent.keyDown(row("Second move"), { key: "End" });
+    expect(document.activeElement).toBe(row("Report move"));
+    fireEvent.keyDown(row("Report move"), { key: "f" });
+    expect(document.activeElement).toBe(row("First move"));
+    fireEvent.keyDown(row("First move"), { key: "ArrowUp" });
+    expect(document.activeElement).toBe(row("Report move"));
+  });
+
+  it("passes over a disabled row, which cannot take focus", () => {
+    const items = [
+      { id: "one", label: "First move", onSelect: () => {} },
+      { id: "two", label: "Second move", onSelect: () => {}, disabled: true },
+      { id: "three", label: "Third move", onSelect: () => {} },
+    ];
+    show(
+      <Bubble side="start" menu={{ items, opened: true }}>
+        Hello there
+      </Bubble>,
+    );
+    const row = (name: string) => screen.getByRole("button", { name });
+    row("First move").focus();
+    fireEvent.keyDown(row("First move"), { key: "ArrowDown" });
+    expect(document.activeElement).toBe(row("Third move"));
+  });
+
+  it("keeps the ⋯ button drawn on a device that cannot hover, and drawn when nothing is hovered", () => {
+    const css = readFileSync(
+      resolve(process.cwd(), "src/components/inbox/thread.module.css"),
+      "utf8",
+    );
+    expect(css).not.toMatch(/@media \(hover: none\)/);
+    const start = css.indexOf("\n.more {");
+    const rule = css.slice(start, css.indexOf("}", start));
+    expect(rule).not.toMatch(/opacity:\s*0/);
+    expect(rule).not.toMatch(/display:\s*none/);
+  });
+});
+
+describe("the thread as one tab stop", () => {
+  it("keeps only one ⋯ in the tab order, moves it with focus, and walks between messages with the arrows", async () => {
+    const menu = { items: [{ id: "one", label: "First move", onSelect: () => {} }] };
+    show(
+      <ThreadView count={3} label="Thread">
+        {["a", "b", "c"].map((t) => (
+          <Bubble key={t} side="start" menu={menu}>
+            {t}
+          </Bubble>
+        ))}
+      </ThreadView>,
+    );
+    const more = () => screen.getAllByRole("button", { name: "Message actions" });
+    await waitFor(() => expect(more().map((b) => b.tabIndex)).toEqual([-1, -1, 0]));
+    more()[2]?.focus();
+    fireEvent.keyDown(more()[2] as HTMLElement, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(more()[1]);
+    expect(more().map((b) => b.tabIndex)).toEqual([-1, 0, -1]);
+    fireEvent.keyDown(more()[1] as HTMLElement, { key: "Home" });
+    expect(document.activeElement).toBe(more()[0]);
   });
 });
