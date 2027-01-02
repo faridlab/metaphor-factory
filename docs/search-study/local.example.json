@@ -1,0 +1,23 @@
+{
+ "repos": {
+  "metaphor-factory": "/path/to/metaphor-factory",
+  "metaphor-cli": "/path/to/metaphor-cli",
+  "metaphor-plugin-schema": "/path/to/metaphor-plugin-schema",
+  "metaphor-plugin-codegen": "/path/to/metaphor-plugin-codegen"
+ },
+ "factory_bin": "/path/to/metaphor-factory-binary",
+ "dit_dir": "/path/to/tracker-checkout",
+ "dit_project": "metaphor-factory",
+ "vectors": {
+  "minilm": {
+   "script": "embed_minilm.py",
+   "python_path": [],
+   "settings": {"model_dir": "/path/to/all-MiniLM-L6-v2"}
+  },
+  "jina-code": {
+   "script": "embed_onnx.py",
+   "python_path": [],
+   "settings": {"model_dir": "/path/to/jina-embeddings-v2-base-code", "code_only": true, "max_tokens": 512, "batch": 4, "workers": 3, "threads": 3}
+  }
+ }
+}
