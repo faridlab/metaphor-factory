@@ -186,6 +186,30 @@ impl Case {
 }
 
 #[test]
+fn replacing_a_damaged_approval_clears_the_audit_stop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let case = Case::new(dir.path())?;
+    let audit = || {
+        case.store
+            .audit_with_presence(case.run, Some(&case.settings))
+    };
+    case.approve(&case.signer)?;
+    assert!(audit()?.stop.is_none());
+    let db = &case.store.connection;
+    db.execute("UPDATE approval_proofs SET signature=zeroblob(64)", [])?;
+    assert_eq!(audit()?.stop.unwrap().code, "approval_invalid");
+    assert!(case.store.audit(case.run)?.stop.is_none());
+    case.approve(&case.signer)?;
+    assert!(audit()?.stop.is_none());
+    db.execute_batch(
+        "DELETE FROM approval_proofs;
+        INSERT INTO attempts(run_id,status,role) VALUES(1,'completed','implement')",
+    )?;
+    assert!(audit()?.stop.is_none());
+    Ok(())
+}
+
+#[test]
 fn each_change_invalidates_the_current_approval() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let case = Case::new(dir.path())?;

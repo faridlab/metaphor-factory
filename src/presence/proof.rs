@@ -32,7 +32,7 @@ pub struct Audit {
     pub covers_providers: Option<bool>,
     verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -12,6 +12,8 @@ use metaphor_factory::{safety, store::Store};
 use rusqlite::Connection;
 use serde_json::json;
 
+#[path = "console_web/approval.rs"]
+mod approval;
 #[path = "console_web/graph.rs"]
 mod graph;
 #[path = "console_web/preview.rs"]

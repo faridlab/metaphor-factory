@@ -305,7 +305,7 @@ fn run_table(h: &mut Html, title: &str, rows: &[(RunAudit, RunEntry)], empty: &s
     h.table(&["Run / DIT", "Project", "Status"]);
     for (audit, entry) in rows {
         let run = &audit.run;
-        let mut status = label(run.status.as_str());
+        let mut status = label(super::status::label(audit));
         if let Some(hold) = &entry.hold_reason {
             status.push_str(" · ");
             status.push_str(hold);
@@ -383,8 +383,9 @@ fn projects(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> 
         if !latest.is_empty() {
             h.table(&["Latest run / DIT", "Workspace", "Project", "Status"]);
             for ((workspace, project), id) in &latest {
-                let run = config.audit(store, *id)?.run;
-                h.run_row(&run, &[workspace, project, &label(run.status.as_str())]);
+                let audit = config.audit(store, *id)?;
+                let status = super::status::brief(audit.run.status, audit.stop.as_ref());
+                h.run_row(&audit.run, &[workspace, project, &label(&status)]);
             }
             h.end_table();
         }
@@ -454,7 +455,7 @@ fn queue(h: &mut Html, config: &Config, path: &Path) -> Result<()> {
             h.run_row(
                 &item.run,
                 &[
-                    &label(item.run.status.as_str()),
+                    &label(&super::status::brief(item.run.status, item.stop.as_ref())),
                     if item.dispatched { "yes" } else { "no" },
                     item.hold_reason.as_deref().unwrap_or("none recorded"),
                 ],
@@ -562,7 +563,7 @@ fn detail(
     let task = &audit.run.task;
     h.note(format_args!(
         "{} · DIT {} #{}",
-        label(audit.run.status.as_str()),
+        label(super::status::label(&audit)),
         task.tracker(),
         task.issue()
     ));
@@ -596,8 +597,10 @@ fn detail(
     }
     for approval in &audit.approvals {
         h.note(format_args!(
-            "Approved {} at {}",
-            approval.revision, approval.recorded_at
+            "{} {} at {}",
+            super::status::approval(&audit, approval.attempt, "Approved"),
+            approval.revision,
+            approval.recorded_at
         ));
     }
     graph::run(h, store, &audit);

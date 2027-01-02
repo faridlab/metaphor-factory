@@ -85,6 +85,9 @@ origins. [Service recovery](service-recovery.md) uses separate statements for te
 single steps. Production incident recovery always requires Touch ID.
 
 `run audit RUN` shows each method, key, protection at approval, times and current verification result.
+A required proof that is missing or fails verification appears as `approved (not valid)` in the
+console and as an `approval_invalid` stop alongside the unchanged `approved` status in JSON.
+If the run still needs delivery, review it and repeat the approval command shown in the stop at the terminal.
 A failed check gives a reason. Touch ID needs a valid signature and an enrolled key even after the
 requirement changes. Tracker approval comments name the method and, for a signature, the fingerprint.
 The operator name is a label supplied by the caller. Touch ID does not identify which enrolled finger

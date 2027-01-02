@@ -1074,7 +1074,7 @@ impl Store {
         report.read_status(self, version)?;
         #[cfg(unix)]
         {
-            report.stop = self.run_stop(&report, version)?;
+            report.stop = self.run_stop(&report, version, settings.is_some())?;
         }
         db.commit()?;
         Ok(report)
