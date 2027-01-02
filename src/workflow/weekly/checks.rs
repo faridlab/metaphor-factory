@@ -49,8 +49,129 @@ pub(super) fn order<'a>(policy: &'a Policy, register: &risks::Register) -> Vec<&
     names
 }
 
+// Only a scheduled job has a history to reuse or diagnose against.
+struct Full<'a> {
+    tracker: &'static str,
+    weekly: Option<&'a Job<'a>>,
+    source: &'a Path,
+    revision: &'a Revision,
+    policy: &'a Policy,
+    directory: &'a Path,
+    worker: Option<&'a crate::isolation::WorkerConfig>,
+    state: &'a Path,
+}
+
+impl<'a> From<&'a Job<'_>> for Full<'a> {
+    fn from(job: &'a Job<'_>) -> Self {
+        Self {
+            tracker: "factory-weekly",
+            weekly: Some(job),
+            source: &job.source,
+            revision: &job.revision,
+            policy: &job.policy,
+            directory: &job.directory,
+            worker: job.batch.operator.worker,
+            state: job.batch.operator.state,
+        }
+    }
+}
+
+impl Full<'_> {
+    fn available(&self) -> Result<()> {
+        if let Some(job) = self.weekly {
+            return job.available();
+        }
+        let floor = self.policy.resource_limits.min_free_memory_bytes;
+        ensure!(
+            floor == 0 || slots::free_memory().is_some_and(|bytes| bytes >= floor),
+            "low or unknown free memory"
+        );
+        self.policy.resource_limits.check_disk(self.state)?;
+        Ok(())
+    }
+    fn history(&self) -> &Path {
+        self.weekly
+            .map_or(self.directory, |job| job.history.as_path())
+    }
+}
+
+pub(crate) fn recheck(
+    store: &Store,
+    policy: &Policy,
+    source: &Path,
+    revision: &Revision,
+    directory: &Path,
+    worker: Option<&crate::isolation::WorkerConfig>,
+) -> Result<(usize, Vec<String>)> {
+    validate(policy)?;
+    ensure!(
+        policy.document.hidden_scenarios.is_none() || policy.hidden.is_some(),
+        "missing hidden scenario binding"
+    );
+    if worker.is_some() {
+        policy.verify_worker()?;
+    } else {
+        ensure!(
+            !policy.requires_container(),
+            "recheck needs an unattended worker"
+        );
+    }
+    git::check_lfs(source, revision.as_str())?;
+    let job = Full {
+        tracker: "factory-recheck",
+        weekly: None,
+        source,
+        revision,
+        policy,
+        directory,
+        worker,
+        state: store.state_dir()?,
+    };
+    let names = order(policy, &risks::Register::default());
+    ensure!(!names.is_empty(), "no mandatory checks");
+    let row = run_full(
+        &job,
+        store,
+        &names,
+        &AtomicBool::new(false),
+        &mut Vec::new(),
+    )?;
+    let mut failed = Vec::new();
+    for (index, &name) in names.iter().enumerate() {
+        let gate = &row["gates"][index];
+        if gate["name"] != name
+            || gate["outcome"] != "passed"
+            || gate["policy"] != policy.digest
+            || proof(gate).as_ref() != Some(revision)
+        {
+            failed.push(name.to_owned());
+        }
+    }
+    ensure!(
+        !failed.is_empty()
+            || (row["status"] == "green"
+                && row["revision"] == revision.as_str()
+                && row["gates"]
+                    .as_array()
+                    .is_some_and(|items| items.len() == names.len())),
+        "invalid full check result"
+    );
+    save(&directory.join("checks.json"), &row)?;
+    Ok((names.len(), failed))
+}
+
 pub(super) fn run(
     job: &Job<'_>,
+    store: &Store,
+    order: &[&str],
+    cancel: &AtomicBool,
+    decisions: &mut Vec<String>,
+) -> Result<Value> {
+    run_full(&job.into(), store, order, cancel, decisions)
+}
+
+fn run_full(
+    job: &Full<'_>,
     store: &Store,
     order: &[&str],
     cancel: &AtomicBool,
@@ -67,7 +188,7 @@ pub(super) fn run(
     job.available()?;
     // Use the normal run ID namespace for resource and process recovery.
     let run = store
-        .register(TaskRef::new("factory-weekly".into(), NonZeroU32::MIN)?)?
+        .register(TaskRef::new(job.tracker.into(), NonZeroU32::MIN)?)?
         .id;
     let _lease = store.lock_workflow(run)?;
     let _scope = safety::for_run(run);
@@ -75,14 +196,12 @@ pub(super) fn run(
     save(&job.directory.join("run.json"), &run)?;
     let result = (|| -> Result<Value> {
         let worker = job
-            .batch
-            .operator
             .worker
             .map(|config| config.open_with_cancel(cancel))
             .transpose()?;
         let ticket = worker
             .as_ref()
-            .map(|w| w.record(job.batch.operator.state, run))
+            .map(|w| w.record(job.state, run))
             .transpose()?;
         let suite = Suite {
             job,
@@ -123,21 +242,21 @@ impl Suite<'_> {
         let mut green = true;
         for (index, &name) in order.iter().enumerate() {
             let good = job
-                .history
+                .history()
                 .join(format!("good-{}.json", digest(name.as_bytes())));
-            if job.resume_release && good.try_exists()? {
+            if job.weekly.is_some_and(|batch| batch.resume_release) && good.try_exists()? {
                 let saved: Value = serde_json::from_slice(&fs::read(&good)?)?;
                 ensure!(
                     saved["name"] == name
                         && saved["policy"] == job.policy.digest
-                        && proof(&saved).as_ref() == Some(&job.revision),
+                        && proof(&saved).as_ref() == Some(job.revision),
                     "changed release gate receipt"
                 );
                 gates.push(saved);
                 continue;
             }
             let dir = job.directory.join(format!("gate-{index}"));
-            let check = self.check(name, &job.revision, &dir, cancel);
+            let check = self.check(name, job.revision, &dir, cancel);
             let record = match check {
                 Ok(record) => record,
                 Err(error) => {
@@ -161,7 +280,7 @@ impl Suite<'_> {
             } else {
                 green = false;
                 decisions.push(format!("Inspect {name} at {}", receipt.display()));
-                if record.outcome == GateOutcome::Failed {
+                if job.weekly.is_some() && record.outcome == GateOutcome::Failed {
                     failed_checks.push((record, dir, good));
                 }
             }
@@ -221,7 +340,7 @@ pub(super) fn verify_saved(row: &mut Value) {
 }
 
 struct Suite<'a> {
-    job: &'a Job<'a>,
+    job: &'a Full<'a>,
     store: &'a Store,
     run: RunId,
     worker: Option<&'a Worker>,
@@ -241,8 +360,8 @@ impl Suite<'_> {
         job.available()
             .map_err(|error| WorkflowError::Resources(error.to_string()))?;
         fs::create_dir(dir)?;
-        if revision != &job.revision {
-            git::check_lfs(&job.source, revision.as_str())
+        if revision != job.revision {
+            git::check_lfs(job.source, revision.as_str())
                 .map_err(crate::worktree::WorktreeError::from)?;
         }
         let temp = tempfile::tempdir_in(dir)?;
@@ -261,7 +380,7 @@ impl Suite<'_> {
         } else {
             None
         };
-        let checkout = Worktree::private_copy(&job.source, revision, temp.path(), mount.as_ref())?;
+        let checkout = Worktree::private_copy(job.source, revision, temp.path(), mount.as_ref())?;
         let result = self.execute(name, revision, dir, cancel, &checkout);
         if result.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
             let _ = temp.keep();
@@ -281,13 +400,13 @@ impl Suite<'_> {
         checkout: &Worktree,
     ) -> Result<GateRecord, WorkflowError> {
         let job = self.job;
-        let policy = &job.policy;
+        let policy = job.policy;
         checkout.check_links(&policy.document.write_paths)?;
         checkout.link_targets(revision, &policy.document.write_paths)?;
         let input = Inputs {
             run: self.run,
-            source: &job.source,
-            workspace_root: &job.source,
+            source: job.source,
+            workspace_root: job.source,
             expected_base: revision,
             scope: Path::new("."),
             state_dir: self.store.state_dir()?,
@@ -349,11 +468,13 @@ impl Suite<'_> {
 
     fn failure(&self, record: &GateRecord, dir: &Path, good: &Path) -> Result<Value> {
         let key = fingerprint(self.job, record);
-        let seen = self.job.history.join(format!("failure-{key}"));
+        let seen = self.job.history().join(format!("failure-{key}"));
         let kind = if seen.try_exists()? { "known" } else { "new" };
-        save(&seen, &self.job.revision)?;
+        save(&seen, self.job.revision)?;
         let until = self
             .job
+            .weekly
+            .context("missing weekly job")?
             .deadline
             .min(Instant::now() + Duration::from_secs(300));
         let first_bad = match timed(until, |cancel| self.diagnose(record, dir, good, cancel)) {
@@ -400,7 +521,7 @@ impl Suite<'_> {
         let base = proof(&saved).context("missing passing receipt")?;
         // A merge's second parent is never a valid lower bound.
         let history = git::text(
-            &self.job.source,
+            self.job.source,
             &[
                 "rev-list",
                 "--first-parent",
@@ -440,7 +561,7 @@ impl Suite<'_> {
     }
 }
 
-fn fingerprint(job: &Job<'_>, record: &GateRecord) -> String {
+fn fingerprint(job: &Full<'_>, record: &GateRecord) -> String {
     let names = crate::workflow::affected::failures(record);
     let log = if names.is_empty() {
         repair::normalize(record.redacted_log())
@@ -462,7 +583,7 @@ fn fingerprint(job: &Job<'_>, record: &GateRecord) -> String {
     digest(
         format!(
             "{}\0{}\0{}\0{:?}\0{normalized}",
-            job.name,
+            job.weekly.map_or("integration", |batch| batch.name),
             job.source.display(),
             record.name,
             record.exit_code

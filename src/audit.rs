@@ -81,6 +81,9 @@ pub struct RunAudit {
     pub approvals: Vec<ApprovalAudit>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub integration_rechecks: Vec<serde_json::Value>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub finding_decisions: Vec<crate::finding_decisions::Decision>,
     pub predecessor_run: Option<i64>,
     pub dit_publication: Option<PublicationStatus>,
@@ -987,6 +990,8 @@ impl Store {
             report: None,
             review: None,
             approvals: Vec::new(),
+            #[cfg(unix)]
+            integration_rechecks: crate::integration::moved::audit(&db, version, id)?,
             #[cfg(unix)]
             finding_decisions: Vec::new(),
             predecessor_run: None,

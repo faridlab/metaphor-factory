@@ -259,13 +259,20 @@ impl SharedTracker {
         issue: &str,
         run: RunId,
         tested: &Revision,
+        message: Option<&str>,
     ) -> Result<(), DitError> {
         self.update(|snapshot| {
             let receipt = self.require_receipt(issue, false)?;
+            if message.is_some()
+                && receipt.failed_run == Some(run.get())
+                && snapshot.issue_context(issue)?.status == "todo"
+            {
+                return Ok(());
+            }
             if receipt.tested.as_ref() != Some(tested) || self.run_id.get() != run.get() {
                 return Err(DitError::StaleClaim);
             }
-            snapshot.reset_review(issue)?;
+            snapshot.reset_review(issue, message, None)?;
             self.save_receipt(issue, None, Some(run.get()))
         })
     }
@@ -393,7 +400,7 @@ impl SharedTracker {
         check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
         self.update(|snapshot| {
-            self.require_review(snapshot, &receipt.issue, &receipt.revision)?;
+            self.require_review(snapshot, &receipt.issue, receipt.approved())?;
             snapshot.publish_integration(issue, receipt, complete, check)
         })
     }

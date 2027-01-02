@@ -341,8 +341,12 @@ the Git `remote` name and its exact `approved_push_url`. Pull request mode also
 requires the GitHub `repository` as `owner/name`. Set `complete_on_merge` if DIT
 should close the issue after GitHub reports the matching PR merged.
 
-In pull request mode, approve the run without `--complete-issue`. Factory records the
-approval in DIT and keeps the issue in review. In the other modes no later step can
+To [recheck an approval against a moving target](docs/moved-target.md), add
+`"target_moved": {}` to `integration` and approve without `--complete-issue`.
+Only push mode with an explicit `"merge": true` can advance the target.
+
+With the default policy in pull request mode, approve the run without `--complete-issue`. Factory records the
+approval in DIT and keeps the issue in review. In the other modes without rechecking, no later step can
 close the issue, so use `--complete-issue` as usual. Then invoke
 `run integrate <run> --policy <execution-policy.json>`. Use the same command
 to retry or refresh PR state. Integration binds the exact policy bytes and

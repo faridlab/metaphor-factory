@@ -210,7 +210,16 @@ impl Store {
                 json!({"run":null,"revision":revision,"message":"No run with a recorded merge for this line."}),
             );
         };
-        let mut view = self.explain_run(RunId::new(id)?)?;
+        let run = RunId::new(id)?;
+        let mut view = self.explain_run(run)?;
+        let history = crate::integration::moved::audit(
+            &self.connection,
+            schema_version(&self.connection)?,
+            run,
+        )?;
+        if let Some(record) = history.last().filter(|record| record["outcome"] == "kept") {
+            view["review_coverage"] = record["reason"].clone();
+        }
         view["blamed_revision"] = json!(revision);
         Ok(view)
     }

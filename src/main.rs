@@ -22,6 +22,8 @@ mod instruction_cli;
 #[cfg(unix)]
 mod intake;
 #[cfg(unix)]
+mod integration_cli;
+#[cfg(unix)]
 mod notify_cli;
 #[cfg(unix)]
 mod policy_cli;
@@ -386,11 +388,7 @@ enum RunCommand {
     },
     /// Publish the branch or pull request for an approved revision.
     #[cfg(unix)]
-    Integrate {
-        id: RunId,
-        #[arg(long)]
-        policy: PathBuf,
-    },
+    Integrate(integration_cli::Args),
     /// Register the next slice once the integration branch contains this approval.
     #[cfg(unix)]
     NextSlice {
@@ -1063,7 +1061,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             confirmed_stopped,
         } => recover_run(config, id, confirmed_stopped, stdout),
         #[cfg(unix)]
-        RunCommand::Integrate { id, policy } => integrate(id, &policy, config, stdout),
+        RunCommand::Integrate(args) => integration_cli::integrate(&args, config, stdout),
         #[cfg(unix)]
         RunCommand::NextSlice { id, base } => {
             let store = Store::open_for_write(&config.database_path())?;
@@ -1320,7 +1318,8 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
                 None => Tracker::Registered(task.tracker()),
             };
             metaphor_factory::safety::check()?;
-            tracker.publish_approval(
+            tracker.publish_run_approval(
+                &store,
                 task.issue(),
                 &publication.issue,
                 &publication.key,
@@ -1357,51 +1356,38 @@ fn integration_artifacts(config: &Config, id: RunId) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn integrate(
-    id: RunId,
-    path: &std::path::Path,
-    config: &Config,
-    stdout: impl Write,
-) -> anyhow::Result<()> {
-    use metaphor_factory::workflow::Policy;
-
-    let document = Policy::decode_with_workflows(&read_input(path)?, &config.workflows)?;
-    let (policy, _) = document
-        .integration()
-        .ok_or_else(|| anyhow::anyhow!("policy does not authorize integration"))?;
-    let store = Store::open_for_write(&config.database_path())?;
-    let _lease = store.lock_workflow(id)?;
-    let result = publish_integration(&store, id, config, &document, policy);
-    let _ = store.record_integration_result(id, result.is_ok());
-    write_json(stdout, &result?)
-}
-
-#[cfg(unix)]
 fn publish_integration(
     store: &Store,
     id: RunId,
     config: &Config,
     document: &metaphor_factory::workflow::Policy,
     policy: &metaphor_factory::integration::IntegrationPolicy,
+    operator: Option<&str>,
 ) -> anyhow::Result<metaphor_factory::integration::IntegrationReceipt> {
     use metaphor_factory::{dit::Tracker, integration::PullRequestState};
 
-    let target = if policy.mode == metaphor_factory::integration::Mode::PullRequest
+    let target = if policy.target_moved.is_some()
+        || policy.mode == metaphor_factory::integration::Mode::PullRequest
         || queue_cli::is_shared(store, id)?
     {
         queue_cli::approval_target(store, id)?
     } else {
         None
     };
-    let shared = match &target {
-        Some(queue_cli::ApprovalTarget::Shared(shared)) => Some(shared),
-        _ => None,
+    let tracker = target.as_ref().map(|location| match location {
+        queue_cli::ApprovalTarget::Local(path) => Tracker::Checkout(path),
+        queue_cli::ApprovalTarget::Shared(shared) => Tracker::Shared(shared),
+    });
+    let options = metaphor_factory::integration::Options {
+        tracker: tracker.as_ref(),
+        worker: config.unattended_worker.as_ref(),
+        operator,
     };
-    let result = store.integrate_with_tracker(
+    let result = store.integrate_with_options(
         id,
         document,
         &integration_artifacts(config, id),
-        shared,
+        options,
         config.approval.as_ref(),
     );
     if matches!(
@@ -1414,11 +1400,7 @@ fn publish_integration(
     store.integration_conflict(id, false)?;
     if let Some(pr) = &receipt.pull_request {
         let task = store.run(id)?.task;
-        let tracker = match &target {
-            Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
-            Some(queue_cli::ApprovalTarget::Shared(shared)) => Tracker::Shared(shared),
-            None => Tracker::Registered(task.tracker()),
-        };
+        let tracker = tracker.unwrap_or_else(|| Tracker::Registered(task.tracker()));
         metaphor_factory::safety::check()?;
         let complete = policy.complete_on_merge
             && matches!(pr.state, PullRequestState::Merged)

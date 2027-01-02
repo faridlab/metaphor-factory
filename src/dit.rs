@@ -565,30 +565,68 @@ impl Tracker<'_> {
         issue: &str,
         run: RunId,
         tested: &crate::handoff::Revision,
+        message: Option<&str>,
     ) -> Result<(), DitError> {
         if let Self::Shared(shared) = self {
-            return shared.cancel_review(issue, run, tested);
+            return shared.cancel_review(issue, run, tested, message);
         }
         let _mutation = self.lock_mutation()?;
         if !self.review_published(store, issue, run, tested)? {
             return Err(DitError::StaleClaim);
         }
-        self.reset_review(issue)
+        self.reset_review(issue, message, Some((store, run, tested)))
     }
 
     // Caller has verified a local receipt under lock or a shared receipt
     // in the snapshot that will be published by fast-forward.
     #[cfg(unix)]
-    pub(crate) fn reset_review(&self, issue: &str) -> Result<(), DitError> {
+    pub(crate) fn reset_review(
+        &self,
+        issue: &str,
+        message: Option<&str>,
+        local: Option<(&Store, RunId, &crate::handoff::Revision)>,
+    ) -> Result<(), DitError> {
         let current = self.issue_context(issue)?;
-        if current.id != issue
-            || current.status != "review"
-            || current.claim.is_some_and(|lease| lease.state == "live")
-        {
+        if current.id != issue || current.claim.is_some_and(|lease| lease.state == "live") {
             return Err(DitError::StaleClaim);
         }
-        self.invoke(None, "issue", &["set", issue, "status=todo"])?;
+        if let Some(reason) = message {
+            let posted = self.has_return_comment(issue, reason)?;
+            if posted && current.status == "todo" {
+                return Ok(());
+            }
+            if current.status != "review" {
+                return Err(DitError::StaleClaim);
+            }
+            if !posted {
+                let result = self.invoke(None, "issue", &["comment", issue, reason]);
+                // The tracker can commit a comment and then lose the reply.
+                if let Some((store, run, tested)) = local
+                    && (result.is_ok() || self.has_return_comment(issue, reason)?)
+                {
+                    self.save_review_receipt(store, issue, run, tested)?;
+                }
+                result?;
+            }
+        } else if current.status != "review" {
+            return Err(DitError::StaleClaim);
+        }
+        let result = self.invoke(None, "issue", &["set", issue, "status=todo"]);
+        if message.is_some()
+            && let Some((store, run, tested)) = local
+        {
+            self.save_review_receipt(store, issue, run, tested)?;
+        }
+        result?;
         Ok(())
+    }
+
+    #[cfg(unix)]
+    fn has_return_comment(&self, issue: &str, reason: &str) -> Result<bool, DitError> {
+        let history = self.invoke(None, "issue", &["show", issue])?;
+        Ok(String::from_utf8_lossy(&history)
+            .lines()
+            .any(|line| line.trim() == reason))
     }
 
     /// Attach a verified human approval and complete a DIT issue in review.
@@ -604,6 +642,33 @@ impl Tracker<'_> {
     ) -> Result<(), DitError> {
         let identity = self.issue_context(&format!("#{issue}"))?;
         self.publish_approval(issue, &identity.id, "legacy", approval, true, check)
+    }
+
+    /// Keep the local review receipt current for a possible integration return.
+    /// # Errors
+    /// Returns an error if ownership or publication cannot be verified.
+    #[cfg(unix)]
+    pub fn publish_run_approval(
+        &self,
+        store: &Store,
+        issue: NonZeroU32,
+        reference: &str,
+        key: &str,
+        approval: &Approval,
+        complete: bool,
+        check: crate::presence::Check<'_>,
+    ) -> Result<(), DitError> {
+        let recheck: bool = store.connection.query_row(
+            r#"SELECT EXISTS(SELECT 1 FROM run_checkpoints WHERE run_id=?1 AND json_extract(inputs,'$."target moved"')=1)"#,
+            [approval.run.get()],
+            |r|r.get(0),
+        )?;
+        if !recheck || matches!(self, Self::Shared(_)) {
+            return self.publish_approval(issue, reference, key, approval, complete, check);
+        }
+        let _mutation = self.lock_mutation()?;
+        self.publish_local(issue, reference, key, approval, complete, check)?;
+        self.save_review_receipt(store, reference, approval.run, &approval.tested)
     }
 
     /// Publish one approval receipt to a stable DIT issue. Resume after a partial write.
@@ -625,6 +690,19 @@ impl Tracker<'_> {
             return shared.publish_approval(issue, reference, key, approval, complete, check);
         }
         let _mutation = self.lock_mutation()?;
+        self.publish_local(issue, reference, key, approval, complete, check)
+    }
+
+    #[cfg(unix)]
+    fn publish_local(
+        &self,
+        issue: NonZeroU32,
+        reference: &str,
+        key: &str,
+        approval: &Approval,
+        complete: bool,
+        check: crate::presence::Check<'_>,
+    ) -> Result<(), DitError> {
         let current = self.issue_context(reference)?;
         if current.id != reference || current.number != Some(issue) {
             return Err(DitError::IssueIdentity);
@@ -737,7 +815,8 @@ impl Tracker<'_> {
         let recorded = String::from_utf8_lossy(&output)
             .lines()
             .any(|line| line.trim() == evidence);
-        let verify = || check.publication(receipt.revision.as_str(), None, &receipt.issue);
+        // After a recheck the delivered revision differs. The proof names the approved one.
+        let verify = || check.publication(receipt.approved().as_str(), None, &receipt.issue);
         verify()?;
         if current.status == "done" && recorded {
             return Ok(());

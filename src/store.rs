@@ -49,6 +49,7 @@ pub(crate) const REWRITE_VERSION: u32 = 39;
 pub(crate) const SELECTION_VERSION: u32 = 40;
 pub(crate) const FAULTS_VERSION: u32 = 41;
 pub(crate) const SOLUTIONS_VERSION: u32 = 43;
+pub(crate) const RECHECK_VERSION: u32 = 44;
 pub(crate) const PRESENCE_VERSION: u32 = 45;
 const SCHEMA_VERSION: u32 = PRESENCE_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
@@ -440,7 +441,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 32] = [
+const ADDED_TABLES: [(u32, &str); 33] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -478,6 +479,10 @@ const ADDED_TABLES: [(u32, &str); 32] = [
     ),
     (FAULTS_VERSION, include_str!("faults/schema.sql")),
     (SOLUTIONS_VERSION, include_str!("solutions/schema.sql")),
+    (
+        RECHECK_VERSION,
+        include_str!("integration/moved/schema.sql"),
+    ),
     (PRESENCE_VERSION, include_str!("presence/schema.sql")),
 ];
 

@@ -379,7 +379,7 @@ impl Policy {
         }
         if let Some(integration) = &document.integration {
             integration
-                .validate()
+                .validate(&document.gates)
                 .map_err(|error| WorkflowError::Integration(error.to_string()))?;
         }
         if let Some(pool) = &document.slot {
@@ -499,8 +499,9 @@ impl Policy {
     }
 
     fn requires_pull_request(&self) -> bool {
-        self.integration()
-            .is_some_and(|(policy, _)| policy.mode == Mode::PullRequest)
+        self.integration().is_some_and(|(policy, _)| {
+            policy.mode == Mode::PullRequest || policy.target_moved.is_some()
+        })
     }
 
     #[must_use]
@@ -1835,7 +1836,7 @@ fn check_completion(
         let reference = store
             .issue_binding(input.run)?
             .ok_or(StoreError::IssueBinding)?;
-        tracker.cancel_review(store, &reference, input.run, tested.1)?;
+        tracker.cancel_review(store, &reference, input.run, tested.1, None)?;
         return Err(WorkflowError::Cancelled);
     }
     if record.outcome != GateOutcome::Passed {

@@ -896,7 +896,7 @@ fn upgrade_preserves_unsigned_approvals() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("state.sqlite3");
     let store = Store::open_for_write(&path)?;
-    store.connection.execute_batch("DROP TABLE approval_proofs;
+    store.connection.execute_batch("DROP TABLE approval_proofs; DROP TABLE integration_rechecks;
         INSERT INTO runs VALUES (1,'fixture',1,'approved');
         INSERT INTO attempts(id,run_id,status,role) VALUES (1,1,'completed','review');
         INSERT INTO approvals(run_id,attempt_id,revision,policy,operator) VALUES (1,1,'rev','policy','owner');")?;
@@ -909,5 +909,58 @@ fn upgrade_preserves_unsigned_approvals() -> anyhow::Result<()> {
     let audit = serde_json::to_value(upgraded.audit(RunId::new(1)?)?)?;
     assert_eq!(audit["approvals"][0]["revision"], "rev");
     assert_eq!(audit["approvals"][0]["method"], "unsigned");
+    for table in ["integration_rechecks", "approval_proofs"] {
+        upgraded
+            .connection
+            .prepare(&format!("SELECT count(*) FROM {table}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn upgrade_from_the_recheck_schema_adds_approval_proofs() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    store
+        .connection
+        .execute_batch("DROP TABLE approval_proofs;")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", RECHECK_VERSION)?;
+    drop(store);
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    upgraded
+        .connection
+        .prepare("SELECT method, statement FROM approval_proofs")?;
+    upgraded
+        .connection
+        .prepare("SELECT outcome, final_revision FROM integration_rechecks")?;
+    Ok(())
+}
+
+#[test]
+fn recheck_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE integration_rechecks; DROP TABLE approval_proofs;")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", SOLUTIONS_VERSION)?;
+    drop(store);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(run)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded
+        .connection
+        .prepare("SELECT outcome, final_revision FROM integration_rechecks")?;
     Ok(())
 }
