@@ -135,7 +135,7 @@ export function BulkActionDialog({
       radius="lg"
       padding={0}
       size={480}
-      aria-label={action?.label}
+      attributes={{ content: { "aria-label": action?.label } }}
     >
       {action ? (
         <div className={s.dialog}>
@@ -253,16 +253,21 @@ export function BulkActionDialog({
 
           <footer className={s.foot}>
             {finished ? (
-              <Button h={36} variant="default" ml="auto" onClick={onClose}>
+              <Button h="var(--bb-button-height)" variant="default" ml="auto" onClick={onClose}>
                 {tr("common.close")}
               </Button>
             ) : (
               <>
-                <Button variant="default" h={36} disabled={busy} onClick={onClose}>
+                <Button
+                  variant="default"
+                  h="var(--bb-button-height)"
+                  disabled={busy}
+                  onClick={onClose}
+                >
                   {danger ? tr("actions.run.keep") : tr("common.cancel")}
                 </Button>
                 <Button
-                  h={36}
+                  h="var(--bb-button-height)"
                   color={danger ? "red" : undefined}
                   disabled={blocked}
                   loading={busy}

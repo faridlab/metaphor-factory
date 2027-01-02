@@ -13,6 +13,10 @@ export const auth = {
   "auth.nameRequired": "Name is required",
   "auth.tryAgain": "Please try again.",
   "auth.backToLogin": "Back to sign in",
+  "auth.signOut.pending":
+    "You are signed out here, but the server has not recorded it yet. We keep trying.",
+  "auth.signOut.refused":
+    "You are signed out here, but the server refuses to end the old session. We try again now and then. If this device is shared, clear this site's data in the browser.",
   "auth.login.title": "Sign in",
   "auth.register.title": "Register",
   "auth.register.acceptBefore": "I accept the",
@@ -62,7 +66,7 @@ export const auth = {
   "auth.reset.subtitle": "For the account {email}.",
   "auth.reset.password": "New password",
   "auth.reset.confirm": "Repeat the new password",
-  "auth.reset.hint": "At least 8 characters.",
+  "auth.reset.hint": "At least 8 characters, with a letter and a digit.",
   "auth.reset.mismatch": "The two passwords are not the same",
   "auth.reset.submit": "Save password",
   "auth.reset.failed": "Password not saved",
@@ -81,12 +85,12 @@ export const auth = {
   "auth.resetCode.subtitle":
     "Enter your email, the {length}-digit code we sent there, and a new password.",
   "auth.resetCode.sentTo":
-    "We sent a {length}-digit code to {email}. Enter it with your new password.",
+    "If {email} is registered, we sent a {length}-digit code there. Enter it with your new password.",
   "auth.resetCode.code": "Code from the email",
   "auth.resetCode.codeShort": "The code has {length} digits",
   "auth.resetCode.resend": "Send a new code",
   "auth.resetCode.resendIn": "Send a new code ({time})",
-  "auth.resetCode.resent": "A new code is on its way to {email}.",
+  "auth.resetCode.resent": "If {email} is registered, a new code is on its way there.",
   "auth.forgot.title": "Reset your password",
   "auth.forgot.subtitle": "Enter your email to receive a reset link",
   "auth.forgot.submit": "Send reset link",
@@ -94,10 +98,15 @@ export const auth = {
   "auth.forgot.sentBody": "If the email is registered, a password reset link has been sent.",
   "auth.forgot.failed": "Send failed",
   "auth.forgot.sentTitle": "Check your email",
-  "auth.forgot.sentTo": "We sent a password reset link to {email}.",
+  "auth.forgot.sentTo": "If {email} is registered, we sent a password reset link there.",
   "auth.forgot.spamTip": "Not in your inbox? Check your spam or promotions folder.",
   "auth.forgot.resend": "Resend",
   "auth.forgot.resendIn": "Resend ({time})",
+  "auth.forgot.tooMany":
+    "You have asked for a link for this address several times. Wait a while before asking again. The last link that reached you still works.",
+  "auth.forgotCode.tooMany": "Too many requests for a code. Wait up to an hour, then try again.",
+  "auth.resetCode.noCode":
+    "No code yet? Check your spam or promotions folder, then ask for a new code.",
   "auth.twoFactor.title": "Enter your code",
   "auth.twoFactor.prompt":
     "Open your authenticator app and enter the 6-digit code for this account.",

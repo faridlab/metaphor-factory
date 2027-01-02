@@ -15,6 +15,7 @@ export {
   accountPath,
   appLocked,
   appOfKey,
+  appOfPath,
   findApp,
   findItem,
   isUnmounted,

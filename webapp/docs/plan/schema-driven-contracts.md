@@ -52,7 +52,7 @@ The app is already reasonably clean (feature-folder layering, ky hidden behind `
 
 ## Part A — Add the `contracts` target to `metaphor-plugin-schema`
 
-Goal: a new opt-in target that emits ONLY pure genotype as `*.gen.ts`, reusing the existing pure generators; framework-free; with a manifest. Located in `metaphor-plugin-schema`.
+Goal: a new opt-in target that emits ONLY pure genotype as `*.gen.ts`, reusing the existing pure generators; framework-free; with a manifest. Located in the `metaphor-plugin-schema` repository.
 
 1. **Register the target** — `src/webgen/config.rs`:
    - Add `Contracts` to `enum Target`.

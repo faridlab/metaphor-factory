@@ -1,7 +1,6 @@
 import { Anchor } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect } from "react";
 import { CopyIconButton } from "@/components/form/CopyField";
 import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
@@ -12,7 +11,6 @@ import { EmptyState, StatusPill } from "@/components/primitives";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { type Decision, type Decisions, readFactory } from "./api";
 import s from "./factory.module.css";
-import { usePerson } from "./session";
 
 /** How often the page asks again while it is in view. */
 const EVERY = 30_000;
@@ -82,34 +80,29 @@ export function NeedsYou() {
     queryFn: ({ signal }) => readFactory<Decisions>("decisions", signal),
     refetchInterval: EVERY,
   });
-  useEffect(() => {
-    if (data) usePerson.setState(data.person);
-  }, [data]);
 
   const decisions = data?.data.decisions;
   return (
-    <div className={s.page}>
-      <Page title="Needs you" sub={decisions ? summary(decisions.length) : undefined}>
-        {error && data ? (
-          <Callout tone="warn" title="Could not refresh" role="alert">
-            This is what was read {formatDateTime(data.readAt)}.
-          </Callout>
-        ) : null}
-        {error && !data ? (
-          <LoadError error={error} what="decisions" onRetry={() => void refetch()} />
-        ) : null}
-        {!data && !error ? <CardSkeleton label="Reading the decisions" /> : null}
-        {decisions?.length === 0 ? (
-          <EmptyState
-            title="No decisions waiting"
-            body="Decisions appear here when a run cannot go on without you."
-          />
-        ) : null}
-        {decisions?.map((decision) => (
-          <DecisionCard key={decision.run_id} decision={decision} />
-        ))}
-        {data ? <p className={s.quiet}>Read {formatDateTime(data.readAt)}</p> : null}
-      </Page>
-    </div>
+    <Page title="Needs you" sub={decisions ? summary(decisions.length) : undefined}>
+      {error && data ? (
+        <Callout tone="warn" title="Could not refresh" role="alert">
+          This is what was read {formatDateTime(data.readAt)}.
+        </Callout>
+      ) : null}
+      {error && !data ? (
+        <LoadError error={error} what="decisions" onRetry={() => void refetch()} />
+      ) : null}
+      {!data && !error ? <CardSkeleton label="Reading the decisions" /> : null}
+      {decisions?.length === 0 ? (
+        <EmptyState
+          title="No decisions waiting"
+          body="Decisions appear here when a run cannot go on without you."
+        />
+      ) : null}
+      {decisions?.map((decision) => (
+        <DecisionCard key={decision.run_id} decision={decision} />
+      ))}
+      {data ? <p className={s.quiet}>Read {formatDateTime(data.readAt)}</p> : null}
+    </Page>
   );
 }

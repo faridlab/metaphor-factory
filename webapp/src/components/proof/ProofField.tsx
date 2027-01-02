@@ -14,6 +14,11 @@ export type ProofState =
 
 export const NO_PROOF: ProofState = { mode: "password", password: "" };
 
+/** Nothing typed yet, on the given kind of proof. */
+export function emptyProof(mode: ProofState["mode"]): ProofState {
+  return mode === "password" ? NO_PROOF : { mode, answer: NO_SECOND_FACTOR };
+}
+
 /** Whether the proof is filled in enough to send. */
 export function proofReady(state: ProofState): boolean {
   return state.mode === "password" ? state.password.length > 0 : secondFactorReady(state.answer);
@@ -30,18 +35,21 @@ export function proofOf(state: ProofState): PeopleProof {
 /**
  * The step before a sensitive act: the current password, or, behind a switch, a code from the authenticator app
  * (a recovery code works too). Controlled by `value`, whose `mode` says which one is showing. `error` is drawn
- * under the field.
+ * under the field. A service takes one kind from an account: a code with two-factor on, the password otherwise.
+ * Name it in `only`, when known, and the switch is left out while the field already shows that kind.
  */
 export function ProofField({
   value,
   onChange,
   error,
   autoFocus,
+  only,
 }: {
   value: ProofState;
   onChange: (next: ProofState) => void;
   error?: string | null;
   autoFocus?: boolean;
+  only?: ProofState["mode"] | null;
 }) {
   const t = useT();
   return (
@@ -64,19 +72,17 @@ export function ProofField({
           autoFocus={autoFocus}
         />
       )}
-      <UnstyledButton
-        type="button"
-        fz="sm"
-        c="var(--bb-accent)"
-        style={{ alignSelf: "flex-start" }}
-        onClick={() =>
-          onChange(
-            value.mode === "password" ? { mode: "code", answer: NO_SECOND_FACTOR } : NO_PROOF,
-          )
-        }
-      >
-        {value.mode === "password" ? t("people.proof.useCode") : t("people.proof.usePassword")}
-      </UnstyledButton>
+      {only === value.mode ? null : (
+        <UnstyledButton
+          type="button"
+          fz="sm"
+          c="var(--bb-accent)"
+          style={{ alignSelf: "flex-start" }}
+          onClick={() => onChange(emptyProof(value.mode === "password" ? "code" : "password"))}
+        >
+          {value.mode === "password" ? t("people.proof.useCode") : t("people.proof.usePassword")}
+        </UnstyledButton>
+      )}
     </Stack>
   );
 }

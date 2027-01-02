@@ -1,0 +1,220 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "summary": {
+      "sentence": "2 runs are moving, 3 wait for you, 14 are queued and 1 is held.",
+      "moving": 2,
+      "waiting_on_you": 3,
+      "queued": 14,
+      "held": 1
+    },
+    "spend_today": {
+      "usd": 6.42,
+      "calls_with_cost": 31,
+      "calls_without_cost": 4
+    },
+    "moving": {
+      "items": [
+        {
+          "run_id": 44,
+          "tracker": "billing",
+          "issue": 219,
+          "title": "Round invoice totals per line",
+          "project": "invoices",
+          "workspace": "harbour",
+          "stage": {
+            "code": "in_progress",
+            "sentence": "In progress"
+          },
+          "step": {
+            "code": "implement",
+            "sentence": "Writing the change"
+          },
+          "role": "implementer",
+          "provider": "claude",
+          "started_at": "2027-01-02T04:05:00Z",
+          "in_step_seconds": 1260,
+          "estimate": {
+            "low_seconds": 1500,
+            "high_seconds": 2700,
+            "runs_compared": 12
+          },
+          "active_seconds": 1980,
+          "remaining": {
+            "low_seconds": 300,
+            "high_seconds": 900,
+            "runs_compared": 12
+          },
+          "cost": {
+            "usd": 1.18,
+            "calls_with_cost": 6,
+            "calls_without_cost": 0
+          },
+          "cost_estimate": {
+            "low_usd": 1.5,
+            "high_usd": 3.0,
+            "runs_compared": 12
+          },
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 44"
+        },
+        {
+          "run_id": 43,
+          "tracker": "booking",
+          "issue": 61,
+          "title": null,
+          "project": "rate-quotes",
+          "workspace": "harbour",
+          "stage": {
+            "code": "checks",
+            "sentence": "Checks"
+          },
+          "step": {
+            "code": "gate",
+            "sentence": "Running the checks"
+          },
+          "role": null,
+          "provider": null,
+          "started_at": "2027-01-02T03:50:00Z",
+          "in_step_seconds": 95,
+          "estimate": null,
+          "active_seconds": null,
+          "remaining": null,
+          "cost": {
+            "usd": null,
+            "calls_with_cost": 0,
+            "calls_without_cost": 3
+          },
+          "cost_estimate": null,
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 43"
+        }
+      ],
+      "total": 2
+    },
+    "waiting_on_you": {
+      "items": [
+        {
+          "run_id": 41,
+          "tracker": "billing",
+          "issue": 212,
+          "title": "Refund a partly paid invoice",
+          "project": "invoices",
+          "workspace": "harbour",
+          "decision": {
+            "code": "exception",
+            "sentence": "Something unusual needs your decision"
+          },
+          "risk": "high",
+          "waiting_since": "2027-01-02T04:26:00Z",
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 41 --findings"
+        },
+        {
+          "run_id": 38,
+          "tracker": "booking",
+          "issue": 57,
+          "title": "Quote for mixed container sizes",
+          "project": "rate-quotes",
+          "workspace": "harbour",
+          "decision": {
+            "code": "technical_plan",
+            "sentence": "Decide the technical plan"
+          },
+          "risk": "medium",
+          "waiting_since": "2027-01-02T03:40:00Z",
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38 --findings"
+        },
+        {
+          "run_id": 35,
+          "tracker": "shipping",
+          "issue": 9,
+          "title": null,
+          "project": null,
+          "workspace": null,
+          "decision": {
+            "code": "approval",
+            "sentence": "Approve the reviewed change"
+          },
+          "risk": null,
+          "waiting_since": null,
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 35 --findings"
+        }
+      ],
+      "total": 3
+    },
+    "queued": {
+      "items": [
+        {
+          "run_id": 45,
+          "tracker": "billing",
+          "issue": 220,
+          "title": "Show tax per line on the invoice",
+          "project": "invoices",
+          "workspace": "harbour",
+          "position": 1,
+          "queued_at": "2027-01-02T04:30:00Z",
+          "reason": {
+            "code": "no_free_slot",
+            "sentence": "Waits for a free place: 2 of 2 runs are moving."
+          }
+        },
+        {
+          "run_id": 46,
+          "tracker": "booking",
+          "issue": 63,
+          "title": null,
+          "project": "rate-quotes",
+          "workspace": "harbour",
+          "position": 2,
+          "queued_at": "2027-01-02T04:31:00Z",
+          "reason": {
+            "code": "depends_on",
+            "sentence": "Waits for run 43, which it depends on."
+          }
+        }
+      ],
+      "total": 14
+    },
+    "held": {
+      "items": [
+        {
+          "run_id": 40,
+          "tracker": "billing",
+          "issue": 215,
+          "title": "Export invoices as a file",
+          "project": "invoices",
+          "workspace": "harbour",
+          "reason": {
+            "code": "limit",
+            "sentence": "The daily spending limit stopped the work."
+          },
+          "held_since": "2027-01-02T02:10:00Z",
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml queue resume 40"
+        }
+      ],
+      "total": 1
+    },
+    "shared_work": {
+      "items": [
+        {
+          "code": "integration",
+          "sentence": "Run 43 is joining its change with the main line; run 44 goes next.",
+          "held_by_run_id": 43,
+          "waiting_run_ids": [44],
+          "since": "2027-01-02T04:40:00Z"
+        },
+        {
+          "code": "tracker",
+          "sentence": "Run 41 holds the tracker's record of billing #212.",
+          "held_by_run_id": 41,
+          "waiting_run_ids": [],
+          "since": "2027-01-02T03:02:00Z"
+        }
+      ],
+      "total": 2
+    }
+  }
+}

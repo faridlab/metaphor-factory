@@ -127,13 +127,7 @@ const ctx = { auth: { isAuthenticated: () => true, can: () => true } };
 
 async function renderAt(url: string) {
   const router = buildRouter(ctx);
-  router.update({
-    context: ctx,
-    history: createMemoryHistory({ initialEntries: [url] }),
-    // These tests assert the settled screen. A pending fallback can otherwise
-    // fire after jsdom has torn down the test on a slow runner.
-    defaultPendingMs: Number.POSITIVE_INFINITY,
-  });
+  router.update({ context: ctx, history: createMemoryHistory({ initialEntries: [url] }) });
   await router.load();
   render(
     <MantineProvider>
@@ -235,7 +229,7 @@ describe("a tree row's menu", () => {
     const router = await renderAt(paths.list("ship", "team"));
     await menuOf("t-1");
     fireEvent.click(screen.getByText("Add child"));
-    await waitFor(() => expect(router.state.resolvedLocation?.pathname).toBe("/ship/team/new"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/ship/team/new"));
     expect(router.state.location.search).toMatchObject({ parent: "t-1" });
   });
 
@@ -243,7 +237,7 @@ describe("a tree row's menu", () => {
     const router = await renderAt(paths.list("ship", "team"));
     await menuOf("t-4");
     fireEvent.click(screen.getByText("View"));
-    await waitFor(() => expect(router.state.resolvedLocation?.pathname).toBe("/ship/team/t-4"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/ship/team/t-4"));
   });
 });
 

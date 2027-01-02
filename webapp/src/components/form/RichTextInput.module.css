@@ -13,7 +13,7 @@
 .editor :global(.tiptap) {
   outline: none;
   color: var(--bb-text);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   /* Generous for reading, not for a form control — long-form text is what this
      field holds. */
   line-height: 1.65;

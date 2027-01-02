@@ -1,13 +1,10 @@
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { cleanup, configure, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerTableAsk } from "@/lib/serverTable";
 import { ServerTable } from "./ServerTable";
-
-// The first drawing takes over a second on a busy machine, which is longer than the usual wait.
-configure({ asyncUtilTimeout: 4000 });
 
 /** The table a record tab draws over one endpoint: its rows, its empty and failed words, its search and its order. */
 

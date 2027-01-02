@@ -1,9 +1,12 @@
 /*
- * The Factory's look: the skeleton's tokens with the design's dark colours. Card corners (16px) and buttons with
- * fully rounded ends are the skeleton's own. The design's typeface, Geist, is not in the skeleton; its Inter stays.
+ * The Factory's look: the skeleton's tokens with the design's dark colours, 13px text, 32px buttons and screens on
+ * the page colour. Card corners (16px) and buttons with fully rounded ends are the skeleton's own. The design's typeface, Geist, is not in the skeleton; its Inter stays.
  */
 :root {
   --bb-action-height: 32px;
+  --bb-button-height: 32px;
+  --bb-font-size: 13px;
+  --bb-main-bg: var(--bb-bg);
 }
 
 :root[data-mantine-color-scheme="dark"] {
@@ -13,6 +16,7 @@
   --bb-surface: #1c1c1c;
   --bb-surface-sunken: #141414;
   --bb-sidebar: #141414;
+  --bb-main-bg: var(--bb-bg);
 
   /* lines */
   --bb-border: #2e2e2e;

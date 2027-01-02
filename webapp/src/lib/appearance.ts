@@ -4,7 +4,8 @@
  * A person picks one of three (`chooseAppearance`): **System** follows the device's own light or dark setting and
  * changes with it while the app is open, **Light** and **Dark** stay as picked. The choice is kept in this browser
  * (`localStorage` key `bb.appearance`), so it is the look the next visit opens in. A browser that has not chosen
- * is on Light (`DEFAULT_APPEARANCE`): the dark look is offered, never imposed on someone who did not ask for it.
+ * is on Light (`DEFAULT_APPEARANCE`): the dark look is offered, never imposed on someone who did not ask for it. A
+ * product whose design says otherwise names its own starting look (`setDefaultAppearance`).
  *
  * What the screen paints is the *scheme* (`resolvedScheme`): always `light` or `dark`. It is written onto
  * `<html data-mantine-color-scheme>`, which is where the design tokens (`components/theme/tokens.css`) and Mantine
@@ -21,14 +22,15 @@ export type ColorScheme = "light" | "dark";
 const CHOSEN_KEY = "bb.appearance";
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
-/** The look of a browser that has not chosen. */
+/** The look of a browser that has not chosen, unless the product names another (`setDefaultAppearance`). */
 export const DEFAULT_APPEARANCE: Appearance = "light";
 
 const isAppearance = (value: unknown): value is Appearance =>
   (APPEARANCES as readonly unknown[]).includes(value);
 
 const listeners = new Set<() => void>();
-let current: Appearance = chosenAppearance() ?? DEFAULT_APPEARANCE;
+let starting: Appearance = DEFAULT_APPEARANCE;
+let current: Appearance = chosenAppearance() ?? starting;
 let locked = false;
 
 /** The look this person chose in this browser (`chooseAppearance`), or null when they have not. */
@@ -96,6 +98,19 @@ export function chooseAppearance(appearance: Appearance): void {
   changed();
 }
 
+/**
+ * A product's own starting look: what a browser that has not chosen opens in (`"system"` follows the device from
+ * the first visit). A person's own pick still wins and is still kept. Call it where the product is set up, before
+ * the first render, so the first paint is already in that look.
+ */
+export function setDefaultAppearance(appearance: Appearance): void {
+  if (starting === appearance) return;
+  starting = appearance;
+  if (chosenAppearance() !== null) return;
+  current = appearance;
+  changed();
+}
+
 /** Hold the light look whatever is chosen or set on the device (a product with a light-only design). */
 export function lockAppearance(on: boolean): void {
   if (locked === on) return;
@@ -103,14 +118,15 @@ export function lockAppearance(on: boolean): void {
   changed();
 }
 
-/** Back to the default with nothing kept and nothing locked (test seam). */
+/** Back to the skeleton's default with nothing kept and nothing locked (test seam). */
 export function resetAppearance(): void {
   try {
     localStorage.removeItem(CHOSEN_KEY);
   } catch {
     // Nothing kept to forget.
   }
-  current = DEFAULT_APPEARANCE;
+  starting = DEFAULT_APPEARANCE;
+  current = starting;
   locked = false;
   changed();
 }
@@ -127,7 +143,7 @@ if (typeof window !== "undefined") {
   }
   window.addEventListener("storage", (event) => {
     if (event.key !== CHOSEN_KEY && event.key !== null) return;
-    const next = chosenAppearance() ?? DEFAULT_APPEARANCE;
+    const next = chosenAppearance() ?? starting;
     if (next === current) return;
     current = next;
     changed();

@@ -1,9 +1,10 @@
 import { Popover } from "@mantine/core";
 import { IconDots } from "@tabler/icons-react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useLongPress } from "@/components/datatable/longPress";
 import { useT } from "@/lib/i18n";
+import { nextRow } from "./menuKeys";
 import s from "./thread.module.css";
 
 /** One thing a person can do to a message, as a row of its menu. The screen words it and decides what it does. */
@@ -15,6 +16,8 @@ export interface MessageMenuItem {
   onSelect: () => void;
   /** Draws the row in the warning colour (a destructive or reporting move). */
   danger?: boolean;
+  /** Rows of one group sit together; a hairline divides a group from the one before it. Rows with none are group 0. */
+  group?: number;
   disabled?: boolean;
 }
 
@@ -107,6 +110,22 @@ export function ReactionPills({
       ))}
     </div>
   );
+}
+
+/** The arrows, Home, End and a typed letter move between the rows of an open menu; a disabled row is passed over. */
+function moveInMenu(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const rows = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>("button[data-row]:not(:disabled)"),
+  );
+  const to = nextRow(
+    rows.map((row) => row.textContent ?? ""),
+    rows.indexOf(document.activeElement as HTMLElement),
+    event.key,
+  );
+  if (to === null) return;
+  event.preventDefault();
+  rows[to]?.focus();
 }
 
 /**
@@ -202,7 +221,8 @@ export function MessageMenuFrame({
         </div>
       </Popover.Target>
       <Popover.Dropdown role="dialog" aria-label={name} tabIndex={-1}>
-        <div className={s.menu} data-menu>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: the arrow keys move between the rows of the dialog that holds this div; every row is a real button */}
+        <div className={s.menu} data-menu onKeyDown={moveInMenu}>
           {menu.preview ? <div className={s.menuPreview}>{menu.preview}</div> : null}
           {bar && bar.options.length > 0 ? (
             <div
@@ -225,22 +245,27 @@ export function MessageMenuFrame({
               ))}
             </div>
           ) : null}
-          {items.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={s.menuItem}
-              data-danger={item.danger || undefined}
-              disabled={item.disabled}
-              onClick={() => choose(item.onSelect)}
-            >
-              {item.icon ? (
-                <span className={s.menuItemIcon} aria-hidden>
-                  {item.icon}
-                </span>
+          {items.map((item, at) => (
+            <Fragment key={item.id}>
+              {at > 0 && (item.group ?? 0) !== (items[at - 1]?.group ?? 0) ? (
+                <hr className={s.menuSep} />
               ) : null}
-              {item.label}
-            </button>
+              <button
+                type="button"
+                className={s.menuItem}
+                data-row
+                data-danger={item.danger || undefined}
+                disabled={item.disabled}
+                onClick={() => choose(item.onSelect)}
+              >
+                {item.icon ? (
+                  <span className={s.menuItemIcon} aria-hidden>
+                    {item.icon}
+                  </span>
+                ) : null}
+                {item.label}
+              </button>
+            </Fragment>
           ))}
         </div>
       </Popover.Dropdown>

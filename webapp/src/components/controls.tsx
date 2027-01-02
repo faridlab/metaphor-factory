@@ -1,5 +1,6 @@
-import { Box, Group, Text, UnstyledButton } from "@mantine/core";
-import type { ReactNode } from "react";
+import { Box, Group, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
+import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
+import { useT } from "@/lib/i18n";
 
 /**
  * The design's interactive chrome: pill toggles, filter chips, segmented
@@ -375,6 +376,9 @@ function Indicator({ selected, check }: { selected: boolean; check: boolean }) {
  * `children` render only while the tile is chosen, under a dashed rule — the
  * design's way of letting the picked option say more than the others without
  * making the group tall.
+ *
+ * `recommendation` marks the tile as the recommended one and says why; the mark and the sentence are words, so
+ * they are read out with the tile. `readOnly` draws the tile as a list item with nothing to press.
  */
 export function OptionCard({
   selected,
@@ -386,6 +390,9 @@ export function OptionCard({
   children,
   check = false,
   disabled = false,
+  recommendation,
+  readOnly = false,
+  tabIndex,
 }: {
   selected: boolean;
   onSelect: () => void;
@@ -400,39 +407,65 @@ export function OptionCard({
   /** Tick instead of a dot, for a list where the choice reads as confirmed. */
   check?: boolean;
   disabled?: boolean;
+  /** One sentence saying why this is the recommended tile. Absent: the tile carries no mark. */
+  recommendation?: ReactNode;
+  /** Use inside a read-only `OptionGroup`: the tile is a list item, not a control. */
+  readOnly?: boolean;
+  /** Set by a group that keeps one tile in the tab order. */
+  tabIndex?: number;
 }) {
-  return (
-    <UnstyledButton
-      role="radio"
-      aria-checked={selected}
-      disabled={disabled}
-      onClick={onSelect}
-      style={{
-        display: "block",
-        width: "100%",
-        textAlign: "left",
-        padding: "12px 14px",
-        borderRadius: 12,
-        background: "var(--bb-surface)",
-        border: `1px solid ${selected ? "var(--bb-sel)" : "var(--bb-border)"}`,
-        boxShadow: selected ? "0 0 0 3px var(--bb-sel-wash)" : undefined,
-        opacity: disabled ? 0.5 : undefined,
-        cursor: disabled ? "not-allowed" : "pointer",
-        transition: "border-color 0.12s, box-shadow 0.12s",
-      }}
-    >
+  const t = useT();
+  const style: CSSProperties = {
+    display: "block",
+    width: "100%",
+    textAlign: "left",
+    padding: "12px 14px",
+    borderRadius: 12,
+    background: "var(--bb-surface)",
+    border: `1px solid ${selected ? "var(--bb-sel)" : "var(--bb-border)"}`,
+    boxShadow: selected ? "0 0 0 3px var(--bb-sel-wash)" : undefined,
+    opacity: disabled ? 0.5 : undefined,
+    cursor: readOnly ? "default" : disabled ? "not-allowed" : "pointer",
+    transition: "border-color 0.12s, box-shadow 0.12s",
+  };
+  const body = (
+    <>
       <Group gap={11} wrap="nowrap" align="flex-start">
         <Indicator selected={selected} check={check} />
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <Group gap={7} wrap="nowrap" align="center">
+          <Group gap={7} wrap={recommendation ? "wrap" : "nowrap"} align="center">
             <Text fz={13.5} fw={500}>
               {title}
             </Text>
             {badge}
+            {recommendation ? (
+              <Box
+                component="span"
+                fz={11}
+                fw={500}
+                px={8}
+                py={1}
+                style={{
+                  borderRadius: 999,
+                  background: "var(--bb-good-wash)",
+                  color: "var(--bb-good)",
+                }}
+              >
+                {t("shared.choice.recommended")}
+              </Box>
+            ) : null}
+            {readOnly && selected ? (
+              <VisuallyHidden>{t("shared.choice.chosen")}</VisuallyHidden>
+            ) : null}
           </Group>
           {desc ? (
             <Text fz={12} c="var(--bb-dim)" mt={2}>
               {desc}
+            </Text>
+          ) : null}
+          {recommendation ? (
+            <Text fz={12} c="var(--bb-good)" mt={2}>
+              {t("shared.choice.why")} {recommendation}
             </Text>
           ) : null}
         </Box>
@@ -443,6 +476,25 @@ export function OptionCard({
           {children}
         </Box>
       ) : null}
+    </>
+  );
+  if (readOnly) {
+    return (
+      <Box component="li" aria-current={selected || undefined} style={style}>
+        {body}
+      </Box>
+    );
+  }
+  return (
+    <UnstyledButton
+      role="radio"
+      aria-checked={selected}
+      disabled={disabled}
+      tabIndex={tabIndex}
+      onClick={onSelect}
+      style={style}
+    >
+      {body}
     </UnstyledButton>
   );
 }
@@ -450,25 +502,54 @@ export function OptionCard({
 /**
  * The group the tiles sit in. Present so the set announces itself as one choice
  * rather than as a run of unrelated buttons; `row` lays two or three side by
- * side, as a short either/or reads better across than down.
+ * side, as a short either/or reads better across than down. The arrow keys move the choice, as in any
+ * set of radio buttons. `readOnly` makes the set a plain list: its tiles must be `readOnly` too.
  */
 export function OptionGroup({
   children,
   label,
+  labelledBy,
   row = false,
   gap = 8,
+  readOnly = false,
 }: {
   children: ReactNode;
   /** Accessible name for the choice, when no visible label precedes it. */
   label?: string;
+  /** The id of the visible label, when one does. */
+  labelledBy?: string;
   row?: boolean;
   gap?: number;
+  readOnly?: boolean;
 }) {
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const step =
+      e.key === "ArrowRight" || e.key === "ArrowDown"
+        ? 1
+        : e.key === "ArrowLeft" || e.key === "ArrowUp"
+          ? -1
+          : 0;
+    const radios = [
+      ...e.currentTarget.querySelectorAll<HTMLElement>("[role=radio]:not(:disabled)"),
+    ];
+    const at = radios.indexOf(e.target as HTMLElement);
+    if (!step || at < 0) return;
+    e.preventDefault();
+    const next = radios[(at + step + radios.length) % radios.length];
+    next?.focus();
+    next?.click();
+  };
   return (
     <Box
-      role="radiogroup"
+      component={readOnly ? "ul" : "div"}
+      role={readOnly ? undefined : "radiogroup"}
       aria-label={label}
+      aria-labelledby={labelledBy}
+      onKeyDown={readOnly ? undefined : onKeyDown}
       style={{
+        margin: 0,
+        padding: 0,
+        listStyle: "none",
         display: "grid",
         gap,
         gridTemplateColumns: row ? "repeat(auto-fit, minmax(160px, 1fr))" : undefined,

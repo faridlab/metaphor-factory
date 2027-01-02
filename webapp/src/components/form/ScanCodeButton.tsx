@@ -151,7 +151,7 @@ function Scanner({ formats, onRead }: { formats?: string[]; onRead: (code: strin
 
   if (failed) {
     return (
-      <Text role="alert" fz={14}>
+      <Text role="alert" fz="var(--bb-font-size)">
         {t("shared.scan.failed")}
       </Text>
     );

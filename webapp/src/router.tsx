@@ -40,7 +40,7 @@ export interface RouterContext {
     /** Whether the stored session is still being restored (a reload). Left out: never. */
     restoring?: () => boolean;
     can: (p: Permission) => boolean;
-    /** Whether the store runs a module; true when the session names none. Left out: nothing
+    /** Whether the store runs a module (a Logia context); true when the session names none. Left out: nothing
      *  is filtered by module. */
     runs?: (module?: string) => boolean;
     /** The one screen the signed-in person is held to (`setFocusedRoles`), or null for the whole shell. Left out:

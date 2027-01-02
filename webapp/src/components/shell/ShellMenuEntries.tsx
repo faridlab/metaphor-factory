@@ -45,7 +45,7 @@ function EntryLabel({ item }: { item: ShellMenuItem }) {
   if (!item.description) return <>{item.label}</>;
   return (
     <div>
-      <Text fz={14} fw={item.checked ? 500 : undefined} lh={1.3}>
+      <Text fz="var(--bb-font-size)" fw={item.checked ? 500 : undefined} lh={1.3}>
         {item.label}
       </Text>
       <Text fz={12} c="dimmed" lh={1.3}>
@@ -70,7 +70,7 @@ export function ShellMenuEntries({ entries }: { entries: ShellMenuEntry[] }) {
         if (isCard(entry)) {
           return (
             <div key={entry.key} style={{ padding: "8px 12px 10px" }}>
-              <Text fz={14} fw={600} lh={1.35}>
+              <Text fz="var(--bb-font-size)" fw={600} lh={1.35}>
                 {entry.card.title}
               </Text>
               {entry.card.lines.map((line) =>

@@ -128,7 +128,7 @@ function Shell({ all = false }: { all?: boolean }) {
         padding={0}
         withCloseButton={false}
         hiddenFrom="sm"
-        aria-label={t("shell.navigation")}
+        attributes={{ content: { "aria-label": t("shell.navigation") } }}
         styles={{
           body: { height: "100%", padding: 0 },
           content: { borderRadius: "0 12px 12px 0" },

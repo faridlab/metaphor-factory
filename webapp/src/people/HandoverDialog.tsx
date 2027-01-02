@@ -1,13 +1,15 @@
 import { Alert, Button, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { type FormEvent, useEffect, useState } from "react";
+import { proofModeOf } from "@/components/proof/askProof";
 import {
-  NO_PROOF,
+  emptyProof,
   ProofField,
   type ProofState,
   proofOf,
   proofReady,
 } from "@/components/proof/ProofField";
+import { useTwoFactorEnabled } from "@/features/auth/useTwoFactorEnabled";
 import type { OwnershipTransfer, PeopleMember } from "@/lib/api/adapters/types";
 import { toApiError } from "@/lib/api/client";
 import { useLocale, useT } from "@/lib/i18n";
@@ -41,7 +43,13 @@ export function HandoverDialog({
   const start = useStartTransfer();
   const accept = useAcceptTransfer();
   const [memberId, setMemberId] = useState<string | null>(null);
-  const [proof, setProof] = useState<ProofState>(NO_PROOF);
+  const twoFactor = useTwoFactorEnabled();
+  // The kind of proof the service takes from this account: as its last refusal said, else by the two-factor state.
+  const [refusedFor, setRefusedFor] = useState<ProofState["mode"] | null>(null);
+  const only = refusedFor ?? (twoFactor === null ? null : twoFactor ? "code" : "password");
+  // What the person typed or switched to. Until then the field follows `only`, also when that is learnt late.
+  const [entered, setProof] = useState<ProofState | null>(null);
+  const proof = entered ?? emptyProof(only ?? "password");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [typed, setTyped] = useState<Record<string, string>>({});
@@ -53,7 +61,8 @@ export function HandoverDialog({
   useEffect(() => {
     if (!opened) return;
     setMemberId(null);
-    setProof(NO_PROOF);
+    setProof(null);
+    setRefusedFor(null);
     setFieldError(null);
     setProblem(null);
     setTyped({});
@@ -98,6 +107,12 @@ export function HandoverDialog({
       if (marked.length) {
         setExtraErrors(Object.fromEntries(marked));
         return;
+      }
+      const asked = proofModeOf(err);
+      if (asked) {
+        setRefusedFor(asked);
+        // The other kind was sent: show the field the service takes, so the refusal is worded under it.
+        if (asked !== proof.mode) setProof(emptyProof(asked));
       }
       const text = handoverErrorText(err, t);
       if (text.field) setFieldError(text.message);
@@ -181,7 +196,7 @@ export function HandoverDialog({
             </>
           ) : null}
           {step?.kind === "start" && step.candidates.length === 0 ? null : (
-            <ProofField value={proof} onChange={setProof} error={fieldError} />
+            <ProofField value={proof} onChange={setProof} error={fieldError} only={only} />
           )}
         </Stack>
       </form>

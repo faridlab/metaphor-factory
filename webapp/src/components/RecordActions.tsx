@@ -374,7 +374,7 @@ export function RecordActions({
     </div>
   ) : null;
   // The plain look's buttons are the product's action height, as its other dialogs'.
-  const buttonHeight = plain ? "var(--bb-action-height)" : 36;
+  const buttonHeight = plain ? "var(--bb-action-height)" : "var(--bb-button-height)";
   const buttons =
     done || lost ? (
       <Button h={buttonHeight} variant="default" data-move-case ml="auto" onClick={close}>
@@ -486,7 +486,7 @@ export function RecordActions({
         radius="lg"
         padding={0}
         size={simple ? 440 : 480}
-        aria-label={question || asking?.label}
+        attributes={{ content: { "aria-label": question || asking?.label } }}
       >
         {asking && plain && simple ? (
           // ── The plain look's small confirm: the mark, the question, what it does, the two buttons ──

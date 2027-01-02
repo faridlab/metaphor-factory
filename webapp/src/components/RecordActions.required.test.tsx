@@ -68,6 +68,11 @@ const submit = (dialog: HTMLElement) =>
 const isOff = (b: HTMLElement) => b.hasAttribute("disabled") || b.dataset.disabled === "true";
 
 describe("a record action's required field", () => {
+  it("names the dialog after the move, where a screen reader reads it", async () => {
+    await openDialog();
+    expect(screen.getByRole("dialog", { name: /Refuse/ })).toBeTruthy();
+  });
+
   it("says nothing when the dialog opens, and holds the submit off", async () => {
     const dialog = await openDialog();
     expect(within(dialog).queryByText(/required/i)).toBeNull();

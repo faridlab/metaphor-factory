@@ -33,7 +33,7 @@
   background: var(--bb-surface-sunken);
 }
 .name {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 20px;
   color: var(--bb-ink);
 }
