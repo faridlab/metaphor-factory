@@ -1072,3 +1072,42 @@ fn private_rules(root: &Path, db: &Connection) -> Result<()> {
     )?;
     Ok(())
 }
+
+#[test]
+fn scoped_tools_do_not_disclose_contract_warnings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = records(dir.path())?;
+    db.execute_batch(r#"INSERT INTO client_workspaces VALUES('group',NULL,0);
+        INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+        VALUES('group','consumer','shop','app','/consumer','app',0),
+              ('group','catalog','studio','app','/catalog','hidden-project',0);
+        INSERT INTO contract_checks VALUES(2,2,1);
+        INSERT INTO contract_warnings(run_id,attempt_id,workspace,user_space,user_identity,used_space,used_identity,
+            revision,delivery,reason,contracts,files,files_total,highest_attempt_id,warned_at)
+        VALUES(2,2,'group','consumer','app','catalog','hidden-project','revision','branch','uses private endpoint',
+            '["private-api"]','[{"path":"private-api/schema","old_path":null,"change":"changed"}]',1,2,1);"#)?;
+    let mut server = Server::start(&mut command(dir.path()), ONE)?;
+    for tool in [
+        "list_runs",
+        "list_decisions",
+        "show_run",
+        "show_gate_results",
+        "show_budget",
+    ] {
+        let args = if matches!(tool, "show_run" | "show_gate_results") {
+            json!({"run":1})
+        } else {
+            json!({})
+        };
+        let text = server.tool(tool, &args, false)?.to_string();
+        for hidden in [
+            "catalog",
+            "uses private endpoint",
+            "private-api",
+            "contract_warnings",
+        ] {
+            assert!(!text.contains(hidden));
+        }
+    }
+    server.finish()
+}

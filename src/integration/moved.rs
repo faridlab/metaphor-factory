@@ -199,7 +199,7 @@ pub(crate) struct Proof {
     outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    merged: bool,
+    pub(super) merged: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     target_moved_since: bool,
     #[serde(skip)]
@@ -299,7 +299,13 @@ fn publish(
             issue: approved.issue,
             recheck: Some(proof),
         }
-        .save(artifacts)?
+        .save(
+            artifacts,
+            store,
+            approved.contracts.as_ref(),
+            policy.mode,
+            options.change_set,
+        )?
     } else {
         store.deliver(
             run,
@@ -781,15 +787,17 @@ fn safe_names(names: &[String], scanner: Scanner<'_>) -> Vec<String> {
     names
         .iter()
         .take(50)
-        .map(|name| {
-            let mut clean: String = name.chars().filter(|c| !c.is_control()).collect();
-            if scanner.check("integration detail", &clean).is_err() {
-                return "[redacted]".into();
-            }
-            clean.truncate(clean.floor_char_boundary(200));
-            clean
-        })
+        .map(|name| safe_name(name, scanner))
         .collect()
+}
+
+pub(crate) fn safe_name(name: &str, scanner: Scanner<'_>) -> String {
+    let mut clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    if scanner.check("integration detail", &clean).is_err() {
+        return "[redacted]".into();
+    }
+    clean.truncate(clean.floor_char_boundary(200));
+    clean
 }
 
 const REBUILT: &str = "The patch is the same outside the rebuilt files. In the rebuilt files the same lock entries or lines changed.";

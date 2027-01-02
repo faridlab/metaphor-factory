@@ -46,6 +46,8 @@ pub struct Workspace {
     pub rules: Option<serde_json::Value>,
     pub spaces: Vec<Space>,
     pub connections: Vec<Link>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contract_warnings: Vec<super::Warning>,
 }
 
 #[derive(Serialize)]
@@ -71,6 +73,8 @@ pub struct Link {
     pub reason: String,
     pub shares_sign_in: bool,
     pub shares_memory: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<String>,
     pub added_at: i64,
 }
 
@@ -237,7 +241,8 @@ fn collect_counts(
     Ok(counts)
 }
 
-fn workspaces(db: &Connection, day: &str) -> Result<Vec<Workspace>> {
+fn workspaces(store: &Store, day: &str) -> Result<Vec<Workspace>> {
+    let db = &store.connection;
     let mut query =
         db.prepare("SELECT name,client,added_at FROM client_workspaces ORDER BY name")?;
     let mut list = query
@@ -252,31 +257,45 @@ fn workspaces(db: &Connection, day: &str) -> Result<Vec<Workspace>> {
                 rules: None,
                 spaces: Vec::new(),
                 connections: Vec::new(),
+                contract_warnings: Vec::new(),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let sharing = if super::schema_version(db)? >= crate::store::SIGN_INS_VERSION {
+    let version = super::schema_version(db)?;
+    let contracts = if version >= crate::store::CONTRACTS_VERSION {
+        "contracts"
+    } else {
+        "'[]'"
+    };
+    let sharing = if version >= crate::store::SIGN_INS_VERSION {
         "share_sign_in"
     } else {
         "0"
     };
     let mut links = db.prepare(&format!(
-        "SELECT user_space,used_space,reason,share_memory,added_at,{sharing}
+        "SELECT user_space,used_space,reason,share_memory,added_at,{sharing},{contracts}
         FROM space_connections WHERE workspace=?1 ORDER BY user_space,used_space"
     ))?;
     for workspace in &mut list {
-        workspace.connections = links
-            .query_map([&workspace.name], |r| {
-                Ok(Link {
-                    from: r.get(0)?,
-                    to: r.get(1)?,
-                    reason: r.get(2)?,
-                    shares_memory: r.get(3)?,
-                    shares_sign_in: r.get(5)?,
-                    added_at: r.get(4)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut rows = links.query([&workspace.name])?;
+        while let Some(r) = rows.next()? {
+            workspace.connections.push(Link {
+                from: r.get(0)?,
+                to: r.get(1)?,
+                reason: r.get(2)?,
+                shares_memory: r.get(3)?,
+                added_at: r.get(4)?,
+                shares_sign_in: r.get(5)?,
+                contracts: serde_json::from_str(&r.get::<_, String>(6)?)?,
+            });
+        }
+    }
+    for warning in super::warnings(Some(store), false)? {
+        if warning.registered
+            && let Some(group) = list.iter_mut().find(|w| w.name == warning.workspace)
+        {
+            group.contract_warnings.push(warning);
+        }
     }
     Ok(list)
 }
@@ -314,7 +333,7 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
         return Ok(view);
     }
     let db = &store.connection;
-    view.workspaces = workspaces(db, &day)?;
+    view.workspaces = workspaces(store, &day)?;
     view.unknown_limits = store.unknown_limits()?;
     let mut budgets = store.workspace_usage_at(db, now)?;
     let all = registrations(Some(store))?;

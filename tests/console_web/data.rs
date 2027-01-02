@@ -723,6 +723,10 @@ mod shape {
 
     fn visit(page: &str, path: &str, samples: &[&Value], actual: &Value) {
         let field = path.rsplit('.').next().unwrap();
+        if page == "now" && path == "contract_warnings" {
+            assert_eq!(actual, &json!({"items":[],"total":0}));
+            return;
+        }
         if actual.is_null() && matches!(page, "releases" | "production") {
             operation_null(page, path, field);
             return;
@@ -783,6 +787,10 @@ mod shape {
                     } else {
                         expected.remove("binds");
                     }
+                }
+                // The web samples do not show contract warnings yet.
+                if page == "now" && path == "data" {
+                    expected.insert("contract_warnings");
                 }
                 // The web samples do not show deployment stages yet.
                 if page == "releases" && path == "deployments.items[]" {

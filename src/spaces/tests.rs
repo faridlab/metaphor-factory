@@ -388,9 +388,11 @@ fn check_folder_waits() -> Result<()> {
         &store,
         "a/three",
         "a/one",
-        Some("uses API"),
-        false,
-        true,
+        Terms {
+            reason: Some("uses API"),
+            share_sign_in: true,
+            ..Terms::default()
+        },
         "operator",
     )?;
     let mut definition: Value = serde_json::from_str(include_str!("../../docs/opencode.json"))?;
@@ -477,4 +479,98 @@ fn login_prepares_only_the_requested_private_directories() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn contract_upgrade_keeps_existing_connections_and_reads_do_not_migrate() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.db");
+    assert!(read(&path)?.is_none());
+    assert_eq!(warnings(None, false)?.len(), 0);
+    assert!(!path.exists());
+    {
+        let store = Store::open_for_write(&path)?;
+        store.connection.execute_batch(
+            "DROP TABLE contract_warnings; DROP TABLE contract_checks;
+             ALTER TABLE space_connections DROP COLUMN contracts;
+             INSERT INTO client_workspaces VALUES('a',NULL,0);
+             INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+             VALUES('a','one','a','one','/one','first',0),('a','two','a','two','/two','second',0);
+             INSERT INTO space_connections VALUES('a','one','two','reads data',1,0,0);")?;
+        store
+            .connection
+            .pragma_update(None, "user_version", crate::store::SIGN_INS_VERSION)?;
+    }
+    {
+        let store = read(&path)?.unwrap();
+        assert_eq!(warnings(Some(&store), true)?.len(), 0);
+        let group = &view_for(&store)?.workspaces[0];
+        assert_eq!(group.contract_warnings.len(), 0);
+        assert_eq!(group.connections[0].contracts.len(), 0);
+        assert_eq!(
+            schema_version(&store.connection)?,
+            crate::store::SIGN_INS_VERSION
+        );
+    }
+    let store = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&store.connection)?, SCHEMA_VERSION);
+    let link = &view_for(&store)?.workspaces[0].connections[0];
+    assert!(link.shares_memory);
+    assert_eq!(link.reason, "reads data");
+    assert_eq!(link.contracts.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn contracts_parse_git_names_before_cleaning_and_match_whole_components() -> Result<()> {
+    // git diff-tree -r -M --name-status -z BASE REVISION
+    let raw = b"M\0api-old/x\0D\0api/gone\0R100\0outside\0api/in\0T\0api/link\0A\0api/new\nline\0R100\0api/out\0elsewhere\0";
+    let paths = ["API".to_owned()];
+    let (files, total) = contracts::matches(&contracts::parse(raw)?, &paths);
+    assert_eq!(total, 5);
+    assert_eq!(
+        json!(files),
+        json!([
+            {"change":"deleted","old_path":null,"path":"api/gone"},
+            {"change":"renamed","old_path":"outside","path":"api/in"},
+            {"change":"changed","old_path":null,"path":"api/link"},
+            {"change":"added","old_path":null,"path":"api/newline"},
+            {"change":"renamed","old_path":"api/out","path":"elsewhere"}
+        ])
+    );
+    let bytes = contracts::parse(b"M\0api/\xff\0")?;
+    assert_eq!(
+        json!(contracts::matches(&bytes, &paths).0)[0]["path"],
+        "api/\u{fffd}"
+    );
+    assert_eq!(contracts::parse(b"")?.len(), 0);
+    assert!(contracts::parse(b"R100\0only\0").is_err());
+    let many = b"M\0api/x\0".repeat(105);
+    let (files, total) = contracts::matches(&contracts::parse(&many)?, &paths);
+    assert_eq!(total, 105);
+    assert_eq!(files.len(), 100);
+    Ok(())
+}
+
+#[test]
+fn contracts_reject_unsafe_names_and_excess_entries() {
+    for path in [
+        "/file",
+        "..",
+        "a/../b",
+        ".",
+        "a/./b",
+        "",
+        "a//b",
+        "a/",
+        "a\nb",
+        "a\tb",
+        &"a".repeat(301),
+        &format!("sk-proj-{}", "Z".repeat(32)),
+    ] {
+        assert!(contracts::validate(&[path.to_owned()]).is_err());
+    }
+    let paths: Vec<_> = (0..51).map(|i| format!("file{i}")).collect();
+    assert!(contracts::validate(&paths).is_err());
+    assert_eq!(contracts::validate(&paths[..50]).unwrap().len(), 50);
 }
