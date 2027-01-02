@@ -221,7 +221,7 @@ fn agents(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
     use metaphor_factory::model_policy::Provider;
     use metaphor_factory::provider::Role;
     for entry in config.providers.entries() {
-        let adapter = entry.install();
+        let adapter = entry.install(&metaphor_factory::spaces::Account::default());
         let (label, limit) = match entry.adapter {
             Provider::Codex if adapter.supports_role(Role::Review) => {
                 ("Codex  review in a read-only sandbox", "")

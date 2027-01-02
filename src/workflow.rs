@@ -80,6 +80,7 @@ pub(crate) mod routing;
 #[cfg(test)]
 mod routing_tests;
 mod scope;
+mod sign_in;
 mod solutions;
 mod steps;
 mod team;
@@ -1160,10 +1161,7 @@ fn execute_with_dispatch(
     safety::check()?;
     let _run_scope = safety::for_run(input.run);
     input.validate_start(cancel)?;
-    input
-        .policy
-        .check_assignment(implementation, reviewer, input.worker.is_some())?;
-    let _lease = store.lock_workflow(input.run)?;
+    let _lease = sign_in::lock(store, input, [implementation, reviewer])?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let resuming = matches!(dispatch, Dispatch::Resume(_) | Dispatch::Substitute);
     let item = input.dispatch_run(store, resuming)?;
@@ -1196,7 +1194,7 @@ fn execute_with_dispatch(
     let revision_input = input.with_task(revision_task.as_deref());
     crate::git::check_lfs(input.source, input.expected_base.as_str())
         .map_err(WorktreeError::from)?;
-    let providers = [implementation.provider(), reviewer.provider()];
+    let providers = [implementation.availability(), reviewer.availability()];
     let claim = match claim {
         Some(claim) => claim,
         None => claim_for_dispatch(store, tracker, &item, dispatch, providers)?,
@@ -1568,7 +1566,7 @@ fn claim_for_dispatch(
     tracker: &Tracker<'_>,
     item: &crate::run::Run,
     dispatch: Dispatch,
-    providers: [Option<crate::model_policy::Provider>; 2],
+    providers: [(Option<crate::model_policy::Provider>, &str); 2],
 ) -> Result<crate::dit::Claim, WorkflowError> {
     safety::check()?;
     let run = item.id;
@@ -1577,7 +1575,7 @@ fn claim_for_dispatch(
         Dispatch::Resume(_) | Dispatch::Substitute => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
-            store.check_providers_available(providers)?;
+            store.check_accounts(providers)?;
             store.issue_binding(run)?
         }
         Dispatch::Queue => Some(store.dispatch_queued_for(run, providers)?),

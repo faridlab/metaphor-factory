@@ -37,6 +37,7 @@ struct Receipt {
 }
 
 pub struct SharedTracker {
+    account: crate::spaces::Account,
     directory: TempDir,
     config: SharedConfig,
     name: String,
@@ -51,12 +52,14 @@ impl SharedTracker {
     /// # Errors
     /// Returns an error when the checkout or remote configuration is invalid.
     pub fn open(
+        account: crate::spaces::Account,
         config: SharedConfig,
         name: String,
         actor: String,
         run_id: RunId,
     ) -> Result<Self, DitError> {
         let checkout = Self {
+            account,
             directory: tempfile::tempdir()?,
             config,
             name,
@@ -164,6 +167,7 @@ impl SharedTracker {
                     }
                     if renewal.is_none() {
                         renewal = Self::open(
+                            self.account.clone(),
                             self.config.clone(),
                             self.name.clone(),
                             self.actor.clone(),
@@ -473,9 +477,24 @@ impl SharedTracker {
     }
 
     fn git(&self, action: &'static str, args: &[&str]) -> Result<Capture, DitError> {
+        let remote = matches!(args.first().copied(), Some("fetch" | "push"));
+        if remote {
+            self.account
+                .git_remote(self.path(), &self.config.remote)
+                .map_err(|_| {
+                    DitError::SharedGit(
+                        "private remote requires local Git or HTTPS github.com \
+                         with private gh file sign-in",
+                    )
+                })?;
+        }
         let command = crate::git::guarded(
             || {
-                let mut command = crate::git::command(self.path());
+                let mut command = if remote {
+                    self.account.git_command(self.path(), &self.config.remote)
+                } else {
+                    crate::git::command(self.path())
+                };
                 command.env("GIT_TERMINAL_PROMPT", "0");
                 command
             },

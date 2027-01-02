@@ -67,7 +67,9 @@ impl Checker<'_> {
         let selection = pair
             .into_iter()
             .zip([Role::Implement, Role::Review])
-            .find(|(entry, _)| entry.adapter.as_str() == provider.as_str())
+            .find(|(entry, _)| {
+                entry.adapter.as_str() == provider.split('@').next().unwrap_or_default()
+            })
             .and_then(|(_, role)| policy.model(role).map(|model| selected(model, role)));
         if queued {
             store.defer_provider(id, provider, selection.as_deref())?;
@@ -95,7 +97,8 @@ impl Checker<'_> {
         model: Option<&ModelSelection>,
         role: Role,
     ) -> anyhow::Result<()> {
-        let provider = entry.adapter.as_str();
+        let sign_in = crate::spaces::Account::for_run(store, id)?;
+        let provider = sign_in.key(entry.adapter.as_str());
         if store.check_due(provider, Some(id))? {
             self.check(store, provider, Some(id), model.map(|m| selected(m, role)))?;
         }
@@ -113,7 +116,10 @@ impl Checker<'_> {
         if self.cancel.load(Ordering::Relaxed) || !store.check_due(provider, direct)? {
             return Ok(false);
         }
-        anyhow::ensure!(crate::model_policy::valid_id(provider), "invalid adapter");
+        anyhow::ensure!(
+            crate::spaces::Account::valid_key(provider),
+            "invalid adapter"
+        );
         let path = store
             .path
             .canonicalize()?
@@ -171,6 +177,7 @@ impl Checker<'_> {
         candidates: impl Iterator<Item = String>,
     ) -> anyhow::Result<Option<(i64, Outcome)>> {
         let mut seen = BTreeSet::new();
+        let account = crate::spaces::Account::from_key(store, provider)?;
         let mut problem = "not installed";
         let timeout = Duration::from_secs(u64::from(self.settings.timeout_seconds));
         let fixture = tempfile::tempdir()?;
@@ -185,7 +192,7 @@ impl Checker<'_> {
             let Ok(entry) = self.registry.lookup(&selection.provider) else {
                 continue;
             };
-            if entry.adapter.as_str() != provider || !entry.allows(selection.role) {
+            if account.key(entry.adapter.as_str()) != provider || !entry.allows(selection.role) {
                 continue;
             }
             if entry
@@ -195,7 +202,7 @@ impl Checker<'_> {
                 problem = "profile unavailable";
                 continue;
             }
-            let mut adapter = entry.install_for_run(worker);
+            let mut adapter = entry.install_for_run(&account, worker);
             adapter.disable_tools();
             let prepared = prepare(&adapter, &selection, fixture.path(), timeout, self.cancel);
             let (invocation, model) = match prepared {

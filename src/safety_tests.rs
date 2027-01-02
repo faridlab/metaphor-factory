@@ -74,7 +74,7 @@ fn account_failures_group_by_adapter_across_provider_ids() -> anyhow::Result<()>
     ]"#,
     )?;
     let signature = |index: usize, id: &str| -> io::Result<String> {
-        begin_provider(&registry.entries()[index].install())?;
+        begin_provider(&registry.entries()[index].install(&crate::spaces::Account::default()))?;
         Ok(failure_signature(&WorkflowError::ProviderCompatibility(
             ExecutionError::Protocol(ProviderError::Compatibility {
                 provider: id.into(),

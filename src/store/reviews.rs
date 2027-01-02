@@ -164,6 +164,7 @@ impl Store {
             outcome,
         } = finished;
         let mut progress = Progress {
+            account: adapter.account().to_owned(),
             count: markers,
             ..Progress::default()
         };

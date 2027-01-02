@@ -211,6 +211,13 @@ enum Command {
     CheckProviders {
         #[arg(long)]
         policy: PathBuf,
+        #[arg(long)]
+        space: Option<String>,
+    },
+    #[cfg(unix)]
+    Providers {
+        #[command(subcommand)]
+        action: ProviderCommand,
     },
     /// Write a policy with the previous accepted provider choices to standard output.
     #[cfg(unix)]
@@ -699,7 +706,13 @@ fn dispatch(
         #[cfg(unix)]
         Command::Prompt { action } => prompt_cli::run(&action, &cli.config, stdout),
         #[cfg(unix)]
-        Command::CheckProviders { policy } => check_providers(&policy, &cli.config, stdout),
+        Command::CheckProviders { policy, space } => {
+            check_providers(space.as_deref(), &policy, &cli.config, stdout, false)
+        }
+        #[cfg(unix)]
+        Command::Providers {
+            action: ProviderCommand::Check { policy, space },
+        } => check_providers(space.as_deref(), &policy, &cli.config, stdout, true),
         #[cfg(unix)]
         Command::RollbackProviders { policy } => rollback_providers(&policy, stdout),
         Command::CheckHandoff { file } => check_handoff(config().map(|_| &file)?, stdout),
@@ -757,13 +770,30 @@ fn rollback_providers(path: &std::path::Path, stdout: impl Write) -> anyhow::Res
 }
 
 #[cfg(unix)]
+#[derive(clap::Subcommand)]
+enum ProviderCommand {
+    Check {
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long)]
+        space: Option<String>,
+    },
+}
+
+#[cfg(unix)]
 fn check_providers(
+    space: Option<&str>,
     policy: &std::path::Path,
     config: &std::path::Path,
     stdout: impl Write,
+    show_account: bool,
 ) -> anyhow::Result<()> {
-    execution::check_providers(&read_input(policy)?, config)?;
-    write_json(stdout, &json!({"provider_check": "passed"}))
+    execution::check_providers(&read_input(policy)?, config, space)?;
+    let mut output = json!({"provider_check": "passed"});
+    if show_account || space.is_some() {
+        output["account"] = json!(space.unwrap_or("machine"));
+    }
+    write_json(stdout, &output)
 }
 
 #[cfg(unix)]
@@ -998,12 +1028,14 @@ fn access_check(
     worker.open_with_cancel(&cancel)?;
     if let Some(name) = tracker {
         use metaphor_factory::provider::Adapter;
-        implementation.install().verify_worker_host(
-            config.state_dir(),
-            &metaphor_factory::dit::Tracker::Registered(name),
-            &cancel,
-            config.approval.as_ref(),
-        )?;
+        implementation
+            .install(&metaphor_factory::spaces::Account::default())
+            .verify_worker_host(
+                config.state_dir(),
+                &metaphor_factory::dit::Tracker::Registered(name),
+                &cancel,
+                config.approval.as_ref(),
+            )?;
     }
     let needed = ["dedicated worktree", "scratch home"];
     let blocked = [

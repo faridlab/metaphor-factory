@@ -338,15 +338,17 @@ fn unused_registration_leaves_native_policy_unchanged() -> Result<()> {
             "Review the change",
             None,
         )?;
-        let invocation = entry.install().prepare_probed(
-            &Request {
-                role: Role::Implement,
-                checkout: &source,
-                prompt: &context.prompt,
-            },
-            None,
-            false,
-        )?;
+        let invocation = entry
+            .install(&metaphor_factory::spaces::Account::default())
+            .prepare_probed(
+                &Request {
+                    role: Role::Implement,
+                    checkout: &source,
+                    prompt: &context.prompt,
+                },
+                None,
+                false,
+            )?;
         let args: Vec<_> = invocation
             .command
             .get_args()

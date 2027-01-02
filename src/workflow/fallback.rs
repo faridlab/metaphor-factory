@@ -315,12 +315,8 @@ fn eligible(
         }) => {
             let (role, adapter) = roles
                 .into_iter()
-                .find(|(_, a)| a.outage().is_some() && a.adapter_name() == provider)
-                .or_else(|| {
-                    roles
-                        .into_iter()
-                        .find(|(_, a)| a.adapter_name() == provider)
-                })?;
+                .find(|(_, a)| a.outage().is_some() && a.account() == provider)
+                .or_else(|| roles.into_iter().find(|(_, a)| a.account() == provider))?;
             (
                 role,
                 adapter
@@ -654,10 +650,13 @@ impl Inputs<'_> {
         entries: [&Entry; 2],
         cancel: &AtomicBool,
     ) -> anyhow::Result<bool> {
-        match store.check_providers_available(entries.map(|e| Some(e.adapter))) {
+        let sign_in = crate::spaces::Account::for_root(store, self.source)?;
+        match store
+            .check_accounts(entries.map(|e| (Some(e.adapter), sign_in.key(e.adapter.as_str()))))
+        {
             Ok(()) => Ok(true),
             Err(error @ StoreError::Paused { .. }) if self.policy.has_fallback() => {
-                let adapters = entries.map(Entry::install);
+                let adapters = entries.map(|entry| entry.install(&sign_in));
                 let failure = WorkflowError::Store(error);
                 if self.substitute(store, &failure, [&adapters[0], &adapters[1]], cancel, None)? {
                     return Ok(false);
@@ -731,12 +730,13 @@ impl Inputs<'_> {
         };
         let now = crate::limits::clock(&store.connection)?;
         for (entry, role) in entries.into_iter().zip([Role::Implement, Role::Review]) {
-            let account = entry.adapter.as_str();
+            let sign_in = crate::spaces::Account::for_root(store, self.source)?;
+            let account = sign_in.key(entry.adapter.as_str());
             if !store.check_due(account, Some(self.run))? {
                 continue;
             }
             if let Err(error @ StoreError::Paused { .. }) = store.check_pause(account, now) {
-                let adapters = entries.map(Entry::install);
+                let adapters = entries.map(|entry| entry.install(&sign_in));
                 let failure = WorkflowError::Store(error);
                 if let Some(reason) = eligible(
                     &failure,

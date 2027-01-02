@@ -239,7 +239,7 @@ impl Call<'_> {
             Some(&selection),
             entry.assigned_role(),
         )?;
-        let mut adapter = entry.install();
+        let mut adapter = entry.install(&crate::spaces::Account::for_run(self.store, run)?);
         adapter.require_report(true);
         ensure!(
             adapter.permission_profile(false) == "tools-disabled",

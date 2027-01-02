@@ -30,6 +30,8 @@ pub(crate) const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENA
 #[derive(Default)]
 pub struct Codex {
     #[cfg(unix)]
+    pub(crate) account: crate::spaces::Account,
+    #[cfg(unix)]
     pub(crate) probe_root: Option<std::path::PathBuf>,
     executable: Option<String>,
     last_message: Option<String>,
@@ -73,14 +75,27 @@ impl Codex {
         }
     }
 
-    fn command(&self) -> Command {
+    fn command(&self) -> Result<Command, ProviderError> {
         let executable = self
             .verified
             .as_ref()
             .map(|host| host.executable.as_str())
             .or(self.executable.as_deref())
             .unwrap_or(EXECUTABLE);
-        provider_process(executable, PROVIDER_ENV)
+        #[cfg(unix)]
+        if self.account.folder().is_some() {
+            let mut command = provider_process(executable, &[]);
+            command
+                .env(
+                    "CODEX_HOME",
+                    self.account
+                        .directory("codex")
+                        .map_err(|_| ProviderError::AuthenticationUnavailable)?,
+                )
+                .args(["-c", r#"cli_auth_credentials_store="file""#]);
+            return Ok(command);
+        }
+        Ok(provider_process(executable, PROVIDER_ENV))
     }
 }
 
@@ -107,6 +122,10 @@ impl Codex {
 }
 
 impl Adapter for Codex {
+    #[cfg(unix)]
+    fn account(&self) -> &str {
+        self.account.key(EXECUTABLE)
+    }
     fn supports_role(&self, role: Role) -> bool {
         role == self.role()
     }
@@ -206,7 +225,7 @@ impl Adapter for Codex {
         let role = self.role();
         let probe = |args: &[&str]| {
             self.execution
-                .probe(self.command(), args, role, EXECUTABLE, timeout, cancel)
+                .probe(self.command()?, args, role, EXECUTABLE, timeout, cancel)
         };
         let version = probe(&["--version"])?;
         let label = String::from_utf8_lossy(&version.stdout);
@@ -225,12 +244,21 @@ impl Adapter for Codex {
         } else {
             vec![role]
         };
-        let status = probe(&["login", "status"])?;
+        let status = probe(&["login", "status"]);
+        #[cfg(unix)]
+        if self.account.folder().is_some() && status.is_err() {
+            return Err(ProviderError::AuthenticationUnavailable);
+        }
+        let status = status?;
         let authentication = if status.status.success() {
             AuthStatus::ReportedAvailable
         } else {
             AuthStatus::Unknown
         };
+        #[cfg(unix)]
+        if self.account.folder().is_some() && authentication != AuthStatus::ReportedAvailable {
+            return Err(ProviderError::AuthenticationUnavailable);
+        }
         Ok(Capabilities {
             version: version.to_owned(),
             roles,
@@ -393,7 +421,7 @@ fn invocation(
         return profile.invocation(adapter, request, selection);
     }
     let preflight = preflight || adapter.report;
-    let mut command = adapter.command();
+    let mut command = adapter.command()?;
     if adapter.report {
         command.args([
             "-c",

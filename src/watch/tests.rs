@@ -238,7 +238,9 @@ fn incident_template_does_not_change_policy_prompts_or_arguments() -> anyhow::Re
                 checkout: Path::new("."),
                 prompt: &prompt,
             };
-            let call = entry.install().prepare_probed(&request, None, false)?;
+            let call = entry
+                .install(&crate::spaces::Account::default())
+                .prepare_probed(&request, None, false)?;
             let args = call
                 .command
                 .get_args()

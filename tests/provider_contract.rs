@@ -241,7 +241,11 @@ esac
         .iter()
         .zip([Role::Implement, Role::Review])
     {
-        exercise(&mut entry.install(), role, root.path())?;
+        exercise(
+            &mut entry.install(&metaphor_factory::spaces::Account::default()),
+            role,
+            root.path(),
+        )?;
     }
     exercise(
         &mut FakeProvider {
@@ -291,7 +295,7 @@ fn registered_context_reviewer_forwards_both_schema_switches() -> anyhow::Result
         "id":"reader", "adapter":"claude", "executable":"/fixture/claude",
         "roles":["review"], "limits":{"run":{"attempts":1}}
     }]))?;
-    let mut reviewer = registry.entries()[0].install();
+    let mut reviewer = registry.entries()[0].install(&metaphor_factory::spaces::Account::default());
     for enabled in [true, false] {
         reviewer.require_criteria(true);
         reviewer.require_resolutions(enabled);

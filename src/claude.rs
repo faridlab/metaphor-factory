@@ -95,6 +95,8 @@ pub(crate) struct Required {
 
 #[derive(Default)]
 pub struct Claude {
+    #[cfg(unix)]
+    pub(crate) account: crate::spaces::Account,
     pub(crate) deny_tools: bool,
     executable: Option<String>,
     execution: ProviderExecution,
@@ -188,6 +190,23 @@ fn supports_restrictions(help: &str) -> bool {
 }
 
 impl Claude {
+    fn command(&self) -> Result<Command, ProviderError> {
+        #[cfg(unix)]
+        if self.account.folder().is_some() {
+            let dir = |name| {
+                self.account
+                    .directory(name)
+                    .map_err(|_| ProviderError::AuthenticationUnavailable)
+            };
+            let mut process =
+                provider_process(self.executable.as_deref().unwrap_or(EXECUTABLE), &[]);
+            process
+                .env("CLAUDE_CONFIG_DIR", dir("claude")?)
+                .env("ANTHROPIC_CONFIG_DIR", dir("anthropic")?);
+            return Ok(process);
+        }
+        Ok(command(self.executable.as_deref()))
+    }
     fn role(&self) -> Role {
         if self.mode == OutputMode::Implement {
             Role::Implement
@@ -210,6 +229,10 @@ impl Claude {
 }
 
 impl Adapter for Claude {
+    #[cfg(unix)]
+    fn account(&self) -> &str {
+        self.account.key(EXECUTABLE)
+    }
     fn supports_role(&self, role: Role) -> bool {
         role == self.role()
     }
@@ -229,6 +252,8 @@ impl Adapter for Claude {
             return None;
         }
         Some(Box::new(Self {
+            #[cfg(unix)]
+            account: self.account.clone(),
             reads: self.reads.as_ref().map(|_| Reads::default()),
             required: self.required,
             ..Self::default()
@@ -240,6 +265,8 @@ impl Adapter for Claude {
             return Err(ProviderError::ReviewContext);
         }
         Ok(Self {
+            #[cfg(unix)]
+            account: self.account.clone(),
             deny_tools: self.deny_tools,
             executable: self.executable.clone(),
             execution: self.execution.clone(),
@@ -301,7 +328,7 @@ impl Adapter for Claude {
         cancel: &AtomicBool,
     ) -> Result<Capabilities, ProviderError> {
         let probe = |args: &[&str]| {
-            let mut probe = command(self.executable.as_deref());
+            let mut probe = self.command()?;
             if self.reads.is_some() {
                 probe.env("CLAUDE_CODE_SAFE_MODE", "1");
             }
@@ -338,7 +365,12 @@ impl Adapter for Claude {
             .iter()
             .all(|flag| help.contains(flag))
         };
-        let status = probe(&["auth", "status", "--json"])?;
+        let status = probe(&["auth", "status", "--json"]);
+        #[cfg(unix)]
+        if self.account.folder().is_some() && status.is_err() {
+            return Err(ProviderError::AuthenticationUnavailable);
+        }
+        let status = status?;
         let authentication = match (
             status.status.code(),
             serde_json::from_slice::<LoginStatus>(&status.stdout),
@@ -347,6 +379,10 @@ impl Adapter for Claude {
             (Some(0 | 1), Ok(LoginStatus { logged_in: false })) => AuthStatus::ReportedUnavailable,
             _ => AuthStatus::Unknown,
         };
+        #[cfg(unix)]
+        if self.account.folder().is_some() && authentication != AuthStatus::ReportedAvailable {
+            return Err(ProviderError::AuthenticationUnavailable);
+        }
         let roles = if available {
             vec![self.role()]
         } else {
@@ -402,7 +438,7 @@ impl Adapter for Claude {
             return Err(ProviderError::UnsupportedRole(request.role));
         }
         if self.mode == OutputMode::Implement {
-            let mut command = command(self.executable.as_deref());
+            let mut command = self.command()?;
             command.args(["--print", "--output-format", "stream-json", "--verbose"]);
             implement::configure(&mut command, preflight);
             let access = if preflight {
@@ -549,7 +585,7 @@ impl Claude {
             self.required.resolutions,
             self.required.verdicts,
         )?;
-        let mut command = command(self.executable.as_deref());
+        let mut command = self.command()?;
         command.args(["--print", "--output-format", "stream-json", "--verbose"]);
         if self.mode == OutputMode::Report {
             command.arg("--disable-slash-commands");

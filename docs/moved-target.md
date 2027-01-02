@@ -1,5 +1,7 @@
 # Recheck an approved change when the target moves
 
+For [private sign-ins](workspaces.md#choose-sign-ins), use a local path or an HTTPS URL under `https://github.com/` without user information. SSH uses the machine user's keys, agent and configuration, so a folder cannot separate it. Factory disables SSH, clears inherited credential helpers and refuses local URL rewrites for these operations. Remote GitHub operations require a private file login with `gh`. These rules also apply to shared trackers and target checks during integration.
+
 Add `"target_moved": {}` inside the execution policy's `integration` object **before review**. This enables rechecking and leaves automatic merging off. To authorize a fast-forward of the target, use push mode and set `merge` explicitly.
 
 ```json

@@ -37,7 +37,7 @@ fn recorded_reconnects_can_complete_for_both_roles() -> Result<()> {
         include_str!("../fixtures/provider-events/codex-reconnect/websocket-fallback.jsonl"),
     ] {
         for entry in registry.entries() {
-            let mut adapter = entry.install();
+            let mut adapter = entry.install(&metaphor_factory::spaces::Account::default());
             let review = adapter.supports_role(Role::Review);
             let mut stream = Stream::default();
             for line in capture.lines() {
@@ -80,7 +80,7 @@ fn recorded_disconnects_fail_for_both_roles_with_or_without_a_final_error() -> R
                 (None, false),
                 (None, true),
             ] {
-                let mut adapter = entry.install();
+                let mut adapter = entry.install(&metaphor_factory::spaces::Account::default());
                 let mut stream = Stream::default();
                 for line in notices.iter().copied().chain(failure) {
                     apply(&mut adapter, &mut stream, line)?;

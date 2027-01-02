@@ -169,19 +169,20 @@ fn open(
 
 pub(crate) fn limited_attempt(
     db: &Connection,
+    provider: &str,
     attempt: i64,
     role: Role,
     minimum: u32,
     reset: Reset,
 ) -> rusqlite::Result<()> {
-    let (provider, selection): (String, String) = db.query_row(
-        "SELECT p.adapter,json_object('provider',m.provider,'model',nullif(m.requested_model,'unknown'),
+    let selection: String = db.query_row(
+        "SELECT json_object('provider',m.provider,'model',nullif(m.requested_model,'unknown'),
          'accepted_tool_version',m.tool_version,'effort',nullif(m.effort,'unknown'),'role',?2)
-         FROM attempt_models m JOIN attempt_profiles p USING(attempt_id) WHERE m.attempt_id=?1",
+         FROM attempt_models m WHERE m.attempt_id=?1",
         (attempt, role.as_str()),
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| r.get(0),
     )?;
-    open(db, &provider, &selection, minimum, reset)
+    open(db, provider, &selection, minimum, reset)
 }
 
 pub(crate) fn unmetered(

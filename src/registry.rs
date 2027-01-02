@@ -15,6 +15,7 @@ use crate::limits::Limits;
 use crate::model_policy::{ModelSelection, Provider, ProviderPolicy, safe_identifier, valid_id};
 use crate::provider::{Adapter, Capabilities, Event, Invocation, ProviderError, Request, Role};
 use crate::secret_scan::Scanner;
+use crate::spaces::Account;
 use crate::workflow::WorkflowError;
 
 #[derive(Deserialize, Serialize)]
@@ -83,28 +84,37 @@ impl Entry {
     }
 
     #[must_use]
-    pub fn install(&self) -> Registered<'_> {
-        self.install_for_run(None)
+    pub fn install(&self, account: &Account) -> Registered<'_> {
+        self.install_for_run(account, None)
     }
 
     #[must_use]
     pub fn install_for_report<'a>(
         &'a self,
+        account: &Account,
         checker: &'a crate::limits::wait::Checker<'a>,
     ) -> Registered<'a> {
-        let mut adapter = self.install();
+        let mut adapter = self.install(account);
         adapter.report_checks = Some(checker);
         adapter
     }
 
     #[must_use]
-    pub fn install_for_run(&self, worker: Option<&crate::isolation::Worker>) -> Registered<'_> {
+    pub fn install_for_run(
+        &self,
+        account: &Account,
+        worker: Option<&crate::isolation::Worker>,
+    ) -> Registered<'_> {
         let inner = match self.adapter {
             Provider::Codex => {
-                Installed::Codex(Codex::new(self.executable.clone(), self.assigned_role()))
+                let mut adapter = Codex::new(self.executable.clone(), self.assigned_role());
+                adapter.account = account.clone();
+                Installed::Codex(adapter)
             }
             Provider::Claude => {
-                Installed::Claude(Claude::new(self.executable.clone(), self.assigned_role()))
+                let mut adapter = Claude::new(self.executable.clone(), self.assigned_role());
+                adapter.account = account.clone();
+                Installed::Claude(adapter)
             }
             Provider::Generic => {
                 let Some(cli) = &self.cli else {
@@ -117,6 +127,9 @@ impl Entry {
         };
         Registered {
             entry: self,
+            refused: account.folder().is_some()
+                && self.adapter == Provider::Generic
+                && (worker.is_none() || self.unknown_isolation()),
             inner,
             observation: crate::outage::Observation::default(),
             report_checks: None,
@@ -236,6 +249,7 @@ enum Installed<'a> {
 }
 
 pub struct Registered<'a> {
+    refused: bool,
     entry: &'a Entry,
     inner: Installed<'a>,
     observation: crate::outage::Observation,
@@ -288,6 +302,9 @@ impl Registered<'_> {
     }
 
     fn require(&self, role: Role) -> Result<(), ProviderError> {
+        if self.refused {
+            return Err(ProviderError::AuthenticationUnavailable);
+        }
         if self.entry.allows(role) {
             Ok(())
         } else {
@@ -343,6 +360,9 @@ impl Adapter for Registered<'_> {
         self.entry.allows(role)
     }
 
+    fn account(&self) -> &str {
+        self.adapter().account()
+    }
     fn adapter_name(&self) -> &'static str {
         self.adapter().adapter_name()
     }
@@ -372,6 +392,7 @@ impl Adapter for Registered<'_> {
         };
         Ok(Self {
             entry: self.entry,
+            refused: self.refused,
             observation: crate::outage::Observation::default(),
             report_checks: None,
             inner,
@@ -435,6 +456,9 @@ impl Adapter for Registered<'_> {
         cancel: &AtomicBool,
     ) -> Result<Capabilities, ProviderError> {
         self.observation.clear();
+        if self.refused {
+            return Err(ProviderError::AuthenticationUnavailable);
+        }
         let result = self.adapter().probe_with_limits(timeout, cancel);
         self.observation.probe(&result);
         let mut caps = result?;
