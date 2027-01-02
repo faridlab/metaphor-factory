@@ -17,6 +17,9 @@ use crate::{
     store::{Store, StoreError},
 };
 
+pub(crate) mod moved;
+pub use moved::{Options, TargetMoved};
+
 pub(crate) const PULL_REQUEST_REQUIRED: &str = "pull_request_required";
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
@@ -38,10 +41,14 @@ pub struct IntegrationPolicy {
     pub repository: Option<String>,
     #[serde(default)]
     pub complete_on_merge: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_moved: Option<TargetMoved>,
 }
 
 #[derive(Debug, Error)]
 pub enum IntegrationError {
+    #[error("{0}")]
+    Recheck(String),
     #[error(transparent)]
     Secret(#[from] ScanError),
     #[error("run has no current approval for its integration policy")]
@@ -94,6 +101,16 @@ pub struct IntegrationReceipt {
     pub revision: Revision,
     pub pull_request: Option<PullRequest>,
     pub issue: String,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub(crate) recheck: Option<moved::Proof>,
+}
+
+impl IntegrationReceipt {
+    pub(crate) fn approved(&self) -> &Revision {
+        self.recheck
+            .as_ref()
+            .map_or(&self.revision, |p| &p.approved_revision)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -125,6 +142,7 @@ struct MergeCommit {
     oid: Revision,
 }
 
+#[derive(Clone)]
 struct ApprovedRun {
     explain: bool,
     attempt: i64,
@@ -175,7 +193,7 @@ impl Store {
         &self,
         run: RunId,
         policy_digest: &str,
-        mode: Mode,
+        policy: &IntegrationPolicy,
     ) -> Result<ApprovedRun, IntegrationError> {
         self.ensure_current(run)?;
         let (revision, worktree, issue, published, attempt): (String, PathBuf, String, bool, i64) =
@@ -202,7 +220,7 @@ impl Store {
                 )
                 .optional()?
                 .ok_or(IntegrationError::Approval)?;
-        if mode == Mode::PullRequest && !published {
+        if (policy.mode == Mode::PullRequest || policy.target_moved.is_some()) && !published {
             return Err(IntegrationError::Unpublished);
         }
         verify_checkout(&worktree, &revision)?;
@@ -245,18 +263,31 @@ impl Store {
         artifacts: &Path,
         shared: Option<&crate::shared_dit::SharedTracker>,
     ) -> Result<IntegrationReceipt, IntegrationError> {
-        let _scope = crate::safety::for_store(self)?;
-        crate::safety::check()?;
+        let tracker = shared.map(crate::dit::Tracker::Shared);
+        self.integrate_with_options(
+            run,
+            execution_policy,
+            artifacts,
+            Options {
+                tracker: tracker.as_ref(),
+                ..Options::default()
+            },
+        )
+    }
+
+    fn deliver(
+        &self,
+        run: RunId,
+        execution_policy: &crate::workflow::Policy,
+        artifacts: &Path,
+        approved: ApprovedRun,
+        mut proof: Option<moved::Proof>,
+    ) -> Result<IntegrationReceipt, IntegrationError> {
         let (policy, digest) = execution_policy
             .integration()
             .ok_or(IntegrationError::Policy)?;
-        self.check_workflow(run, execution_policy)
-            .map_err(|_| IntegrationError::Evidence)?;
-        let approved = self.approved_integration(run, digest, policy.mode)?;
-        if let Some(shared) = shared {
-            shared.verify_approval(self.run(run)?.task.issue(), &approved.revision)?;
-        }
-        let branch = policy.branch(run, &approved)?;
+        let delivery = proof.as_ref().map(|record| record.delivery(&approved));
+        let branch = policy.branch(run, delivery.as_ref().unwrap_or(&approved))?;
         let scanner = execution_policy.scanner(self.state_dir()?);
         if policy.mode != Mode::LocalBranch {
             let rounds = self
@@ -265,6 +296,11 @@ impl Store {
                 .and_then(|attempt| attempt.round)
                 .unwrap_or(1);
             scan_delivery(&approved, rounds, scanner, artifacts)?;
+            if let Some(final_run) = &delivery
+                && final_run.revision != approved.revision
+            {
+                scan_delivery(final_run, rounds, scanner, artifacts)?;
+            }
         }
         let body = if policy.mode == Mode::PullRequest {
             let mut body = pull_request_body(
@@ -280,11 +316,18 @@ impl Store {
                 body.push_str("\n\n");
                 body.push_str(&safe_markdown(&notice));
             }
+            if let Some(record) = &proof {
+                record.append(&mut body);
+            }
             scanner.check("pull request", &body)?;
             Some(body)
         } else {
             None
         };
+        let approved = delivery.unwrap_or(approved);
+        if let Some(record) = &mut proof {
+            record.merge(self, policy, &approved)?;
+        }
         let destination = if policy.mode == Mode::LocalBranch {
             None
         } else {
@@ -296,6 +339,11 @@ impl Store {
         } else {
             None
         };
+        if proof.as_ref().is_some_and(|p| {
+            p.published_pr.is_some() && p.published_pr != existing.as_ref().map(|pr| pr.number)
+        }) {
+            return Err(IntegrationError::PullRequest);
+        }
         create_local_branch(&approved, &reference)?;
         let pull_request = if existing.is_some() {
             existing
@@ -307,10 +355,31 @@ impl Store {
             body.map(|body| policy.create_pull_request(&approved, &branch, &body))
                 .transpose()?
         };
-        if approved.explain
-            && let Some(pr) = &pull_request
-            && matches!(pr.state, PullRequestState::Merged)
+        if let Some(pr) = pull_request
+            .as_ref()
+            .filter(|pr| matches!(pr.state, PullRequestState::Merged))
         {
+            self.record_merged_pr(&approved, pr, proof.as_mut())?;
+        }
+        let receipt = IntegrationReceipt {
+            branch,
+            revision: approved.revision,
+            issue: approved.issue,
+            pull_request,
+            recheck: proof,
+        };
+        receipt.save(artifacts)
+    }
+    fn record_merged_pr(
+        &self,
+        approved: &ApprovedRun,
+        pr: &PullRequest,
+        proof: Option<&mut moved::Proof>,
+    ) -> Result<(), IntegrationError> {
+        if let Some(record) = proof {
+            record.record_pull_request(self, approved.attempt)?;
+        }
+        if approved.explain {
             self.connection.execute(
                 "UPDATE run_explanations SET merged_at=coalesce(unixepoch(?2),unixepoch()),merge_revision=?3
                  WHERE attempt_id=?1 AND merged_at IS NULL",
@@ -321,18 +390,18 @@ impl Store {
                 ],
             )?;
         }
-        let receipt = IntegrationReceipt {
-            branch,
-            revision: approved.revision,
-            issue: approved.issue,
-            pull_request,
-        };
+        Ok(())
+    }
+}
+
+impl IntegrationReceipt {
+    fn save(self, artifacts: &Path) -> Result<Self, IntegrationError> {
         let mut file = tempfile::NamedTempFile::new_in(artifacts)?;
-        serde_json::to_writer_pretty(file.as_file_mut(), &receipt)?;
+        serde_json::to_writer_pretty(file.as_file_mut(), &self)?;
         file.as_file().sync_all()?;
         file.persist(artifacts.join("integration.json"))
             .map_err(|error| error.error)?;
-        Ok(receipt)
+        Ok(self)
     }
 }
 
@@ -350,7 +419,10 @@ pub(crate) fn valid_repository(repo: &str) -> bool {
 
 impl IntegrationPolicy {
     /// Reject settings that could never publish, before a run spends work on this policy.
-    pub(crate) fn validate(&self) -> Result<(), IntegrationError> {
+    pub(crate) fn validate(&self, gates: &[crate::gates::Gate]) -> Result<(), IntegrationError> {
+        if let Some(settings) = &self.target_moved {
+            settings.validate(self.mode, gates)?;
+        }
         if !self.branch_prefix.starts_with("factory/")
             || self.target.is_empty()
             || self.target.starts_with('-')
