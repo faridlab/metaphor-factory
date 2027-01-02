@@ -96,6 +96,8 @@ export interface Rule {
 
 export interface Team {
   configuration: { file: string; state: Said };
+  /** Which policies the roles come from: those of recent runs and the queue, as no list is kept. */
+  policies_sentence: string;
   looks: List<Look>;
   roles: List<Role>;
   limits: List<Limit>;

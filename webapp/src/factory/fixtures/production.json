@@ -147,16 +147,7 @@
               "code": "keep",
               "sentence": "The database is kept: 2.3.1 changed no migration files, so data written since stays."
             },
-            "goes_with_it": {
-              "items": [
-                {
-                  "sentence": "The fix for incident 2, released in 2.3.1, is removed too.",
-                  "incident": 2,
-                  "run_id": 36
-                }
-              ],
-              "total": 1
-            },
+            "goes_with_it": null,
             "prepared_at": "2027-01-02T04:15:40Z",
             "authority": null,
             "approved_by": null,

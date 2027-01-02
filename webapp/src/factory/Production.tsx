@@ -230,7 +230,7 @@ function Steps({ incident }: { incident: Incident }) {
             </p>
           ))}
           {step.code === "rollback" && step.goes_with_it === null ? (
-            <p className={s.warn}>Which later fixes would go with it: {NOT_KNOWN}.</p>
+            <p className={s.warn}>Which later fixes would be removed is not known.</p>
           ) : null}
           <p className={s.text}>
             <Anchor component={Link} to="/" fz="inherit">
@@ -481,7 +481,11 @@ function Body({ data, watch }: { data: ProductionData; watch: Watch }) {
       <More list={open} />
       <Card aria-label="Closed incidents">
         <h2 className={s.heading}>Closed incidents</h2>
-        {closed.total === 0 ? <p className={s.quiet}>No closed incident recorded.</p> : null}
+        <p className={s.quiet}>
+          {closed.total === 0
+            ? "No incident was closed in the last 7 days."
+            : "Closed in the last 7 days, newest first."}
+        </p>
         <ul className={s.closed}>
           {closed.items.map((incident) => (
             <Closed key={incident.id} incident={incident} />

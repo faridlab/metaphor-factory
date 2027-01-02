@@ -21,7 +21,7 @@
             "code": "waiting_for_approval",
             "sentence": "Waiting for your approval."
           },
-          "checked_at": "2027-01-02T04:12:00Z",
+          "checked_at": null,
           "contents": {
             "items": [
               {
@@ -123,10 +123,7 @@
             ],
             "total": 6
           },
-          "database": {
-            "code": "changed",
-            "sentence": "This release changes the database."
-          },
+          "database": null,
           "hotfixes": {
             "code": "all_included",
             "sentence": "The fix for incident 2 is running in production and this release holds it. Checked when the release was prepared; approval checks again and refuses a release that leaves one out.",
@@ -163,7 +160,7 @@
               "signed_at": null
             }
           ],
-          "check_command": "metaphor-factory --config ~/.metaphor-factory/factory.toml release show invoices"
+          "check_command": "metaphor-factory --config ~/.metaphor-factory/factory.json release show invoices"
         }
       ],
       "total": 1
@@ -192,22 +189,13 @@
             "sentence": "This release did not change the database."
           },
           "approved_by": "owner",
-          "checked_at": "2027-01-02T04:12:00Z",
+          "checked_at": null,
           "way_back": {
             "offered": true,
             "sentence": "The service is failing (incident 3). The watcher proposes going back to 2.3.0, and it waits for your approval.",
             "returns": "Version 2.3.0. The database is kept.",
-            "loses": "No data. The changes that came with 2.3.1 stop running, and with them the fix for incident 2.",
-            "removes_fixes": {
-              "items": [
-                {
-                  "incident": 2,
-                  "run_id": 36,
-                  "title": null
-                }
-              ],
-              "total": 1
-            }
+            "loses": "No data. The changes that came with 2.3.1 stop running.",
+            "removes_fixes": null
           }
         },
         {
@@ -294,7 +282,7 @@
               "sentence": "All checks passed."
             },
             "revision": "b7d41e9",
-            "checked_at": "2027-01-02T04:12:00Z",
+            "checked_at": null,
             "gates": {
               "items": [
                 {

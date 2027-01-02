@@ -383,6 +383,7 @@ export function Team() {
               <h2 className={s.heading}>
                 {team.roles.total === 1 ? "1 role" : `${team.roles.total} roles`}
               </h2>
+              <p className={s.quiet}>{team.policies_sentence}</p>
               <Roles roles={team.roles} limits={team.limits} />
             </>
           ) : null}

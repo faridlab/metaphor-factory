@@ -151,6 +151,16 @@ describe("Cost", () => {
     );
   });
 
+  it("names the agent a role has, and says when the policy names none", async () => {
+    open(fixture);
+    await read();
+    const roles = table("By role");
+    expect(roles.getByRole("columnheader", { name: "Role and named agent" })).toBeTruthy();
+    expect(roles.getByRole("row", { name: /backend-engineer/ })).toBeTruthy();
+    expect(roles.getAllByRole("row", { name: /No named agent/ })).toHaveLength(3);
+    expect(roles.queryByRole("row", { name: /claude|codex/ })).toBeNull();
+  });
+
   it("says that nothing is recorded, and that no limit is set", async () => {
     const none: Sum = {
       cost: { usd: 0, calls_with_cost: 0, calls_without_cost: 0 },

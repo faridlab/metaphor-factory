@@ -268,13 +268,13 @@ function Breakdowns({ spend }: { spend: Spend }) {
       <div className={s.tables}>
         <Breakdown
           title="By role"
-          column="Role and agent"
+          column="Role and named agent"
           period={said}
           list={period.by_role}
           rows={period.by_role.items.map((row) => ({
             key: `${row.role} ${row.agent}`,
             name: row.role ?? `Role ${NOT_KNOWN}`,
-            detail: row.agent ?? `agent ${NOT_KNOWN}`,
+            detail: row.agent ?? "No named agent",
             sum: row,
           }))}
         />

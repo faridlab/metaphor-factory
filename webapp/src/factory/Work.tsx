@@ -108,14 +108,14 @@ function Projects({
 
 function RunCard({ run }: { run: WorkRun }) {
   const place = [run.project, run.workspace].filter(Boolean).join(" · ");
-  const agent = [run.role, run.provider].filter(Boolean).join(" · ");
+  const worker = [run.role, run.provider].filter(Boolean).join(" · ");
   const failed = run.state?.code === "failed";
   return (
     <Link className={s.card} to={"/run" as never} search={{ id: run.run_id } as never}>
       <span className={s.label}>{runNumbers(run)}</span>
       {run.title ? <span className={s.title}>{run.title}</span> : null}
       {place ? <span className={s.quiet}>{place}</span> : null}
-      {agent ? <span className={s.quiet}>{agent}</span> : null}
+      {worker ? <span className={s.quiet}>{worker}</span> : null}
       <span className={s.quiet}>Time in stage: {durationText(run.in_stage_seconds)}</span>
       {run.risk ? <Attention risk={run.risk} /> : null}
       {run.decision ? (

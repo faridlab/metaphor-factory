@@ -185,7 +185,7 @@ describe("the example data", () => {
     for (const option of options) {
       if (option.command) {
         expect(option.command).toMatch(
-          /^metaphor-factory --config ~\/\.metaphor-factory\/factory\.toml /,
+          /^metaphor-factory --config ~\/\.metaphor-factory\/factory\.json /,
         );
         expect(option.command).not.toMatch(/[<>]/);
         if (option.command.includes("--operator")) {
@@ -199,6 +199,38 @@ describe("the example data", () => {
       expect(item.options.filter((o) => o.recommended).length).toBeLessThanOrEqual(1);
       if (item.options.length === 0) expect(item.options_note).toBeTruthy();
     }
+  });
+
+  it("names one configuration file in every command and path", () => {
+    expect(JSON.stringify(files)).not.toContain("factory.toml");
+    for (const { command } of everything) {
+      if (typeof command !== "string") continue;
+      expect(command).toMatch(/^metaphor-factory --config ~\/\.metaphor-factory\/factory\.json /);
+    }
+  });
+
+  it("claims no time of verification and no database effect nobody records", () => {
+    const releaseItems = [...releases.prepared.items, ...releases.deployments.items];
+    for (const item of releaseItems) expect(item.checked_at).toBeNull();
+    for (const release of releases.prepared.items) expect(release.database).toBeNull();
+    for (const repository of releases.weekly?.repositories.items ?? []) {
+      expect(repository.checked_at).toBeNull();
+    }
+  });
+
+  it("names as agent of a spend row only a named agent of some role", () => {
+    const named = team.roles.items.flatMap((role) => (role.agent ? [role.agent.id] : []));
+    for (const period of [spend.periods.today, spend.periods.month]) {
+      const rows = period.by_role.items;
+      for (const row of rows) if (row.agent !== null) expect(named).toContain(row.agent);
+      expect(new Set(rows.map((row) => `${row.role} ${row.agent}`)).size).toBe(rows.length);
+    }
+  });
+
+  it("lists incidents closed in the last 7 days, newest first", () => {
+    const closed = production.closed.items.map((i) => Date.parse(i.closed_at ?? ""));
+    expect(closed).toEqual([...closed].sort((a, b) => b - a));
+    for (const at of closed) expect(readAt - at).toBeLessThanOrEqual(7 * 24 * 3600 * 1000);
   });
 
   it("offers no approval while a finding is open", () => {
@@ -251,9 +283,9 @@ describe("the example data", () => {
       expect(deployment?.way_back?.offered).toBe(true);
       expect(deployment?.version).toBe(incident.step.from);
       expect(deployment?.previous_version).toBe(incident.step.to);
-      expect(deployment?.way_back?.removes_fixes?.items.map((fix) => fix.run_id)).toEqual(
-        incident.step.goes_with_it?.items.map((fix) => fix.run_id),
-      );
+      // The program supplies this list on neither page.
+      expect(deployment?.way_back?.removes_fixes).toBeNull();
+      expect(incident.step.goes_with_it).toBeNull();
     }
   });
 

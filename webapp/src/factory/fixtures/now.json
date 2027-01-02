@@ -76,7 +76,7 @@
               "calls_without_cost": 0
             }
           },
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 44"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 44"
         },
         {
           "run_id": 43,
@@ -107,7 +107,7 @@
           },
           "cost_estimate": null,
           "stuck": null,
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 43"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 43"
         }
       ],
       "total": 2
@@ -127,7 +127,7 @@
           },
           "risk": "high",
           "waiting_since": "2027-01-02T04:26:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 41 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings"
         },
         {
           "run_id": 38,
@@ -142,7 +142,7 @@
           },
           "risk": "low",
           "waiting_since": "2027-01-02T03:40:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 38"
         },
         {
           "run_id": 35,
@@ -157,7 +157,7 @@
           },
           "risk": "low",
           "waiting_since": null,
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 35 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 35 --findings"
         }
       ],
       "total": 3
@@ -210,7 +210,7 @@
             "binds": "The money limit counts only the known part, $4.02: 1 of 13 calls reported no cost."
           },
           "held_since": "2027-01-02T02:10:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 40 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 40 --findings"
         }
       ],
       "total": 1
@@ -229,7 +229,7 @@
             "sentence": "The tests failed and no tries are left."
           },
           "failed_at": "2027-01-02T04:12:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 42 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 42 --findings"
         }
       ],
       "total": 1

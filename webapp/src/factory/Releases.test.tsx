@@ -69,8 +69,12 @@ describe("Releases", () => {
     const card = region("Prepared: invoices 2.4.0");
     expect(card.getByText("Nothing ships unless approved.")).toBeTruthy();
     expect(
-      card.getByText("Cannot go back automatically: this release changes the database"),
+      card.getByText(
+        "Whether this release changes the database is not known until a deployment reads it",
+      ),
     ).toBeTruthy();
+    expect(card.queryByText(/Cannot go back automatically/)).toBeNull();
+    expect(card.getByText(/^Checked when a deployment starts/)).toBeTruthy();
     expect(card.getByText(/Opening this page does not check them again/)).toBeTruthy();
     expect(card.getByRole("link", { name: "Run 33" }).getAttribute("href")).toBe("/app/run?id=33");
     expect(card.getByText("Title not known")).toBeTruthy();
@@ -116,7 +120,8 @@ describe("Releases", () => {
     expect(within(first).getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
     const back = region("Going back");
     expect(back.getByText(newest.way_back?.loses ?? "")).toBeTruthy();
-    expect(back.getByText(/Incident 2: title not known/)).toBeTruthy();
+    expect(back.getByText("Which later fixes would be removed is not known")).toBeTruthy();
+    expect(back.queryByText(/Incident 2|Run 36/)).toBeNull();
     expect(back.getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
     expect(screen.getAllByRole("region", { name: "Going back" })).toHaveLength(1);
     expect(region("Deployments").getByText("and 4 more")).toBeTruthy();
@@ -167,23 +172,34 @@ describe("Releases", () => {
     expect(card.getByText("By not known, not known")).toBeTruthy();
   });
 
-  it("says when the evidence is old, never checked, or the database effect is not known", async () => {
-    open(withRelease({ checked_at: "2026-12-30T00:00:00Z" }));
+  it("warns that it cannot go back only when the release is known to change the database", async () => {
+    const database = { code: "changed", sentence: "This release changes the database." };
+    open(withRelease({ database }));
     await read();
-    expect(region("Needs a look").getByText(/It may have changed since/)).toBeTruthy();
+    expect(
+      region("Prepared: invoices 2.4.0").getByText(
+        "Cannot go back automatically: this release changes the database",
+      ),
+    ).toBeTruthy();
+    expect(main()).not.toContain("is not known until a deployment reads it");
     cleanup();
     open(
       withRelease({
-        checked_at: null,
-        database: { code: "not_known", sentence: "Whether it changes the database is not known" },
         hotfixes: { code: "not_checked", sentence: "Not checked.", items: [], total: 0 },
       }),
     );
     await read();
-    expect(region("Needs a look").getByText(/has not been checked/)).toBeTruthy();
-    expect(main()).toContain("Evidence and signature not checked.");
-    expect(main()).toContain("Whether it changes the database is not known");
     expect(main()).toContain("Hotfixes now running: not known");
+  });
+
+  it("lists the fixes a way back would remove when the program supplies them", async () => {
+    const removes_fixes = { items: [{ incident: 2, run_id: 36, title: null }], total: 1 };
+    const way_back = { ...newest.way_back, removes_fixes };
+    open(changed({ deployments: { items: [{ ...newest, way_back }], total: 1 } }));
+    await read();
+    const back = region("Going back");
+    expect(back.getByText(/Incident 2: title not known/)).toBeTruthy();
+    expect(back.queryByText(/is not known/)).toBeNull();
   });
 
   it("lists past releases and weekly checks, with what is not known and how many more", async () => {
@@ -194,7 +210,8 @@ describe("Releases", () => {
     expect(past.getByText(/approved not known by not known/)).toBeTruthy();
     const weekly = region("Weekly checks");
     expect(weekly.getByText("Not run")).toBeTruthy();
-    expect(weekly.getByText(/Commit not known · not checked/)).toBeTruthy();
+    expect(weekly.getByText(/Commit not known · time of check not recorded/)).toBeTruthy();
+    expect(region("Deployments").getAllByText(/checked when a deployment starts/)).toHaveLength(2);
   });
 
   it("says when nothing is recorded yet", async () => {

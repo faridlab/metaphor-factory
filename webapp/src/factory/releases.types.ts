@@ -43,12 +43,13 @@ export interface Prepared {
   commit: string;
   digest: string;
   state: Said;
-  /** When the program last verified the saved evidence and the signature. Null means never. */
-  checked_at: string | null;
+  /** No time of verification is recorded: the evidence and signature are checked when a deployment starts. */
+  checked_at: null;
   contents: List<ReleaseItem>;
   files: List<{ name: string; size_bytes: number; sha256: string }>;
   gates: List<GateResult>;
-  database: Said;
+  /** Null until a deployment reads it. */
+  database: Said | null;
   hotfixes: Said & List<Fix>;
   steps: SignedStep[];
   check_command: string;
@@ -60,7 +61,8 @@ export interface WayBack {
   sentence: string;
   returns: string;
   loses: string;
-  removes_fixes: List<Fix>;
+  /** Null when not known. */
+  removes_fixes: List<Fix> | null;
 }
 
 export interface Deployment {
@@ -79,7 +81,7 @@ export interface Deployment {
   backup_finished_at: string | null;
   database: Said;
   approved_by: string | null;
-  checked_at: string | null;
+  checked_at: null;
   /** Set for the newest deployment only. */
   way_back: WayBack | null;
 }

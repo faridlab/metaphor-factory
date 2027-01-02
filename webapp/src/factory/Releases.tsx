@@ -31,9 +31,6 @@ import type {
   WeeklyRepository,
 } from "./releases.types";
 
-/** Evidence checked longer ago than this, counted to the time the records were read, is called old. */
-const OLD_AFTER_SECONDS = 24 * 3600;
-
 type Tone = "good" | "warn" | "bad" | "neutral";
 
 /** The colour of each state the program names; a state it does not list stays neutral. */
@@ -96,13 +93,6 @@ const NeedsYouLink = () => (
   </Anchor>
 );
 
-const age = (readAt: string, checkedAt: string) =>
-  (Date.parse(readAt) - Date.parse(checkedAt)) / 1000;
-
-function checkedText(checkedAt: string | null): string {
-  return checkedAt ? `checked ${timeText(checkedAt)}` : "not checked";
-}
-
 interface Look {
   key: string;
   sentence: string;
@@ -110,7 +100,7 @@ interface Look {
 }
 
 /** What a person should look at first, worst first. */
-function looks(data: Answer, readAt: string): Look[] {
+function looks(data: Answer): Look[] {
   const bad: Look[] = [];
   const waiting: Look[] = [];
   const other: Look[] = [];
@@ -123,19 +113,6 @@ function looks(data: Answer, readAt: string): Look[] {
       bad.push({ key: name, sentence: `${name}: ${release.state.sentence}`, decide: false });
     } else if (release.state.code === "waiting_for_approval") {
       waiting.push({ key: name, sentence: `${name} waits for your approval.`, decide: true });
-    }
-    if (release.checked_at === null) {
-      other.push({
-        key: `${name} unchecked`,
-        sentence: `${name}: the evidence has not been checked.`,
-        decide: false,
-      });
-    } else if (age(readAt, release.checked_at) > OLD_AFTER_SECONDS) {
-      other.push({
-        key: `${name} old`,
-        sentence: `${name}: the evidence was last checked ${timeText(release.checked_at)}. It may have changed since.`,
-        decide: false,
-      });
     }
   }
   for (const deployment of data.deployments.items) {
@@ -287,23 +264,21 @@ function PreparedCard({ release }: { release: Prepared }) {
       {tone(release.state.code) === "bad" ? (
         <p className={s.line}>{release.state.sentence}</p>
       ) : null}
-      {release.database.code === "unchanged" ? (
-        <p className={s.line}>{release.database.sentence}</p>
-      ) : (
+      {release.database?.code === "changed" ? (
         <Callout
           tone="warn"
           compact
-          title={
-            release.database.code === "changed"
-              ? "Cannot go back automatically: this release changes the database"
-              : release.database.sentence
-          }
+          title="Cannot go back automatically: this release changes the database"
         />
+      ) : (
+        <p className={s.line}>
+          {release.database?.sentence ??
+            "Whether this release changes the database is not known until a deployment reads it"}
+        </p>
       )}
       <p className={s.quiet}>
-        {release.checked_at
-          ? `Evidence and signature checked ${timeText(release.checked_at)}. Opening this page does not check them again.`
-          : "Evidence and signature not checked. Opening this page does not check them."}
+        Checked when a deployment starts: the evidence and the signature. Opening this page does not
+        check them again.
       </p>
       <div className={s.columns}>
         <Contents release={release} />
@@ -371,12 +346,14 @@ function GoingBack({ deployment }: { deployment: Deployment }) {
         <div>
           <dt>Fixes that would go with it</dt>
           <dd>
-            {way.removes_fixes.total === 0 ? (
+            {way.removes_fixes === null ? (
+              "Which later fixes would be removed is not known"
+            ) : way.removes_fixes.total === 0 ? (
               "None recorded"
             ) : (
               <ul className={s.list}>{way.removes_fixes.items.map(fixName)}</ul>
             )}
-            <More list={way.removes_fixes} />
+            {way.removes_fixes ? <More list={way.removes_fixes} /> : null}
           </dd>
         </div>
       </dl>
@@ -403,7 +380,7 @@ function DeploymentRow({ item }: { item: Deployment }) {
         From {item.previous_version ?? NOT_KNOWN} · started {timeText(item.started_at)} · took{" "}
         {durationText(item.duration_seconds)} · backup {timeText(item.backup_finished_at)}
         {item.kind === "production" ? ` · approved by ${item.approved_by ?? NOT_KNOWN}` : ""}
-        {` · ${checkedText(item.checked_at)}`}
+        {" · checked when a deployment starts"}
       </p>
       <p className={s.quiet}>{item.database.sentence}</p>
       <GoingBack deployment={item} />
@@ -451,7 +428,8 @@ function weeklyRow(item: WeeklyRepository) {
         />
       </p>
       <p className={s.quiet}>
-        {item.status.sentence} Commit {item.revision ?? NOT_KNOWN} · {checkedText(item.checked_at)}
+        {item.status.sentence} Commit {item.revision ?? NOT_KNOWN} ·{" "}
+        {item.checked_at ? `checked ${timeText(item.checked_at)}` : "time of check not recorded"}
       </p>
       <Gates list={item.gates} />
       <More list={item.gates} />
@@ -527,7 +505,7 @@ export function Releases() {
           </Card>
         ) : (
           <>
-            <NeedsLook items={looks(releases, data.readAt)} />
+            <NeedsLook items={looks(releases)} />
             {releases.prepared.total === 0 ? (
               <p className={s.quiet}>No release is prepared.</p>
             ) : null}

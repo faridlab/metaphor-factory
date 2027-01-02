@@ -73,7 +73,7 @@ describe("Production", () => {
     expect(known.getByText(/Written by a model/)).toBeTruthy();
     const waiting = part("Waiting on you");
     expect(waiting.getByText(/The database is kept/)).toBeTruthy();
-    expect(waiting.getByText(/The fix for incident 2/)).toBeTruthy();
+    expect(waiting.getByText("Which later fixes would be removed is not known.")).toBeTruthy();
     expect(waiting.getByText(/everything written since is lost/)).toBeTruthy();
     expect(waiting.getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
     expect(part("Done").getByText("Nothing has been done to the service.")).toBeTruthy();
@@ -100,6 +100,7 @@ describe("Production", () => {
     open(fixture);
     await read();
     const closed = region("Closed incidents");
+    expect(closed.getByText("Closed in the last 7 days, newest first.")).toBeTruthy();
     expect(closed.getByText(/Fixed by run 36, approved/)).toBeTruthy();
     expect(closed.getByText(/Restarted under the standing rule/)).toBeTruthy();
     expect(closed.getByText(/Production deployment approved by Owner with Touch ID/)).toBeTruthy();
@@ -140,6 +141,36 @@ describe("Production", () => {
     expect(part("For customers").getByText(/answers now is not known/)).toBeTruthy();
   });
 
+  it("lists the later fixes a way back removes when the program supplies them", async () => {
+    const sentence = "The fix for incident 2, released in 2.3.1, is removed too.";
+    const goes_with_it = { items: [{ sentence, incident: 2, run_id: 36 }], total: 1 };
+    const step = incident.step && { ...incident.step, goes_with_it };
+    open(changed({ open: { items: [{ ...incident, step }], total: 1 } }));
+    await read();
+    const waiting = part("Waiting on you");
+    expect(waiting.getByText(/The fix for incident 2/)).toBeTruthy();
+    expect(waiting.queryByText(/would be removed is not known/)).toBeNull();
+  });
+
+  it("shows a watcher the owner switched off with its reason", async () => {
+    const state = { code: "off", sentence: "The watcher is switched off" };
+    const off_reason = "Planned maintenance of the server.";
+    open(changed({ watcher: { ...data.watcher, state, off_reason } }));
+    await read();
+    const watcher = region("Watcher");
+    expect(watcher.getByText(/^The watcher is switched off\./)).toBeTruthy();
+    expect(watcher.getByText(`Switched off: ${off_reason}`)).toBeTruthy();
+    expect(region("What is watched").queryByText("Healthy")).toBeNull();
+  });
+
+  it("shows a watcher that stopped answering as quiet, with no reason to give", async () => {
+    const heartbeat_at = "2027-01-02T04:00:00Z";
+    open(changed({ watcher: { ...data.watcher, heartbeat_at } }));
+    await read();
+    expect(region("Watcher").getByText(/^The watcher has gone quiet/)).toBeTruthy();
+    expect(region("Watcher").queryByText(/Switched off/)).toBeNull();
+  });
+
   it("says nothing is watched yet", async () => {
     const none = { items: [], total: 0 };
     const watcher = {
@@ -151,7 +182,7 @@ describe("Production", () => {
       action: {
         label: "Start the watcher",
         sentence: "Reads your checks until you stop it, and sends you notices.",
-        command: "metaphor-factory --config ~/.metaphor-factory/factory.toml watch run",
+        command: "metaphor-factory --config ~/.metaphor-factory/factory.json watch run",
       },
     };
     open(changed({ watcher, targets: none, open: none, closed: none }));

@@ -49,6 +49,7 @@ describe("Team and rules", () => {
     expect(looks.getByText(/substitute is doing the implementing/)).toBeTruthy();
     expect(looks.getByText(/has no named agent/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "4 roles" })).toBeTruthy();
+    expect(screen.getByText(/^Policies used in the last 30 days/)).toBeTruthy();
     expect(screen.queryByText(/members/i)).toBeNull();
   });
 
@@ -77,6 +78,13 @@ describe("Team and rules", () => {
     );
     expect(production.getByText("Always asks you")).toBeTruthy();
     expect(production.getByText(/Wins over any recovery rule/)).toBeTruthy();
+    const sensitive = within(
+      screen.getByRole("rowheader", {
+        name: "Every change needs your approval. Agents cannot dismiss findings that look sensitive, such as money or sign-in.",
+      }).parentElement as HTMLElement,
+    );
+    expect(sensitive.getByText("Always asks you").querySelector("svg")).toBeTruthy();
+    expect(sensitive.getByText(/so it can miss one/)).toBeTruthy();
     expect(screen.getAllByText("The Factory does not do this")).toHaveLength(2);
     expect(screen.getByText(/the plan is estimated above 150 lines/)).toBeTruthy();
   });

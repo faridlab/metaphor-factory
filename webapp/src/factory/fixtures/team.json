@@ -7,12 +7,13 @@
   },
   "data": {
     "configuration": {
-      "file": "~/.metaphor-factory/factory.toml",
+      "file": "~/.metaphor-factory/factory.json",
       "state": {
         "code": "current",
         "sentence": "Read from your configuration and policy files."
       }
     },
+    "policies_sentence": "Policies used in the last 30 days: plain and planned.",
     "looks": {
       "items": [
         {
@@ -25,7 +26,7 @@
           "change": {
             "label": "See the wait",
             "sentence": "Shows why a provider is paused and when it is checked again. Changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml queue status",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json queue status",
             "file": "~/.metaphor-factory/policies/plain.json"
           }
         },
@@ -39,7 +40,7 @@
           "change": {
             "label": "List the agents you can name",
             "sentence": "Shows every agent the Factory knows. Changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml agent list",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json agent list",
             "file": "~/.metaphor-factory/policies/planned.json"
           }
         }
@@ -104,7 +105,7 @@
           "change": {
             "label": "See what is installed",
             "sentence": "Shows the providers and what each can do. Changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console agents",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console agents",
             "file": "~/.metaphor-factory/policies/plain.json"
           }
         },
@@ -147,7 +148,7 @@
           "change": {
             "label": "See what is installed",
             "sentence": "Shows the providers and what each can do. Changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console agents",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console agents",
             "file": "~/.metaphor-factory/policies/plain.json"
           }
         },
@@ -200,7 +201,7 @@
           "change": {
             "label": "Read the agent's definition",
             "sentence": "Shows the instructions and the hash. Changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml agent show backend-engineer",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json agent show backend-engineer",
             "file": "~/.metaphor-factory/policies/planned.json"
           }
         },
@@ -243,7 +244,7 @@
           "change": {
             "label": "List the agents you can name",
             "sentence": "Shows every agent the Factory knows. Changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml agent list",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json agent list",
             "file": "~/.metaphor-factory/policies/planned.json"
           }
         }
@@ -258,7 +259,7 @@
           "value": 4.0,
           "unit": "usd",
           "sentence": "Only cost a provider reports counts.",
-          "file": "~/.metaphor-factory/factory.toml",
+          "file": "~/.metaphor-factory/factory.json",
           "key": "provider_limits.run.cost_usd"
         },
         {
@@ -267,7 +268,7 @@
           "value": 25.0,
           "unit": "usd",
           "sentence": "Only cost a provider reports counts.",
-          "file": "~/.metaphor-factory/factory.toml",
+          "file": "~/.metaphor-factory/factory.json",
           "key": "provider_limits.day.cost_usd"
         },
         {
@@ -276,7 +277,7 @@
           "value": 30,
           "unit": "calls",
           "sentence": "The run stops and waits for you at this number.",
-          "file": "~/.metaphor-factory/factory.toml",
+          "file": "~/.metaphor-factory/factory.json",
           "key": "provider_limits.run.attempts"
         },
         {
@@ -285,7 +286,7 @@
           "value": 80,
           "unit": "calls",
           "sentence": "New calls stop until the next day, or until you raise it for a run.",
-          "file": "~/.metaphor-factory/factory.toml",
+          "file": "~/.metaphor-factory/factory.json",
           "key": "provider_limits.day.attempts"
         },
         {
@@ -294,7 +295,7 @@
           "value": 3,
           "unit": "decisions",
           "sentence": "No new run starts while this many wait for you. The same number applies per project.",
-          "file": "~/.metaphor-factory/factory.toml",
+          "file": "~/.metaphor-factory/factory.json",
           "key": "decision_limits"
         }
       ],
@@ -324,14 +325,14 @@
         },
         {
           "code": "sensitive",
-          "action": "Change money, sign-in or permissions, personal data or the database",
+          "action": "Every change needs your approval. Agents cannot dismiss findings that look sensitive, such as money or sign-in.",
           "locked": true,
           "answer": {
             "code": "always_owner",
             "sentence": "Always asks you"
           },
           "condition": null,
-          "why": "Every change waits for your approval, and no agent can dismiss a review finding about these.",
+          "why": "The Factory recognises them by words, file names and your list of paths, so it can miss one.",
           "decided_by": {
             "kind": {
               "code": "fixed",
@@ -397,7 +398,7 @@
               "code": "setting",
               "sentence": "Set in your files"
             },
-            "file": "~/.metaphor-factory/factory.toml",
+            "file": "~/.metaphor-factory/factory.json",
             "key": "provider_limits"
           },
           "wins": null
@@ -457,7 +458,7 @@
               "code": "setting",
               "sentence": "Set in your files"
             },
-            "file": "~/.metaphor-factory/factory.toml",
+            "file": "~/.metaphor-factory/factory.json",
             "key": "watch.targets.recovery"
           },
           "wins": null
@@ -557,7 +558,7 @@
               "code": "setting",
               "sentence": "Set in your files"
             },
-            "file": "~/.metaphor-factory/factory.toml",
+            "file": "~/.metaphor-factory/factory.json",
             "key": "decision_limits"
           },
           "wins": null
@@ -626,7 +627,7 @@
           "change": {
             "label": "Compare with a fresh proposal",
             "sentence": "Compares the policy with a new proposal for the project. Runs nothing and changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml policy diff ~/.metaphor-factory/policies/plain.json --root ./invoices",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json policy diff ~/.metaphor-factory/policies/plain.json --root ./invoices",
             "file": "~/.metaphor-factory/policies/plain.json"
           }
         },
@@ -639,34 +640,34 @@
           "change": {
             "label": "Compare with a fresh proposal",
             "sentence": "Compares the policy with a new proposal for the project. Runs nothing and changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml policy diff ~/.metaphor-factory/policies/plain.json --root ./invoices",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json policy diff ~/.metaphor-factory/policies/plain.json --root ./invoices",
             "file": "~/.metaphor-factory/policies/plain.json"
           }
         },
         {
           "code": "limits",
           "text": "A run stops at its limit and waits for you.",
-          "written_in": "~/.metaphor-factory/factory.toml",
+          "written_in": "~/.metaphor-factory/factory.json",
           "enforced": true,
           "scope": "Every run",
           "change": {
             "label": "Edit the configuration",
             "sentence": "Change provider_limits. Restart a running worker afterwards.",
             "command": null,
-            "file": "~/.metaphor-factory/factory.toml"
+            "file": "~/.metaphor-factory/factory.json"
           }
         },
         {
           "code": "decisions",
           "text": "No new run starts while 3 decisions are open.",
-          "written_in": "~/.metaphor-factory/factory.toml",
+          "written_in": "~/.metaphor-factory/factory.json",
           "enforced": true,
           "scope": "The queue",
           "change": {
             "label": "Edit the configuration",
             "sentence": "Change decision_limits. Runs already started go on.",
             "command": null,
-            "file": "~/.metaphor-factory/factory.toml"
+            "file": "~/.metaphor-factory/factory.json"
           }
         },
         {
@@ -678,7 +679,7 @@
           "change": {
             "label": "Compare with a fresh proposal",
             "sentence": "Compares the policy with a new proposal for the project. Runs nothing and changes nothing.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml policy diff ~/.metaphor-factory/policies/planned.json --root ./invoices",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json policy diff ~/.metaphor-factory/policies/planned.json --root ./invoices",
             "file": "~/.metaphor-factory/policies/planned.json"
           }
         },
@@ -717,7 +718,7 @@
           "change": {
             "label": "See which guidance is used",
             "sentence": "Shows the guidance an agent would get and which line wins. Calls no model.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
             "file": "invoices/CLAUDE.md"
           }
         },
@@ -730,7 +731,7 @@
           "change": {
             "label": "See which guidance is used",
             "sentence": "Shows the guidance an agent would get and which line wins. Calls no model.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
             "file": "invoices/AGENTS.md"
           }
         },
@@ -743,7 +744,7 @@
           "change": {
             "label": "See which guidance is used",
             "sentence": "Shows the guidance an agent would get and which line wins. Calls no model.",
-            "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
             "file": "rate-quotes/CLAUDE.md"
           }
         }

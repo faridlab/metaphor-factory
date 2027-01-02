@@ -131,5 +131,6 @@ export interface Production {
   watcher: Watcher;
   targets: List<Target>;
   open: List<Incident>;
+  /** Those closed in the last 7 days, newest first. */
   closed: List<Incident>;
 }

@@ -14,6 +14,7 @@ export interface Sum {
   calls_without_tokens: number;
 }
 
+/** `agent` is the id of a named agent, never a provider; null when the policy names none. */
 export type RoleSum = Sum & { role: string | null; agent: string | null };
 export type ModelSum = Sum & {
   provider: string | null;

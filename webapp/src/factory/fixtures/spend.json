@@ -36,7 +36,7 @@
           "items": [
             {
               "role": "implementer",
-              "agent": "claude-writer",
+              "agent": null,
               "cost": {
                 "usd": 6.1,
                 "calls_with_cost": 21,
@@ -48,7 +48,7 @@
             },
             {
               "role": "reviewer",
-              "agent": "claude",
+              "agent": null,
               "cost": {
                 "usd": 3.92,
                 "calls_with_cost": 19,
@@ -60,7 +60,7 @@
             },
             {
               "role": "planner",
-              "agent": "claude",
+              "agent": null,
               "cost": {
                 "usd": 1.02,
                 "calls_with_cost": 8,
@@ -72,7 +72,7 @@
             },
             {
               "role": "implementer",
-              "agent": "codex",
+              "agent": "backend-engineer",
               "cost": {
                 "usd": null,
                 "calls_with_cost": 0,
@@ -330,7 +330,7 @@
           "items": [
             {
               "role": "implementer",
-              "agent": "claude-writer",
+              "agent": null,
               "cost": {
                 "usd": 9.7,
                 "calls_with_cost": 35,
@@ -342,7 +342,7 @@
             },
             {
               "role": "reviewer",
-              "agent": "claude",
+              "agent": null,
               "cost": {
                 "usd": 5.92,
                 "calls_with_cost": 30,
@@ -354,7 +354,7 @@
             },
             {
               "role": "planner",
-              "agent": "claude",
+              "agent": null,
               "cost": {
                 "usd": 1.62,
                 "calls_with_cost": 13,
@@ -366,7 +366,7 @@
             },
             {
               "role": "implementer",
-              "agent": "codex",
+              "agent": "backend-engineer",
               "cost": {
                 "usd": null,
                 "calls_with_cost": 0,
