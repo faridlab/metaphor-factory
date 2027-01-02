@@ -1,0 +1,104 @@
+{
+ "name": "fx/app",
+ "license": "MIT",
+ "description": "d",
+ "repositories": [
+  {
+   "packagist.org": false
+  },
+  {
+   "type": "package",
+   "package": [
+    {
+     "name": "fx/alpha",
+     "version": "1.0.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/alpha",
+     "version": "1.1.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/alpha",
+     "version": "1.2.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/beta",
+     "version": "1.0.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/beta",
+     "version": "1.1.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/beta",
+     "version": "1.2.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/gamma",
+     "version": "1.0.0",
+     "type": "metapackage",
+     "require": {
+      "fx/delta": "^1.0"
+     }
+    },
+    {
+     "name": "fx/gamma",
+     "version": "1.1.0",
+     "type": "metapackage",
+     "require": {
+      "fx/delta": "^1.0"
+     }
+    },
+    {
+     "name": "fx/gamma",
+     "version": "1.2.0",
+     "type": "metapackage",
+     "require": {
+      "fx/delta": "^1.0"
+     }
+    },
+    {
+     "name": "fx/delta",
+     "version": "1.0.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/delta",
+     "version": "1.1.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/delta",
+     "version": "1.2.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/epsilon",
+     "version": "1.0.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/epsilon",
+     "version": "1.1.0",
+     "type": "metapackage"
+    },
+    {
+     "name": "fx/epsilon",
+     "version": "1.2.0",
+     "type": "metapackage"
+    }
+   ]
+  }
+ ],
+ "require": {
+  "fx/alpha": "^1.0",
+  "fx/beta": "^1.0",
+  "fx/gamma": "^1.0"
+ }
+}

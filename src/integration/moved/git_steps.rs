@@ -32,8 +32,13 @@ fn resolve(root: &Path, reference: &str) -> Result<Revision> {
     .try_into()?)
 }
 
-fn remote(root: &Path, url: &str, reference: &str) -> Result<Revision> {
-    let listing = git::text(root, &["ls-remote", "--refs", "--", url, reference])?;
+fn remote(
+    account: &crate::spaces::Account,
+    root: &Path,
+    url: &str,
+    reference: &str,
+) -> Result<Revision> {
+    let listing = account.remote_text(root, url, &["ls-remote", "--refs", "--", url, reference])?;
     let (hash, name) = listing
         .trim_end()
         .split_once('\t')
@@ -42,12 +47,23 @@ fn remote(root: &Path, url: &str, reference: &str) -> Result<Revision> {
     Ok(hash.to_owned().try_into()?)
 }
 
-pub(crate) fn target(root: &Path, policy: &IntegrationPolicy, run: RunId) -> Result<Revision> {
+pub(crate) fn target(
+    root: &Path,
+    policy: &IntegrationPolicy,
+    run: RunId,
+    account: &crate::spaces::Account,
+) -> Result<Revision> {
     let reference = format!("refs/heads/{}", policy.target);
     if policy.mode == Mode::LocalBranch {
         return resolve(root, &reference).context("local target branch is missing");
     }
-    remote_target(root, policy, run, policy.destination(root)?)
+    remote_target(
+        root,
+        policy,
+        run,
+        policy.destination(root, account)?,
+        account,
+    )
 }
 
 pub(crate) fn remote_target(
@@ -55,14 +71,16 @@ pub(crate) fn remote_target(
     policy: &IntegrationPolicy,
     run: RunId,
     url: &str,
+    account: &crate::spaces::Account,
 ) -> Result<Revision> {
     let reference = format!("refs/heads/{}", policy.target);
-    let tip = remote(root, url, &reference)?;
+    let tip = remote(account, root, url, &reference)?;
     let private = format!("refs/factory/recheck/run-{}", run.get());
     // A previous fetch may have stopped here before the target was rewritten.
     git::output(root, &["update-ref", "--no-deref", "-d", &private])?;
-    git::output(
+    account.remote_text(
         root,
+        url,
         &[
             "fetch",
             "--no-tags",
@@ -218,21 +236,38 @@ pub(super) fn rebase(
     state: &Path,
     run: RunId,
 ) -> Result<Replay> {
-    let root = &approved.worktree;
+    replay(
+        &approved.worktree,
+        &approved.revision,
+        base,
+        tip,
+        state,
+        run,
+        false,
+    )
+}
+
+pub(super) fn replay(
+    root: &Path,
+    revision: &Revision,
+    base: &Revision,
+    tip: &Revision,
+    state: &Path,
+    run: RunId,
+    keep_empty: bool,
+) -> Result<Replay> {
     let path = prepare(root, state, run)?;
     let checkout = path.join("checkout");
     let name = checkout.to_str().context("invalid recheck path")?;
     git::check_lfs(root, tip.as_str())?;
     git::output(
         root,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            name,
-            approved.revision.as_str(),
-        ],
+        &["worktree", "add", "--detach", name, revision.as_str()],
     )?;
+    let mut args = vec!["rebase", "--onto", tip.as_str(), base.as_str()];
+    if keep_empty {
+        args.extend(["--keep-empty", "--empty=keep", "--reapply-cherry-picks"]);
+    }
     let replay = git::guarded(
         || {
             let mut cmd = git::command(&checkout);
@@ -244,7 +279,7 @@ pub(super) fn rebase(
             ]);
             cmd
         },
-        &["rebase", "--onto", tip.as_str(), base.as_str()],
+        &args,
     )?
     .output()?;
     let result = if replay.status.success() {
@@ -271,6 +306,7 @@ pub(super) fn rebase(
 
 pub(super) fn push(
     root: &Path,
+    account: &crate::spaces::Account,
     policy: &IntegrationPolicy,
     tip: &Revision,
     revision: &Revision,
@@ -278,7 +314,7 @@ pub(super) fn push(
     verify: impl FnOnce() -> Result<(), super::IntegrationError>,
 ) -> Result<()> {
     safety::check()?;
-    let url = policy.destination(root)?;
+    let url = policy.destination(root, account)?;
     let reference = format!("refs/heads/{}", policy.target);
     let spec = format!("{}:{reference}", revision.as_str());
     let hooks = exact
@@ -286,7 +322,7 @@ pub(super) fn push(
         .transpose()?;
     let mut command = git::guarded(
         || {
-            let mut command = git::command(root);
+            let mut command = account.git_command(root, url);
             if let Some(dir) = &hooks {
                 command
                     .arg("-c")
@@ -312,7 +348,7 @@ pub(super) fn push(
         let flag = fields.next()?;
         (fields.next()?.split_once(':')?.1 == reference).then_some(flag)
     });
-    if flag == Some("!") && remote(root, url, &reference)? != *tip {
+    if flag == Some("!") && remote(account, root, url, &reference)? != *tip {
         bail!("the target moved again; repeat run integrate");
     }
     ensure!(
@@ -320,7 +356,7 @@ pub(super) fn push(
         "target push was not confirmed"
     );
     ensure!(
-        remote(root, url, &reference)? == *revision,
+        remote(account, root, url, &reference)? == *revision,
         "target push could not be verified"
     );
     Ok(())

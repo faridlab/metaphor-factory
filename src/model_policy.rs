@@ -209,7 +209,7 @@ impl ProviderPolicy {
         use WorkflowError::ProviderCompatibility;
         let store = context.map(|(db, _, _)| db);
         if let Some(db) = store {
-            db.check_providers_available([implementer.provider(), reviewer.provider()])?;
+            db.check_accounts([implementer.availability(), reviewer.availability()])?;
         }
 
         let probe = |adapter: &dyn Adapter, role| {
@@ -320,7 +320,8 @@ fn check_unmetered(
     role: Role,
     store: Option<&Store>,
 ) -> Result<(), WorkflowError> {
-    let provider = adapter.adapter_name();
+    let account = adapter.account().to_owned();
+    let provider = account.as_str();
     if let Some(db) = store {
         db.check_pause(
             provider,
@@ -424,6 +425,9 @@ impl ModelSelection {
         // the file identity too so replacing a CLI in place invalidates a hit.
         let mut digest = Sha256::new();
         digest.update(serde_json::to_vec(self).ok()?);
+        if adapter.account() != adapter.adapter_name() {
+            digest.update(adapter.account());
+        }
         if kind.as_str() != self.provider {
             digest.update(kind.as_str());
         }

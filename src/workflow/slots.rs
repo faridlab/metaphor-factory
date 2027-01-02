@@ -34,6 +34,17 @@ pub struct ResourceLimits {
     pub(super) min_free_memory_bytes: u64,
 }
 
+impl super::PolicyDocument {
+    pub(super) fn all_gates(&self) -> impl Iterator<Item = &crate::gates::Gate> {
+        self.gates.iter().chain(
+            self.integration
+                .iter()
+                .filter_map(|i| i.target_moved.as_ref())
+                .flat_map(crate::integration::TargetMoved::rebuilds),
+        )
+    }
+}
+
 impl Policy {
     /// Apply operator limits without changing the approved policy bytes.
     ///
@@ -49,8 +60,7 @@ impl Policy {
         if self.document.parallel.enabled() {
             for name in self
                 .document
-                .gates
-                .iter()
+                .all_gates()
                 .flat_map(crate::gates::Gate::resources)
             {
                 if name != "rust-build" {
@@ -63,8 +73,7 @@ impl Policy {
     pub(super) fn validate_resources(&self) -> Result<(), WorkflowError> {
         for name in self
             .document
-            .gates
-            .iter()
+            .all_gates()
             .flat_map(crate::gates::Gate::resources)
         {
             if self.resource_limits.count(name) == 0 {

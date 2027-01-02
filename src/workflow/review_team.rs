@@ -78,7 +78,7 @@ impl Round<'_> {
         for names in settings.reviewers.chunks(width) {
             self.check_owner()?;
             self.store.check_pause(
-                reviewer.adapter_name(),
+                reviewer.account(),
                 crate::limits::clock(&self.store.connection).map_err(StoreError::from)?,
             )?;
             let capabilities = crate::provider::probe_for_run(reviewer, timeout, self.cancel)

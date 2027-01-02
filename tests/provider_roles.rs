@@ -58,8 +58,8 @@ fn original_profiles_and_arguments_are_unchanged() -> Result<()> {
         {"id":"claude","adapter":"claude","roles":["review","implement"]}
     ]))?;
     for [implement, review] in [[writer, reader], both.default_pair()?] {
-        let codex = implement.install();
-        let claude = review.install();
+        let codex = implement.install(&metaphor_factory::spaces::Account::default());
+        let claude = review.install(&metaphor_factory::spaces::Account::default());
         assert!(!codex.supports_role(Role::Review));
         assert!(!claude.supports_role(Role::Implement));
         for preflight in [false, true] {
@@ -131,7 +131,7 @@ fn original_profiles_and_arguments_are_unchanged() -> Result<()> {
 #[test]
 fn writer_uses_only_the_five_file_tools_and_disables_them_in_preflight() -> Result<()> {
     let registry = swapped()?;
-    let writer = registry.entries()[0].install();
+    let writer = registry.entries()[0].install(&metaphor_factory::spaces::Account::default());
     assert!(!writer.supports_role(Role::Review));
     assert!(!writer.supports_broker());
     assert!(writer.review_decoder().is_none());
@@ -187,7 +187,7 @@ fn writer_uses_only_the_five_file_tools_and_disables_them_in_preflight() -> Resu
 #[test]
 fn reviewer_has_a_private_schema_and_read_only_flags_even_in_preflight() -> Result<()> {
     let registry = swapped()?;
-    let mut reviewer = registry.entries()[1].install();
+    let mut reviewer = registry.entries()[1].install(&metaphor_factory::spaces::Account::default());
     assert!(!reviewer.supports_role(Role::Implement));
     assert!(!reviewer.supports_broker());
     assert!(reviewer.context_reviewer().is_err());
@@ -270,7 +270,7 @@ const START: &str = include_str!("fixtures/provider-events/claude-implement-star
 #[test]
 fn only_the_claude_start_is_a_real_capture() -> Result<()> {
     let registry = swapped()?;
-    let mut writer = registry.entries()[0].install();
+    let mut writer = registry.entries()[0].install(&metaphor_factory::spaces::Account::default());
     for denials in [
         json!([]),
         json!([{"tool_name":"Write","tool_input":{"file_path":"../outside"}}]),
@@ -311,7 +311,7 @@ fn only_the_claude_start_is_a_real_capture() -> Result<()> {
 #[test]
 fn claude_refuses_boundary_changes_at_start_and_during_tool_use() -> Result<()> {
     let registry = swapped()?;
-    let mut writer = registry.entries()[0].install();
+    let mut writer = registry.entries()[0].install(&metaphor_factory::spaces::Account::default());
     let init: Value = serde_json::from_str(START.lines().nth(1).unwrap())?;
     for (key, value) in [
         ("tools", json!(["Edit", "Bash"])),
@@ -370,7 +370,7 @@ const END: &str = r#"{"type":"turn.completed","usage":{"input_tokens":10}}"#;
 #[test]
 fn constructed_codex_review_matches_claude_structured_output() -> Result<()> {
     let registry = swapped()?;
-    let mut reader = registry.entries()[1].install();
+    let mut reader = registry.entries()[1].install(&metaphor_factory::spaces::Account::default());
     let answer = r#"{"findings":[],"summary":"Reviewed"}"#;
     let mut stream = Stream::default();
     for line in [
@@ -416,7 +416,7 @@ fn constructed_codex_review_matches_claude_structured_output() -> Result<()> {
 #[test]
 fn reviewer_rejects_operations_as_soon_as_an_item_appears() -> Result<()> {
     let registry = swapped()?;
-    let mut reader = registry.entries()[1].install();
+    let mut reader = registry.entries()[1].install(&metaphor_factory::spaces::Account::default());
     for kind in [
         "command_execution",
         "file_change",
@@ -444,7 +444,7 @@ fn reviewer_rejects_operations_as_soon_as_an_item_appears() -> Result<()> {
 #[test]
 fn invalid_review_keeps_usage_without_exposing_the_answer() -> Result<()> {
     let registry = swapped()?;
-    let mut reader = registry.entries()[1].install();
+    let mut reader = registry.entries()[1].install(&metaphor_factory::spaces::Account::default());
     for (criteria, answer) in [
         (false, "plain text"),
         (false, "{"),
@@ -481,8 +481,16 @@ fn single_role_entries_resolve_and_still_require_independence() -> Result<()> {
     let mut doc = document();
     let mut policy = Policy::decode(&serde_json::to_vec(&doc)?)?;
     let [writer, reader] = policy.resolve_providers(&registry)?;
-    assert!(writer.install().supports_role(Role::Implement));
-    assert!(reader.install().supports_role(Role::Review));
+    assert!(
+        writer
+            .install(&metaphor_factory::spaces::Account::default())
+            .supports_role(Role::Implement)
+    );
+    assert!(
+        reader
+            .install(&metaphor_factory::spaces::Account::default())
+            .supports_role(Role::Review)
+    );
     let same: Registry = serde_json::from_value(json!([
         {"id":"claude-writer","adapter":"claude","roles":["implement"]},
         {"id":"claude","adapter":"claude","roles":["review"]}
@@ -609,7 +617,9 @@ esac
     let registry: Registry = serde_json::from_value(
         json!([{"id":"fixture","adapter":adapter,"roles":[role],"executable":path}]),
     )?;
-    let caps = registry.entries()[0].install().probe()?;
+    let caps = registry.entries()[0]
+        .install(&metaphor_factory::spaces::Account::default())
+        .probe()?;
     if available {
         assert_eq!(caps.roles, [role]);
         assert!(matches!(
@@ -662,7 +672,9 @@ fn incomplete_help_never_grants_a_role() -> Result<()> {
 #[ignore = "requires installed Claude Code, checks version and help without a model call"]
 fn installed_claude_help_offers_the_implementer_profile() -> Result<()> {
     let registry = swapped()?;
-    let caps = registry.entries()[0].install().probe()?;
+    let caps = registry.entries()[0]
+        .install(&metaphor_factory::spaces::Account::default())
+        .probe()?;
     eprintln!("Claude Code {}", caps.version);
     assert_eq!(caps.roles, [Role::Implement]);
     Ok(())
@@ -725,7 +737,7 @@ printf denied
 fn installed_codex_accepts_the_reviewer_flags() -> Result<()> {
     let root = tempfile::tempdir_in(std::env::current_dir()?)?;
     let registry = swapped()?;
-    let mut reader = registry.entries()[1].install();
+    let mut reader = registry.entries()[1].install(&metaphor_factory::spaces::Account::default());
     let mut call = reader.prepare_probed(&request(Role::Review), None, false)?;
     let _files = reader.begin_call()?;
     unsigned(&mut call.command, root.path())?;
@@ -763,7 +775,7 @@ fn verdicts_require_explicit_opt_in_for_each_review_adapter() -> Result<()> {
         {"id":"item","verdict":"defect","reason":"uncertain","sensitive":false,"evidence":[]}
     ]});
     for entry in registry.entries() {
-        let mut reader = entry.install();
+        let mut reader = entry.install(&metaphor_factory::spaces::Account::default());
         for enabled in [true, false] {
             reader.require_verdicts(enabled);
             let call = reader.prepare_probed(&request(Role::Review), None, false)?;

@@ -128,6 +128,7 @@ if action[:2] in (['issue','comment'], ['issue','set']):
 fn git(cwd: &Path, args: &[&str]) -> anyhow::Result<String> {
     let result = Command::new("git")
         .current_dir(cwd)
+        .env("HOME", cwd)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .args(args)
@@ -294,6 +295,7 @@ impl Fixture {
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))?;
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"));
+        fallback::sign_ins::hostile(&mut cmd, root);
         cmd.current_dir(root)
             .env("PATH", paths)
             .env("FIXTURE", root)

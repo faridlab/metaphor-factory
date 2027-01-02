@@ -149,6 +149,7 @@ struct MergeCommit {
 
 #[derive(Clone)]
 struct ApprovedRun {
+    account: crate::spaces::Account,
     explain: bool,
     attempt: i64,
     revision: Revision,
@@ -230,6 +231,7 @@ impl Store {
         }
         verify_checkout(&worktree, &revision)?;
         Ok(ApprovedRun {
+            account: crate::spaces::Account::for_run(self, run).map_err(moved::retry)?,
             explain: self.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run_explanations WHERE attempt_id=?1)",
                 [attempt],
@@ -353,7 +355,7 @@ impl Store {
         let destination = if policy.mode == Mode::LocalBranch {
             None
         } else {
-            Some(policy.destination(&approved.worktree)?)
+            Some(policy.destination(&approved.worktree, &approved.account)?)
         };
         let reference = format!("refs/heads/{branch}");
         let existing = if policy.mode == Mode::PullRequest {
@@ -563,9 +565,19 @@ impl IntegrationPolicy {
         Ok((remote, expected))
     }
 
-    pub(crate) fn destination(&self, cwd: &Path) -> Result<&str, IntegrationError> {
+    pub(crate) fn destination(
+        &self,
+        cwd: &Path,
+        account: &crate::spaces::Account,
+    ) -> Result<&str, IntegrationError> {
         let (remote, expected) = self.approved_destination()?;
-        let actual = git::text(cwd, &["remote", "get-url", "--push", "--all", remote])?;
+        let actual = account
+            .remote_text(
+                cwd,
+                expected,
+                &["remote", "get-url", "--push", "--all", remote],
+            )
+            .map_err(remote_error)?;
         if actual.trim_end_matches(['\r', '\n']) != expected {
             return Err(IntegrationError::Remote);
         }
@@ -595,6 +607,7 @@ impl IntegrationPolicy {
         let body_path = file.path().to_str().ok_or(IntegrationError::Evidence)?;
         verify()?;
         let created = gh(
+            &approved.account,
             &approved.worktree,
             &[
                 "pr",
@@ -626,6 +639,7 @@ impl IntegrationPolicy {
     ) -> Result<Option<PullRequest>, IntegrationError> {
         let repository = self.repository()?;
         let bytes = gh(
+            &approved.account,
             &approved.worktree,
             &[
                 "pr",
@@ -720,6 +734,12 @@ fn scan_delivery(
     Ok(())
 }
 
+fn remote_error(error: anyhow::Error) -> IntegrationError {
+    error
+        .downcast::<GitError>()
+        .map_or_else(moved::retry, IntegrationError::Git)
+}
+
 fn push_branch(
     approved: &ApprovedRun,
     destination: &str,
@@ -727,7 +747,14 @@ fn push_branch(
     verify: impl FnOnce() -> Result<(), IntegrationError>,
 ) -> Result<(), IntegrationError> {
     let cwd = &approved.worktree;
-    let remote = git::text(cwd, &["ls-remote", "--refs", "--", destination, reference])?;
+    let remote = approved
+        .account
+        .remote_text(
+            cwd,
+            destination,
+            &["ls-remote", "--refs", "--", destination, reference],
+        )
+        .map_err(remote_error)?;
     let expected = format!("{}\t{reference}", approved.revision.as_str());
     if remote.trim_end() == expected {
         return Ok(());
@@ -738,23 +765,33 @@ fn push_branch(
     let refspec = format!("{}:{reference}", approved.revision.as_str());
     verify()?;
     crate::safety::check()?;
-    git::output(
-        cwd,
-        &[
-            "push",
-            "--no-follow-tags",
-            "--no-recurse-submodules",
-            "--",
+    approved
+        .account
+        .remote_text(
+            cwd,
             destination,
-            &refspec,
-        ],
-    )?;
+            &[
+                "push",
+                "--no-follow-tags",
+                "--no-recurse-submodules",
+                "--",
+                destination,
+                &refspec,
+            ],
+        )
+        .map_err(remote_error)?;
     Ok(())
 }
 
-fn gh(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, IntegrationError> {
+fn gh(
+    account: &crate::spaces::Account,
+    cwd: &Path,
+    args: &[&str],
+) -> Result<Vec<u8>, IntegrationError> {
     crate::safety::check()?;
-    let output = Command::new("gh")
+    let mut command = Command::new("gh");
+    account.gh(&mut command).map_err(remote_error)?;
+    let output = command
         .current_dir(cwd)
         .env("GH_PROMPT_DISABLED", "1")
         .args(args)

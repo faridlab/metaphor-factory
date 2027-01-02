@@ -13,6 +13,10 @@ use crate::{
 
 mod checkout;
 mod overview;
+mod remote;
+mod sign_in;
+pub(crate) use sign_in::probe_folders;
+pub use sign_in::{Account, Registry as SignIns, SignIn, set_sign_in};
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -201,6 +205,7 @@ pub fn connect(
     to: &str,
     reason: Option<&str>,
     share: bool,
+    share_sign_in: bool,
     operator: &str,
 ) -> Result<()> {
     let (workspace, consumer) = from.split_once('/').context("expected WORKSPACE/SPACE")?;
@@ -211,8 +216,11 @@ pub fn connect(
     );
     ensure!(consumer != dependency, "A space cannot use itself.");
     let tx = history::immediate(&store.connection)?;
-    let previous = tx.query_row("SELECT reason,share_memory FROM space_connections WHERE workspace=?1 AND user_space=?2 AND used_space=?3",
-        params![workspace,consumer,dependency], |r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional()?;
+    let previous = tx.query_row("SELECT reason,share_memory,share_sign_in FROM space_connections WHERE workspace=?1 AND user_space=?2 AND used_space=?3",
+        params![workspace,consumer,dependency], |r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?))).optional()?;
+    if share_sign_in || previous.as_ref().is_some_and(|p| p.2) {
+        sign_in::check_connection(store, from, to, share_sign_in)?;
+    }
     let action = if let Some(text) = reason {
         ensure!(
             text.len() <= 300,
@@ -227,10 +235,10 @@ pub fn connect(
             );
         }
         tx.execute(
-            "INSERT INTO space_connections VALUES(?1,?2,?3,?4,?5,unixepoch())
+            "INSERT INTO space_connections(workspace,user_space,used_space,reason,share_memory,added_at,share_sign_in) VALUES(?1,?2,?3,?4,?5,unixepoch(),?6)
             ON CONFLICT(workspace,user_space,used_space) DO UPDATE SET
-            reason=excluded.reason,share_memory=excluded.share_memory,added_at=excluded.added_at",
-            params![workspace, consumer, dependency, text, share],
+            reason=excluded.reason,share_memory=excluded.share_memory,share_sign_in=excluded.share_sign_in,added_at=excluded.added_at",
+            params![workspace, consumer, dependency, text, share,share_sign_in],
         )?;
         "space-connect"
     } else {
@@ -241,12 +249,13 @@ pub fn connect(
         )?;
         "space-disconnect"
     };
-    record(
-        tx,
-        action,
-        operator,
-        json!({"from":from,"to":to,"reason":reason,"share_memory":share,"previous":previous}),
-    )
+    let mut details = json!({"from":from,"to":to,"reason":reason,"share_memory":share,
+        "previous":previous.as_ref().map(|(text,memory,_)|(text,memory))});
+    if share_sign_in || previous.as_ref().is_some_and(|p| p.2) {
+        details["share_sign_in"] = share_sign_in.into();
+        details["previous_share_sign_in"] = json!(previous.map(|p| p.2));
+    }
+    record(tx, action, operator, details)
 }
 
 /// Add a checkout or move an existing registration, preserving its identity.
@@ -266,6 +275,7 @@ pub fn save(
     );
     let tx = history::immediate(&store.connection)?;
     let all = registrations(Some(store))?;
+    sign_in::check_checkout(store, &space.root)?;
     validate_location(&all, &space, previous)?;
     let root = space.root.to_str().context("expected a UTF-8 folder")?;
     ensure!(
@@ -334,13 +344,14 @@ pub fn save(
 /// Remove only registry rows, including incident connections.
 ///
 /// # Errors
-/// Refuses busy spaces or unacknowledged loss of moved history.
-pub fn remove(store: &Store, key: &str, forget: bool, operator: &str) -> Result<()> {
+/// Refuses busy spaces, sign-ins still in use by other spaces or unacknowledged loss of moved history.
+pub fn remove(store: &Store, key: &str, forget: bool, operator: &str) -> Result<Option<String>> {
     let tx = history::immediate(&store.connection)?;
     let space = registrations(Some(store))?
         .into_iter()
         .find(|s| s.key() == key)
         .context("unknown space")?;
+    let (previous, borrowed) = sign_in::before_removal(store, key)?;
     overview::idle(store, &space)?;
     ensure!(
         forget || checkout::path_hash(&space.root) == space.identity,
@@ -350,12 +361,21 @@ pub fn remove(store: &Store, key: &str, forget: bool, operator: &str) -> Result<
         "DELETE FROM spaces WHERE workspace=?1 AND name=?2",
         params![space.workspace, space.name],
     )?;
-    record(
-        tx,
-        "space-remove",
-        operator,
-        json!({"space":space,"forget_moved_history":forget}),
-    )
+    let mut details = json!({"space":space,"forget_moved_history":forget});
+    if previous.is_some() {
+        details["sign_in"] = json!(previous);
+    }
+    let retained = if previous.is_some() || borrowed {
+        let notice = "An unregistered checkout uses the machine sign-in.";
+        Some(match sign_in::release(&tx, previous.as_deref())? {
+            Some(message) => format!("{message} {notice}"),
+            None => notice.to_owned(),
+        })
+    } else {
+        None
+    };
+    record(tx, "space-remove", operator, details)?;
+    Ok(retained)
 }
 
 pub(crate) fn memory(store: &Store, from: &str, to: &str) -> Result<()> {

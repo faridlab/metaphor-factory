@@ -107,6 +107,12 @@ fn audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(error))
     })?;
     let reason = match outcome.as_str() {
+        "kept" if detail.get("rebuilt").is_some() => format!(
+            "Review of {approved} by {operator} covers {} after the target moved to {target}. {} {} checks passed again.",
+            revision.as_deref().unwrap_or_default(),
+            super::REBUILT,
+            detail["checks"]
+        ),
         "kept" => format!(
             "Review of {approved} by {operator} covers {}: identical patch after the target moved to {target}; {} checks passed again.",
             revision.as_deref().unwrap_or_default(),
