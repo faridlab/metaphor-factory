@@ -37,6 +37,7 @@ pub(crate) struct ReviewOptions<'a> {
     pub outcomes: &'a crate::outcomes::Ledger,
     pub requires_pull_request: bool,
     pub stage: ReviewStage,
+    pub close_passes: bool,
     pub reading: Option<&'a Reading>,
 }
 
@@ -226,6 +227,7 @@ impl Store {
                 outcomes: &outcomes,
                 requires_pull_request: false,
                 stage: ReviewStage::Only,
+                close_passes: false,
                 reading: None,
             },
             |_| Ok(()),
@@ -321,6 +323,7 @@ impl Store {
             outcomes,
             requires_pull_request,
             stage,
+            close_passes,
             reading,
         } = options;
         let handoff = input.handoff.details();
@@ -398,6 +401,9 @@ impl Store {
         }
         record_findings(&tx, attempt, review)?;
         outcomes.save(&tx, run, input, review)?;
+        if close_passes {
+            crate::workflow::review_saved::close(&tx, run, attempt)?;
+        }
         tx.commit()?;
         Ok(())
     }

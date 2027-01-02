@@ -58,7 +58,9 @@ impl Record {
     }
 
     fn elapsed(&mut self) -> Result<()> {
-        self.duration_ms = now()?.saturating_sub(self.started_ms);
+        if self.rollout.is_none() {
+            self.duration_ms = now()?.saturating_sub(self.started_ms);
+        }
         Ok(())
     }
 }
@@ -79,6 +81,7 @@ impl Session<'_> {
         self.host.supported()?;
         let initial = self.host.status()?;
         let previous = initial.version()?;
+        self.host.undivided(&previous)?;
         release.require_upgrade(&previous)?;
         ensure!(
             !practice || previous == release.previous,
@@ -113,7 +116,7 @@ impl Session<'_> {
             "missing backup or target changed"
         );
         self.host.unheld()?;
-        let record = Record {
+        let mut record = Record {
             target: self.name.into(),
             configuration: self.host.binding.clone(),
             release: release.clone(),
@@ -141,8 +144,19 @@ impl Session<'_> {
             duration_ms: 0,
             database: None,
             incident: None,
+            rollout: self
+                .host
+                .config
+                .stages
+                .as_ref()
+                .map(super::stages::Rollout::new),
         };
-        self.save(&record)?;
+        if record.rollout.is_some() {
+            self.host.set_share(&record, 0).context(
+                "could not put all requests on the previous version. Nothing was deployed",
+            )?;
+        }
+        self.persist(&mut record)?;
         Ok(record)
     }
 
@@ -195,9 +209,19 @@ impl Session<'_> {
             {
                 record.phase = Phase::Blocked;
                 record.elapsed()?;
-                return self.save(record);
+                return self.persist(record);
             }
             return self.recovered(record, active);
+        }
+        if record.phase == Phase::Returning && record.staged() {
+            record.phase = Phase::Proposed;
+            record.returning_ms = None;
+            record.incident = None;
+            record.database = None;
+            return self.persist(record);
+        }
+        if record.phase == Phase::Staged {
+            return self.review_stage(record);
         }
         if matches!(record.phase, Phase::Returning | Phase::Proposed) {
             return record.view();
@@ -208,10 +232,13 @@ impl Session<'_> {
         if update.ending.as_deref() == Some("succeeded") {
             record.checks = self.host.verify(&record.release.version);
             if success && record.checks["passed"] == true {
+                if record.staged() {
+                    return self.begin_stages(record, active);
+                }
                 if record.data_before.is_none() {
                     record.phase = Phase::Verified;
                     record.elapsed()?;
-                    return self.save(record);
+                    return self.persist(record);
                 }
                 // The only simulated failure. Normal checks must have passed.
                 record.planted = true;
@@ -219,9 +246,13 @@ impl Session<'_> {
                 record.checks["passed"] = json!(false);
             }
         }
+        self.propose(record, active)
+    }
+
+    pub(super) fn propose(&self, record: &mut Record, active: bool) -> Result<Value> {
         record.phase = Phase::Proposed;
         record.elapsed()?;
-        let proposal = self.save(record)?;
+        let proposal = self.persist(record)?;
         if active
             && self.host.config.kind == Kind::Test
             && (self.host.config.way_back == Way::Automatic || record.data_before.is_some())
@@ -232,9 +263,20 @@ impl Session<'_> {
     }
 
     fn uncertain(&self, record: &mut Record) -> Result<Value> {
+        if record.staged() {
+            let mut view = record.view()?;
+            view.as_object_mut()
+                .context("invalid deployment view")?
+                .remove("command");
+            view["problem"] = json!(format!(
+                "Orcargo history cannot be read or does not match this deployment. Nothing was changed. Run deploy show {} again or return by hand and run deploy settle.",
+                self.name
+            ));
+            return Ok(view);
+        }
         if record.phase == Phase::Proposed {
             record.phase = Phase::Blocked;
-            return self.save(record);
+            return self.persist(record);
         }
         record.view()
     }
@@ -245,14 +287,24 @@ impl Session<'_> {
             return self.show();
         }
         ensure!(
-            record.phase == Phase::Proposed
+            matches!(record.phase, Phase::Proposed | Phase::Staged)
                 && record.view()?["digest"] == id
                 && record.configuration == self.host.binding,
             crate::history::Refused::Evidence("expected the current proposed deployment digest")
         );
         self.host.supported()?;
         if self.authority.is_some() {
-            self.confirm_recovery(&mut record, id, super::signing::Choice::Back)?;
+            let choice = if record.staged() {
+                super::signing::Choice::Keep
+            } else {
+                super::signing::Choice::Back
+            };
+            self.confirm_recovery(&mut record, id, choice)?;
+        } else if record.staged() {
+            eprintln!(
+                "Return {} to {}, database: \"keep\"",
+                self.name, record.previous
+            );
         } else {
             eprintln!(
                 "Restore the database and return {} to {}",
@@ -276,16 +328,18 @@ impl Session<'_> {
                 "change before rollback"
             );
             record.incident = Some(incident);
-            record.database = Some("keep".into());
         } else if back.is_some() {
             return self.reconcile(record, false, true);
         }
+        let keep = record.staged() || matches!(database, Database::Keep(..));
+        if keep {
+            record.database = Some("keep".into());
+        }
         record.phase = Phase::Returning;
         record.returning_ms = Some(now()?);
-        self.save(record)?;
-        let mode = match database {
-            Database::Restore => "restore",
-            Database::Keep(_, cancel) => {
+        self.persist(record)?;
+        let check_incident = || -> Result<()> {
+            if let Database::Keep(_, cancel) = database {
                 self.host.unheld()?;
                 let fresh = self.host.history()?;
                 ensure!(
@@ -293,9 +347,16 @@ impl Session<'_> {
                     "change before rollback"
                 );
                 ensure!(!cancel.load(Ordering::Relaxed), "watch stopped");
-                "keep"
             }
+            Ok(())
         };
+        check_incident()?;
+        if record.staged() {
+            // Rolling back the new side also ends exposure if routing failed.
+            let _ = self.host.set_share(record, 0);
+            check_incident()?;
+        }
+        let mode = if keep { "keep" } else { "restore" };
         let result = self.host.run(&["rollback", "--database", mode, "-y"]);
         if let Database::Keep(..) = database {
             ensure!(result?.success(), "rollback failed");
@@ -314,6 +375,10 @@ impl Session<'_> {
 
     fn recovered(&self, record: &mut Record, active: bool) -> Result<Value> {
         record.recovery = self.host.verify(&record.previous);
+        if record.staged() && self.host.undivided(&record.previous).is_err() {
+            record.recovery["passed"] = json!(false);
+            record.recovery["traffic"] = json!(false);
+        }
         record.recovery_ms = if let Some(start) = record.returning_ms {
             Some(now()?.saturating_sub(start))
         } else {
@@ -325,7 +390,7 @@ impl Session<'_> {
         record.elapsed()?;
         if record.recovery["passed"] != true {
             record.phase = Phase::Blocked;
-            return self.save(record);
+            return self.persist(record);
         }
         if record.data_before.is_none() {
             record.phase = Phase::Restored;
@@ -333,13 +398,13 @@ impl Session<'_> {
             record.data_after = self.host.data().ok();
             if active {
                 record.phase = Phase::Drilling;
-                self.save(record)?;
+                self.persist(record)?;
                 let result = self.host.run(&["restore-drill"]);
                 return self.finish_drill(record, result.is_ok_and(|out| out.success()));
             }
             record.phase = Phase::PracticeFailed;
         }
-        self.save(record)
+        self.persist(record)
     }
 
     fn finish_drill(&self, record: &mut Record, success: bool) -> Result<Value> {
@@ -366,6 +431,6 @@ impl Session<'_> {
             Phase::PracticeFailed
         };
         record.elapsed()?;
-        self.save(record)
+        self.persist(record)
     }
 }

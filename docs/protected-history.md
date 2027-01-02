@@ -65,11 +65,11 @@ Database decisions and their entries commit or roll back together. Identical ret
 | `watch-off` | Switching off a stopped [service watcher](watching.md), which silences its alarm and closes open incidents. The reason is a private detail. Readings, incidents and their tickets stay in their own records. |
 | `change-set-approval` | Set name, digest and private approval details. Failed confirmations use this code. Delivery refusals use `integrate`. |
 | `release-approval` | Approval of a prepared release |
-| `deployment-approval`, `deployment-start`, `deployment-back`, `deployment-settle`, `deployment-practise`, `deployment-reconcile` | Deployment operations and a single reconciliation entry when inspection changes the saved receipt digest. Repeated `deploy show` calls with the same receipt add nothing. Private results hold the receipt digest and returned state. A failed practice, pending decision or rollback of a requested start counts as a failed operation. Keep the original release and deployment receipts. |
+| `deployment-approval`, `deployment-start`, `deployment-widen`, `deployment-back`, `deployment-settle`, `deployment-practise`, `deployment-reconcile` | Deployment operations and a single reconciliation entry when inspection changes the saved receipt digest. Repeated `deploy show` calls with the same receipt add nothing. Private results hold the receipt digest and returned state. A `staged` result counts as success for start and widening. A failed practice, proposed return or rollback of a requested start or widening counts as failure. Keep the original release and deployment receipts. |
 | `solution-share`, `solution-withdraw` | Confirmed audience change and withdrawal |
 | `clean`, `details-removed` | File removal with a count of paths, and one record per batch of expired documents |
 
-Release approval, production deployment approval, manual way back and settlement
+Release approval, production deployment approval, widening, manual way back and settlement
 record a start only after confirmation. The private start details include the
 operator when supplied. With operator presence configured, private result details
 include the confirmation method and key fingerprint (null for terminal input).

@@ -174,13 +174,19 @@ step shows `invalid`. No owner or approval time is shown for that step.
   version, start, duration, backup finish and approving role need the corresponding record.
   A test deployment can have no production approval. Each damaged snapshot gives
   one `unreadable` row. Other attempts and intact snapshots remain visible.
+- Deployment phase `staged` means a decision or more evidence is needed.
+  A deployment has `rollout: null` without stages. Otherwise `rollout` gives
+  the last stage's confirmed `share` in percent, `verdict`, a short
+  `sentence` and a `stages` array. Each entry has `share`, `requests`,
+  `errors` and `verdict` (`healthy`, `unknown` or `harm`). Missing readings
+  are null. These are saved results. Check live routing with `deploy show`.
 - In `prepared`, `database` reports whether migration files `changed` or were
   `unchanged` since the previous release. An `unknown` result explains why,
   including for older or damaged records. Deployment rows use the comparison
   in the deployment receipt. A missing comparison means unknown. Only the newest attempt can
   have a `way_back`. An open rollback proposal must match that receipt and both versions
   for `offered` to be true. A return stops the changes in the deployed version.
-  An unchanged comparison means the database is kept. Otherwise the effect on
+  Staged returns keep the database, as do returns with an unchanged comparison. Otherwise the effect on
   the database is unknown. The lost fixes are unknown, so `removes_fixes` is null.
 - `weekly` uses the latest saved weekly report and its gate proofs. The week starts
   on Monday. A missing report or configuration gives null. A check with no matching

@@ -92,7 +92,7 @@ This applies to run and console approval, integration (including moved targets),
 publishing approval and pull request evidence, completing tracker issues and retrying
 those updates, starting the next slice, counting evidence for rewrite removal,
 accepting a solution origin, approving and integrating change sets, approving and
-verifying releases, deployment approval and start, manual way back and settlement,
+verifying releases, deployment approval, start and widening, manual way back and settlement,
 standing recovery rules, individual incident recovery and production hotfixes.
 Production incident recovery and production hotfixes still require Touch ID.
 You can still inspect state, run `stop --all`, cancel work and withdraw a recovery rule.
@@ -243,7 +243,7 @@ A [change set](change-sets.md) also requires one interactive confirmation of the
 
 ## Release and deployment confirmations
 
-Configure `approval` before preparing a [release](releases.md). Each of the four actions
+Configure `approval` before preparing a [release](releases.md). Each of the actions
 below needs a fresh confirmation at the operator terminal. With `touch-id`, compare the
 action, repository or target, versions and first 12 digest characters on the terminal
 and in the system prompt. With `terminal`, type the entire requested digest once.
@@ -255,17 +255,22 @@ Each compact JSON statement starts with `purpose` (`metaphor-factory approval`),
 * `approve-release` uses `repository`, `release_version`, `tag`, `commit`, `digest`
   (prepared record) and `artifacts`. Each artifact in configuration order has
   `name` then `sha256` from the reviewed files.
-* `approve-deployment`, `approve-way-back` and `settle-deployment` use `target`,
+* `approve-deployment`, `widen-deployment`, `approve-way-back` and `settle-deployment` use `target`,
   `kind` (`test` or `production`), `environment`, `configuration` (the host binding),
   `release` (release record digest), `release_version`, `previous`, `digest`,
   `database`, `observed` and `reason`. The confirmed digest identifies the production
-  approval or the pending deployment before recovery. Only way back sets `database`
-  to `restore`. Only settlement sets `observed` to the running version and `reason`
+  approval or the pending deployment before widening or recovery. Only way back sets `database`
+  to `keep` for staged returns and `restore` otherwise. Only settlement sets `observed` to the running version and `reason`
   to the operator's explanation. All other uses of these last three fields are null.
   The reason appears on the terminal and stays out of the Touch ID prompt.
+  On a staged target the first approval adds `share` after `reason`.
+  The approval file calls it `first_share`. Each widening adds
+  `from_share`, `share` and `evidence` in that order after `reason`.
+  Evidence is the exact measurement sentence in the question, including
+  UNKNOWN and its reason when health is uncertain.
   For outstanding production hotfixes, the approval receipt and the single
   `approve-deployment` statement also include `hotfixes` and `expires_at`.
-  These follow `reason` in the statement. Each entry lists `incident`, `run`,
+  These follow `share` when present, otherwise `reason`. Each entry lists `incident`, `run`,
   `base` and `revision`, sorted by run. Expiry is the signing time plus the
   shortest applicable `approval_seconds`. The prompt names every incident.
 
@@ -278,7 +283,7 @@ one-use approval and the evidence retained after a manual recovery.
 
 This table assumes `approval.presence` is `touch-id`. In terminal mode the same
 confirmations record unsigned statements. Production hotfixes and production
-incident recovery always require Touch ID. For `deploy approve`, `back` and
+incident recovery always require Touch ID. For `deploy approve`, `widen`, `back` and
 `settle`, touch once or type the requested digest once in terminal mode.
 Without approval settings or a system requirement, these commands retain their typed confirmations.
 Production `deploy start` still asks for the release digest. A command without a signature may still require a terminal.
@@ -289,6 +294,7 @@ Production `deploy start` still asks for the release digest. A command without a
 | Change set approval | Yes, `approve-change-set` |
 | Release approval | Yes, `approve-release` |
 | Production deployment approval | Yes, `approve-deployment` |
+| Each wider share on either kind of target | Yes, `widen-deployment` |
 | Manual way back on either kind of target | Yes, `approve-way-back` |
 | Manual settlement on either kind of target | Yes, `settle-deployment` |
 | Standing test recovery rule or one incident plan | Yes, `allow-recovery` or `approve-recovery` |
@@ -368,7 +374,7 @@ Keep approval files out of all shared inputs and use isolation for untrusted wor
 
 ## Manual check of release and deployment on the Mac
 
-Automation has not tested real Touch ID for these four actions. Use an isolated,
+Automation has not tested real Touch ID for these actions. Use an isolated,
 disposable stack with disposable data and credentials. Configure it as a production
 target with `way_back` set to `propose`. Use a test repository and a check that fails
 only on the new version. Configure Touch ID and enrol a key before preparing.

@@ -18,7 +18,9 @@ pub(super) struct Authority<'a> {
 impl Action {
     pub(crate) fn recovery_operator(&self) -> Option<&str> {
         match self {
-            Self::Back { operator, .. } | Self::Settle { operator, .. } => operator.as_deref(),
+            Self::Widen { operator, .. }
+            | Self::Back { operator, .. }
+            | Self::Settle { operator, .. } => operator.as_deref(),
             _ => None,
         }
     }
@@ -26,15 +28,22 @@ impl Action {
     pub(super) fn require_name(&self, operator: &Operator<'_>) -> Result<()> {
         if matches!(
             self,
-            Self::Approve { .. } | Self::Back { .. } | Self::Settle { .. } | Self::Start { .. }
+            Self::Approve { .. }
+                | Self::Widen { .. }
+                | Self::Back { .. }
+                | Self::Settle { .. }
+                | Self::Start { .. }
         ) {
             presence::check_requirement(operator.approval)?;
         }
         ensure!(
             operator.approval.is_none()
-                || !matches!(self, Self::Back { .. } | Self::Settle { .. })
+                || !matches!(
+                    self,
+                    Self::Widen { .. } | Self::Back { .. } | Self::Settle { .. }
+                )
                 || self.recovery_operator().is_some(),
-            "--operator is required for deploy back and deploy settle when approval is configured"
+            "--operator is required for deploy widen, deploy back and deploy settle when approval is configured"
         );
         Ok(())
     }
@@ -60,6 +69,8 @@ impl Action {
 pub(super) enum Choice<'a> {
     Approve,
     Back,
+    Keep,
+    Widen(u8, u8, &'a str),
     Settle(&'a str, &'a str),
 }
 
@@ -67,7 +78,8 @@ impl Choice<'_> {
     fn operation(self) -> &'static str {
         match self {
             Self::Approve => "approve-deployment",
-            Self::Back => "approve-way-back",
+            Self::Back | Self::Keep => "approve-way-back",
+            Self::Widen(..) => "widen-deployment",
             Self::Settle(..) => "settle-deployment",
         }
     }
@@ -90,6 +102,12 @@ struct Statement<'a> {
     observed: Option<&'a str>,
     reason: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    from_share: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    share: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     hotfixes: Option<&'a [Fact]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<i64>,
@@ -101,7 +119,7 @@ struct Statement<'a> {
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Confirmation {
-    operation: String,
+    pub(super) operation: String,
     digest: String,
     method: String,
     key: Option<String>,
@@ -126,6 +144,7 @@ struct Fields<'a> {
     previous: &'a str,
     id: &'a str,
     choice: Choice<'a>,
+    first_share: Option<u8>,
     coverage: Option<&'a Coverage>,
 }
 
@@ -141,6 +160,11 @@ impl Fields<'_> {
             Choice::Settle(version, text) => (Some(version), Some(text)),
             _ => (None, None),
         };
+        let (from_share, share, evidence) = match self.choice {
+            Choice::Approve => (None, self.first_share, None),
+            Choice::Widen(from, to, text) => (Some(from), Some(to), Some(text)),
+            _ => (None, None, None),
+        };
         Ok(serde_json::to_string(&Statement {
             purpose: "metaphor-factory approval",
             version: 1,
@@ -153,7 +177,14 @@ impl Fields<'_> {
             release_version: self.version,
             previous: self.previous,
             digest: self.id,
-            database: matches!(self.choice, Choice::Back).then_some("restore"),
+            database: match self.choice {
+                Choice::Back => Some("restore"),
+                Choice::Keep => Some("keep"),
+                _ => None,
+            },
+            from_share,
+            share,
+            evidence,
             observed,
             reason,
             hotfixes: self.coverage.map(|c| c.hotfixes.as_slice()),
@@ -196,6 +227,7 @@ pub(crate) fn archived_bytes(
             .context("missing previous version")?,
         id: &id,
         choice: Choice::Approve,
+        first_share: serde_json::from_value(approval["first_share"].clone())?,
         coverage: Some(&coverage),
     }
     .bytes(operator, method, key, time)
@@ -239,6 +271,7 @@ impl Subject<'_> {
             previous: self.previous,
             id: self.id,
             choice: self.choice,
+            first_share: self.session.host.config.first_share(),
             coverage,
         }
     }
@@ -264,7 +297,16 @@ impl Subject<'_> {
         let previous = self.previous;
         let short = &self.id[..12];
         match self.choice {
-            Choice::Approve => deployment_line(target, kind, previous, version, self.id, coverage),
+            Choice::Approve => {
+                deployment_line(target, kind, previous, version, self.id, coverage)
+                    + &self.session.first_prompt()
+            }
+            Choice::Keep => format!(
+                "Return {target} ({kind}) from {version} to {previous} at {short}, database: \"keep\""
+            ),
+            Choice::Widen(from, to, evidence) => format!(
+                "Widen {target} ({kind}) {version} from {from} to {to} percent of requests at {short}? {evidence}"
+            ),
             Choice::Back => format!(
                 "Return {target} ({kind}) from {version} to {previous} and restore the database at {short}"
             ),
@@ -383,6 +425,13 @@ impl Subject<'_> {
         let mut expected = self.session.binding(self.release, self.previous);
         expected["configuration"] = json!(configuration);
         let approval = &saved["approval"];
+        if archived_environment.is_some() {
+            if let Some(share) = approval.get("first_share") {
+                expected["first_share"] = share.clone();
+            }
+        } else if let Some(share) = self.session.host.config.first_share() {
+            expected["first_share"] = json!(share);
+        }
         if let Some(extra) = Coverage::read(approval)? {
             extra.insert(&mut expected);
         }
@@ -400,6 +449,15 @@ impl Subject<'_> {
 }
 
 impl Session<'_> {
+    pub(super) fn first_prompt(&self) -> String {
+        self.host
+            .config
+            .first_share()
+            .map_or_else(String::new, |share| {
+                format!(", first {share} percent of requests")
+            })
+    }
+
     pub(super) fn confirm_recovery(
         &self,
         record: &mut Record,
@@ -412,7 +470,7 @@ impl Session<'_> {
             .context("missing approval settings")?;
         let owner = authority.owner.context("--operator is required")?;
         let history = self.host.finished_history()?;
-        if matches!(choice, Choice::Back) {
+        if matches!(choice, Choice::Back | Choice::Keep) {
             ensure!(
                 record.changes(&history)?.1.is_none(),
                 "rollback already recorded. Run deploy show {} to reconcile the deployment",
@@ -427,12 +485,17 @@ impl Session<'_> {
             choice,
         };
         let (proof, summary) = subject.confirm(authority, owner, None)?;
+        let after = if matches!(choice, Choice::Widen(..)) {
+            self.check_widen(record, id)?
+        } else {
+            ensure!(
+                self.current()?.context("missing deployment")?.view()?["digest"] == id,
+                "deployment changed during confirmation"
+            );
+            hash(&self.host.finished_history()?)?
+        };
         ensure!(
-            self.current()?.context("missing deployment")?.view()?["digest"] == id,
-            "deployment changed during confirmation"
-        );
-        ensure!(
-            hash(&history)? == hash(&self.host.finished_history()?)?,
+            hash(&history)? == after,
             "history changed during confirmation"
         );
         if let Choice::Settle(version, _) = choice {
@@ -472,7 +535,13 @@ impl Session<'_> {
                 );
                 Choice::Approve
             }
+            "approve-way-back" if record.staged() => Choice::Keep,
             "approve-way-back" => Choice::Back,
+            "widen-deployment" => record
+                .rollout
+                .as_ref()
+                .context("missing rollout")?
+                .confirmed(id)?,
             "settle-deployment" => {
                 let settled = record.settlement.as_ref().context("missing settlement")?;
                 ensure!(settled.digest == id, "settlement digest changed");
@@ -579,6 +648,24 @@ impl Session<'_> {
 
     pub fn show(&self) -> Result<Value> {
         let mut view = self.reconciled()?;
+        if view["record"]["phase"] == "verified" && view["record"]["rollout"].is_object() {
+            let record: Record = serde_json::from_value(view["record"].clone())?;
+            if let Some(cleanup) = record.cleanup() {
+                view["cleanup"] = cleanup;
+            }
+        }
+        if view["record"]["configuration"]
+            .as_str()
+            .is_some_and(|saved| saved != self.host.binding)
+            && view["record"]["phase"] == "staged"
+        {
+            view.as_object_mut()
+                .context("invalid deployment view")?
+                .remove("command");
+            view["problem"] = json!(
+                "Deployment settings changed. Restore the original settings or return manually and settle."
+            );
+        }
         if view["record"]["confirmations"].is_array() {
             let record: Record = serde_json::from_value(view["record"].clone())?;
             view["confirmations"] = Value::Array(

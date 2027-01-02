@@ -124,6 +124,14 @@ impl Worker<'_> {
             if seen.closed_at.is_some() {
                 return self.stop(id, "incident-closed");
             }
+            // The stage may already have ended when the worker first sees this incident.
+            if db.query_row(
+                "SELECT json_extract(deployment,'$.state') IS 'staged' FROM incidents WHERE id=?1",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return self.stop(id, "rollout-stage");
+            }
             if seen.failing(now) && !target.current_config() {
                 return self.stop(id, "configuration-changed");
             }

@@ -341,6 +341,10 @@ fn format_step(event: &AuditEvent) -> Option<Step> {
         }
         "slot_cleanup_pending" => "slot cleanup pending".into(),
         "approval_requested" => "approval requested".into(),
+        "review_pass_stored" => "review pass saved".into(),
+        "review_pass_reused" => "saved review pass reused".into(),
+        "review_pass_discarded" => "saved review pass discarded".into(),
+        "review_passes_closed" => "saved review passes closed".into(),
         _ => return None,
     };
     Some(Step { text, suffix })

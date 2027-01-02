@@ -69,6 +69,10 @@ impl Discussion {
         })
     }
 
+    pub(in crate::workflow) fn prompt_bytes(&self) -> usize {
+        self.extra.len()
+    }
+
     pub(in crate::workflow) fn append(
         &mut self,
         round: &Round<'_>,

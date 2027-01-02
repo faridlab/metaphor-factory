@@ -404,13 +404,34 @@ pub(crate) fn reviewed_lines(
 ) -> Result<BTreeSet<u32>, ApprovalError> {
     let handoff = input.handoff.details();
     let path = Path::new(file);
-    if input.reviewed_context.iter().any(|doc| doc.path == path) {
-        let object = format!("{}:{file}", handoff.tested.as_str());
-        let contents = git::text(input.checkout, &["cat-file", "blob", &object])?;
-        return Ok((1..)
-            .zip(contents.lines())
-            .filter_map(|(number, text)| (!text.trim().is_empty()).then_some(number))
-            .collect());
+    if let Some(doc) = input.reviewed_context.iter().find(|doc| doc.path == path) {
+        // Guidance comes from the base. A missing or different tested blob
+        // can only supply evidence through the patch shown to this pass.
+        let tree = git::text(
+            input.checkout,
+            &[
+                "--no-replace-objects",
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                handoff.tested.as_str(),
+                "--",
+                file,
+            ],
+        )?;
+        if let Some((metadata, name)) = tree.split_once('\t')
+            && name.strip_suffix('\0') == Some(file)
+            && metadata.split_ascii_whitespace().nth(2) == Some(doc.git_blob.as_str())
+        {
+            let contents = git::text(
+                input.checkout,
+                &["--no-replace-objects", "cat-file", "blob", &doc.git_blob],
+            )?;
+            return Ok((1..)
+                .zip(contents.lines())
+                .filter_map(|(number, text)| (!text.trim().is_empty()).then_some(number))
+                .collect());
+        }
     }
     if !handoff.changed_files.iter().any(|changed| changed == path) {
         return Ok(BTreeSet::new());

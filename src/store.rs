@@ -683,6 +683,17 @@ pub struct RecordedAttempt {
 
 #[cfg(unix)]
 impl RecordedAttempt {
+    pub(crate) fn saved_review(id: i64, output: String) -> Self {
+        Self {
+            id,
+            completion: Completion {
+                session: String::new(),
+                output,
+                usage: None,
+            },
+        }
+    }
+
     #[must_use]
     pub fn output(&self) -> &str {
         &self.completion.output
@@ -799,7 +810,7 @@ pub(crate) fn append_event(
 }
 
 #[cfg(unix)]
-fn insert_event(
+pub(crate) fn insert_event(
     db: &Connection,
     attempt: i64,
     name: &'static str,

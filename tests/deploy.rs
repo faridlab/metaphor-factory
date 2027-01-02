@@ -218,3 +218,25 @@ for owner in ([],['--operator','owner']):
     }
     Ok(())
 }
+
+#[test]
+fn widening_on_test_requires_an_operator() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut config = json!({"version":1,"state_dir":"state","deployments":{"sample":{
+        "kind":"test","repository":"demo","environment":"demo","services":["app"],
+        "orcargo":"/opt/tools/orcargo","settings":"/opt/stack/orcargo.yaml",
+        "checks":{"health":["/opt/tools/health"]},"seconds":60,"practice_days":7,"way_back":"automatic"
+    }}});
+    for expected in ["interactive operator", "--operator"] {
+        fs::write(dir.path().join("factory.json"), config.to_string())?;
+        let out = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(dir.path())
+            .env("CI", "1")
+            .args(["deploy", "widen", "sample", "--digest", "wrong"])
+            .output()?;
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stderr)?.contains(expected));
+        config["approval"] = json!({"presence":"terminal","enrolment":"keys"});
+    }
+    Ok(())
+}
