@@ -13,7 +13,7 @@
   align-items: baseline;
   gap: 4px 12px;
   margin: 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   color: var(--bb-muted);
 }
 

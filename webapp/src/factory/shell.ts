@@ -1,7 +1,7 @@
 import {
   IconActivity,
-  IconBriefcase,
   IconBook,
+  IconBriefcase,
   IconBuildingFactory2,
   IconChecklist,
   IconCoin,
@@ -56,17 +56,15 @@ export const MENU: MenuDefinition = {
         {
           label: "Improve",
           items: [
-            { key: "cost", label: "Cost", to: "/cost", icon: IconCoin },
-            { key: "knowledge", label: "Knowledge", to: "/knowledge", icon: IconBook },
             { key: "quality", label: "Quality", to: "/quality", icon: IconChecklist },
             { key: "cost", label: "Cost", to: "/cost", icon: IconCoin },
+            { key: "knowledge", label: "Knowledge", to: "/knowledge", icon: IconBook },
           ],
         },
         {
           label: "Set up",
           items: [
             { key: "workspaces", label: "Workspaces", to: "/workspaces", icon: IconBriefcase },
-            { key: "team", label: "Team and rules", to: "/team", icon: IconUsers },
             { key: "team", label: "Team and rules", to: "/team", icon: IconUsers },
             { key: "tools", label: "Tools and access", to: "/tools", icon: IconKey },
           ],

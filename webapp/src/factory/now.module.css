@@ -334,7 +334,7 @@
 }
 
 .bar rect {
-  fill: #3d5a99;
+  fill: var(--bb-part-3);
 }
 
 .bar .barGround {
@@ -479,32 +479,32 @@
 
 .track rect[data-tone="build"],
 .swatch[data-tone="build"] {
-  fill: #3d5a99;
-  background: #3d5a99;
+  fill: var(--bb-part-3);
+  background: var(--bb-part-3);
 }
 
 .track rect[data-tone="check"],
 .swatch[data-tone="check"] {
-  fill: #5b7fcc;
-  background: #5b7fcc;
+  fill: var(--bb-part-2);
+  background: var(--bb-part-2);
 }
 
 .track rect[data-tone="review"],
 .swatch[data-tone="review"] {
-  fill: #8fb0f5;
-  background: #8fb0f5;
+  fill: var(--bb-part-1);
+  background: var(--bb-part-1);
 }
 
 .track rect[data-tone="earlier"],
 .swatch[data-tone="earlier"] {
-  fill: #525252;
-  background: #525252;
+  fill: var(--bb-part-rest);
+  background: var(--bb-part-rest);
 }
 
 .track rect[data-tone="planned"],
 .swatch[data-tone="planned"] {
-  fill: #2b3550;
-  background: #2b3550;
+  fill: var(--bb-part-planned);
+  background: var(--bb-part-planned);
 }
 
 .frame .legend {

@@ -210,7 +210,7 @@
 }
 
 .fill {
-  fill: #5b7fcc;
+  fill: var(--bb-part-2);
 }
 
 .mark {
@@ -228,19 +228,19 @@
 }
 
 .split [data-shade="0"] {
-  fill: #8fb0f5;
+  fill: var(--bb-part-1);
 }
 
 .split [data-shade="1"] {
-  fill: #5b7fcc;
+  fill: var(--bb-part-2);
 }
 
 .split [data-shade="2"] {
-  fill: #3d5a99;
+  fill: var(--bb-part-3);
 }
 
 .split [data-shade="3"] {
-  fill: #525252;
+  fill: var(--bb-part-rest);
 }
 
 .progress {
@@ -270,12 +270,12 @@
 
 .line polyline {
   fill: none;
-  stroke: #5b7fcc;
+  stroke: var(--bb-part-2);
   stroke-width: 2;
 }
 
 .line circle {
-  fill: #8fb0f5;
+  fill: var(--bb-part-1);
 }
 
 .line circle[data-live] {
