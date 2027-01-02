@@ -38,6 +38,9 @@ fn register(code: &str, task: &TaskRef, factory: fn(&str) -> String) -> String {
         "repair_base_file" => {
             "If you want this edit, name the file and change in the task so the first implementation makes it and the reviewer checks it"
         }
+        "workspace_protected" => {
+            "Change the task to avoid the protected path or ask the operator to change the workspace rules"
+        }
         "protected_change" => {
             "Revise the task to preserve protected files and repository boundaries"
         }

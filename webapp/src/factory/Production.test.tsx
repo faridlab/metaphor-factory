@@ -135,6 +135,35 @@ describe("Production", () => {
     expect(screen.getByText("and 2 more")).toBeTruthy();
   });
 
+  it("ends a sentence once when the service sends it with its full stop", async () => {
+    const state = {
+      code: "stopped",
+      sentence: "The watcher stopped. No new readings are available.",
+    };
+    const health = { code: "failing", sentence: "A service check failed." };
+    const [first] = data.targets.items;
+    const closed = data.closed.items.find((one) => one.fix);
+    if (!closed?.fix) throw new Error("the example has no fixed incident");
+    const done = { ...closed.fix.steps.items[0], sentence: "The change needs approval." };
+    const fix = { ...closed.fix, steps: { items: [{ ...done, method: "touch-id" }], total: 1 } };
+    open(
+      changed({
+        watcher: { ...data.watcher, state },
+        targets: { items: [{ ...first, health }], total: 1 },
+        closed: { items: [{ ...closed, fix }], total: 1 },
+      }),
+    );
+    await read();
+    expect(
+      region("Watcher").getByText(/No new readings are available\. Last reading: /),
+    ).toBeTruthy();
+    expect(target(first.name).getByText(/Last seen a service check failed, /)).toBeTruthy();
+    expect(screen.getByRole("main").textContent).toMatch(
+      /The change needs approval( by [^.]+)? with Touch ID/,
+    );
+    expect(screen.getByRole("main").textContent).not.toContain("..");
+  });
+
   it("never shows a healthy target when the watcher is quiet or stopped", async () => {
     const heartbeat_at = "2027-01-02T04:00:00Z";
     open(changed({ watcher: { ...data.watcher, heartbeat_at }, open: { items: [], total: 0 } }));

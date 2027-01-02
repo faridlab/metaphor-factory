@@ -103,6 +103,18 @@ impl Fixture {
         )?;
         let prompts = author.prompts.borrow();
         assert!(prompts[0].contains("Never run attacks"));
+        if let Some(text) = policy
+            .workspace_rules
+            .as_ref()
+            .and_then(|r| r.guidance.as_deref())
+        {
+            assert!(
+                prompts
+                    .iter()
+                    .chain(critic.prompts.borrow().iter())
+                    .all(|p| p.contains(text))
+            );
+        }
         if policy.document.security.is_some() {
             assert!(prompts[0].contains("scoped"));
             assert!(!prompts[0].contains("Keep existing decisions"));
@@ -147,6 +159,26 @@ fn proposal() -> Value {
 
 const CRITIC: &str =
     r#"{"challenge":"Live updates may be needed","reason":"Readers monitor runs"}"#;
+
+#[test]
+fn report_keeps_workspace_guidance_for_both_roles() -> Result<()> {
+    let case = Fixture::new()?;
+    let mut policy = case.policy(false)?;
+    let entry: crate::workspace_rules::Entry = serde_json::from_value(json!({
+        "guidance":"rules.md", "protected_paths":["answer"], "dependency_review":true
+    }))?;
+    fs::write(case.root.path().join("rules.md"), "Use plain examples.")?;
+    let rules = entry.resolve("studio", &case.root.path().join("factory.json"))?;
+    let expected = json!(rules);
+    policy.bind_workspace(Some(rules))?;
+    let choice = proposal().to_string();
+    case.exercise(&policy, &[&choice, &choice], &[CRITIC])?;
+    assert_eq!(
+        case.store.local_report(case.id)?["workspace_rules"],
+        expected
+    );
+    Ok(())
+}
 
 #[test]
 fn report_policies_have_a_closed_sequence_and_scope() -> Result<()> {

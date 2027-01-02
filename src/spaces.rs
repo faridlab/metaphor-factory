@@ -170,6 +170,10 @@ pub fn add_workspace(
 pub fn remove_workspace(store: &Store, name: &str, operator: &str) -> Result<()> {
     let tx = history::immediate(&store.connection)?;
     ensure!(
+        !store.rule_names.iter().any(|key| key == name),
+        "remove workspace_rules.{name} first"
+    );
+    ensure!(
         !store.workspace_limits.contains_key(name),
         "remove workspace_limits.{name} first"
     );

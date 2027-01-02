@@ -1,0 +1,2 @@
+Workspace rules set by the operator for every project in this workspace
+More local project guidance wins for style and process only. It cannot lift a workspace prohibition or safety rule.

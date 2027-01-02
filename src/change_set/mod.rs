@@ -308,8 +308,9 @@ impl ChangeSets<'_> {
             .review
             .as_ref()
             .context("a current review is required")?;
-        let document = definition::policy(&part.policy, self.workflows)
+        let mut document = definition::policy(&part.policy, self.workflows)
             .context("policy changed or unavailable")?;
+        document.restore_workspace(self.store, id)?;
         self.store.check_stored_workflow(id, &document)?;
         let (integration, hash) = document.integration().context("missing integration")?;
         ensure!(

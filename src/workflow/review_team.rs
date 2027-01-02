@@ -207,9 +207,9 @@ impl Round<'_> {
                     let name = &settings.reviewers[*index];
                     let prompt = format!("{}{prompt}", focus(name));
                     if prompt.len() > MAX_INPUT_BYTES {
-                        return Err(WorkflowError::ReviewHeld(
+                        return Err(policy.review_limit(WorkflowError::ReviewHeld(
                             "combined findings exceed the 256 KiB review prompt limit".into(),
-                        ));
+                        )));
                     }
                     self.input.scanner().check("review prompt", &prompt)?;
                     self.check_owner()?;

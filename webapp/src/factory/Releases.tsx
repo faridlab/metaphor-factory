@@ -101,13 +101,17 @@ interface Look {
   decide: boolean;
 }
 
+/** "invoices 2.4.0", or only the repository when the version cannot be read. */
+const nameOf = ({ repository, version }: Prepared) =>
+  [repository, version].filter(Boolean).join(" ");
+
 /** What a person should look at first, worst first. */
 function looks(data: Answer): Look[] {
   const bad: Look[] = [];
   const waiting: Look[] = [];
   const other: Look[] = [];
   for (const release of data.prepared.items) {
-    const name = `${release.repository} ${release.version}`;
+    const name = nameOf(release);
     const broken =
       tone(release.state.code) === "bad" ||
       release.steps.some((step) => step.state.code === "invalid");
@@ -125,7 +129,7 @@ function looks(data: Answer): Look[] {
     if (stopped || offered) {
       bad.push({
         key: `${deployment.target} ${deployment.digest}`,
-        sentence: `${deployment.version} on ${deployment.target}: ${
+        sentence: `${deployment.version ? `${deployment.version} on ` : ""}${deployment.target}: ${
           stopped ? deployment.phase.sentence : deployment.way_back?.sentence
         }`,
         decide: offered,
@@ -236,13 +240,30 @@ function fixName(fix: Fix) {
   );
 }
 
+const untrusted = (release: Prepared) => release.state.code === "evidence_changed";
+
+/** The card's facts line. When the evidence cannot be trusted, only what still has a value is said. */
+function factsOf(release: Prepared): string {
+  const lost = untrusted(release);
+  const { workspace, contents, commit, tag, previous_version } = release;
+  return [
+    workspace ?? (lost ? null : "Workspace not known"),
+    lost && contents.total === 0 ? null : changes(contents.total),
+    commit && `commit ${commit}`,
+    tag && `tag ${tag}`,
+    previous_version ? `after ${previous_version}` : lost ? null : `after ${NOT_KNOWN}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function PreparedCard({ release }: { release: Prepared }) {
-  const name = `${release.repository} ${release.version}`;
+  const name = nameOf(release);
   return (
     <Card
       title={`Prepared: ${name}`}
       aria-label={`Prepared: ${name}`}
-      description={`${release.workspace ?? "Workspace not known"} · ${changes(release.contents.total)} · commit ${release.commit} · tag ${release.tag} · after ${release.previous_version ?? NOT_KNOWN}`}
+      description={factsOf(release) || null}
       actions={
         <StatusPill
           status={STATES[release.state.code] ?? release.state.sentence}
@@ -254,27 +275,29 @@ function PreparedCard({ release }: { release: Prepared }) {
         {tone(release.state.code) === "bad" ? (
           <p className={s.line}>{release.state.sentence}</p>
         ) : null}
-        <section className={s.panel} aria-label={`Gates of ${release.version}`}>
-          <div className={s.split}>
-            <h3 className={s.label}>{gateCount(release.gates)}</h3>
-            <span className={s.small}>None can be waived</span>
-          </div>
-          <ul className={s.checks}>
-            {release.gates.items.map((gate) => (
+        {untrusted(release) && release.gates.total === 0 ? null : (
+          <section className={s.panel} aria-label={`Gates of ${release.version}`}>
+            <div className={s.split}>
+              <h3 className={s.label}>{gateCount(release.gates)}</h3>
+              <span className={s.small}>None can be waived</span>
+            </div>
+            <ul className={s.checks}>
+              {release.gates.items.map((gate) => (
+                <Check
+                  key={gate.name}
+                  state={tone(gate.outcome.code)}
+                  label={gate.label}
+                  said={gate.outcome.sentence}
+                />
+              ))}
               <Check
-                key={gate.name}
-                state={tone(gate.outcome.code)}
-                label={gate.label}
-                said={gate.outcome.sentence}
+                state={HOTFIX_TONES[release.hotfixes.code] ?? "neutral"}
+                label={HOTFIX_HEADINGS[release.hotfixes.code] ?? "Hotfixes now running: not known"}
               />
-            ))}
-            <Check
-              state={HOTFIX_TONES[release.hotfixes.code] ?? "neutral"}
-              label={HOTFIX_HEADINGS[release.hotfixes.code] ?? "Hotfixes now running: not known"}
-            />
-          </ul>
-          <More list={release.gates} />
-        </section>
+            </ul>
+            <More list={release.gates} />
+          </section>
+        )}
         {release.database?.code === "changed" ? (
           <Callout
             tone="warn"
@@ -331,13 +354,23 @@ function PreparedCard({ release }: { release: Prepared }) {
 }
 
 function ContentsCard({ release }: { release: Prepared }) {
+  // With the evidence lost, an empty list says nothing about what is in the release.
+  const unknown = untrusted(release) && release.contents.total === 0;
   return (
     <Card
       title="In this release"
-      aria-label={`In ${release.repository} ${release.version}`}
-      description={`${release.repository} ${release.version} · ${changes(release.contents.total)}`}
+      aria-label={`In ${nameOf(release)}`}
+      description={
+        unknown ? nameOf(release) : `${nameOf(release)} · ${changes(release.contents.total)}`
+      }
     >
-      {release.contents.total === 0 ? <p className={s.quiet}>Nothing is listed.</p> : null}
+      {release.contents.total === 0 ? (
+        <p className={s.quiet}>
+          {unknown
+            ? "What is in this release is not known until it is prepared again."
+            : "Nothing is listed."}
+        </p>
+      ) : null}
       <ul className={s.rows}>
         {release.contents.items.map((item) => (
           <li key={item.commit}>
@@ -563,7 +596,10 @@ function summary({ prepared }: Answer): string {
   if (prepared.total > 1) {
     return `${prepared.total} releases are prepared. Nothing ships unless approved.`;
   }
-  return `${first.repository} ${first.version} is prepared with ${changes(first.contents.total)}: ${gateCount(first.gates)}.`;
+  if (untrusted(first)) {
+    return `${nameOf(first)}: ${first.state.sentence}`;
+  }
+  return `${nameOf(first)} is prepared with ${changes(first.contents.total)}: ${gateCount(first.gates)}.`;
 }
 
 const isEmpty = (data: Answer) =>

@@ -493,6 +493,7 @@ fn stopped(h: &mut Html, title: &str, rows: &[Stopped], empty: &str) {
             "dit_unavailable" => "The tracker cannot be reached.",
             "repository_busy" => "Other work is using the same repository.",
             "overlap" => "It would change the same area as other open work.",
+            "workspace_rules" => "Check workspace guidance and the allowed write paths.",
             "isolation_required" => "It needs an isolated worker.",
             "gate" => "A mandatory quality gate did not pass.",
             _ => row.reason.sentence,

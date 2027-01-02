@@ -81,6 +81,8 @@ fn execute(
                 Ok(policy)
             },
         )?;
+    } else {
+        document.restore_workspace(&store, id)?;
     }
     let (policy, _) = document
         .integration()

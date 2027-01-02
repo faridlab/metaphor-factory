@@ -15,7 +15,7 @@ const PROJECTS: [&str; 3] = ["library", "service", "website"];
 #[test]
 fn tests_exact_copies_and_resumes_after_rejected_second_push() -> Result<()> {
     let f = Fixture::new()?;
-    let revisions = f.review()?;
+    let revisions = f.review_with_workspace_rules()?;
     let view = f.approve()?;
     let (digest, data): (String, String) =
         f.db()?
@@ -629,6 +629,27 @@ impl Fixture {
         self.cli(&["changeset", "attach", "update", name, "--run", id])?;
         Ok(result["tested_revision"].as_str().unwrap().to_owned())
     }
+    fn review_with_workspace_rules(&self) -> Result<Vec<String>> {
+        self.cli(&["workspace", "add", "studio", "--own"])?;
+        self.cli(&[
+            "space",
+            "add",
+            "workspace/library",
+            "--workspace",
+            "studio",
+            "--no-tracker",
+        ])?;
+        let original = self.json("factory.json")?;
+        let mut config = original.clone();
+        config["workspace_rules"] = json!({"studio":{"protected_paths":["deploy"]}});
+        self.save("factory.json", &config)?;
+        let revisions = self.review()?;
+        self.save("factory.json", &original)?;
+        let audit = self.cli(&["run", "audit", "1"])?;
+        assert_eq!(audit["workspace_rules"]["current"], "removed");
+        Ok(revisions)
+    }
+
     fn review(&self) -> Result<Vec<String>> {
         self.cli(&["changeset", "define", "set.json"])?;
         PROJECTS

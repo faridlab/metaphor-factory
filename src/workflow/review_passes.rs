@@ -124,6 +124,7 @@ impl Round<'_> {
             context::review_prompt(&source, body, input.policy.review_with_files()).map_err(
                 |error| match error {
                     ContextError::ContextLimit => instructions_limit(),
+                    ContextError::WorkspaceLimit => input.policy.review_limit(instructions_limit()),
                     other => other.into(),
                 },
             )?;
@@ -336,9 +337,14 @@ impl Round<'_> {
         offers: Option<Vec<String>>,
     ) -> Result<RecordedAttempt, WorkflowError> {
         if prompt.len() > MAX_INPUT_BYTES {
-            return Err(WorkflowError::ReviewHeld(
+            let error = WorkflowError::ReviewHeld(
                 "combined findings exceed the 256 KiB review prompt limit".into(),
-            ));
+            );
+            return Err(if offers.is_some() {
+                error
+            } else {
+                self.input.policy.review_limit(error)
+            });
         }
         self.input.scanner().check("review prompt", prompt)?;
         self.check_owner()?;
@@ -397,7 +403,8 @@ impl Round<'_> {
         } else {
             ""
         };
-        let parts = review_parts(plan.patch, overhead + notice.len())?;
+        let parts = review_parts(plan.patch, overhead + notice.len())
+            .map_err(|error| self.input.policy.review_limit(error))?;
         let mut reports = Vec::new();
         let mut sources = Vec::new();
         let mut groups = GroupEvidence::new();

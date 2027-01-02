@@ -40,6 +40,7 @@ impl Policy {
             .as_ref()?;
         Some(Limits {
             paths: &self.document.write_paths,
+            workspace: self.workspace_rules.as_ref(),
             gates: &self.document.gates,
             suggestions: settings.suggestions,
         })
@@ -59,6 +60,7 @@ pub(super) fn preflight(store: &Store, input: &Inputs<'_>) -> Result<(), Workflo
     let mut source = context::Source::new(input.source, input.scope, input.expected_base.as_str());
     source.write_scope = Some(input.policy.write_scope(input.source)?);
     source.limits = Some(limits);
+    source.workspace = input.policy.workspace_rules.as_ref();
     let mut snapshot = context::implementation_with_feedback(&source, "", None, None, 0)?.snapshot;
     store.apply_instruction_decisions(input.source, &mut snapshot)?;
     let report = snapshot

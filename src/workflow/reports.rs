@@ -215,9 +215,9 @@ impl Session<'_> {
         let agent = agents.get(agent)?;
         let prompts = &self.policy.document.prompts;
         let role = spec.role;
-        let prompt = prompt::compile(prompts, spec, agent, self.revision.as_str(), data)?;
+        let prompt = prompt::compile(self.policy, spec, agent, self.revision.as_str(), data)?;
         if prompt.len() > MAX_INPUT_BYTES {
-            return Err(WorkflowError::Input);
+            return Err(self.policy.prompt_limit());
         }
         let state = self.store.state_dir()?;
         self.policy.scanner(state).check("report prompt", &prompt)?;
@@ -429,17 +429,7 @@ fn generate(
     };
     unchanged(source, revision)?;
     let (mut report, draft) = result?;
-    report["revision"] = json!(revision);
-    report["policy"] = json!(policy.digest);
-    report["workflow"] = json!(policy.flow.sha256);
-    report["issues"] = json!({});
-    let templates = policy
-        .document
-        .prompts
-        .identities(crate::prompts::templates(policy.document.uses_rewrite()));
-    if !templates.is_empty() {
-        report["templates"] = json!(templates);
-    }
+    record_inputs(&mut report, policy, revision);
     let state = store.state_dir()?;
     if let Some(draft) = draft {
         let name = format!("report-{}.md", run.get());
@@ -489,4 +479,21 @@ fn generate(
         health: None,
         measurement: None,
     })
+}
+
+fn record_inputs(report: &mut Value, policy: &Policy, revision: &Revision) {
+    if let Some(rules) = &policy.workspace_rules {
+        report["workspace_rules"] = json!(rules);
+    }
+    report["revision"] = json!(revision);
+    report["policy"] = json!(policy.digest);
+    report["workflow"] = json!(policy.flow.sha256);
+    report["issues"] = json!({});
+    let templates = policy
+        .document
+        .prompts
+        .identities(crate::prompts::templates(policy.document.uses_rewrite()));
+    if !templates.is_empty() {
+        report["templates"] = json!(templates);
+    }
 }
