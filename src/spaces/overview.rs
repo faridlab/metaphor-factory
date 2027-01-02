@@ -1,0 +1,347 @@
+use std::collections::BTreeMap;
+
+use super::{
+    Connection, PathBuf, Registration, Result, Serialize, Sources, SpendToday, Store, Target,
+    ensure, registrations, usage::Projects,
+};
+use crate::{
+    presence::Settings,
+    run::{RunId, RunStatus},
+    spend::{self, BudgetView, Sum, Usage},
+};
+
+#[derive(Serialize)]
+pub struct Overview {
+    pub version: u32,
+    pub read_at: String,
+    pub workspaces: Vec<Workspace>,
+    pub separation: Separation,
+    pub unassigned: Counts,
+}
+
+#[derive(Serialize)]
+pub struct Separation {
+    pub code: &'static str,
+    pub memory: &'static str,
+    pub sign_ins: &'static str,
+    pub rules: &'static str,
+    pub cost: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct Workspace {
+    pub name: String,
+    pub client: Option<String>,
+    pub added_at: i64,
+    #[serde(flatten)]
+    pub counts: Counts,
+    pub limits: BudgetView,
+    pub spaces: Vec<Space>,
+    pub connections: Vec<Link>,
+}
+
+#[derive(Serialize)]
+pub struct Space {
+    pub name: String,
+    pub workspace: String,
+    pub folder: PathBuf,
+    pub folder_state: &'static str,
+    pub message: Option<String>,
+    pub target: Target,
+    pub tracker: Option<String>,
+    pub added_at: i64,
+    #[serde(flatten)]
+    pub counts: Counts,
+    pub limits: BudgetView,
+}
+
+#[derive(Serialize)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    pub reason: String,
+    pub shares_memory: bool,
+    pub added_at: i64,
+}
+
+#[derive(Serialize)]
+pub struct Counts {
+    pub runs_moving: Option<u64>,
+    pub decisions_waiting: Option<u64>,
+    pub spend_today: SpendToday,
+}
+
+struct Summary {
+    moving: Option<u64>,
+    waiting: Option<u64>,
+    spend: Sum,
+}
+
+impl Summary {
+    fn zero() -> Self {
+        Self {
+            moving: Some(0),
+            waiting: Some(0),
+            spend: Sum::default(),
+        }
+    }
+
+    fn counts(&self, day: &str) -> Counts {
+        Counts {
+            runs_moving: self.moving,
+            decisions_waiting: self.waiting,
+            spend_today: SpendToday::new(day, &self.spend),
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        let sum = |a: Option<u64>, b| a.zip(b).map(|(x, y)| x + y);
+        self.moving = sum(self.moving, other.moving);
+        self.waiting = sum(self.waiting, other.waiting);
+        self.spend.attempts += other.spend.attempts;
+        self.spend.without_cost += other.spend.without_cost;
+        if let Some(price) = other.spend.cost {
+            *self.spend.cost.get_or_insert_default() += price;
+        }
+    }
+}
+
+pub(super) struct Assignment {
+    id: RunId,
+    pub(super) identity: Option<String>,
+    dispatched: Option<bool>,
+}
+
+// Compare all usage rows, including unknown hashes. Joining to spaces before
+// taking min/max would incorrectly discard contradictory evidence.
+pub(super) fn assignments(db: &Connection) -> Result<Vec<Assignment>> {
+    let mut query = db.prepare(&format!(
+        "WITH targets(id,dispatched,w,p) AS (
+        SELECT r.id,q.dispatched,{} FROM runs r
+        LEFT JOIN queue_entries q ON q.run_id=r.id LEFT JOIN run_controls x ON x.run_id=r.id
+    ), hashes AS (
+        SELECT a.run_id,min(u.project) lo,max(u.project) hi FROM attempts a
+        JOIN attempt_usage u ON u.attempt_id=a.id GROUP BY a.run_id
+    )
+    SELECT t.id,t.dispatched,CASE WHEN h.lo IS NULL THEN pair.identity
+        WHEN h.lo=h.hi AND (pair.identity IS NULL OR pair.identity=h.lo) THEN checkout.identity END
+    FROM targets t LEFT JOIN hashes h ON h.run_id=t.id
+    LEFT JOIN spaces pair ON pair.target_workspace=t.w AND pair.target_project=t.p
+    LEFT JOIN spaces checkout ON checkout.identity=h.lo",
+        crate::queue::TARGET_COLUMNS
+    ))?;
+    let mut rows = query.query([])?;
+    let mut result = Vec::new();
+    while let Some(r) = rows.next()? {
+        result.push(Assignment {
+            id: RunId::new(r.get(0)?)?,
+            dispatched: r.get(1)?,
+            identity: r.get(2)?,
+        });
+    }
+    Ok(result)
+}
+
+impl Assignment {
+    fn moving(&self, store: &Store, settings: Option<&Settings>) -> Result<bool> {
+        if !store.active_run(self.id)? {
+            return Ok(false);
+        }
+        let status = store.audit_with_presence(self.id, settings)?.run.status;
+        Ok(matches!(
+            status,
+            RunStatus::Implementing
+                | RunStatus::Checking
+                | RunStatus::Reviewing
+                | RunStatus::Cancelling
+        ) || (status == RunStatus::Registered && self.dispatched == Some(true)))
+    }
+}
+
+pub(super) fn idle(store: &Store, space: &Registration) -> Result<()> {
+    let mut busy = Vec::new();
+    for run in assignments(&store.connection)? {
+        if run.identity.as_ref() == Some(&space.identity)
+            && (run.dispatched == Some(false) || store.active_run(run.id)?)
+        {
+            busy.push(run.id.get().to_string());
+        }
+    }
+    ensure!(
+        busy.is_empty(),
+        "moving or queued runs: {}",
+        busy.join(", ")
+    );
+    Ok(())
+}
+
+fn collect_counts(
+    store: &Store,
+    settings: Option<&Settings>,
+    all: &[Registration],
+    day: &str,
+) -> Result<BTreeMap<Option<String>, Summary>> {
+    let decisions = store
+        .queue_decisions_with_presence(settings)
+        .ok()
+        .map(|rows| {
+            rows.into_iter()
+                .map(|d| d.item.run.id.get())
+                .collect::<std::collections::BTreeSet<_>>()
+        });
+    let empty = || Summary {
+        waiting: decisions.as_ref().map(|_| 0),
+        ..Summary::zero()
+    };
+    let mut counts = BTreeMap::from([(None, empty())]);
+    for space in all {
+        counts.insert(Some(space.identity.clone()), empty());
+    }
+    let db = &store.connection;
+    let mut owners = BTreeMap::new();
+    for run in assignments(db)? {
+        let count = Summary {
+            moving: run.moving(store, settings).ok().map(u64::from),
+            waiting: decisions
+                .as_ref()
+                .map(|set| u64::from(set.contains(&run.id.get()))),
+            spend: Sum::default(),
+        };
+        owners.insert(run.id.get(), run.identity.clone());
+        counts.entry(run.identity).or_insert_with(empty).add(&count);
+    }
+    let (from, until, _, _) = spend::bounds(db, day, "+1 day")?;
+    let mut query = db.prepare(&spend::calls(super::schema_version(db)?))?;
+    let mut rows = query.query((from, until))?;
+    while let Some(row) = rows.next()? {
+        let owner = owners.get(&row.get::<_, i64>(11)?).unwrap_or(&None);
+        if let Some(group) = counts.get_mut(owner) {
+            group.spend.add(&Usage::read(row)?);
+        }
+    }
+    Ok(counts)
+}
+
+fn workspaces(db: &Connection, day: &str) -> Result<Vec<Workspace>> {
+    let mut query =
+        db.prepare("SELECT name,client,added_at FROM client_workspaces ORDER BY name")?;
+    let mut list = query
+        .query_map([], |r| {
+            Ok(Workspace {
+                name: r.get(0)?,
+                client: r.get(1)?,
+                added_at: r.get(2)?,
+                counts: Summary::zero().counts(day),
+                limits: BudgetView::default(),
+                spaces: Vec::new(),
+                connections: Vec::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut links = db.prepare(
+        "SELECT user_space,used_space,reason,share_memory,added_at
+        FROM space_connections WHERE workspace=?1 ORDER BY user_space,used_space",
+    )?;
+    for workspace in &mut list {
+        workspace.connections = links
+            .query_map([&workspace.name], |r| {
+                Ok(Link {
+                    from: r.get(0)?,
+                    to: r.get(1)?,
+                    reason: r.get(2)?,
+                    shares_memory: r.get(3)?,
+                    added_at: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(list)
+}
+
+/// Collect current evidence without pinning a read transaction during Git and lease checks.
+///
+/// # Errors
+/// Returns an error if the registry itself cannot be inspected.
+pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview> {
+    let clock = Connection::open_in_memory()?;
+    let now = crate::limits::clock(&clock)?;
+    let day = spend::today(&clock, now)?;
+    let mut view = Overview {
+        version: 1,
+        read_at: clock.query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',?1,'unixepoch')",
+            [now],
+            |r| r.get(0),
+        )?,
+        workspaces: Vec::new(),
+        unassigned: Summary::zero().counts(&day),
+        separation: Separation {
+            code: "not_required",
+            memory: "by_connection",
+            sign_ins: "one_account_per_provider_shared_by_all",
+            rules: "not_inherited_from_workspace",
+            cost: "counted_per_space_account_shared",
+        },
+    };
+    let Some(store) = store else { return Ok(view) };
+    if super::schema_version(&store.connection)? < super::SPACES_VERSION {
+        return Ok(view);
+    }
+    let db = &store.connection;
+    view.workspaces = workspaces(db, &day)?;
+    let all = registrations(Some(store))?;
+    let mut counts = collect_counts(store, sources.settings, &all, &day)?;
+    let mut unassigned = counts.remove(&None).unwrap_or_else(Summary::zero);
+    for group in &mut view.workspaces {
+        let mut summary = Summary::zero();
+        let mut projects = Projects::default();
+        for space in all.iter().filter(|space| space.workspace == group.name) {
+            let (folder_state, message) = space.state().unwrap_or_else(|_| {
+                (
+                    "unchecked",
+                    Some("Factory could not check the Git repository.".into()),
+                )
+            });
+            let mut totals = counts
+                .remove(&Some(space.identity.clone()))
+                .unwrap_or_else(Summary::zero);
+            let limits = if folder_state == "other_repository" {
+                unassigned.add(&totals);
+                totals = Summary::zero();
+                BudgetView::default()
+            } else {
+                projects.include(db, now, sources, &space.identity)?
+            };
+            summary.add(&totals);
+            group.spaces.push(Space {
+                name: space.name.clone(),
+                workspace: space.workspace.clone(),
+                folder: space.root.clone(),
+                folder_state,
+                message,
+                target: space.target.clone(),
+                tracker: space.tracker.clone(),
+                added_at: space.added_at,
+                counts: totals.counts(&day),
+                limits,
+            });
+        }
+        group.counts = summary.counts(&day);
+        group.limits = projects.limits(now, sources)?;
+    }
+    // Registrations can change while we read the run evidence.
+    for remaining in counts.values() {
+        unassigned.add(remaining);
+    }
+    view.unassigned = unassigned.counts(&day);
+    if view
+        .workspaces
+        .iter()
+        .filter(|w| !w.spaces.is_empty())
+        .count()
+        > 1
+    {
+        view.separation.code = "confined_runs_only";
+    }
+    Ok(view)
+}

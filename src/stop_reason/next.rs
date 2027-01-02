@@ -3,8 +3,28 @@ use super::{RunAudit, RunId, RunStatus, Store, StoreError, factory};
 use crate::{commands::quote, run::TaskRef, store::CHECKPOINT_VERSION};
 use rusqlite::OptionalExtension;
 
-fn release_limit(id: i64, factory: fn(&str) -> String) -> String {
-    let command = factory(&format!("run release-limit {id}"));
+#[derive(Clone, Copy)]
+pub enum NextCommand {
+    ReleaseLimit(i64),
+    Resume(i64),
+    Questions(i64),
+    Findings(i64),
+}
+
+impl NextCommand {
+    #[must_use]
+    pub fn args(self) -> String {
+        match self {
+            Self::ReleaseLimit(id) => format!("run release-limit {id}"),
+            Self::Resume(id) => format!("queue resume {id}"),
+            Self::Questions(id) => format!("run questions {id}"),
+            Self::Findings(id) => format!("console show {id} --findings"),
+        }
+    }
+}
+
+fn release_limit(command: &str, factory: fn(&str) -> String) -> String {
+    let command = factory(command);
     format!("When the budget permits, run `{command}` in a terminal and confirm the run ID.")
 }
 
@@ -12,7 +32,10 @@ fn release_limit(id: i64, factory: fn(&str) -> String) -> String {
 // hold and will become gate_held once the tracker accepts the result.
 pub(crate) fn failure_action(code: &str, task: &TaskRef, run: RunId) -> String {
     if code == "provider_limit" {
-        release_limit(run.get(), crate::commands::tracker)
+        release_limit(
+            &NextCommand::ReleaseLimit(run.get()).args(),
+            crate::commands::tracker,
+        )
     } else {
         register(code, task, crate::commands::tracker)
     }
@@ -71,6 +94,67 @@ impl Store {
         Ok(failure_action(code, task, run))
     }
 
+    /// A complete command for this run, without the executable or config.
+    /// Do not infer owner confirmation, tracker access or a new run request.
+    ///
+    /// # Errors
+    /// Returns an error if the hold cannot be read.
+    pub fn next_command(&self, audit: &RunAudit) -> Result<Option<NextCommand>, StoreError> {
+        let command = self.next_action(audit)?;
+        if matches!(
+            command,
+            Some(NextCommand::ReleaseLimit(_) | NextCommand::Resume(_))
+        ) {
+            match self.ensure_current(audit.run.id) {
+                Err(StoreError::Superseded(_)) => return Ok(None),
+                result => result?,
+            }
+            if self.active_run(audit.run.id)? {
+                return Ok(None);
+            }
+        }
+        Ok(command)
+    }
+
+    fn next_action(&self, audit: &RunAudit) -> Result<Option<NextCommand>, StoreError> {
+        let run = &audit.run;
+        let id = run.id.get();
+        Ok(match run.status {
+            RunStatus::ChangesRequired => Some(NextCommand::Findings(id)),
+            RunStatus::NeedsInput => Some(NextCommand::Questions(id)),
+            RunStatus::GateHeld
+                if audit.limit_hold.is_some() && audit.cancel_requested_at.is_none() =>
+            {
+                if self.automatic_hold(run.id)? {
+                    self.queue_item_paused(run.id)?
+                        .then_some(NextCommand::Resume(id))
+                } else {
+                    Some(NextCommand::ReleaseLimit(id))
+                }
+            }
+            RunStatus::GateHeld
+                if audit
+                    .technical_plan
+                    .as_ref()
+                    .is_none_or(|p| p.decision != "pending")
+                    && audit
+                        .questions
+                        .last()
+                        .is_some_and(|q| q.answered_at.is_none()) =>
+            {
+                Some(NextCommand::Questions(id))
+            }
+            RunStatus::Registered
+                if audit.cancel_requested_at.is_none()
+                    && audit.limit_hold.is_none()
+                    && self.queue_item_paused(run.id)? =>
+            {
+                Some(NextCommand::Resume(id))
+            }
+            _ => None,
+        })
+    }
+
     pub(super) fn next_step(
         &self,
         audit: &RunAudit,
@@ -79,9 +163,15 @@ impl Store {
     ) -> Result<String, StoreError> {
         let run = &audit.run;
         let id = run.id.get();
+        if let Some(action) = self.next_action(audit)? {
+            let args = action.args();
+            return Ok(match action {
+                NextCommand::ReleaseLimit(_) => release_limit(&args, factory),
+                _ => factory(&args),
+            });
+        }
         Ok(match run.status {
             RunStatus::TrackerHeld => self.publication_action(run.id, version)?,
-            RunStatus::ChangesRequired => factory(&format!("console show {id} --findings")),
             RunStatus::Interrupted => {
                 let resume = version >= CHECKPOINT_VERSION
                     && audit.cancel_requested_at.is_none()
@@ -100,17 +190,8 @@ impl Store {
             RunStatus::GateHeld
                 if audit.limit_hold.is_some() && audit.cancel_requested_at.is_none() =>
             {
-                if self.automatic_hold(run.id)? {
-                    if self.queue_item_paused(run.id)? {
-                        factory(&format!("queue resume {id}"))
-                    } else {
-                        automatic(factory)
-                    }
-                } else {
-                    release_limit(id, factory)
-                }
+                automatic(factory)
             }
-            RunStatus::NeedsInput => factory(&format!("run questions {id}")),
             RunStatus::GateHeld => self.gate_action(audit, version, code)?,
             RunStatus::NotReproduced => {
                 "Ask the reporter for a failing example and reproduction steps.".into()
@@ -120,8 +201,12 @@ impl Store {
     }
 
     fn queue_item_paused(&self, id: RunId) -> Result<bool, StoreError> {
+        if crate::store::schema_version(&self.connection)? < 6 {
+            return Ok(false);
+        }
         Ok(self.connection.query_row(
-            "SELECT hold_reason IS 'operator_paused' FROM queue_entries WHERE run_id=?1",
+            "SELECT EXISTS(SELECT 1 FROM queue_entries WHERE run_id=?1 AND hold_reason='operator_paused'
+              AND (dispatched=0 OR EXISTS(SELECT 1 FROM runs WHERE id=?1 AND status='gate_held')))",
             [id.get()],
             |r| r.get(0),
         )?)
@@ -149,13 +234,6 @@ impl Store {
             return Ok(format!(
                 "Review the technical plan with `{show}` and, if acceptable, confirm its digest with `{approve}`."
             ));
-        }
-        if audit
-            .questions
-            .last()
-            .is_some_and(|q| q.answered_at.is_none())
-        {
-            return Ok(factory(&format!("run questions {id}")));
         }
         if version >= crate::store::DEPENDENCY_VERSION && self.has_dependency_hold(run.id)? {
             let show = factory(&format!("console show {id} --findings"));

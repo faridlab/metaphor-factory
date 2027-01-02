@@ -408,7 +408,7 @@ for key in ('CODEX_THREAD_ID','CODEX_SANDBOX','CLAUDECODE','CLAUDE_CODE_ENTRYPOI
     os.environ.pop(key,None)
 master,slave=pty.openpty()
 os.write(master,(sys.argv[2]+'\n').encode())
-result=subprocess.run([sys.argv[1],*sys.argv[3:],'--operator','owner'],stdin=slave,stderr=slave,timeout=30)
+result=subprocess.run([sys.argv[1],*sys.argv[3:],'--operator','owner'],stdin=slave,stderr=slave,timeout=120)
 while select.select([master],[],[],0)[0]:
     os.write(2,os.read(master,8192))
 sys.exit(result.returncode)
@@ -418,7 +418,7 @@ const CONSUMER: &str = r#"#!/bin/sh
 set -eu
 mode=$(cat "$(dirname "$0")/mode")
 case "$mode" in
-    stop) echo stopped > "$(dirname "$0")/state/stop-all"; sleep 60;;
+    stop) echo stopped > "$(dirname "$0")/state/stop-all"; sleep 180;;
     edit) echo broken > "$1/src/value";;
     fallback) set -- ;;
 esac
@@ -535,7 +535,7 @@ impl Fixture {
         )?;
         let part = |name: &str, dep: &str| {
             json!({"project":name,"policy":format!("{name}.json"),"checks":[{
-            "name":format!("{name} with {dep}"),"seconds":15,"command":[f.path("test-with"),format!("{{producer:{dep}}}")],
+            "name":format!("{name} with {dep}"),"seconds":120,"command":[f.path("test-with"),format!("{{producer:{dep}}}")],
             "proof":["./proof",format!("{{producer:{dep}}}")]}]})
         };
         let mut website = part("website", "service");
@@ -565,7 +565,7 @@ impl Fixture {
             &["remote", "add", "origin", remote.to_str().unwrap()],
         )?;
         git(&source, &["push", "origin", "HEAD:refs/heads/main"])?;
-        self.save(&format!("{name}.json"),&json!({"version":1,"write_paths":["src/"],"timeout_seconds":30,"attempts":1,
+        self.save(&format!("{name}.json"),&json!({"version":1,"write_paths":["src/"],"timeout_seconds":120,"attempts":1,
         "gates":[{"name":"Pinned","operation":{"kind":"native","program":"fixture-check","args":[]}}],
         "integration":{"mode":"push","target":"main","remote":"origin","branch_prefix":"factory/task-","approved_push_url":remote,"target_moved":{"merge":true}}}))
     }

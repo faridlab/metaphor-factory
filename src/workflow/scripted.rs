@@ -165,6 +165,7 @@ pub(crate) fn exercise_with_restart(
                 writer: RepositoryWriter::acquire(source)?,
                 progress,
                 archive,
+                substitute: false,
             },
             provider,
             reviewer,

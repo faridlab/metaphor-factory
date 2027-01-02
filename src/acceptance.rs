@@ -235,7 +235,7 @@ impl Store {
         run: RunId,
         attempt: i64,
         shared: Option<&SharedTracker>,
-        settings: Option<&crate::presence::Settings>,
+        verification: crate::approval::Verification<'_>,
     ) -> Result<Criteria, ApprovalError> {
         let snapshot: Option<(String, String, bool)> = self
             .connection
@@ -246,7 +246,7 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let rewrite = self.rewrite_criteria(run, settings)?;
+        let rewrite = self.check_rewrite_criteria(run, verification)?;
         let Some((source, saved, reviewed)) = snapshot else {
             if !rewrite.is_empty() {
                 return Err(ApprovalError::Evidence);
@@ -261,6 +261,17 @@ impl Store {
             Source::Shared => Tracker::Checkout(shared.ok_or(ApprovalError::Evidence)?.path()),
         };
         let reference = self.issue_binding(run)?.ok_or(ApprovalError::Evidence)?;
+        if matches!(verification, crate::approval::Verification::Records) {
+            let criteria: Criteria = serde_json::from_str(&saved)?;
+            if !reviewed
+                || rewrite
+                    .iter()
+                    .any(|(id, text)| criteria.get(id) != Some(text))
+            {
+                return Err(crate::dit::DitError::CriteriaChanged.into());
+            }
+            return Ok(criteria);
+        }
         // Publication rechecks only DIT. Keep the local list out of that comparison.
         let current = tracker.criteria(self.run(run)?.task.issue(), &reference)?;
         let mut combined = rewrite;

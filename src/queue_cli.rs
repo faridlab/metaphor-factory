@@ -60,7 +60,7 @@ struct Blockers {
 type Project = (String, String);
 
 impl DecisionLimits {
-    fn full(&self, decisions: &[Decision], project: Option<&Project>) -> bool {
+    pub(crate) fn full(&self, decisions: &[Decision], project: Option<&Project>) -> bool {
         decisions.len() >= self.total.get()
             || project.is_some_and(|target| {
                 decisions
@@ -405,12 +405,7 @@ pub(crate) struct Status {
 }
 
 fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
-    let stop_reason = safety::reason(config.state_dir());
-    let mut summary = Status {
-        stopped: stop_reason.is_some(),
-        stop_reason,
-        ..Status::default()
-    };
+    let mut summary = Status::recorded(config);
     if let Err(error) = queue_counts(config, &mut summary) {
         if let Some(reason) = summary.stop_reason {
             return write_json(
@@ -426,6 +421,14 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
 }
 
 impl Status {
+    pub(crate) fn recorded(config: &Config) -> Self {
+        let stop_reason = safety::reason(config.state_dir());
+        Self {
+            stopped: stop_reason.is_some(),
+            stop_reason,
+            ..Self::default()
+        }
+    }
     /// Whether a code health limit keeps this queued run from dispatch.
     pub(crate) fn health_held(&self, id: i64) -> bool {
         self.health
@@ -454,17 +457,25 @@ pub(crate) fn queue_counts(
         summary.hotfixes = store.active_hotfixes()?;
         summary.provider_waits = store.provider_waits(config.limit_checks)?;
         let items = store.queue_items_with_presence(config.approval.as_ref())?;
+        summary.count(&items);
+        return Ok(items);
+    }
+    Ok(Vec::new())
+}
+
+impl Status {
+    pub(crate) fn count(&mut self, items: &[QueueItem]) {
         for item in items.iter().filter(|item| item.current) {
             match (
                 item.dispatched,
                 item.hold_reason.as_deref(),
                 item.run.status,
             ) {
-                (false, None, _) if summary.health_held(item.run.id.get()) => {
-                    summary.held += 1;
+                (false, None, _) if self.health_held(item.run.id.get()) => {
+                    self.held += 1;
                 }
-                (false, None, _) => summary.pending += 1,
-                (_, Some("operator_paused"), _) => summary.paused += 1,
+                (false, None, _) => self.pending += 1,
+                (_, Some("operator_paused"), _) => self.paused += 1,
                 (
                     true,
                     _,
@@ -472,8 +483,8 @@ pub(crate) fn queue_counts(
                     | RunStatus::Checking
                     | RunStatus::Reviewing
                     | RunStatus::Cancelling,
-                ) if summary.worker_active => {
-                    summary.running += 1;
+                ) if self.worker_active => {
+                    self.running += 1;
                 }
                 (false, Some("question" | "exception"), _) => {}
                 (false, Some(_), _)
@@ -490,14 +501,12 @@ pub(crate) fn queue_counts(
                     | RunStatus::Cancelling
                     | RunStatus::Interrupted,
                 ) => {
-                    summary.held += 1;
+                    self.held += 1;
                 }
                 _ => {}
             }
         }
-        return Ok(items);
     }
-    Ok(Vec::new())
 }
 
 pub(crate) fn resume(
@@ -568,6 +577,7 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
     let store = Store::open_for_write(&config.database_path())?;
     let _intake = store.lock_intake()?;
     let record = store.run(args.id)?;
+    prepared.guard(&store, record.task.tracker())?;
     let (tracker_path, issue) = identify_issue(&record.task)?;
     let prior = store.queue_request(args.id)?;
     let shared = match (prior.as_deref(), &config.shared_dit) {
@@ -1009,13 +1019,24 @@ fn dispatch(
         .workspace_location()
         .ok()
         .and_then(|(_, path)| path.canonicalize().ok());
-    let prepared = Prepared::read(&request.spec, config)
-        .and_then(|prepared| Ok((prepared.fingerprint()?, prepared)));
+    let prepared = Prepared::read(&request.spec, config).and_then(|prepared| {
+        prepared.guard(store, record.task.tracker())?;
+        Ok((prepared.fingerprint()?, prepared))
+    });
     let prepared = match (prepared, current_path) {
         (Ok((fingerprint, prepared)), Some(path))
             if fingerprint == request.fingerprint && path == request.tracker_path =>
         {
             prepared
+        }
+        (Err(error), _)
+            if matches!(
+                error.downcast_ref::<IsolationError>(),
+                Some(IsolationError::Space(_))
+            ) =>
+        {
+            hold(store, entry, QueueHold::IsolationRequired)?;
+            return Err(error);
         }
         (Ok(_), Some(_)) => return hold(store, entry, QueueHold::InputsChanged),
         _ => return hold(store, entry, QueueHold::InputsUnavailable),

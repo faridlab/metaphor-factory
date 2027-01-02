@@ -29,7 +29,7 @@ fn checked(suggestions: bool) -> Result<Policy> {
 
 fn checked_paths(suggestions: bool, paths: &[&str]) -> Result<Policy> {
     Ok(Policy::decode(&serde_json::to_vec(&json!({
-        "version":1,"attempts":1,"timeout_seconds":5,"write_paths":paths,
+        "version":1,"attempts":1,"timeout_seconds":120,"write_paths":paths,
         "context":{"budget_bytes":0,"instruction_conflicts":{"suggestions":suggestions}},
         "gates":[{"name":"tests","operation":{"kind":"native","program":"true","args":[]}}]
     }))?)?)

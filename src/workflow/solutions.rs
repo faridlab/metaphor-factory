@@ -38,7 +38,15 @@ impl Policy {
         self.document.prompts.set_digest(
             self.document.uses_rewrite(),
             &self.extra_templates(),
-            true,
+            prompts::TemplateSet::V2,
+        )
+    }
+
+    pub(super) fn v3_fingerprint(&self) -> String {
+        self.document.prompts.set_digest(
+            self.document.uses_rewrite(),
+            &self.extra_templates(),
+            prompts::TemplateSet::V3,
         )
     }
 

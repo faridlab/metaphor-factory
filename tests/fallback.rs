@@ -261,3 +261,44 @@ fn only_the_last_rejected_reset_in_this_call_counts() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn plan_lists_only_approved_substitutes_in_order() -> Result<()> {
+    let mut doc = json!({"version":1,"timeout_seconds":120,"attempts":1,"write_paths":["src/"],
+        "gates":[{"name":"test","operation":{"kind":"native","program":"true","args":[]}}],
+        "providers":{"current":{"implement":selection("codex"),"review":selection("claude")}}});
+    let plan = |value: &Value| -> Result<Value> {
+        Ok(serde_json::to_value(
+            Policy::decode(&serde_json::to_vec(value)?)?.plan(),
+        )?)
+    };
+    let normal = plan(&doc)?;
+    assert!(normal.get("substitutes").is_none());
+    let choices = json!([selection("second"),{"provider":"third","effort":"high","accepted_tool_version":"2"}]);
+    doc["providers"]["fallback"] = json!({"implement":choices,"rate_limit_wait_seconds":45});
+    let mut enabled = plan(&doc)?;
+    let section = enabled
+        .as_object_mut()
+        .unwrap()
+        .remove("substitutes")
+        .unwrap();
+    assert_eq!(
+        section,
+        json!({
+            "implement":choices,"rate_limit_wait_seconds":45,
+            "reasons":["not_installed","signed_out","unavailable","rate_limited","review_independence"],
+            "order":"Factory moves only forward through each list."
+        })
+    );
+    enabled["policy"].clone_from(&normal["policy"]);
+    assert_eq!(enabled, normal);
+    doc["providers"]["fallback"] = json!({"review":[selection("reader")]});
+    let review = plan(&doc)?;
+    assert_eq!(
+        review["substitutes"]["review"],
+        json!([selection("reader")])
+    );
+    assert!(review["substitutes"].get("implement").is_none());
+    assert_eq!(review["substitutes"]["rate_limit_wait_seconds"], 300);
+    Ok(())
+}

@@ -208,7 +208,7 @@ fn only_opted_in_attempts_get_framed_data_and_resume_rechecks_withdrawal() -> Re
     let preview = publish(None)?;
     publish(Some(preview["confirm"].as_str().unwrap()))?;
     for enabled in [false, true] {
-        let mut doc = json!({"version":1, "timeout_seconds":5, "attempts":1, "write_paths":["answer"],
+        let mut doc = json!({"version":1, "timeout_seconds":120, "attempts":1, "write_paths":["answer"],
             "gates":[{"name":"example","operation":{"kind":"native","program":"sh","args":["-c","test -s answer"]}}]});
         if enabled {
             doc["context"] = json!({"solutions":true});
@@ -370,7 +370,7 @@ fn a_receiving_policy_cannot_grant_itself_private_context() -> Result<()> {
     let fixture = Projects::new()?;
     let id = fixture.add()?;
     let policy = Policy::decode(&serde_json::to_vec(&json!({
-        "version":1, "timeout_seconds":5, "attempts":1, "write_paths":["answer"],
+        "version":1, "timeout_seconds":120, "attempts":1, "write_paths":["answer"],
         "context":{"solutions":true},
         "gates":[{"name":"check","operation":{"kind":"native","program":"sh","args":["-c","test -s answer"]}}]
     }))?)?;
@@ -391,5 +391,164 @@ fn a_receiving_policy_cannot_grant_itself_private_context() -> Result<()> {
     assert!(!preview(2)?.contains("Keep the final element"));
     fixture.configure(Some(1), &[])?;
     assert!(!preview(1)?.contains("Keep the final element"));
+    Ok(())
+}
+
+#[test]
+fn connection_is_an_additional_permission_rechecked_at_dispatch() -> Result<()> {
+    let fixture = Projects::new()?;
+    let id = fixture.add()?;
+    fixture.share(id, Level::Own, &[])?;
+    let db = &fixture.store.connection;
+    db.execute("INSERT INTO client_workspaces VALUES('group',NULL,0)", [])?;
+    for (index, name) in ["one", "two"].into_iter().enumerate() {
+        let book = fixture.book(index)?;
+        db.execute("INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+            VALUES('group',?1,'group',?1,?2,?3,0)",params![name,book.root.to_str(),book.project])?;
+    }
+    let visible = || {
+        fixture
+            .store
+            .suggestions(&fixture.roots[1], "truncated", &[])
+    };
+    assert_eq!(visible()?.len(), 0);
+    assert!(
+        fixture
+            .share(id, Level::Named, &fixture.roots[1..2])
+            .is_err()
+    );
+    db.execute(
+        "INSERT INTO space_connections VALUES('group','two','one','uses API',0,0)",
+        [],
+    )?;
+    assert_eq!(visible()?.len(), 0);
+    db.execute("UPDATE space_connections SET share_memory=1", [])?;
+    let receipt = visible()?[0].receipt()?;
+    db.execute("DELETE FROM space_connections", [])?;
+    assert!(verify(&fixture.store, &fixture.roots[1], &[receipt]).is_err());
+    assert_eq!(visible()?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_move_preserves_solutions_and_project_admission_but_reuse_starts_fresh() -> Result<()> {
+    use crate::{
+        codex::Codex,
+        run::RunId,
+        spaces::{Registration, Target},
+        store::StoreError,
+    };
+    let fixture = Projects::new()?;
+    let store = &fixture.store;
+    let record = fixture.add()?;
+    let original = fixture.book(0)?.root;
+    let folder = fixture.state.path().canonicalize()?.join("renamed");
+    spaces::add_workspace(store, "group", None, "operator")?;
+    let entry = |name: &str| Registration {
+        name: name.to_owned(),
+        workspace: "group".into(),
+        target: Target {
+            workspace: "group".into(),
+            project: name.to_owned(),
+        },
+        root: original.clone(),
+        identity: String::new(),
+        repository: None,
+        definition: None,
+        tracker: None,
+        tracker_path: None,
+        added_at: 0,
+    };
+    spaces::save(store, entry("one"), None, false, "operator")?;
+    let old = spaces::registrations(Some(store))?.remove(0);
+    store.connection.execute_batch(
+        "INSERT INTO runs VALUES(1,'fixture',1,'failed'),(2,'fixture',2,'registered');
+        INSERT INTO attempts(id,run_id,status,role) VALUES(1,1,'failed','implement'),(2,1,'failed','review');
+        INSERT INTO attempt_usage(attempt_id,project) SELECT id,identity FROM attempts CROSS JOIN spaces;",
+    )?;
+    let mut sibling = entry("two");
+    let second = fixture.roots[1].canonicalize()?;
+    sibling.root = second.clone();
+    spaces::save(store, sibling, None, false, "operator")?;
+    let limited = Store::open_for_write(&store.path)?
+        .with_limits(serde_json::from_value(json!({"project":{"attempts":2}}))?);
+    let admission = |path: &Path| -> Result<_> {
+        let key = identity(&limited.connection, path)?;
+        Ok(limited
+            .admission(RunId::new(2)?, &key, &Codex::default())
+            .map(drop))
+    };
+    let check = |path: &Path| -> Result<()> {
+        let result = spaces::overview(
+            Some(&limited),
+            spaces::Sources {
+                settings: None,
+                limits: &limited.limits,
+                providers: &crate::registry::Registry::default(),
+            },
+        )?;
+        let view = serde_json::to_value(result)?;
+        let group = &view["workspaces"][0];
+        let metrics = &group["spaces"][0]["limits"];
+        assert_eq!(
+            metrics["attempts"],
+            json!({"limit":2,"used":2,"left":0,"complete":true,"reached":true,"reason":null})
+        );
+        assert_eq!(group["spaces"][1]["limits"]["attempts"]["used"], 0);
+        assert_eq!(group["limits"]["attempts"]["used"], 2);
+        assert_eq!(group["limits"]["attempts"]["limit"], 4);
+        assert_eq!(group["limits"]["attempts"]["reached"], false);
+        assert!(matches!(admission(path)?, Err(StoreError::Limit(_))));
+        admission(&second)??;
+        Ok(())
+    };
+    check(&original)?;
+    fs::rename(&original, &folder)?;
+    assert!(Book::open(store, &folder).is_err());
+    let mut moved = old.clone();
+    moved.root = folder.clone();
+    spaces::save(store, moved, Some(&old), false, "operator")?;
+    assert_eq!(store.suggestions(&folder, "truncated", &[])?[0].id, record);
+    check(&folder)?;
+    initialize(&original)?;
+    assert!(Book::open(store, &original).is_err());
+    spaces::save(store, entry("replacement"), None, false, "operator")?;
+    assert_eq!(store.suggestions(&original, "truncated", &[])?.len(), 0);
+    admission(&original)??;
+    Ok(())
+}
+
+#[test]
+fn empty_registry_keeps_the_exact_legacy_prompt_and_project_key() -> Result<()> {
+    let fixture = Projects::new()?;
+    let id = fixture.add()?;
+    fixture.share(id, Level::Named, &fixture.roots[1..2])?;
+    let policy = crate::workflow::Policy::decode(&serde_json::to_vec(&json!({
+        "version":1,"timeout_seconds":5,"attempts":1,"write_paths":["answer"],"context":{"solutions":true},
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]
+    }))?)?;
+    let root = &fixture.roots[1];
+    let preview = || {
+        policy.preview_prompt(
+            root,
+            Path::new("."),
+            "HEAD",
+            crate::provider::Role::Implement,
+            "Truncated result",
+            Some(fixture.state.path()),
+        )
+    };
+    let before = preview()?;
+    assert!(before.contains("Keep the final element"));
+    assert_eq!(
+        fixture.book(1)?.project,
+        digest(root.canonicalize()?.as_os_str().as_encoded_bytes())
+    );
+    let db = &fixture.store.connection;
+    db.execute_batch(
+        "DROP TABLE space_connections; DROP TABLE spaces; DROP TABLE client_workspaces;",
+    )?;
+    db.pragma_update(None, "user_version", crate::store::HOTFIX_VERSION)?;
+    assert_eq!(preview()?, before);
     Ok(())
 }

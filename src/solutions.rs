@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::handoff::Revision;
 use crate::prompts::digest;
+use crate::spaces::{self, identity};
 use crate::store::Store;
 
 mod command;
@@ -35,12 +36,6 @@ struct Group {
     forbidden_words: Vec<String>,
     #[serde(default)]
     fault_runs: BTreeSet<i64>,
-}
-
-// Same identity as attempt_usage.project. Never follow a project-controlled
-// symlink in an operator entry to grant permission to a different checkout.
-fn identity(root: &Path) -> String {
-    digest(root.as_os_str().as_encoded_bytes())
 }
 
 impl Group {
@@ -206,6 +201,8 @@ fn reachable(root: &Path, revision: &str) -> bool {
 impl<'a> Book<'a> {
     fn open(store: &'a Store, root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
+        let all = spaces::registrations(Some(store))?;
+        spaces::check_root(&all, &root)?;
         let group = Group::read(&store.path)?;
         // Runs that a production error points to, in addition to the operator's list.
         let mut faults = group.fault_runs;
@@ -222,12 +219,13 @@ impl<'a> Book<'a> {
             .projects
             .into_iter()
             .filter(|p| !p.never && p.root.canonicalize().is_ok_and(|path| path == p.root))
-            .map(|p| (identity(&p.root), p))
-            .collect();
+            .filter(|p| spaces::check_root(&all, &p.root).is_ok())
+            .map(|p| Ok((identity(&store.connection, &p.root)?, p)))
+            .collect::<rusqlite::Result<_>>()?;
         Ok(Self {
             store,
             db: &store.connection,
-            project: identity(&root),
+            project: identity(&store.connection, &root)?,
             root,
             members,
             words: group.forbidden_words,
@@ -244,7 +242,11 @@ impl<'a> Book<'a> {
     }
 
     fn query(&self, id: Option<i64>) -> Result<Vec<Record>> {
-        let approved = self.members.keys().collect::<Vec<_>>();
+        let approved = self
+            .members
+            .keys()
+            .filter(|key| spaces::memory(self.store, key, &self.project).is_ok())
+            .collect::<Vec<_>>();
         let mut stmt = self.db.prepare(
             "WITH members AS (SELECT value FROM json_each(?3))
              SELECT * FROM solutions WHERE withdrawn=0 AND (?1 IS NULL OR id=?1)
@@ -260,6 +262,7 @@ impl<'a> Book<'a> {
 
     fn describe(&self, row: &Record) -> Result<Suggestion> {
         if row.project != self.project {
+            spaces::memory(self.store, &row.project, &self.project)?;
             ensure!(
                 !row.withdrawn
                     && self.members.contains_key(&self.project)

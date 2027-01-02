@@ -15,6 +15,7 @@ use crate::{
 use crate::{run::RunStatus, store::Store};
 #[cfg(unix)]
 use history::Sample;
+pub use history::gate_name;
 use history::{History, MINIMUM};
 #[cfg(unix)]
 use rusqlite::Connection;
@@ -140,6 +141,14 @@ impl Sample<'_> {
         (roles, total, complete)
     }
 
+    fn price(cost: Option<Range<f64>>, complete: bool) -> Option<Value> {
+        cost.map(|r| {
+            let mut value = json!(r.rounded());
+            value["complete"] = json!(complete);
+            value
+        })
+    }
+
     fn answer(
         &self,
         limits: &Limits,
@@ -147,7 +156,7 @@ impl Sample<'_> {
         day: Option<(&limits::Total, i64)>,
         missing: Option<&str>,
     ) -> Value {
-        let active = range(self.records.iter().map(|r| r.active(None, None)));
+        let active = self.duration();
         let (roles, cost, complete) = self.prices();
         let measures = Measures {
             seconds: range(self.records.iter().map(|r| r.provider_seconds())),
@@ -156,11 +165,7 @@ impl Sample<'_> {
             complete,
         };
         let (warnings, skipped) = warnings::compare(&measures, limits, registry, day);
-        let price = cost.map(|r| {
-            let mut value = json!(r.rounded());
-            value["complete"] = json!(complete);
-            value
-        });
+        let price = Self::price(cost, complete);
         let known = self.records.len() >= MINIMUM;
         let reason = missing.or_else(|| {
             if !known {

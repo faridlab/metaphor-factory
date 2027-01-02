@@ -176,6 +176,13 @@ pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
 
 impl Entry {
     #[cfg(unix)]
+    pub(crate) fn registry(action: &'static str, details: Value) -> Self {
+        let mut entry = Self::factory(action, "registry");
+        entry.actor = "operator";
+        entry.details(details)
+    }
+
+    #[cfg(unix)]
     pub(crate) fn change_set(name: &str) -> Self {
         let mut entry = Self::factory("change-set-approval", "factory");
         entry.actor = "operator";

@@ -15,10 +15,12 @@ import { Releases } from "./Releases";
 import { Team } from "./Team";
 import { Work } from "./Work";
 
-/** Where the program serves the page; the development server uses the same. */
-export const BASE_PATH = "/app";
+/** The folder the page was opened from: the program puts an unguessable prefix in front of it. */
+export function servedFrom(page: string): string {
+  return new URL(".", page).pathname.replace(/\/$/, "");
+}
 
-export function buildRouter(history?: RouterHistory) {
+export function buildRouter(history?: RouterHistory, basepath = "/app") {
   const root = createRootRoute({ component: AppLayout });
   const page = (path: string, component: () => React.ReactNode) =>
     createRoute({ getParentRoute: () => root, path, component });
@@ -40,5 +42,5 @@ export function buildRouter(history?: RouterHistory) {
       },
     }),
   ];
-  return createRouter({ routeTree: root.addChildren(routes), basepath: BASE_PATH, history });
+  return createRouter({ routeTree: root.addChildren(routes), basepath, history });
 }

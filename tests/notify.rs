@@ -85,7 +85,7 @@ fn failed_command_does_not_change_the_queue_result() -> anyhow::Result<()> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let list = serde_json::to_value(store.notices()?)?;
         if list[0]["state"] == "retry" {

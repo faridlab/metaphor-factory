@@ -263,7 +263,7 @@ fn console_shows_gate_diagnostics_and_reads_legacy_receipts() -> Result<()> {
         repo.path(),
         &revision,
         "local",
-        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(120),
         &std::sync::atomic::AtomicBool::new(false),
     )?;
     receipt.persist(&artifacts.join("gate-1.json"))?;

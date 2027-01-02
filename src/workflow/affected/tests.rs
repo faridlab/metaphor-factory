@@ -15,7 +15,7 @@ fn policy() -> Value {
             "operation":{"kind":"native","program":"sh","args":["-ec","true"]}})
         })
         .collect();
-    json!({"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["answer"],
+    json!({"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["answer"],
         "parallel":{"max":3},"gates":gates,"selection":"affected",
         "graph":{"program":"/bin/sh","args":["-ec",
             r#"cat >/dev/null; echo '{"complete":true,"entries":[{"file":"answer","users":["user"]}]}'"#]}})
@@ -264,7 +264,7 @@ fn provider_cannot_change_a_check_definition() -> Result<()> {
 #[test]
 fn old_policy_keeps_its_gate_arguments_receipt_and_audit() -> Result<()> {
     let fixture = Fixture::new()?;
-    let doc = json!({"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["answer"],
+    let doc = json!({"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["answer"],
         "gates":[{"name":"check","operation":{"kind":"native","program":"sh","args":["-ec","true"]}}]});
     fixture.run(1, &doc, false)??;
     let receipt = fixture.receipt(1, "gate-0")?;

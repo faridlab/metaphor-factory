@@ -227,6 +227,14 @@ impl Store {
         run: RunId,
         settings: Option<&crate::presence::Settings>,
     ) -> Result<Criteria, ApprovalError> {
+        self.check_rewrite_criteria(run, crate::approval::Verification::Live(settings))
+    }
+
+    pub(crate) fn check_rewrite_criteria(
+        &self,
+        run: RunId,
+        verification: crate::approval::Verification<'_>,
+    ) -> Result<Criteria, ApprovalError> {
         let binding: Option<(i64, String, String, String)> = self
             .connection
             .query_row(
@@ -245,8 +253,10 @@ impl Store {
         let ids: Vec<String> = serde_json::from_str(&selection)?;
         if ids.is_empty() {
             let revision = base.try_into().map_err(|_| ApprovalError::Evidence)?;
-            self.ready_for_removal(report, &list, &revision, settings)
-                .map_err(|_| ApprovalError::Evidence)?;
+            if let crate::approval::Verification::Live(settings) = verification {
+                self.ready_for_removal(report, &list, &revision, settings)
+                    .map_err(|_| ApprovalError::Evidence)?;
+            }
         }
         list.selected(&ids).map_err(|_| ApprovalError::Evidence)
     }

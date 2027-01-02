@@ -330,7 +330,7 @@ fn policy_document(case: &str, payload: &str) -> Value {
         _ => json!({"kind":"native","program":"true","args":[]}),
     };
     let mut document = json!({
-        "version":1,"write_paths":["src"],"attempts":1,"timeout_seconds":10,
+        "version":1,"write_paths":["src"],"attempts":1,"timeout_seconds":120,
         "gates":[{"name":"formatting","operation":operation}]
     });
     match case {

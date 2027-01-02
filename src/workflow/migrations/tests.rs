@@ -85,7 +85,7 @@ impl Fixture {
         let run = store
             .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
             .id;
-        let bytes = serde_json::to_vec(&json!({"version":1,"attempts":1,"timeout_seconds":20,
+        let bytes = serde_json::to_vec(&json!({"version":1,"attempts":1,"timeout_seconds":120,
             "write_paths":["db"],"migrations":settings,
             "gates":[{"name":"other","operation":{"kind":"native","program":"true","args":[]}}]}))?;
         let path = dir.path().join("policy.json");

@@ -108,6 +108,18 @@ pub(crate) struct Total {
 }
 
 impl Total {
+    pub(crate) fn add(&mut self, other: &Self, now: i64) {
+        self.sessions += other.sessions;
+        self.attempts += other.attempts;
+        self.seconds = self.seconds.saturating_add(other.wall_seconds(now));
+        self.tokens += other.tokens;
+        self.cost += other.cost;
+        self.missing_tokens |= other.missing_tokens;
+        self.missing_cost |= other.missing_cost;
+        self.priced += other.priced;
+        self.metered += other.metered;
+    }
+
     pub(crate) fn wall_seconds(&self, now: i64) -> u64 {
         self.running
             .iter()
@@ -293,9 +305,28 @@ fn accumulate(
     Ok(totals)
 }
 
-// Day totals do not depend on the current run. Supply an existing row for
-// the admission query's join, even when the next run has not been registered.
 pub(crate) fn daily(db: &Connection, now: i64, provider: Option<&str>) -> rusqlite::Result<Total> {
+    report_total(db, now, provider, Scope::Day, "")
+}
+
+pub(crate) fn project(
+    db: &Connection,
+    now: i64,
+    identity: &str,
+    provider: Option<&str>,
+) -> rusqlite::Result<Total> {
+    report_total(db, now, provider, Scope::Project, identity)
+}
+
+// Day and project totals do not depend on the current run. Supply an
+// existing row for the admission query's join.
+fn report_total(
+    db: &Connection,
+    now: i64,
+    provider: Option<&str>,
+    scope: Scope,
+    identity: &str,
+) -> rusqlite::Result<Total> {
     use crate::store::{LIMITS_VERSION, TELEMETRY_VERSION, schema_version};
 
     let version = schema_version(db)?;
@@ -308,10 +339,10 @@ pub(crate) fn daily(db: &Connection, now: i64, provider: Option<&str>) -> rusqli
     else {
         return Ok(Total::default());
     };
-    let limits = Limits::from([(Scope::Day, Budget::default())]);
+    let limits = Limits::from([(scope, Budget::default())]);
     let mut result = if version >= LIMITS_VERSION {
         let run = RunId::new(id).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        totals(db, run, "", now, &limits, provider)?
+        totals(db, run, identity, now, &limits, provider)?
     } else {
         let (midnight, _) = wait::day(db, now)?;
         let usage = if version >= TELEMETRY_VERSION {
@@ -338,7 +369,7 @@ pub(crate) fn daily(db: &Connection, now: i64, provider: Option<&str>) -> rusqli
             midnight,
         )?
     };
-    Ok(result.remove(&Scope::Day).unwrap_or_default())
+    Ok(result.remove(&scope).unwrap_or_default())
 }
 
 pub(crate) fn clock(db: &Connection) -> rusqlite::Result<i64> {
