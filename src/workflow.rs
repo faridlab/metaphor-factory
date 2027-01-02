@@ -81,6 +81,7 @@ mod routing;
 mod routing_tests;
 mod scope;
 mod solutions;
+mod steps;
 pub use resume::resume;
 mod review_copy;
 mod review_passes;
@@ -1826,25 +1827,27 @@ fn check_completion(
 ) -> Result<(), WorkflowError> {
     safety::check()?;
     let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
-    store.gate_event(input.run, "gate_started", "Metaphor completion")?;
-    let result = completion::check(
-        tracker,
-        issue,
-        input.workspace_root,
-        tested.0,
-        (input.expected_base, tested.1),
-        (
-            input.environment,
-            &input.policy.document.completion_environment_variables,
-        ),
-        (
-            Duration::from_secs(input.policy.document.timeout_seconds),
-            cancel,
-            input.scanner(),
-        ),
-    );
-    store.gate_event(input.run, "gate_finished", "Metaphor completion")?;
-    let mut record = result?;
+    let mut record = steps::Step::new(store, input.run, input.expected_base, tested.1).check(
+        "Metaphor completion",
+        || {
+            completion::check(
+                tracker,
+                issue,
+                input.workspace_root,
+                tested.0,
+                (input.expected_base, tested.1),
+                (
+                    input.environment,
+                    &input.policy.document.completion_environment_variables,
+                ),
+                (
+                    Duration::from_secs(input.policy.document.timeout_seconds),
+                    cancel,
+                    input.scanner(),
+                ),
+            )
+        },
+    )?;
     let artifact = input
         .state_dir
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
@@ -2763,10 +2766,10 @@ impl Round<'_> {
                 )
                 .map_err(GateError::from)?;
             }
-            self.store
-                .gate_event(input.run, "gate_started", &gate.event_name(None))?;
+            let step = steps::Step::new(self.store, input.run, self.checkout.base(), revision);
+            step.start(&gate.event_name(None))?;
             let result = self.execute_gate(gate, revision);
-            self.finish_gate(gate, artifact, checkpoint, result)
+            self.finish_gate(step, gate, artifact, checkpoint, result)
         };
         let record = if self.slot.is_some() || !gate.resources().is_empty() {
             input.policy.resource_limits.run(

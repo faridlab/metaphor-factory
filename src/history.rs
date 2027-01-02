@@ -452,7 +452,7 @@ fn preserve<T, E: From<F>, F: std::fmt::Display>(
         if result.is_ok() {
             return Err(error.into());
         }
-        eprintln!("warning: could not record action result: {error}");
+        crate::commands::diagnostic(format!("warning: could not record action result: {error}"));
     }
     result
 }

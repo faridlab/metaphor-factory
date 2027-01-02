@@ -308,7 +308,7 @@ pub(crate) fn trip(message: &str) -> io::Result<()> {
     if let Some(c) = current() {
         stop(&c.state, message)?;
         if let Err(error) = stop_workers(&c.state, c.worker.as_deref()) {
-            eprintln!("{error}");
+            crate::commands::diagnostic(error.to_string());
         }
     }
     Err(io::Error::other(format!("Factory stopped: {message}")))

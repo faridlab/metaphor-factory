@@ -496,13 +496,13 @@ impl Store {
         }
         tx.commit().map_err(StoreError::from)?;
         for change in changes {
-            eprintln!(
+            crate::commands::diagnostic(format!(
                 "{}: {} -> {} ({})",
                 change.role.as_str(),
                 change.from,
                 change.to,
                 change.reason
-            );
+            ));
         }
         Ok(true)
     }

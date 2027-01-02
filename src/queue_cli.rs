@@ -505,26 +505,18 @@ pub(crate) fn resume(
         let tracker = shared
             .as_ref()
             .map_or(Tracker::Checkout(&request.tracker_path), Tracker::Shared);
-        Prepared::read_saved(&request.spec, config, saved.as_ref())?.execute(
-            &store,
-            id,
-            &cancel,
-            Some(&tracker),
-            Some(confirmed),
-        )
+        let prepared = Prepared::read_saved(&request.spec, config, saved.as_ref())?;
+        let _monitor = prepared.monitor(&store, id, false);
+        prepared.execute(&store, id, &cancel, Some(&tracker), Some(confirmed))
     } else {
         anyhow::ensure!(
             config.shared_dit.is_none(),
             "shared DIT configuration changed"
         );
         let spec: ExecutionSpec = serde_json::from_str(&store.resume_request(id)?)?;
-        Prepared::read_saved(&spec, config, saved.as_ref())?.execute(
-            &store,
-            id,
-            &cancel,
-            None,
-            Some(confirmed),
-        )
+        let prepared = Prepared::read_saved(&spec, config, saved.as_ref())?;
+        let _monitor = prepared.monitor(&store, id, false);
+        prepared.execute(&store, id, &cancel, None, Some(confirmed))
     };
     match result {
         Err(error)
