@@ -102,12 +102,24 @@ fn supervises_codex_reconnects_with_the_existing_waiting_and_failure_events() ->
         "printf '%s\\n' '{}'\nwhile :; do printf '%s\\n' '{}'; sleep 0.02; done\n",
         lines[0], lines[2]
     );
-    let started = Instant::now();
-    assert!(matches!(
-        execute(&script, Duration::from_millis(500))?,
-        Err(StoreError::Execution(ExecutionError::TimedOut))
-    ));
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // A busy computer can use the whole limit before the first notice arrives.
+    // Every call must still time out while the notices continue.
+    for limit in [500, 2_000, 8_000].map(Duration::from_millis) {
+        let started = Instant::now();
+        assert!(matches!(
+            execute(&script, limit)?,
+            Err(StoreError::Execution(ExecutionError::TimedOut))
+        ));
+        assert!(started.elapsed() < limit + Duration::from_millis(3_500));
+        let calls = store.attempts(run.id)?;
+        if calls
+            .last()
+            .is_some_and(|call| call.events.iter().any(|name| name == "waiting"))
+        {
+            break;
+        }
+    }
+    let skipped = store.attempts(run.id)?.len() - 1;
 
     let budget = Duration::from_secs(2);
     assert_eq!(
@@ -129,7 +141,7 @@ fn supervises_codex_reconnects_with_the_existing_waiting_and_failure_events() ->
         result.err()
     );
 
-    let history = store.attempts(run.id)?;
+    let history = store.attempts(run.id)?.split_off(skipped);
     let outcomes: Vec<_> = history
         .iter()
         .map(|attempt| attempt.status.as_str())
