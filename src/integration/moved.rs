@@ -20,7 +20,7 @@ use crate::{
     workflow::{Policy, weekly},
 };
 
-mod git_steps;
+pub(crate) mod git_steps;
 mod history;
 #[cfg(test)]
 mod tests;

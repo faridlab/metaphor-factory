@@ -40,6 +40,7 @@ pub(crate) fn release(
 
 fn operator<'a>(config: &'a Config, path: &'a Path) -> Operator<'a> {
     Operator {
+        approval: config.approval.as_ref(),
         config: path,
         state: config.state_dir(),
         limits: &config.resource_limits,

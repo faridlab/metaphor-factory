@@ -42,7 +42,7 @@ fn remote(root: &Path, url: &str, reference: &str) -> Result<Revision> {
     Ok(hash.to_owned().try_into()?)
 }
 
-pub(super) fn target(root: &Path, policy: &IntegrationPolicy, run: RunId) -> Result<Revision> {
+pub(crate) fn target(root: &Path, policy: &IntegrationPolicy, run: RunId) -> Result<Revision> {
     let reference = format!("refs/heads/{}", policy.target);
     if policy.mode == Mode::LocalBranch {
         return resolve(root, &reference).context("local target branch is missing");
@@ -77,7 +77,7 @@ pub(super) fn target(root: &Path, policy: &IntegrationPolicy, run: RunId) -> Res
     Ok(tip)
 }
 
-pub(super) fn ancestor(root: &Path, base: &Revision, tip: &Revision) -> Result<bool> {
+pub(crate) fn ancestor(root: &Path, base: &Revision, tip: &Revision) -> Result<bool> {
     let status = git::command(root)
         .args(["merge-base", "--is-ancestor", base.as_str(), tip.as_str()])
         .output()?
@@ -89,7 +89,7 @@ pub(super) fn ancestor(root: &Path, base: &Revision, tip: &Revision) -> Result<b
     }
 }
 
-pub(super) fn patch_id(root: &Path, base: &str, tip: &str) -> Result<Option<String>> {
+pub(crate) fn patch_id(root: &Path, base: &str, tip: &str) -> Result<Option<String>> {
     let mut input = tempfile::tempfile()?;
     let status = git::guarded(
         || git::command(root),
@@ -128,7 +128,7 @@ pub(super) fn patch_id(root: &Path, base: &str, tip: &str) -> Result<Option<Stri
     Ok(Some(valid.as_str().to_owned()))
 }
 
-pub(super) fn commits(root: &Path, base: &Revision, tip: &Revision) -> Result<Vec<String>> {
+pub(crate) fn commits(root: &Path, base: &Revision, tip: &Revision) -> Result<Vec<String>> {
     let range = format!("{}..{}", base.as_str(), tip.as_str());
     Ok(git::text(root, &["rev-list", &range])?
         .lines()

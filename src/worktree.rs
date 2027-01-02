@@ -63,11 +63,21 @@ pub struct Worktree {
 }
 
 pub(crate) struct RepositoryWriter {
+    pinned: Option<Revision>,
     source: PathBuf,
     file: File,
 }
 
 impl RepositoryWriter {
+    pub(crate) fn acquire_at(
+        source: &Path,
+        pinned: Option<Revision>,
+    ) -> Result<Self, WorktreeError> {
+        let mut writer = Self::acquire(source)?;
+        writer.pinned = pinned;
+        Ok(writer)
+    }
+
     pub(crate) fn acquire(source: &Path) -> Result<Self, WorktreeError> {
         let source = source.canonicalize().map_err(WorktreeError::Directory)?;
         let root = git::text(&source, &["rev-parse", "--show-toplevel"])?;
@@ -82,7 +92,11 @@ impl RepositoryWriter {
             .open(lock_path)
             .map_err(WorktreeError::Directory)?;
         file.try_lock().map_err(WorktreeError::Writer)?;
-        Ok(Self { source, file })
+        Ok(Self {
+            source,
+            file,
+            pinned: None,
+        })
     }
 }
 
@@ -192,7 +206,7 @@ impl Worktree {
         if directory.starts_with(source) {
             return Err(WorktreeError::InsideSource);
         }
-        let base = revision(source)?;
+        let base = writer.pinned.clone().map_or_else(|| revision(source), Ok)?;
         let start = revision_override.unwrap_or(&base);
         let path = directory.join(format!("run-{}", id.get()));
         git::output(
@@ -224,7 +238,10 @@ impl Worktree {
         path: PathBuf,
         expected: &Revision,
     ) -> Result<Self, WorktreeError> {
-        let base = revision(&writer.source)?;
+        let base = writer
+            .pinned
+            .clone()
+            .map_or_else(|| revision(&writer.source), Ok)?;
         if common_directory(&writer.source)? != common_directory(&path)? {
             return Err(WorktreeError::Source(path));
         }

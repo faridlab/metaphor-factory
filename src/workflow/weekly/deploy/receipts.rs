@@ -319,3 +319,76 @@ impl<'a> Session<'a> {
         Ok(id)
     }
 }
+
+// A newer release may already have replaced current.json. Keep using the
+// digest-named snapshots as evidence, never an unverified JSON fragment.
+pub(crate) fn hotfix_receipt(state: &Path, name: &str, release: &str) -> Result<Value> {
+    let root = folder(name, state)?;
+    if let Some(record) = load(&root.join("current.json"), name)?
+        && record.release.digest == release
+    {
+        return record.view();
+    }
+    if !root.try_exists()? {
+        return Ok(Value::Null);
+    }
+    let mut last = None;
+    snapshots(&root, name, release, |record| {
+        let key = (
+            record.started_ms,
+            record.duration_ms,
+            !record.phase.pending(),
+            record.rollback.is_some(),
+        );
+        if last.as_ref().is_none_or(|(old, _)| *old < key) {
+            last = Some((key, record.view()?));
+        }
+        Ok(())
+    })?;
+    Ok(last.map_or(Value::Null, |(_, view)| view))
+}
+
+fn snapshots(
+    root: &Path,
+    name: &str,
+    release: &str,
+    mut visit: impl FnMut(Record) -> Result<()>,
+) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(id) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            continue;
+        };
+        if let Some(record) = load(&path, name)?
+            && record.release.digest == release
+            && record.view()?["digest"] == id
+        {
+            visit(record)?;
+        }
+    }
+    Ok(())
+}
+
+// One approval pays for one attempt. Its pending and verified snapshots
+// remain on disk even when that same attempt has since been rolled back.
+pub(crate) fn production_restored(state: &Path, name: &str, release: &str) -> Result<bool> {
+    let latest = hotfix_receipt(state, name, release)?;
+    if latest["record"]["phase"] != "restored" {
+        return Ok(false);
+    }
+    let mut attempts = std::collections::BTreeMap::new();
+    if let Some(id) = latest["record"]["production_approval"].as_str() {
+        attempts.insert(id.to_owned(), true);
+    }
+    snapshots(&folder(name, state)?, name, release, |record| {
+        if let Some(id) = record.production_approval {
+            *attempts.entry(id).or_default() |= record.phase == Phase::Restored;
+        }
+        Ok(())
+    })?;
+    Ok(!attempts.is_empty() && attempts.values().all(|restored| *restored))
+}

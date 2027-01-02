@@ -65,7 +65,7 @@ Factory checks the returned key and signature, reads the facts again and records
 proof together. It checks the stored bytes and current facts before integration, before publishing
 approval or pull request evidence to the tracker and before completing the issue, including shared
 tracker retries. It also checks approvals used for slice progression, rewrite removal and solution
-origins. Release and deployment confirmations keep their own procedures. [Service recovery](service-recovery.md) uses separate statements for test rules and single steps. Production recovery always requires Touch ID.
+origins. Release and deployment confirmations keep their own procedures. A production [hotfix](hotfix.md) additionally needs Touch ID. Terminal presence alone cannot approve it. The version 1 statement uses the same purpose and operation `approve-hotfix`, followed by target, incident, run, base, revision, release digest, from and to versions, configuration digest, expiry, operator, method, key and signing time. Each signature covers one deployment attempt. If the signing key leaves enrolment, approve again with a currently enrolled key. [Service recovery](service-recovery.md) uses separate statements for test rules and single steps. Production recovery always requires Touch ID.
 
 `run audit RUN` shows each method, key, protection at approval, times and current verification result.
 A failed check gives a reason. Touch ID needs a valid signature and an enrolled key even after the

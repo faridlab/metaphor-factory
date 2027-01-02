@@ -60,7 +60,9 @@ title and kind, plus any locally saved pull request text and breaking mark.
 }
 ```
 
-Factory walks the local branch's first-parent history back to the nearest
+By default Factory pins the branch tip. For an active [hotfix](hotfix.md), `release prepare example --hotfix "$INCIDENT"` pins the approved and delivered run revision. The guard runs again and the run’s regression and repair commits share the incident issue. Every check must pass on that exact revision, including deferred gates. Preparation, approval and deployment verification refuse to omit an outstanding approved fix until its inclusion in main is proven. A cancelled fix still blocks omission unless all its production deployments were rolled back. A clean merge that leaves the release tree unchanged also proves inclusion. Reverting a merged fix leaves its ancestry intact.
+
+Factory walks the selected commit’s first-parent history back to the nearest
 matching release tag. It includes merges, squash commits and direct changes.
 The history limit is 4096 changes. The initial base is 0.0.0. Factory matches
 approved revisions, merged heads and recorded merge commits for this checkout.

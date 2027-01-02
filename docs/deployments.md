@@ -148,6 +148,8 @@ metaphor-factory deploy start primary --release "$RELEASE_DIGEST"
 
 Approval, start and any restore each require a human at an interactive
 terminal. Review the target and versions, then type the requested digest.
+For a [hotfix](hotfix.md), production also requires Touch ID during `deploy approve`. Factory checks Git and incident history even for an ordinary release, a merge or a cancelled fix. A separate test target can stage the fix. Changing the incident’s production target to test is refused. Only the original target deploying the exact fix revision must still run the incident base. For later releases and other production targets, sign for the actual running version. Start checks the signature, enrolment, expiry and bindings again and spends the approval before backup. A verified update still needs measured recovery.
+
 The local approval uses a private per-target HMAC key. It binds the target,
 release, running version, settings and programs. It is consumed before
 backup, even if a later step fails. Repeat approval for a new attempt.

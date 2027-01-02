@@ -15,11 +15,11 @@ use super::{
 };
 use crate::{history::Refused, secret_scan::Scanner};
 
-mod approved;
+pub(crate) mod approved;
 mod changes;
 mod components;
 mod package;
-pub(super) use changes::semver;
+pub(crate) use changes::semver;
 pub(super) use package::executable;
 mod record;
 #[cfg(test)]
@@ -27,9 +27,11 @@ pub(super) mod tests;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
-    /// Pin the local branch tip and prepare a package without publishing.
+    /// Pin the local branch tip or an approved hotfix and prepare a package without publishing.
     Prepare {
         repository: String,
+        #[arg(long)]
+        hotfix: Option<i64>,
         #[arg(long, requires = "reason")]
         version: Option<String>,
         #[arg(long, requires = "version")]
@@ -58,10 +60,10 @@ pub enum Action {
 pub struct Settings {
     checks: Repository,
     rule: String,
-    tag_pattern: String,
-    version_file: String,
-    json_pointer: Option<String>,
-    toml_key: Option<String>,
+    pub(crate) tag_pattern: String,
+    pub(crate) version_file: String,
+    pub(crate) json_pointer: Option<String>,
+    pub(crate) toml_key: Option<String>,
     issues: PathBuf,
     previous: PathBuf,
     artifacts: Vec<String>,
@@ -91,6 +93,46 @@ impl Action {
             | Self::Approve { repository, .. }
             | Self::Verify { repository, .. } => repository,
         }
+    }
+
+    fn check_hotfix(&self, store: &Store, job: &Job<'_>, view: &Value) -> Result<()> {
+        if !matches!(self, Self::Show { .. }) {
+            crate::hotfix::containment::full_check(
+                store,
+                job.name,
+                &job.source,
+                &job.revision,
+                view,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn pin(
+        &self,
+        store: &Store,
+        job: &mut Job<'_>,
+        selection: &mut Selection,
+    ) -> Result<Option<i64>> {
+        let mut hotfix = None;
+        if let Self::Prepare {
+            hotfix: Some(id), ..
+        } = self
+        {
+            job.revision = crate::hotfix::containment::select(
+                store,
+                *id,
+                job.name,
+                &job.source,
+                job.batch.operator.approval,
+            )?;
+            selection.commit.clone_from(&job.revision);
+            hotfix = Some(*id);
+        }
+        if !matches!(self, Self::Show { .. }) {
+            crate::hotfix::containment::require(store, job.name, &job.source, &job.revision)?;
+        }
+        Ok(hotfix)
     }
 
     fn select(&self, job: &mut Job<'_>, latest: &Path) -> Result<Selection> {
@@ -248,6 +290,7 @@ impl Settings {
             git::text(&job.source, &["for-each-ref", "--count=1", "refs/replace"])?.is_empty(),
             "release requires original Git objects"
         );
+        let hotfix = action.pin(&store, &mut job, &mut selection)?;
         let version = self.version(&job)?;
         let tag = self.tag(&job, &version)?;
         if matches!(action, Action::Prepare { .. } | Action::Approve { .. }) {
@@ -304,7 +347,11 @@ impl Settings {
         let mut view = self
             .review(&job, &plan)
             .context("release inputs or evidence changed")?;
+        action.check_hotfix(&store, &job, &view)?;
         selection.check_digest(&job, &tag, &latest, &view)?;
+        if let Some(id) = hotfix {
+            crate::hotfix::containment::prepared(&store, id, &view)?;
+        }
         crate::history::release(&store, action, || {
             self.decision(&job, &store, action, &tag, &mut view)?;
             if compare_migrations && let Some(fact) = self.migration_fact(&job, &plan) {
@@ -476,5 +523,14 @@ impl Selection {
             );
         }
         Ok(())
+    }
+}
+
+impl Settings {
+    pub(crate) fn branch(&self) -> &str {
+        &self.checks.branch
+    }
+    pub(crate) fn checkout(&self) -> &Path {
+        &self.checks.checkout
     }
 }

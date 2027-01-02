@@ -174,7 +174,7 @@ fn selectable(gate: &Gate) -> bool {
         && !gate.inputs.is_empty()
 }
 
-fn global(path: &Path) -> bool {
+pub(crate) fn global(path: &Path) -> bool {
     let name = path
         .file_name()
         .unwrap_or_default()

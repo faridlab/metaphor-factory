@@ -103,7 +103,14 @@ impl Monitor {
                 .optional()?;
             state.incident = existing.as_deref().map(serde_json::from_str).transpose()?;
             let blind = state.blind_since;
+            let returns = state.incident.as_ref().map_or(0, |issue| issue.returns);
             let closed = state.observe(at, reading, self.timing(rule));
+            if rule.hotfix.is_some()
+                && let Some(issue) = &mut state.incident
+                && issue.returns > returns
+            {
+                issue.last_return_at = Some(at);
+            }
             state.check_failed = rule
                 .recovery
                 .as_ref()
@@ -233,6 +240,13 @@ impl Store {
     /// Returns an error for missing incidents or unreadable records.
     pub fn watch_show(&self, id: i64, evidence: bool) -> Result<Value> {
         let mut item = incident(&self.connection, id, true)?;
+        if let Some(fix) = self
+            .active_hotfixes()?
+            .into_iter()
+            .find(|fix| fix["incident"] == id)
+        {
+            item["hotfix"] = fix;
+        }
         if evidence {
             item["evidence"] = json!(super::follow::excerpts(&self.connection, id)?);
         }
@@ -287,7 +301,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let notices=db.prepare("SELECT fact,state,attempts FROM notices WHERE closed_at IS NULL AND state NOT IN ('sent','reminded')
-            AND kind IN ('incident','watch_blind','watch_stopped','recovery_proposed','recovery_stopped')")?
+            AND kind IN ('incident','watch_blind','watch_stopped','recovery_proposed','recovery_stopped','hotfix_approval','hotfix_owner','hotfix_main')")?
             .query_map([],|r|Ok(json!({"fact":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?,"attempts":r.get::<_,u32>(2)?})))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         report["ok"] = json!(ok && !targets.is_empty() && incidents.is_empty());
