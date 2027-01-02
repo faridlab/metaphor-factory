@@ -1,41 +1,257 @@
-.moving {
+/* The page answers to its own width, which the sidebar narrows as much as a small window does. */
+.frame {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 16px;
+  min-width: 0;
   container-type: inline-size;
 }
 
-.heading {
+.frame p,
+.frame h2,
+.frame h3,
+.frame dl,
+.frame dd,
+.read {
   margin: 0;
+}
+
+.frame h2,
+.frame h3 {
   font-size: inherit;
-  font-weight: 600;
-  color: var(--bb-ink);
 }
 
-.cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
-  gap: 16px;
-}
-
-.list,
-.rows {
+.frame ul {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* Cards beside and under one another; the last card of a column takes what is left of its height. */
+.columns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.main,
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.main {
+  flex: 2.4 1 560px;
+}
+
+.side {
+  flex: 1 1 270px;
+}
+
+.columns:not([data-busy]) > div > :last-child {
+  flex: 1 1 auto;
+}
+
+/* Beside a long list of runs the short column keeps its own height. */
+.columns[data-busy] {
+  align-items: flex-start;
+}
+
+.lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 16px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.frame .heading {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--bb-ink);
+}
+
+.frame .name,
+.value {
+  font-weight: 500;
+  color: var(--bb-ink);
+}
+
+.step {
+  color: var(--bb-ink);
+}
+
+.quiet,
+.small,
+.more,
+.read,
+.count {
+  font-weight: 400;
+  color: var(--bb-muted);
+}
+
+.small,
+.count {
+  font-size: 12px;
+}
+
+.frame .warnText {
+  font-size: 12px;
+  color: var(--bb-warn);
+}
+
+.frame .badText {
+  font-size: 12px;
+  color: var(--bb-bad);
+}
+
+.figure {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--bb-ink);
+}
+
+.button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 16px;
+  font-weight: 500;
+  color: var(--bb-ink);
+  text-decoration: none;
+}
+
+.button:hover {
+  background: var(--bb-surface-sunken);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.frame .tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 14px;
+  background: var(--bb-surface-sunken);
+}
+
+.who {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+}
+
+.icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 9px;
+  color: var(--bb-ink);
+}
+
+.pill {
+  align-self: flex-start;
+}
+
+.stuck {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--bb-bad);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.facts dt {
+  font-size: 12px;
+  color: var(--bb-muted);
+}
+
+.facts dd {
+  font-weight: 500;
+  color: var(--bb-ink);
+}
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin-top: auto;
+}
+
+.foot > details {
+  max-width: 100%;
 }
 
 .row {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 4px 16px;
+  min-width: 0;
+  padding: 8px 0;
 }
 
-.item,
-.row {
+.item {
   min-width: 0;
-  padding: 6px 0;
-  overflow-wrap: anywhere;
+  padding: 8px 0;
 }
 
 .item + .item,
@@ -43,66 +259,14 @@
   border-top: 1px solid var(--bb-rule);
 }
 
-.item:first-child,
-.row:first-child {
-  padding-top: 0;
+.well {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bb-surface-sunken);
 }
 
-.item:last-child,
-.row:last-child {
-  padding-bottom: 0;
-}
-
-.wide {
-  grid-column: 1 / -1;
-}
-
-.wide > div {
-  margin-top: 0;
-}
-
-@container (max-width: 720px) {
-  .row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-}
-
-@container (max-width: 440px) {
-  .row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.item p,
-.row p,
-.step,
-.quiet,
-.more,
-.read {
-  margin: 0;
-}
-
-.name,
-.step,
-.value {
-  color: var(--bb-ink);
-}
-
-.name,
-.value {
-  font-weight: 600;
-}
-
-.quiet,
-.more,
-.read,
-.totals dt,
-.facts dt {
-  color: var(--bb-muted);
-}
-
-.more {
-  padding-top: 8px;
+.well + .well {
+  margin-top: 8px;
 }
 
 .queued {
@@ -121,89 +285,278 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 4px;
+  gap: 0 8px;
 }
 
-/* A folded command shares the line of what stands before it, and takes its own once opened. */
-.inline > details {
-  margin: 0;
+.wide {
+  grid-column: 1 / -1;
 }
 
-.inline > details:not([open]) {
-  width: min-content;
-  white-space: nowrap;
+.group {
+  padding: 8px 0 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--bb-muted);
 }
 
-.inline > details[open] {
-  flex-basis: 100%;
+.frame h3.name {
+  font-size: inherit;
 }
 
-.section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.totals {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 24px;
-  margin: 0;
+/* Counts of a busy day. */
+.frame .totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
 }
 
 .totals > div {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  padding: 12px 14px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 14px;
+  background: var(--bb-surface);
 }
 
-.totals dd {
-  margin: 0;
-}
-
-.total {
-  font-weight: 600;
-  color: var(--bb-ink);
-}
-
-.facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 24px;
-  margin: 4px 0 0;
-}
-
-.facts > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.facts dd {
-  margin: 0;
-}
-
-.lists {
+.stage {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-  align-items: start;
+  grid-template-columns: 100px minmax(0, 1fr) 32px 60px;
+  align-items: center;
   gap: 12px;
+  padding: 4px 0;
 }
 
-.lists > div {
+.bar {
+  width: 100%;
+  height: 12px;
+}
+
+.bar rect {
+  fill: #3d5a99;
+}
+
+.bar .barGround {
+  fill: var(--bb-rule);
+}
+
+.frame .causes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  column-gap: 24px;
+}
+
+.cause {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--bb-rule);
+}
+
+.cause > div {
+  flex: 1 1 180px;
   min-width: 0;
 }
 
-.stuck {
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--bb-warn);
+}
+
+.dot[data-tone="you"] {
+  background: var(--bb-ink);
+}
+
+.dot[data-tone="bad"] {
+  background: var(--bb-bad);
+}
+
+/* The timeline: a name, a track of time and a note on each line. */
+.timeline {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+}
+
+.live {
+  display: flex;
   align-items: center;
   gap: 8px;
-  margin: 4px 0 0;
-  color: var(--bb-bad);
+}
+
+.live::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bb-good);
+  content: "";
+}
+
+.live[data-stale]::before {
+  background: var(--bb-warn);
+}
+
+.line {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 150px;
+  min-height: 40px;
+  column-gap: 8px;
+}
+
+.label {
+  min-width: 0;
+  padding: 4px 0;
+  color: var(--bb-ink);
+  overflow-wrap: anywhere;
+}
+
+.note {
+  align-self: center;
+  font-size: 12px;
+  color: var(--bb-muted);
+}
+
+.track {
+  align-self: stretch;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  contain: size;
+}
+
+/* A bar stands 12px high, centred on its line. */
+.track rect {
+  transform: translateY(-6px);
+}
+
+.axis {
+  width: 100%;
+  height: 24px;
+  overflow: visible;
+  font-size: 12px;
+}
+
+.axis text {
+  fill: var(--bb-muted);
+}
+
+.marker {
+  overflow: visible;
+}
+
+.marker rect {
+  fill: var(--bb-ink);
+}
+
+.marker text {
+  font-weight: 500;
+  fill: var(--bb-bg);
+}
+
+.grid {
+  stroke: var(--bb-rule);
+}
+
+.nowLine {
+  stroke: var(--bb-ink);
+}
+
+.waitLine {
+  stroke: var(--bb-muted);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+}
+
+.failedMark {
+  fill: var(--bb-bad);
+}
+
+.track rect[data-tone="build"],
+.swatch[data-tone="build"] {
+  fill: #3d5a99;
+  background: #3d5a99;
+}
+
+.track rect[data-tone="check"],
+.swatch[data-tone="check"] {
+  fill: #5b7fcc;
+  background: #5b7fcc;
+}
+
+.track rect[data-tone="review"],
+.swatch[data-tone="review"] {
+  fill: #8fb0f5;
+  background: #8fb0f5;
+}
+
+.track rect[data-tone="earlier"],
+.swatch[data-tone="earlier"] {
+  fill: #525252;
+  background: #525252;
+}
+
+.track rect[data-tone="planned"],
+.swatch[data-tone="planned"] {
+  fill: #2b3550;
+  background: #2b3550;
+}
+
+.frame .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--bb-muted);
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  width: 14px;
+  height: 8px;
+  border-radius: 4px;
+}
+
+.dashes {
+  width: 16px;
+  border-top: 2px dashed var(--bb-muted);
+}
+
+@container (max-width: 720px) {
+  /* No room for a track: each line keeps its name and its note, which say the same in words. */
+  .line {
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  }
+
+  .line[data-axis],
+  .track,
+  .frame .legend {
+    display: none;
+  }
+
+  .note {
+    max-width: 130px;
+    text-align: right;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 440px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
