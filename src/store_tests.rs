@@ -1245,3 +1245,30 @@ fn stop_upgrade_preserves_confirmation_and_switch_history() -> anyhow::Result<()
     }
     Ok(())
 }
+
+#[test]
+fn watch_upgrade_preserves_audit_and_does_not_enable_watching() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute_batch(
+        "DROP TABLE watch_evidence; DROP TABLE incidents;
+        DROP TABLE watch_targets; DROP TABLE watcher; DROP TABLE watch_gaps;",
+    )?;
+    store
+        .connection
+        .pragma_update(None, "user_version", HISTORY_VERSION)?;
+    drop(store);
+    let old = Store::open_for_read(&path)?;
+    assert!(old.watch_summary()?.is_none());
+    let before = serde_json::to_value(old.audit(run)?)?;
+    drop(old);
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
+    assert!(upgraded.watch_summary()?.is_none());
+    Ok(())
+}

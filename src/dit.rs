@@ -14,6 +14,8 @@ use crate::run::RunId;
 use crate::{approval::Approval, commands::public_field, store::Store};
 
 #[cfg(unix)]
+mod bug;
+#[cfg(unix)]
 mod product;
 mod result;
 #[cfg(unix)]
@@ -1077,9 +1079,11 @@ impl Tracker<'_> {
             Self::Registered(_) | Self::Shared(_) => self.workspace_location()?.1,
         };
         let git_dir = crate::worktree::common_directory(&path).map_err(|_| DitError::Checkout)?;
-        Ok(crate::store::LocalLease::wait(
-            &git_dir.join("metaphor-factory-dit.lock"),
-        )?)
+        let lock = git_dir.join("metaphor-factory-dit.lock");
+        if bug::bounded() {
+            return Ok(crate::store::LocalLease::open(&lock)?);
+        }
+        Ok(crate::store::LocalLease::wait(&lock)?)
     }
 
     pub(crate) fn status(&self, claim: &Claim, status: &str) -> Result<(), DitError> {
@@ -1150,7 +1154,12 @@ impl Tracker<'_> {
         } else {
             None
         };
-        let output = child.arg(command).args(args).output()?;
+        child.arg(command).args(args);
+        #[cfg(unix)]
+        if bug::bounded() {
+            return bug::capture(child, command);
+        }
+        let output = child.output()?;
         if !output.status.success() {
             return Err(DitError::Failed {
                 command,

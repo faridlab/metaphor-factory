@@ -27,6 +27,9 @@ pub(crate) struct Config {
     pub(crate) preview: Option<metaphor_factory::preview::Settings>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) watch: Option<metaphor_factory::watch::Settings>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) notifications: Option<metaphor_factory::notify::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -169,9 +172,7 @@ impl Config {
             return Err(ConfigError::FaultSource);
         }
         #[cfg(unix)]
-        if let Some(settings) = &config.preview {
-            settings.validate(&path).map_err(ConfigError::Preview)?;
-        }
+        config.validate_services(&path)?;
         #[cfg(unix)]
         if let Some(settings) = &config.notifications {
             use std::os::unix::fs::MetadataExt;
@@ -238,6 +239,19 @@ impl Config {
             workspace.root = parent.join(&workspace.root);
         }
         Ok(config)
+    }
+
+    #[cfg(unix)]
+    fn validate_services(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(settings) = &self.preview {
+            settings.validate(path).map_err(ConfigError::Preview)?;
+        }
+        if let Some(settings) = &self.watch {
+            settings
+                .validate(path, &self.deployments)
+                .map_err(ConfigError::Cli)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn audit(

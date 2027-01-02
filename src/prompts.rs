@@ -74,6 +74,7 @@ index! {
     SYNTHESIS, "synthesis", Review, [notice, groups, reports],
         "{{notice}}",
         include_str!("../prompts/runner/synthesis-end.v2.txt");
+    INCIDENT, "incident", Review, [agent, revision, data], REPORT_START, REPORT_END;
     ARCHITECTURE, "architecture", Implement, [agent, reconsider, revision, data],
         REPORT_START,
         REPORT_END;
@@ -108,13 +109,17 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
     static ORDINARY: std::sync::LazyLock<Vec<&Template>> = std::sync::LazyLock::new(|| {
         ALL.iter()
             .copied()
-            .filter(|spec| spec.id != SOLUTIONS.id && !spec.id.starts_with("rewrite-"))
+            .filter(|spec| {
+                spec.id != INCIDENT.id
+                    && spec.id != SOLUTIONS.id
+                    && !spec.id.starts_with("rewrite-")
+            })
             .collect()
     });
     static REWRITE: std::sync::LazyLock<Vec<&Template>> = std::sync::LazyLock::new(|| {
         ALL.iter()
             .copied()
-            .filter(|spec| spec.id != SOLUTIONS.id)
+            .filter(|spec| spec.id != INCIDENT.id && spec.id != SOLUTIONS.id)
             .collect()
     });
     if rewrite { &REWRITE } else { &ORDINARY }

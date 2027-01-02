@@ -71,7 +71,7 @@ pub(super) struct Host<'a> {
     settings: String,
 }
 
-fn owned(path: &Path) -> Result<()> {
+pub(super) fn owned(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute() && extensions::operator_file(path),
         "expected an absolute operator file"
@@ -81,6 +81,34 @@ fn owned(path: &Path) -> Result<()> {
         [0, nix::unistd::geteuid().as_raw()].contains(&meta.uid()) && meta.mode() & 0o022 == 0,
         "unsafe file owner or permissions"
     );
+    Ok(())
+}
+
+pub(super) fn program(path: &Path) -> Result<()> {
+    owned(path)?;
+    ensure!(
+        !matches!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some("sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "env")
+        ),
+        "expected a program"
+    );
+    Ok(())
+}
+
+pub(super) fn environment(config: &Target, command: &mut Command) -> Result<()> {
+    command
+        .current_dir(
+            config
+                .settings
+                .parent()
+                .context("missing settings folder")?,
+        )
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
+    if let Some(home) = std::env::var_os("HOME") {
+        command.env("HOME", home);
+    }
     Ok(())
 }
 
@@ -139,14 +167,7 @@ impl<'a> Host<'a> {
         let settings = settings(config)?;
         let mut programs = BTreeMap::new();
         let mut add = |path: &Path| -> Result<()> {
-            owned(path)?;
-            ensure!(
-                !matches!(
-                    path.file_name().and_then(|s| s.to_str()),
-                    Some("sh" | "bash" | "dash" | "zsh" | "fish" | "ksh" | "env")
-                ),
-                "expected a program"
-            );
+            program(path)?;
             programs.insert(path.to_path_buf(), release::executable(path)?);
             Ok(())
         };
@@ -177,19 +198,7 @@ impl<'a> Host<'a> {
                 && self.settings == settings(self.config)?,
             "deployment inputs changed"
         );
-        command
-            .current_dir(
-                self.config
-                    .settings
-                    .parent()
-                    .context("missing settings folder")?,
-            )
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin");
-        if let Some(home) = std::env::var_os("HOME") {
-            command.env("HOME", home);
-        }
-        Ok(())
+        environment(self.config, command)
     }
 
     fn invoke(&self, program: &Path, mut command: Command) -> Result<Capture> {

@@ -302,3 +302,70 @@ fn private_report_notice_contains_only_count() -> anyhow::Result<()> {
     assert_eq!(f.messages(), "1 high-severity finding pending.|\n");
     Ok(())
 }
+
+#[test]
+fn watch_facts_follow_quiet_hours_and_keep_one_key() -> anyhow::Result<()> {
+    for production in [false, true] {
+        let f = Fixture::new()?;
+        let db = &f.store.connection;
+        f.tick(1, 0)?;
+        assert_eq!(f.store.notices()?.len(), 0);
+        db.execute_batch("INSERT INTO watcher(session,started,beat,stale_after) VALUES(1,1,1,5)")?;
+        db.execute("INSERT INTO watch_targets(name,production,state) VALUES('sample',?1,'{\"blind_since\":2}')",[production])?;
+        db.execute("INSERT INTO incidents(target,production,tracker,details,deployment,marker) VALUES('sample',?1,'fixture','{}','{}','sample')",[production])?;
+        f.tick(6, 0)?;
+        assert!(!f.messages().contains("Watcher stopped"));
+        f.tick(7, 0)?;
+        assert_eq!(f.messages().contains("Watcher stopped"), production);
+        assert_eq!(f.messages().contains("Incident open"), production);
+        assert_eq!(f.messages().contains("blind"), production);
+        db.execute("UPDATE incidents SET details='{\"recovered_at\":7}'", [])?;
+        f.tick(18, 600)?;
+        assert!(f.messages().contains(if production {
+            "Incident open"
+        } else {
+            "Incident recovered"
+        }));
+        db.execute("UPDATE incidents SET details='{}'", [])?;
+        f.tick(30, 600)?;
+        assert_eq!(f.messages().matches("watch show 1").count(), 1);
+        db.execute("UPDATE watcher SET off_at=31,reason='retired'", [])?;
+        f.tick(300, 600)?;
+        assert!(f.store.notices()?.iter().all(|n| n.closed_at.is_some()));
+    }
+    Ok(())
+}
+
+#[test]
+fn watch_notices_retry_until_the_channel_recovers() -> anyhow::Result<()> {
+    let f = Fixture::new()?;
+    f.store.connection.execute_batch(
+        r#"INSERT INTO watcher(session,started,beat,stale_after) VALUES(1,1,1,5);
+        INSERT INTO watch_targets(name,production,state) VALUES('sample',1,'{"blind_since":2}');
+        INSERT INTO incidents(target,production,tracker,details,deployment,marker)
+            VALUES('sample',1,'fixture','{}','{}','sample');"#,
+    )?;
+    let fail = f.dir.path().join("messages.fail");
+    fs::write(&fail, "")?;
+    for (at, next) in [(10, 70), (70, 130), (130, 730), (730, 1330)] {
+        f.tick(at, 0)?;
+        f.tick(next - 1, 0)?;
+        let notices = f.store.notices()?;
+        assert_eq!(notices.len(), 3);
+        for item in notices {
+            assert_eq!(item.state, "retry");
+            assert_eq!(item.retry_at, Some(next));
+        }
+    }
+    assert_eq!(f.messages().matches('|').count(), 4);
+    fs::remove_file(fail)?;
+    f.tick(1330, 0)?;
+    f.tick(1331, 0)?;
+    assert_eq!(f.messages().matches('|').count(), 5);
+    for item in f.store.notices()? {
+        assert_eq!(item.state, "sent");
+        assert_eq!(item.sent_at, Some(1330));
+        assert_eq!(item.attempts, 5);
+    }
+    Ok(())
+}

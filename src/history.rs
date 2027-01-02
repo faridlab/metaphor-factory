@@ -23,7 +23,7 @@ pub use actions::{Configuration, deployment_name, enrol, failed_command, run_sta
 #[cfg(unix)]
 pub(crate) use actions::{
     Delivery, approval, comment, control, delivery, deploy, finding, pause, publish, reconcile,
-    recovery, release, report, restart, resume, return_issue, solution, switch, tracker,
+    recovery, release, report, restart, resume, return_issue, solution, switch, tracker, watch_off,
 };
 #[cfg(unix)]
 pub(crate) use reader::same_comment;

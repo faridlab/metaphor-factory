@@ -99,6 +99,13 @@ fn exact_services_checks_and_orcargo_outcomes() -> Result<()> {
             assert!(!view.to_string().contains(hidden));
         }
         assert_eq!(session.show()?, view);
+        let before = fs::read(root.join("state.json"))?;
+        let summary = probe::last(&root, "sample")?;
+        assert_eq!(summary["before"], "1.0.0");
+        assert_eq!(summary["after"], "1.1.0");
+        assert_eq!(summary["state"], view["record"]["phase"]);
+        assert_eq!(summary["started_ms"], view["record"]["started_ms"]);
+        assert_eq!(before, fs::read(root.join("state.json"))?);
         assert_eq!(calls(&root, "update")?, 1);
     }
     Ok(())

@@ -155,6 +155,13 @@ pub(crate) fn control(db: &Connection, action: &'static str, data: Value) -> Res
     append(db, &event)
 }
 
+/// Silences the alarm of a stopped watcher, so an operator must own it.
+pub(crate) fn watch_off(db: &Connection, reason: &str) -> Result<()> {
+    let mut event = Entry::factory("watch-off", "watch").details(json!({"reason":reason}));
+    event.actor = "operator";
+    append(db, &event)
+}
+
 /// A substitute changes who does the work, so it belongs to the chain
 /// although Factory chooses it from the approved list.
 pub(crate) fn switch(

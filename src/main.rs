@@ -40,6 +40,8 @@ mod queue_cli;
 #[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
+mod watch_cli;
+#[cfg(unix)]
 mod weekly_cli;
 #[cfg(unix)]
 mod workflow_cli;
@@ -250,6 +252,12 @@ enum Command {
     Release {
         #[command(subcommand)]
         action: metaphor_factory::workflow::weekly::release::Action,
+    },
+    /// Observe services without changing them.
+    #[cfg(unix)]
+    Watch {
+        #[command(subcommand)]
+        action: watch_cli::Action,
     },
     /// Deploy approved releases and practise recovery.
     #[cfg(unix)]
@@ -613,10 +621,7 @@ fn dispatch(
         Command::CheckProviders { policy } => check_providers(&policy, &cli.config, stdout),
         #[cfg(unix)]
         Command::RollbackProviders { policy } => rollback_providers(&policy, stdout),
-        Command::CheckHandoff { file } => {
-            config()?;
-            check_handoff(&file, stdout)
-        }
+        Command::CheckHandoff { file } => check_handoff(config().map(|_| &file)?, stdout),
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
         Command::Console { view } => console::safely(config(), stdout, |config, out| {
@@ -660,6 +665,8 @@ fn dispatch(
         Command::Weekly { action } => weekly_cli::run(action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Release { action } => release(&action, &config()?, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Watch { action } => watch_cli::run(&action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Deploy { action } => deploy(&action, config(), &cli.config, stdout),
         #[cfg(unix)]

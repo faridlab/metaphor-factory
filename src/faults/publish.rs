@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use rusqlite::params;
 
 use super::Group;
-use crate::dit::{Search, Tracker, proposal_handle, short_reference};
+use crate::dit::{Tracker, short_reference};
 use crate::secret_scan::Scanner;
 use crate::store::Store;
 
@@ -49,26 +49,6 @@ impl Group {
         Ok(body)
     }
 
-    fn find_or_create(&self, store: &Store, tracker: &Tracker<'_>, body: &str) -> Result<String> {
-        let hits = tracker.search_issues(&self.marker())?;
-        ensure!(hits.len() <= 1, "ambiguous fault marker");
-        if let Some((handle, _)) = hits.into_iter().next() {
-            return Ok(handle);
-        }
-        store.check_schedule()?;
-        let title = format!("Investigate {} in {}", self.error_type, self.service);
-        Scanner::default().check("fault title", &title)?;
-        let output = tracker.invoke(
-            None,
-            "issue",
-            &[
-                "new", "--type", "bug", "--status", "backlog", "--body", body, &title,
-            ],
-        )?;
-        store.created_issue(crate::limits::clock(&store.connection)?)?;
-        Ok(proposal_handle(std::str::from_utf8(&output)?)?)
-    }
-
     pub(super) fn publish(
         &self,
         store: &Store,
@@ -80,7 +60,13 @@ impl Group {
         let _lock = tracker.lock_mutation()?;
         let handle = match saved {
             Some(id) => id.to_owned(),
-            None => self.find_or_create(store, &tracker, body)?,
+            None => tracker.backlog_bug(
+                store,
+                &self.marker(),
+                &format!("Investigate {} in {}", self.error_type, self.service),
+                body,
+                false,
+            )?,
         };
         let issue = tracker.issue_context(&handle)?;
         ensure!(

@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod orcargo;
+pub(crate) mod probe;
 mod receipts;
 mod rollout;
 #[cfg(test)]

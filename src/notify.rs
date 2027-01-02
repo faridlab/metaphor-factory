@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{LocalLease, NOTICE_VERSION, Store, schema_version};
 use channel::{Channel, MAX_BYTES};
-use facts::Kind;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,7 +187,7 @@ impl Store {
         // Serialize dispatchers only. No SQLite lock is held during delivery.
         let _lease = LocalLease::open(&self.path.canonicalize()?.with_extension("notify.lock"))?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let facts = self.facts()?;
+        let facts = self.facts(clock.now)?;
         let now = clock.now;
         for (key, fact) in &facts {
             tx.execute(
@@ -211,7 +210,7 @@ impl Store {
                 )?;
                 continue;
             };
-            let urgent = matches!(fact.kind, Kind::Stop);
+            let urgent = fact.kind.urgent();
             if !urgent && quiet {
                 continue;
             }
@@ -261,8 +260,11 @@ impl Store {
             } else {
                 tx.execute(
                     "UPDATE notices SET
-                    state=CASE WHEN attempts<3 THEN 'retry' ELSE 'failed' END,
-                    retry_at=CASE WHEN attempts<3 THEN ?2+60 END WHERE id=?1",
+                    state=CASE WHEN attempts<3 OR kind IN ('incident','watch_blind','watch_stopped')
+                        THEN 'retry' ELSE 'failed' END,
+                    retry_at=CASE WHEN attempts<3 THEN ?2+60
+                        WHEN kind IN ('incident','watch_blind','watch_stopped') THEN ?2+600 END
+                    WHERE id=?1",
                     (id, now),
                 )?;
             }

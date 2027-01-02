@@ -31,6 +31,7 @@ const SHIPPED: &[&[u8]] = &[
     include_bytes!("../agents/quality/quality-engineer.json"),
     include_bytes!("../agents/quality/code-reviewer.json"),
     include_bytes!("../agents/operations/release-manager.json"),
+    include_bytes!("../agents/operations/incident-responder.json"),
     include_bytes!("../agents/writing/technical-writer.json"),
 ];
 

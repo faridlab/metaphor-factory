@@ -66,7 +66,7 @@ pub(crate) fn valid_id(value: &str) -> bool {
 }
 
 impl ModelSelection {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         valid_id(&self.provider)
             && self.model != "unknown"
             && (self.model.is_empty() || identifier(&self.model))
