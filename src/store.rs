@@ -1225,8 +1225,7 @@ impl Store {
     }
 
     fn open_read_only(path: &Path, options: OpenFlags) -> Result<Self, StoreError> {
-        let connection =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | options)?;
+        let connection = read_only(path, options)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version = schema_version(&connection)?;
         if !(1..=SCHEMA_VERSION).contains(&version) {
@@ -1887,6 +1886,29 @@ impl Store {
     pub(crate) fn lock_orcargo(&self) -> Result<LocalLease, StoreError> {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         LocalLease::open(&path.with_extension("orcargo.lock"))
+    }
+}
+
+/// Open for reading, also when the last writer was killed during a commit.
+///
+/// `SQLite` must then roll back the interrupted transaction first, and a
+/// read-only connection cannot. Without this step a stopped run could be
+/// neither shown nor resumed until another command happened to write.
+pub(crate) fn read_only(path: &Path, options: OpenFlags) -> rusqlite::Result<Connection> {
+    let open = |mode| -> rusqlite::Result<Connection> {
+        let connection = Connection::open_with_flags(path, mode | options)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        schema_version(&connection)?;
+        Ok(connection)
+    };
+    match open(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.extended_code.get() == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+        {
+            drop(open(OpenFlags::SQLITE_OPEN_READ_WRITE)?);
+            open(OpenFlags::SQLITE_OPEN_READ_ONLY)
+        }
+        result => result,
     }
 }
 

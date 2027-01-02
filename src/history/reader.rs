@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{Row, ZERO, digest, is_hash};
 
 fn read(path: &Path) -> Result<Connection> {
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = crate::store::read_only(path, OpenFlags::empty())?;
     db.execute_batch("BEGIN")?;
     ensure!(
         crate::store::schema_version(&db)? >= crate::store::HISTORY_VERSION,
