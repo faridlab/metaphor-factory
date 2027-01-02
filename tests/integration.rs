@@ -633,6 +633,53 @@ fn check_comments(f: &Fixture, states: &[&str]) -> anyhow::Result<()> {
 }
 
 #[test]
+fn approval_retries_recognize_comments_from_earlier_versions() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let file = f.root.path().join("tracker/comments");
+    let operator = "Fixture /home/private-marker";
+    let db = rusqlite::Connection::open(f.root.path().join("state/factory.sqlite3"))?;
+    let approve = || {
+        // The comment was posted, but the process ended before saving its receipt.
+        db.execute("UPDATE run_coordination SET published_at=NULL", [])?;
+        f.cli(
+            &[
+                "run",
+                "approve",
+                "1",
+                "--revision",
+                &f.revision,
+                "--operator",
+                operator,
+            ],
+            None,
+        )
+    };
+    fs::write(&file, "")?;
+    approve()?;
+    let current = fs::read_to_string(&file)?;
+    assert!(!current.contains("private-marker"));
+    let hidden = current
+        .rsplit_once(" History ")
+        .ok_or_else(|| anyhow::anyhow!("missing history reference"))?
+        .0;
+    let reveal = |text: &str| text.replace("[local detail withheld]", operator);
+    assert_ne!(reveal(&current), current);
+    for earlier in [
+        format!("{hidden}\n"),
+        format!("{}\n", reveal(hidden)),
+        reveal(&current),
+    ] {
+        fs::write(&file, &earlier)?;
+        approve()?;
+        assert_eq!(fs::read_to_string(&file)?, earlier);
+    }
+    fs::write(&file, format!("{hidden} changed\n"))?;
+    approve()?;
+    assert_eq!(fs::read_to_string(&file)?.lines().count(), 2);
+    Ok(())
+}
+
+#[test]
 fn a_history_failure_stops_the_branch_push() -> anyhow::Result<()> {
     let f = Fixture::setup()?;
     let root = f.root.path();
@@ -1264,3 +1311,6 @@ fn unapproved_delivery_is_refused_with_and_without_recheck() -> anyhow::Result<(
     }
     Ok(())
 }
+
+#[path = "fixtures/fallback.rs"]
+mod fallback;

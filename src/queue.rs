@@ -17,6 +17,8 @@ pub struct QueueRequest {
 
 #[derive(Serialize)]
 pub struct QueueItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<crate::stop_reason::Stop>,
     pub run: Run,
     pub dispatched: bool,
     pub current: bool,
@@ -274,6 +276,7 @@ impl Store {
                 .map_or(u32::from(held_revision.is_some()), |review| review.findings);
             decisions.push(Decision {
                 item: QueueItem {
+                    stop: audit.stop,
                     run: audit.run,
                     dispatched: row.get(1)?,
                     current: true,
@@ -648,14 +651,19 @@ impl Store {
             tx.execute("INSERT INTO run_controls(run_id,cancel_operator,requested_at,closed) VALUES(?1,'owner',CURRENT_TIMESTAMP,1)
                 ON CONFLICT(run_id) DO UPDATE SET cancel_operator='owner',requested_at=CURRENT_TIMESTAMP,closed=1",[id.get()])?;
         }
-        self.set_status(id, status)?;
+        self.stop_cancelled(id, status)?;
         tx.commit()?;
         Ok(())
     }
 
     pub(crate) fn finish_result(&self, id: RunId, status: RunStatus) -> Result<(), StoreError> {
         let tx = self.connection.unchecked_transaction()?;
-        self.set_status(id, status)?;
+        if status == RunStatus::Cancelled {
+            self.stop_cancelled(id, status)?;
+        } else {
+            // A published failure keeps its reason. Successful publication clears it.
+            self.set_status(id, status)?;
+        }
         tx.execute("DELETE FROM held_results WHERE run_id=?1", [id.get()])?;
         tx.commit()?;
         Ok(())
@@ -668,7 +676,9 @@ impl Store {
     pub fn pending_failure(&self, id: RunId) -> Result<bool, StoreError> {
         if self.held_result(id)? {
             return Ok(self.connection.query_row(
-                "SELECT status IN ('cancelled','needs_input') FROM held_results WHERE run_id=?1",
+                "SELECT status IN ('cancelled','needs_input','failed','gate_held','not_reproduced')
+                 AND NOT EXISTS (SELECT 1 FROM queue_entries WHERE run_id=?1 AND hold_reason='dit_claim_lost')
+                 FROM held_results WHERE run_id=?1",
                 [id.get()],
                 |row| row.get(0),
             )?);
@@ -740,6 +750,7 @@ impl Store {
                     && audit.run.status == RunStatus::TrackerHeld
                     && self.pending_failure(audit.run.id)?;
                 Ok(QueueItem {
+                    stop: audit.stop,
                     run: audit.run,
                     dispatched,
                     current,
@@ -858,7 +869,7 @@ impl Store {
     pub(crate) fn defer_unclaimed(&self, run: RunId, reason: &str) -> Result<(), StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if self.cancel_requested(run)? {
-            self.set_status(run, RunStatus::Cancelled)?;
+            self.stop_cancelled(run, RunStatus::Cancelled)?;
         } else {
             tx.execute(
                 "UPDATE queue_entries SET dispatched = 0, hold_reason = ?2 WHERE run_id = ?1",

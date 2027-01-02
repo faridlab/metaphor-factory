@@ -153,6 +153,39 @@ Factory enforces shared counts such as `rust-build` on the host. The plan
 shows `gate_isolation`, any local `slot` and the named `gate_resources` for
 each gate that requests them.
 
+### Secret-like variables
+
+A host gate can list an exact name such as `TEST_TOKEN` in `allow_sensitive`
+to receive a shell variable whose name would otherwise be withheld. List the
+name in the same gate's `environment_variables`. Use distinct shell variable
+names with the same case as in the shell. The exception applies only to that
+gate. Container gates and private `security.v1` checks refuse the option.
+
+Factory checks `allow_sensitive` names case-insensitively and refuses the
+following names.
+
+- Claude and Codex adapter sign-in settings and names containing `ANTHROPIC`,
+  `CLAUDE`, `OPENAI`, `CODEX` or `PRIVATE_KEY`.
+- Names starting with `GEMINI_`, `MISTRAL_`, `GROQ_`, `OPENROUTER_`, `ZAI_`,
+  `ZHIPU_`, `XAI_`, `DEEPSEEK_`, `COHERE_`, `TOGETHER_`, `HF_` or `HUGGING`.
+- Names starting with `AWS_`, `AZURE_`, `GOOGLE_`, `GCP_`, `GCLOUD_`,
+  `CLOUDFLARE_`, `DIGITALOCEAN_`, `CF_`, `ARM_`, `ALIBABA_`, `ALICLOUD_`,
+  `OCI_`, `HCLOUD_`, `VERCEL_`, `NETLIFY_`, `HEROKU_`, `GITHUB_`, `GH_`,
+  `GITLAB_`, `BITBUCKET_`, `GITEA_` or `FORGEJO_`.
+- The exact names `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `SSH_AUTH_SOCK`,
+  `SSH_ASKPASS` and `GIT_ASKPASS`.
+
+This list covers known names. Factory accepts a credential under another
+name, such as `DATABASE_URL` with a password or `APP_TOKEN`. The operator
+decides whether to name it in `allow_sensitive`.
+
+The plan lists the allowed names and warns that the gate receives those
+secret-like variables when present. The gate receipt lists forwarded names in
+`environment_variables`. Factory masks exact value lines of 8 bytes or more
+in gate output and diagnostics. It does not search for a line shorter than
+8 bytes, even if the full value is longer. Masking of credential assignments
+such as `TEST_TOKEN=7` still applies.
+
 ## Operator limits
 
 Set shared gate limits under `resource_limits`. Use the same settings for all

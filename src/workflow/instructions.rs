@@ -61,6 +61,7 @@ pub(super) fn preflight(store: &Store, input: &Inputs<'_>) -> Result<(), Workflo
         return Ok(());
     };
     let mut source = context::Source::new(input.source, input.scope, input.expected_base.as_str());
+    source.write_scope = Some(input.policy.write_scope(input.source)?);
     source.limits = Some(limits);
     let mut snapshot = context::implementation_with_feedback(&source, "", None, None, 0)?.snapshot;
     store.apply_instruction_decisions(input.source, &mut snapshot)?;

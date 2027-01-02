@@ -10,7 +10,7 @@ metaphor-factory audit verify --reference "$REFERENCE"
 metaphor-factory audit export > history.jsonl
 ```
 
-An approval or pull request comment ends with ` History SEQ:HASH.` Copy just the decimal number, colon and 64 lowercase hex digits into `REFERENCE`. Use a tracker copy you trust independently of the run database. Repeat `--reference` to compare several comments. Factory adds this suffix to the existing comment. Local and shared tracker retries recognize an exact trimmed line with or without this suffix. They leave an old reference in place.
+An approval or pull request comment ends with ` History SEQ:HASH.` Copy just the decimal number, colon and 64 lowercase hex digits into `REFERENCE`. Use a tracker copy you trust independently of the run database. Repeat `--reference` to compare several comments. Factory adds this suffix to the existing comment. Local and shared tracker retries recognize an exact trimmed line with or without this suffix. They leave an old reference in place. A retry also recognizes an approval comment posted before local paths were hidden.
 
 Verification reads a single snapshot and prints JSON. Check `state`, `entries`, `newest` (sequence and hash), `first_wrong` (sequence and problem), `unfinished`, `unwritten_refusals` and `removed_details`. The `not_detected` field explains the limit of the check.
 
@@ -40,8 +40,9 @@ Database decisions and their entries commit or roll back together. Identical ret
 | Action codes | What Factory records |
 | --- | --- |
 | `history-started` | Start of coverage |
-| `policy-change`, `configuration-change`, `enrolment-change` | First observed digest and subsequent changes at direct, queued and resumed execution. Policy comparison uses the workspace and project. Configuration and approval enrolment are compared per file using a short SHA-256 identifier for the path. An unavailable configured enrolment file has a distinct marker. |
+| `policy-change`, `configuration-change`, `enrolment-change` | First observed digest and subsequent changes at direct, queued and resumed execution. Policy comparison uses the workspace and project. Configuration and approval enrolment are compared per file using a short SHA-256 identifier for the path. An unavailable configured enrolment file has a distinct marker. The policy digest covers the whole file, including sensitive variables allowed for a gate. |
 | `finding`, `technical-plan`, `instruction-decision`, `owner-answer` | Acceptance or rejection of a finding, plan approval or rejection, instruction choice and answer to a batch of questions |
+| `provider-switch` | Automatic change to an approved [substitute provider](provider-fallback.md), committed with the switch itself. The reason is public. The role and both provider names are private details. A switch of both roles adds two entries. |
 | `overlap-exception`, `priority-override`, `out-of-order` | Permission to overlap reviewed work, dispatch despite the decision limit or deliver ahead of an earlier approval |
 | `report-decision`, `report-answer`, `removal-approval` | Architecture decision, product answers and approval, rewrite list approval and authorization of a removal run |
 | `run-approval`, `approval-key` | Reviewed revision, policy and private attribution including method, key and statement digest when available. Key creation has its own result. |
@@ -58,7 +59,7 @@ Database decisions and their entries commit or roll back together. Identical ret
 
 An emergency stop writes the flag first and attempts worker cleanup before accessing history. It tries to record the stop even when cleanup reports an error. A locked database cannot delay worker shutdown. A manual stop warns if history cannot be written, including before a database exists. Automatic stops can occur within another transaction. Factory records a missing stop when it next sees the flag at execution or confirmed restart. Only the confirmed restart records the start and then clears the flag. A queue start cannot clear it.
 
-Ordinary registration, claim maintenance, provider calls, gates and review progress remain in the run records. Reports, previews, weekly checks, release preparation and verification have separate evidence. Viewing a record, previewing a share or cleanup, and listing deployments due for practice grant no authority. These operations do not add chain entries. The chain does not monitor file edits between runs, direct tracker or Git changes, or actions outside Factory.
+Ordinary registration, claim maintenance, provider calls, gates and review progress remain in the run records. Reports, previews, weekly checks, release preparation and verification have separate evidence. Stop reasons are run records too, because they grant no authority. Viewing a record, previewing a share or cleanup, and listing deployments due for practice grant no authority. These operations do not add chain entries. The chain does not monitor file edits between runs, direct tracker or Git changes, or actions outside Factory.
 
 ## Refusals and failures
 

@@ -342,6 +342,7 @@ impl Store {
                 body.push_str("\n\n");
                 body.push_str(&safe_markdown(&notice));
             }
+            self.disclose_switches(run, &mut body)?;
             if let Some(record) = &proof {
                 record.append(&mut body);
             }
@@ -408,6 +409,18 @@ impl Store {
         };
         receipt.save(artifacts)
     }
+
+    fn disclose_switches(&self, run: RunId, body: &mut String) -> Result<(), IntegrationError> {
+        for change in crate::workflow::fallback::switches(&self.connection, run)? {
+            body.push_str("\n\n");
+            body.push_str(&safe_markdown(&format!(
+                "Provider switch for {}",
+                change.summary()
+            )));
+        }
+        Ok(())
+    }
+
     fn record_merged_pr(
         &self,
         approved: &ApprovedRun,

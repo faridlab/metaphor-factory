@@ -283,12 +283,18 @@ pub(crate) fn clock(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row("SELECT unixepoch()", [], |row| row.get(0))
 }
 
-pub(crate) fn backoff(db: &Connection, provider: &str, now: i64) -> rusqlite::Result<()> {
+pub(crate) fn backoff(
+    db: &Connection,
+    provider: &str,
+    now: i64,
+    at_least: u32,
+) -> rusqlite::Result<()> {
+    let first = at_least.clamp(5, crate::outage::MAX_PAUSE);
     db.execute(
-        "INSERT INTO provider_pauses(provider,seconds,until_time) VALUES(?1,5,?2+5)
-        ON CONFLICT(provider) DO UPDATE SET seconds=min(300,seconds*2),
-        until_time=max(until_time,?2+min(300,seconds*2))",
-        (provider, now),
+        "INSERT INTO provider_pauses(provider,seconds,until_time) VALUES(?1,?3,?2+?3)
+        ON CONFLICT(provider) DO UPDATE SET seconds=min(?4,max(?3,seconds*2)),
+        until_time=max(until_time,?2+min(?4,max(?3,seconds*2)))",
+        (provider, now, first, crate::outage::MAX_PAUSE),
     )?;
     Ok(())
 }
@@ -345,6 +351,11 @@ impl Store {
     }
 
     pub(crate) fn record_limit_hold(&self, id: RunId, reason: &str) -> rusqlite::Result<()> {
+        let tx = self
+            .connection
+            .is_autocommit()
+            .then(|| self.connection.unchecked_transaction())
+            .transpose()?;
         self.connection.execute(
             "INSERT INTO limit_holds(run_id,reason) VALUES(?1,?2)
              ON CONFLICT(run_id) DO UPDATE SET reason=excluded.reason,released=0",
@@ -352,15 +363,21 @@ impl Store {
         )?;
         // Low-level executions have no workflow finalizer. In a workflow,
         // publication and worker cleanup still determine the final status.
-        self.connection.execute(
+        if self.connection.execute(
             "UPDATE runs SET status='gate_held' WHERE id=?1 AND status='registered'",
             [id.get()],
-        )?;
+        )? == 1
+        {
+            self.limit_stop(id)?;
+        }
         self.connection.execute(
             "INSERT INTO run_controls(run_id,waiting_since) VALUES(?1,CURRENT_TIMESTAMP)
              ON CONFLICT(run_id) DO UPDATE SET waiting_since=CURRENT_TIMESTAMP",
             [id.get()],
         )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(())
     }
 

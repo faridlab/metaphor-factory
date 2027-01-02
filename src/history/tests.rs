@@ -1,5 +1,8 @@
 use super::*;
-use crate::store::{PRESENCE_VERSION, SCHEMA_VERSION, Store, schema_version};
+use crate::run::RunStatus;
+use crate::store::{
+    PRESENCE_VERSION, SCHEMA_VERSION, STOP_VERSION, SWITCH_VERSION, Store, schema_version,
+};
 use anyhow::Result;
 use serde_json::json;
 use std::path::Path;
@@ -33,28 +36,94 @@ fn documented_hash() {
 
 #[test]
 fn migration_and_old_reader() -> Result<()> {
+    for version in [PRESENCE_VERSION, SWITCH_VERSION, STOP_VERSION] {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("runs.db");
+        let Store { connection: db, .. } = Store::open_for_write(&file)?;
+        assert_eq!(latest(&db)?.seq, 1);
+        assert_eq!(latest(&db)?.reason, "new-database");
+        db.execute_batch(
+            "INSERT INTO runs VALUES(1,'tracker',1,'failed');
+            DROP TABLE history_details; DROP TABLE history_entries; DROP TABLE history_refusals;",
+        )?;
+        if version < STOP_VERSION {
+            db.execute_batch("DROP TRIGGER clear_run_stop; DROP TABLE run_stops")?;
+        } else {
+            db.execute_batch(
+                "INSERT INTO run_stops(run_id,code,reason) VALUES(1,'gate','A required gate failed.')",
+            )?;
+        }
+        if version < SWITCH_VERSION {
+            db.execute_batch("DROP TABLE provider_switches")?;
+        } else {
+            db.execute_batch(
+                "INSERT INTO provider_switches(run_id,role,from_provider,to_provider,reason)
+                 VALUES(1,'implement','writer','next-writer','unavailable')",
+            )?;
+        }
+        db.pragma_update(None, "user_version", version)?;
+        assert!(
+            verify(&file, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("history")
+        );
+        failed_command(&file, "cancel", None, &anyhow::anyhow!("unavailable"));
+        assert_eq!(schema_version(&db)?, version);
+        Store::open_for_write(&file)?;
+        assert_eq!(schema_version(&db)?, SCHEMA_VERSION);
+        assert_eq!(latest(&db)?.reason, "earlier-actions-not-covered");
+        // Earlier switches stay in their own table. They do not become entries.
+        assert_eq!(verify(&file, &[])?["entries"], 1);
+        for (table, introduced) in [
+            ("provider_switches", SWITCH_VERSION),
+            ("run_stops", STOP_VERSION),
+        ] {
+            let rows: u32 =
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+            assert_eq!(rows, u32::from(version >= introduced), "{version} {table}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stop_reasons_and_entries_share_transactions() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let file = root.path().join("runs.db");
-    let Store { connection: db, .. } = Store::open_for_write(&file)?;
-    assert_eq!(latest(&db)?.seq, 1);
-    assert_eq!(latest(&db)?.reason, "new-database");
-    db.execute_batch(
-        "INSERT INTO runs VALUES(1,'tracker',1,'registered');
-        DROP TABLE history_details; DROP TABLE history_entries; DROP TABLE history_refusals;",
+    let file = root.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&file)?;
+    let id = store
+        .register(crate::run::TaskRef::new("example".into(), 1.try_into()?)?)?
+        .id;
+    let db = &store.connection;
+    let codes = || -> Result<Vec<String>> {
+        Ok(db
+            .prepare("SELECT code FROM run_stops")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let tx = immediate(db)?;
+    append(&tx, &sample())?;
+    store.stop_cancelled(id, RunStatus::Cancelled)?;
+    tx.rollback()?;
+    assert_eq!(codes()?.len(), 0);
+    assert_eq!(latest(db)?.seq, 1);
+    let tx = immediate(db)?;
+    store.stop_cancelled(id, RunStatus::Interrupted)?;
+    append(&tx, &sample())?;
+    tx.commit()?;
+    assert_eq!(codes()?.len(), 1);
+    assert_eq!(latest(db)?.seq, 2);
+    db.execute(
+        "INSERT INTO attempts(run_id,status,role) VALUES(?,'running','implement')",
+        [id.get()],
     )?;
-    db.pragma_update(None, "user_version", PRESENCE_VERSION)?;
-    assert!(
-        verify(&file, &[])
-            .unwrap_err()
-            .to_string()
-            .contains("history")
-    );
-    failed_command(&file, "cancel", None, &anyhow::anyhow!("unavailable"));
-    assert_eq!(schema_version(&db)?, PRESENCE_VERSION);
-    Store::open_for_write(&file)?;
-    assert_eq!(schema_version(&db)?, SCHEMA_VERSION);
-    assert_eq!(latest(&db)?.reason, "earlier-actions-not-covered");
-    assert_eq!(verify(&file, &[])?["entries"], 1);
+    // Recovery updates attempts and the run in its own transactions between two entries.
+    store.confirm_stopped(id)?;
+    assert_eq!(codes()?.len(), 0);
+    assert_eq!(latest(db)?.seq, 4);
+    assert_eq!(latest(db)?.decision, "succeeded");
+    assert_eq!(verify(&file, &[])?["state"], "intact");
     Ok(())
 }
 

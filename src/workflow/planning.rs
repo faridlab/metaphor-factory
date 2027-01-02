@@ -328,18 +328,28 @@ impl Store {
             .is_some_and(|plan| plan.decision == "pending"))
     }
 
-    pub(super) fn hold_question(&self, run: RunId, status: RunStatus) -> Result<(), StoreError> {
+    pub(super) fn hold_question(
+        &self,
+        run: RunId,
+        status: RunStatus,
+        reason: Option<(&WorkflowError, super::Scanner<'_>)>,
+    ) -> Result<(), StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if self.cancel_requested(run)? {
-            self.set_status(run, RunStatus::Cancelled)?;
+            self.stop_cancelled(run, RunStatus::Cancelled)?;
             tx.commit()?;
             return Err(StoreError::Execution(
                 crate::supervisor::ExecutionError::Cancelled,
             ));
         }
-        self.set_status(run, status)?;
+        if let Some((error, scanner)) = reason {
+            self.stop_with_error(run, status, error, scanner)?;
+        } else {
+            // Publishing a held question preserves the original stop.
+            self.set_status(run, status)?;
+        }
         tx.execute(
-            "DELETE FROM held_results WHERE run_id=?1 AND status='needs_input'",
+            "DELETE FROM held_results WHERE run_id=?1 AND status IN ('needs_input','gate_held')",
             [run.get()],
         )?;
         self.record_wait(run, Some("question"))?;
@@ -407,7 +417,7 @@ impl Store {
         if approve {
             self.restart_dispatch(run)?;
         } else {
-            self.set_status(run, RunStatus::Cancelled)?;
+            self.stop_cancelled(run, RunStatus::Cancelled)?;
             self.record_wait(run, None)?;
             tx.execute(
                 "UPDATE queue_entries SET hold_reason=NULL WHERE run_id=?1",

@@ -88,7 +88,7 @@ impl Helper {
             Some(0) => {
                 serde_json::from_slice(&output.stdout).context("invalid presence helper response")
             }
-            Some(1) => bail!(crate::history::Refused::Confirmation(
+            Some(1) => bail!(super::Refused(
                 "Touch ID not confirmed. Approve again at the terminal"
             )),
             Some(2) => bail!(

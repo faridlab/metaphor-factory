@@ -37,6 +37,9 @@ pub(super) fn classify(error: &anyhow::Error) -> Option<&'static str> {
     if let Some(reason) = error.downcast_ref::<Refused>() {
         return Some(reason.code());
     }
+    if error.is::<crate::presence::Refused>() {
+        return Some("confirmation");
+    }
     error.chain().find_map(cause)
 }
 

@@ -155,6 +155,31 @@ pub(crate) fn control(db: &Connection, action: &'static str, data: Value) -> Res
     append(db, &event)
 }
 
+/// A substitute changes who does the work, so it belongs to the chain
+/// although Factory chooses it from the approved list.
+pub(crate) fn switch(
+    db: &Connection,
+    id: RunId,
+    revision: &str,
+    policy: &str,
+    change: [&str; 4],
+) -> Result<()> {
+    let [role, from, to, reason] = change;
+    let mut event = Entry::run("provider-switch", id)
+        .revision(revision)
+        .policy(policy)
+        .details(json!({"role":role,"from":from,"to":to}));
+    event.actor = "factory";
+    event.reason = match reason {
+        "not_installed" => "not-installed",
+        "signed_out" => "signed-out",
+        "rate_limited" => "rate-limited",
+        "review_independence" => "review-independence",
+        _ => "unavailable",
+    };
+    append(db, &event)
+}
+
 pub(crate) fn delivery<T, E: From<rusqlite::Error>>(
     store: &Store,
     id: RunId,

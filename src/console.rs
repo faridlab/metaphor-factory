@@ -391,17 +391,35 @@ fn show_preview(store: &Store, id: RunId, out: &mut impl Write) -> anyhow::Resul
     Ok(())
 }
 
-fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
-    let store = Store::open_for_read(&config.database_path())?;
-    let audit = config.audit(&store, id)?;
+fn show_switches(
+    audit: &metaphor_factory::audit::RunAudit,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    for change in &audit.provider_switches {
+        writeln!(out, "{}", printable(&change.summary()))?;
+    }
+    Ok(())
+}
+
+fn show_status(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "Run {}  {}  DIT {} #{}",
-        id.get(),
+        audit.run.id.get(),
         audit.run.status.as_str(),
         audit.run.task.tracker(),
         audit.run.task.issue()
     )?;
+    if let Some(stop) = &audit.stop {
+        writeln!(out, "{}", printable(&stop.to_string()))?;
+    }
+    Ok(())
+}
+
+fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
+    let store = Store::open_for_read(&config.database_path())?;
+    let audit = config.audit(&store, id)?;
+    show_status(&audit, out)?;
     show_overlap(config, &store, Some(id), out)?;
     if let Some(slot) = &audit.slot {
         show_slot(slot, out)?;
@@ -417,6 +435,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_attempt(out, attempt)?;
         show_usage(out, attempt)?;
     }
+    show_switches(&audit, out)?;
     if let Some(review) = &audit.review {
         if let Some(notice) = &review.same_adapter_review {
             writeln!(out, "{}", printable(notice))?;
@@ -869,8 +888,19 @@ fn patch(config: &Config, id: RunId, out: &mut impl Write) -> anyhow::Result<()>
                 .downcast_ref::<io::Error>()
                 .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
         {
-            let (round, path) = latest_round_patch(&artifacts)?
-                .ok_or_else(|| anyhow::anyhow!("No patch recorded for run {}.", id.get()))?;
+            let Some((round, path)) = latest_round_patch(&artifacts)? else {
+                let worktree = config
+                    .state_dir()
+                    .join(format!("worktrees/run-{}", id.get()));
+                if worktree.is_dir() {
+                    anyhow::bail!(
+                        "No patch recorded for run {}. Work was not committed. Inspect {}.",
+                        id.get(),
+                        printable(&worktree.display().to_string())
+                    );
+                }
+                anyhow::bail!("No patch recorded for run {}.", id.get());
+            };
             let bytes = fs::read(path)?;
             writeln!(out, "Round {round} patch was not reviewed.")?;
             writeln!(out, "{}", multiline(&String::from_utf8_lossy(&bytes)))?;
@@ -963,6 +993,7 @@ pub(super) fn confirm(
         review.revision == revision,
         "revision does not match recorded review"
     );
+    show_switches(&audit, out)?;
     if !review.criteria.is_empty() {
         show_criteria(&store, id, &audit, out)?;
     }
@@ -1006,9 +1037,13 @@ fn watch(
     loop {
         // Once the worker is done, drain all committed pages before exiting.
         let finished = done.load(Ordering::Acquire);
-        let status = config.audit(&store, id)?.run.status;
+        let audit = config.audit(&store, id)?;
+        let status = audit.run.status;
         if previous != Some(status) {
             writeln!(out, "Run {}  {}", id.get(), status.as_str())?;
+            if let Some(stop) = audit.stop {
+                writeln!(out, "{}", printable(&stop.to_string()))?;
+            }
             previous = Some(status);
         }
         let events = store.events_after(id, after)?;

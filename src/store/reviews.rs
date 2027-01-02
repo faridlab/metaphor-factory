@@ -22,6 +22,7 @@ struct Activity {
     model: Option<String>,
     path: Option<String>,
     usage: Option<Usage>,
+    at_least: u32,
 }
 
 pub(crate) struct Finished {
@@ -60,6 +61,7 @@ impl Job {
                             model: event.model.map(str::to_owned),
                             path: event.path.filter(|p| p.len() <= 4096).map(str::to_owned),
                             usage: event.usage.cloned(),
+                            at_least: event.at_least,
                         });
                     }
                     if forbidden {
@@ -113,7 +115,7 @@ impl Store {
             version,
             invocation,
         };
-        let attempt = self.reserve_call(
+        let (attempt, switched) = self.reserve_call(
             adapter,
             timeout,
             &Redactor::for_process(),
@@ -125,7 +127,9 @@ impl Store {
             invocation: call.invocation,
             decoder,
             timeout,
-            markers: usize::from(call.agent.is_some()) + call.templates.len(),
+            markers: usize::from(switched)
+                + usize::from(call.agent.is_some())
+                + call.templates.len(),
         })
     }
 
@@ -179,6 +183,7 @@ impl Store {
                     model: event.model.as_deref(),
                     path: event.path.as_deref(),
                     usage: event.usage.as_ref(),
+                    at_least: event.at_least,
                 },
             );
             if recorded.is_err() {

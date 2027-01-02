@@ -123,7 +123,11 @@ fn locked_history_and_worker_errors_leave_stop_in_force() -> Result<()> {
             .args(["stop", "--all", "--reason", "maintenance"])
             .output()
     };
-    db.execute_batch("BEGIN IMMEDIATE")?;
+    db.execute_batch(
+        "INSERT INTO runs VALUES(1,'fixture',1,'failed');
+         INSERT INTO run_stops(run_id,code,reason) VALUES(1,'gate','A required gate failed.');
+         BEGIN IMMEDIATE; UPDATE runs SET status='recovered';",
+    )?;
     let output = stop()?;
     assert!(output.status.success());
     assert!(String::from_utf8(output.stderr)?.contains("could not record emergency stop"));
@@ -141,5 +145,7 @@ fn locked_history_and_worker_errors_leave_stop_in_force() -> Result<()> {
         |row| row.get(0),
     )?;
     assert_eq!(recorded, 1);
+    let reason: String = db.query_row("SELECT code FROM run_stops", [], |row| row.get(0))?;
+    assert_eq!(reason, "gate");
     Ok(())
 }

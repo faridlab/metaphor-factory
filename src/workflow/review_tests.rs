@@ -1052,7 +1052,8 @@ fn owner_feedback_and_report_request_do_not_rank_files_or_decisions() -> anyhow:
     let repair = project.repair("\nRepair src/settings.py under ADR-0004")?;
     assert!(repair.prompt.starts_with(&project.prompt));
     assert_eq!(repair.snapshot.decisions[0].id, "ADR-0001");
-    let required = context::implementation(root, scope, base.as_str(), &expanded, None, 0)?;
+    let mut required = context::implementation(root, scope, base.as_str(), &expanded, None, 0)?;
+    crate::scoped_prompt::add(&mut required, "src/ledger.rs");
     let suffix = "x".repeat(MAX_INPUT_BYTES - required.prompt.len());
     let tight = project.repair(&suffix)?;
     assert_eq!(tight.prompt, required.prompt + &suffix);

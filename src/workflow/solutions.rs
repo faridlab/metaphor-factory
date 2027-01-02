@@ -16,6 +16,19 @@ impl Policy {
                 .is_some_and(|c| c.solutions == Some(true))
     }
 
+    pub(super) fn previous_fingerprint(&self) -> String {
+        let extra = [prompts::SOLUTIONS];
+        self.document.prompts.set_digest(
+            self.document.uses_rewrite(),
+            if self.solutions_enabled() {
+                &extra
+            } else {
+                &[]
+            },
+            true,
+        )
+    }
+
     pub(super) fn prompt_fingerprint(&self) -> String {
         let doc = &self.document;
         if self.solutions_enabled() {
@@ -127,6 +140,7 @@ impl Round<'_> {
         base: &Context,
         implementation: bool,
         attempt: u8,
+        step: &super::resume::Progress,
     ) -> Result<(Option<Context>, AttemptKind), WorkflowError> {
         let input = self.input;
         if implementation && input.policy.solutions_enabled() {
@@ -143,11 +157,13 @@ impl Round<'_> {
                 input
                     .scanner()
                     .check("implementation prompt", &context.prompt)?;
+                let name = if step.scope_repair {
+                    format!("solutions-context-scope-{}.json", step.gate_repairs)
+                } else {
+                    format!("solutions-context-{attempt}.json")
+                };
                 super::write_record(
-                    &input
-                        .state_dir
-                        .join(self.directory())
-                        .join(format!("solutions-context-{attempt}.json")),
+                    &input.state_dir.join(self.directory()).join(name),
                     &context.snapshot,
                 )?;
                 return Ok((Some(context), kind));

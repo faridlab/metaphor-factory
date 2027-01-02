@@ -215,17 +215,20 @@ fn run_full(
         }
         result
     })();
-    store.set_status(
-        run,
-        if result
+    if result
+        .as_ref()
+        .is_ok_and(|value| value["status"] == "green")
+    {
+        store.set_status(run, RunStatus::ReportReady)?;
+    } else {
+        let failed = WorkflowError::GateHeld("weekly".into());
+        let error = result
             .as_ref()
-            .is_ok_and(|value| value["status"] == "green")
-        {
-            RunStatus::ReportReady
-        } else {
-            RunStatus::Failed
-        },
-    )?;
+            .err()
+            .and_then(|e| e.downcast_ref::<WorkflowError>())
+            .unwrap_or(&failed);
+        store.stop_with_error(run, RunStatus::Failed, error, job.policy.scanner(job.state))?;
+    }
     result
 }
 

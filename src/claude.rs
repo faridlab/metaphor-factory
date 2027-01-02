@@ -19,6 +19,12 @@ use crate::model_policy::{ModelSelection, Provider};
 use crate::review::ReviewOutput;
 
 const EXECUTABLE: &str = "claude";
+pub(crate) const PROVIDER_ENV: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+];
 const PLAN_SCHEMA: &str = r#"{
     "type":"object","additionalProperties":false,
     "required":["approach","files","reused_code","risks","test_plan","open_questions","estimated_lines"],
@@ -443,6 +449,7 @@ impl Adapter for Claude {
             }
             "system" if subtype == Some("thinking_tokens") => Activity::Thinking.event(None),
             "assistant" if event["error"] == "rate_limit" => Event::RateLimited {
+                at_least: 0,
                 usage: None,
                 terminal: false,
             },
@@ -468,12 +475,14 @@ impl Adapter for Claude {
             "stream_event" => activity(&event["event"]["content_block"]).unwrap_or(Event::Progress),
             "rate_limit_event" if event["rate_limit_info"]["status"] == "rejected" => {
                 Event::RateLimited {
+                    at_least: 0,
                     usage: None,
                     terminal: false,
                 }
             }
             "result" if event["is_error"] == true && event["api_error_status"] == 429 => {
                 Event::RateLimited {
+                    at_least: 0,
                     usage: usage(&event).reported(),
                     terminal: true,
                 }
@@ -711,15 +720,7 @@ fn activity(block: &Value) -> Option<Event> {
 }
 
 fn command(executable: Option<&str>) -> Command {
-    provider_process(
-        executable.unwrap_or(EXECUTABLE),
-        &[
-            "CLAUDE_CONFIG_DIR",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-        ],
-    )
+    provider_process(executable.unwrap_or(EXECUTABLE), PROVIDER_ENV)
 }
 
 #[cfg(test)]

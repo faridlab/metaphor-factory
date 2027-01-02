@@ -28,6 +28,10 @@ pub(crate) use helper::{Helper, Signer};
 pub use proof::{Audit, Check, Details};
 pub(crate) use proof::{Proof, skipped};
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct Refused(pub(crate) &'static str);
+
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum Method {
@@ -325,10 +329,11 @@ pub fn status(settings: Option<&Settings>, database: &Path) -> Result<Value> {
 pub fn confirm_text(expected: &str, out: &mut impl Write) -> Result<()> {
     out.flush()?;
     let mut answer = String::new();
-    io::BufReader::new(io::stdin().lock().take(128)).read_line(&mut answer)?;
+    let bytes = io::BufReader::new(io::stdin().lock().take(128)).read_line(&mut answer)?;
+    ensure!(bytes > 0, "approval was not confirmed");
     ensure!(
         answer.trim_end() == expected,
-        crate::history::Refused::Confirmation("approval was not confirmed")
+        Refused("approval was not confirmed")
     );
     Ok(())
 }

@@ -457,3 +457,28 @@ fn private_file(source: std::io::Error) -> ProviderError {
         source,
     }
 }
+
+#[test]
+fn completion_clears_a_nonterminal_limit() -> anyhow::Result<()> {
+    use crate::outage::Outage;
+
+    let entry: Entry = serde_json::from_str(include_str!("../../docs/opencode.json"))?;
+    let mut adapter = entry.install();
+    // The generic JSON mapping only emits terminal limits.
+    let notice = Event::RateLimited {
+        at_least: 0,
+        usage: None,
+        terminal: false,
+    };
+    adapter
+        .observation
+        .observe(Provider::Generic, "", Some(&notice));
+    assert_eq!(
+        adapter.outage(),
+        Some(Outage::RateLimited { resets_at: None })
+    );
+    adapter.decode(r#"{"type":"text","part":{"text":"ok"}}"#)?;
+    adapter.decode(r#"{"type":"step_finish","part":{"reason":"stop"}}"#)?;
+    assert_eq!(adapter.outage(), None);
+    Ok(())
+}

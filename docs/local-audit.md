@@ -57,13 +57,17 @@ The value is an absolute ceiling. Usage still counts toward everyone else's tota
 
 Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
 
-Structured provider rejections start a shared pause of 5 seconds. Repeated rejections double the pause up to 300 seconds. A successful call after expiry resets it. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
+A provider rate limit during a role or compatibility check pauses every entry using that adapter. The pause starts at 5 seconds and doubles on repeat rejections, up to 300 seconds. A Codex plan or model usage limit, exhausted workspace credits, a workspace spend cap or exhausted API quota starts at 300 seconds.
+
+Codex can report these limits, HTTP 429 or a stream rate limit as plain text in an error or failed turn. Unknown wording stays a failed attempt. Only a [recognized stream delay](provider-fallback.md#rate-limits) in seconds can raise the minimum pause, up to 300 seconds. Codex prints plan clocks in its own local time without a zone. A container may use a different zone, and midnight or daylight saving changes can make the time ambiguous.
+
+A successful call after expiry resets the backoff. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
 
 ## Execution boundaries
 
 - Codex implementation runs with workspace-write and its network tools disabled. Factory separately checks the worktree revision and permitted paths. It uses a dedicated writer lease and one provider execution lock per run, shared by the read-only passes in a review batch.
 - Claude review defaults to restricted mode with tools disabled. The default input includes scoped guidance, the patch and the validated handoff. Only an operator command can create an approval receipt for the exact Git revision and policy.
-- The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Native, Orcargo, and Metaphor completion checks inherit a basic host environment. Additional names are declared separately for each check. Names resembling credentials are withheld even when requested.
+- The provider adapters forward their specific CLI authentication settings and the host settings needed to locate and run the CLIs. Unrelated project variables and the other provider's credential variables stay outside these processes. Native, Orcargo, and Metaphor completion checks inherit a basic host environment. Additional names are declared separately for each check. Factory withholds names resembling credentials unless a host gate explicitly allows an eligible name in `allow_sensitive`. [Gate variables](run-slots.md#gate-variables)
 - Factory consumes native checks and read-only Orcargo health or readiness checks. A project release or production operation follows its existing owner-controlled procedure.
 
 ## Review permissions and evidence

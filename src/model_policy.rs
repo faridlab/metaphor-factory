@@ -113,11 +113,47 @@ impl ProviderSet {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderPolicy {
     pub(crate) current: ProviderSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fallback: Option<Fallback>,
     #[serde(default)]
     pub(crate) allow_same_adapter: bool,
     pub(crate) previous: Option<ProviderSet>,
     #[serde(default = "compatibility_timeout")]
     pub(crate) compatibility_timeout_seconds: u64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Fallback {
+    #[serde(default)]
+    pub implement: Vec<ModelSelection>,
+    #[serde(default)]
+    pub review: Vec<ModelSelection>,
+    #[serde(default = "default_wait")]
+    pub rate_limit_wait_seconds: u32,
+}
+
+fn default_wait() -> u32 {
+    300
+}
+
+impl Fallback {
+    fn valid(&self, first: &ProviderSet) -> bool {
+        self.rate_limit_wait_seconds <= 604_800
+            && !(self.implement.is_empty() && self.review.is_empty())
+            && [
+                (&self.implement, &first.implement),
+                (&self.review, &first.review),
+            ]
+            .into_iter()
+            .all(|(list, current)| {
+                let mut ids = std::collections::BTreeSet::from([&current.provider]);
+                list.len() <= 4
+                    && list
+                        .iter()
+                        .all(|choice| choice.valid() && ids.insert(&choice.provider))
+            })
+    }
 }
 
 fn compatibility_timeout() -> u64 {
@@ -126,7 +162,22 @@ fn compatibility_timeout() -> u64 {
 
 impl ProviderPolicy {
     pub(crate) fn valid(&self) -> bool {
-        self.current.valid() && self.previous.as_ref().is_none_or(ProviderSet::valid)
+        self.current.valid()
+            && self.previous.as_ref().is_none_or(ProviderSet::valid)
+            && self
+                .fallback
+                .as_ref()
+                .is_none_or(|f| f.valid(&self.current))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn independent(
+        &self,
+        (writer, implement): (&ModelSelection, Provider),
+        (reader, review): (&ModelSelection, Provider),
+    ) -> bool {
+        writer.provider != reader.provider
+            && (implement != review || (self.allow_same_adapter && writer.model != reader.model))
     }
 
     #[cfg(unix)]
@@ -135,10 +186,10 @@ impl ProviderPolicy {
         implement: Provider,
         review: Provider,
     ) -> Result<(), WorkflowError> {
-        if implement == review
-            && (!self.allow_same_adapter
-                || self.current.implement.model == self.current.review.model)
-        {
+        if !self.independent(
+            (&self.current.implement, implement),
+            (&self.current.review, review),
+        ) {
             return Err(WorkflowError::ReviewIndependence);
         }
         Ok(())
@@ -160,29 +211,36 @@ impl ProviderPolicy {
             db.check_providers_available([implementer.provider(), reviewer.provider()])?;
         }
 
-        for (adapter, role) in [
-            (implementer as &dyn Adapter, Role::Implement),
-            (reviewer as &dyn Adapter, Role::Review),
-        ] {
+        let probe = |adapter: &dyn Adapter, role| {
             let selection = self.current.selection(role);
-            let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel)
+            let caps = crate::provider::probe_for_run(adapter, timeout, cancel)
                 .map_err(ProviderCompatibility)?;
-            capabilities
-                .require(role)
-                .and_then(|()| selection.check_version(&capabilities.version))
+            caps.require(role)
+                .and_then(|()| selection.check_version(&caps.version))
                 .map_err(|error| match error {
                     ProviderError::AuthenticationUnavailable => {
                         ProviderCompatibility(selection.failure("sign-in required"))
                     }
                     other => ProviderCompatibility(other.into()),
                 })?;
-        }
+            Ok::<_, WorkflowError>(
+                self.fallback.is_none()
+                    || caps.authentication == crate::provider::AuthStatus::ReportedAvailable,
+            )
+        };
+        let cacheable = [
+            probe(implementer, Role::Implement)?,
+            probe(reviewer, Role::Review)?,
+        ];
         let fixture = tempfile::tempdir()?;
         let mut passed = Vec::new();
-        for (adapter, role) in [
+        for ((adapter, role), use_cache) in [
             (implementer as &mut dyn Adapter, Role::Implement),
             (reviewer as &mut dyn Adapter, Role::Review),
-        ] {
+        ]
+        .into_iter()
+        .zip(cacheable)
+        {
             verify_claim()?;
             crate::safety::begin_provider(adapter)?;
             let selection = self.current.selection(role);
@@ -196,6 +254,7 @@ impl ProviderPolicy {
                 .map_err(|error| ProviderCompatibility(error.into()))?;
             let key = store.and_then(|_| selection.cache_key(adapter, &invocation, role));
             if let (Some(db), Some(profile)) = (store, &key)
+                && use_cache
                 && cached(db, profile)?
             {
                 continue;
@@ -277,7 +336,7 @@ fn check_unmetered(
                 limited = true;
                 let db = &db.connection;
                 crate::limits::clock(db)
-                    .and_then(|now| crate::limits::backoff(db, provider, now))
+                    .and_then(|now| crate::limits::backoff(db, provider, now, event.at_least))
                     .map_err(|error| ExecutionError::Record(Box::new(error)))?;
             }
             Ok(())

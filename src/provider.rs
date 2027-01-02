@@ -363,6 +363,7 @@ pub enum Event {
     RateLimited {
         usage: Option<Usage>,
         terminal: bool,
+        at_least: u32,
     },
     Failed {
         #[serde(default)]
@@ -450,6 +451,12 @@ pub struct AttemptFiles {
 }
 
 pub trait Adapter {
+    fn outage(&self) -> Option<crate::outage::Outage> {
+        None
+    }
+
+    fn clear_outage(&self) {}
+
     /// Check resources immediately before spawn and transfer private input files.
     ///
     /// # Errors
@@ -716,6 +723,7 @@ impl Stream {
                 | Event::RateLimited {
                     usage,
                     terminal: true,
+                    ..
                 },
             ) => {
                 *self = Self::Failed {

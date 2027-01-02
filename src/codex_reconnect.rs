@@ -18,16 +18,7 @@ pub(super) fn notice(event: &Value) -> Option<&str> {
     let known = if counter == "waiting for network" {
         detail.starts_with("Connection failed: ")
     } else {
-        let (attempt, limit) = counter.split_once('/')?;
-        if !attempt
-            .bytes()
-            .chain(limit.bytes())
-            .all(|byte| byte.is_ascii_digit())
-        {
-            return None;
-        }
-        let attempt: u32 = attempt.parse().ok()?;
-        if !(1..=limit.parse().ok()?).contains(&attempt) {
+        if !crate::outage::retry_count(counter) {
             return None;
         }
         detail.starts_with("stream disconnected before completion: ")

@@ -94,7 +94,7 @@ pub(super) struct Report {
 }
 
 fn unproven(reason: &str) -> WorkflowError {
-    WorkflowError::GateHeld(format!("fault not proven: {reason}"))
+    WorkflowError::GateHeld(format!("{}{reason}", crate::stop_reason::gate::UNPROVEN))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(

@@ -100,6 +100,11 @@ impl Settings {
             Scanner::default().check("route override", &owner.reason)?;
         }
         for profile in [&self.economy, &self.balanced, &self.quality] {
+            if profile.providers.fallback.is_some() {
+                return Err(WorkflowError::Catalogue(
+                    "routing profiles cannot contain providers.fallback",
+                ));
+            }
             if !profile.providers.valid()
                 || !(1..=3600).contains(&profile.providers.compatibility_timeout_seconds)
                 || profile
