@@ -972,7 +972,7 @@ fn agents(h: &mut Html, config: &Config, path: &Path) {
     h.note("Availability unknown. The console does not start providers.");
     h.table(&["Provider", "Adapter", "Implementation", "Review"]);
     for entry in config.providers.entries() {
-        let provider = entry.install();
+        let provider = entry.install(&metaphor_factory::spaces::Account::default());
         let role = |role| {
             if provider.supports_role(role) {
                 "allowed"
@@ -1055,7 +1055,10 @@ fn limits(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
     h.heading("Provider budgets");
     budgets(h, &config.provider_limits)?;
     for entry in config.providers.entries() {
-        if let Some(extra) = entry.install().extra_limits() {
+        if let Some(extra) = entry
+            .install(&metaphor_factory::spaces::Account::default())
+            .extra_limits()
+        {
             h.heading(&entry.id);
             budgets(h, extra)?;
         }

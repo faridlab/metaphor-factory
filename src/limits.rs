@@ -430,12 +430,25 @@ impl Store {
         &self,
         adapters: [Option<crate::model_policy::Provider>; 2],
     ) -> Result<(), StoreError> {
+        self.check_accounts(adapters.map(|a| {
+            (
+                a,
+                a.map_or("unknown", crate::model_policy::Provider::as_str),
+            )
+        }))
+    }
+
+    pub(crate) fn check_accounts(
+        &self,
+        adapters: [(Option<crate::model_policy::Provider>, &str); 2],
+    ) -> Result<(), StoreError> {
         let now = clock(&self.connection)?;
         // IDs using one adapter share the signed-in account and its rate limit.
         // Switching models or registry entries must never bypass a pause.
-        for adapter in adapters.into_iter().flatten() {
+        for (kind, account) in adapters {
+            let Some(adapter) = kind else { continue };
             check_usage(Some(adapter), &self.limits)?;
-            self.check_pause(adapter.as_str(), now)?;
+            self.check_pause(account, now)?;
         }
         Ok(())
     }
@@ -548,7 +561,7 @@ impl Store {
     ) -> Result<Transaction<'_>, StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let now = clock(&tx)?;
-        let account = adapter.adapter_name();
+        let account = adapter.account();
         self.check_pause(account, now)?;
         let global = (!self.limits.is_empty())
             .then(|| self.effective_limits(id))

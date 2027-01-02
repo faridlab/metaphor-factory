@@ -243,6 +243,7 @@ fn watcher_to_measured_recovery_and_local_merge() -> Result<()> {
     let start = race_after_failed_registration(&f)?;
     let show = || f.cli(&["hotfix", "show", "1"], None);
     stopped_queue(&f)?;
+    let _private = private_providers(&f)?;
     assert_eq!(start["next_patch"], "1.1.1");
     assert_eq!(start["base"], installed);
     let result = f.cli(&["queue", "work"], None)?;
@@ -549,6 +550,7 @@ fn approve_and_deliver(f: &Fixture, run: &str, revision: &str) -> Result<()> {
 fn terminal(root: &Path, value: &str, args: &[&str]) -> Result<()> {
     let result = Command::new("python3")
         .current_dir(root)
+        .env("HOME", root)
         .args([
             "-c",
             r"
@@ -574,4 +576,37 @@ if p.returncode:
         String::from_utf8_lossy(&result.stderr)
     );
     Ok(())
+}
+
+// Repair the queued run's sign-in after registration. Both roles must pick up the change.
+fn private_providers(f: &Fixture) -> Result<tempfile::TempDir> {
+    use super::fallback::sign_ins;
+    let root = f.root.path();
+    let folder = sign_ins::private_folder(root, false)?;
+    sign_ins::register(f)?;
+    for (program, checks) in [
+        (
+            "codex",
+            r#"test "$CODEX_HOME" = "$expected/codex"
+test "$1" = -c && test "$2" = 'cli_auth_credentials_store="file"' || exit 1
+shift 2"#,
+        ),
+        (
+            "claude",
+            r#"test "$CLAUDE_CONFIG_DIR" = "$expected/claude"
+test "$ANTHROPIC_CONFIG_DIR" = "$expected/anthropic""#,
+        ),
+    ] {
+        let script = fs::read_to_string(root.join(program))?;
+        let guard = format!(
+            r#"#!/bin/sh
+set -e
+expected=$(cat "$(dirname "$0")/expected")
+test -z "$OPENAI_API_KEY$CODEX_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN$GH_TOKEN$SSH_AUTH_SOCK"
+{checks}
+set +e"#
+        );
+        install(root, program, &script.replacen("#!/bin/sh", &guard, 1))?;
+    }
+    Ok(folder)
 }

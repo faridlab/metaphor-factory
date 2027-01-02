@@ -323,7 +323,9 @@ fn ordinary_policy_has_identical_prompts_and_arguments_after_import() -> Result<
                 checkout: &repo,
                 prompt: &prompt,
             };
-            let invocation = entry.install().prepare_probed(&request, None, false)?;
+            let invocation = entry
+                .install(&crate::spaces::Account::default())
+                .prepare_probed(&request, None, false)?;
             let args = invocation
                 .command
                 .get_args()

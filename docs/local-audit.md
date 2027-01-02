@@ -48,7 +48,7 @@ Each scope accepts any combination of the fields above and `sessions`, the maxim
 
 The approved workflow policy still sets `timeout_seconds`, retries through `attempts`, and gate repairs through `remediation.gate_attempts`. Those settings depend on the task. A shared allowance must cover different policies, including successive runs on the same issue. Changing an operator limit leaves the policy digest intact. The worker's `--jobs` and repository writer lease still bound simultaneous work.
 
-- A run covers all its provider attempts, including retries, repairs and independent review. With limits enabled, uncached synthetic model calls made by the workflow count too. Local installation and sign-in probes consume no attempt. Standalone `check-providers` runs outside a workflow and has no run or state database.
+- A run covers all its provider attempts, including retries, repairs and independent review. With limits enabled, uncached synthetic model calls made by the workflow count too. Local installation and sign-in probes consume no attempt. Standalone `check-providers` runs outside a workflow and reads the registry only when selecting a space.
 - An issue combines the tracker name and issue number across runs. A project uses the same hashed source root as `console usage`. These scopes cover retained local history. Attempts from before project telemetry have no project key.
 - A day spans local midnight to the next local midnight on the runner. Attempts, tokens and prices belong to the start day. Wall time sums provider elapsed seconds, including active attempts, with only the portion since midnight counted for the day. Parallel calls each contribute time.
 - Tokens are input plus output. Only reported USD prices count as usage. An incomplete total is a lower bound. Factory reports missing data in `run audit` and `console show`. Set attempts and time as fallbacks for providers that omit usage.
@@ -69,7 +69,7 @@ Releasing a hold allows the next queue pass or direct execution to start again f
 
 ### Waiting for a provider
 
-A rate limit ending a role or compatibility call closes the account for all entries using that adapter. An [approved substitute](provider-fallback.md#rate-limits) can take over. Other queued runs wait without spending an attempt. The short pause still doubles from 5 to 300 seconds. Plan, model, workspace and quota exhaustion start at 300 seconds.
+A rate limit ending a role or compatibility call closes the account for all entries using that adapter and sign-in. Machine accounts keep their adapter name. A [private sign-in](workspaces.md#choose-sign-ins) appends `@` and the first 12 hexadecimal digits of the folder path's SHA-256 digest. Queue status lists the spaces using each waiting account. Use the full displayed key when granting a check. Connected spaces that share a sign-in wait together. Separate folders have separate waits even if their provider treats both as one account. Operator budgets per provider entry are unchanged. An [approved substitute](provider-fallback.md#rate-limits) can take over. Other queued runs wait without spending an attempt. The short pause still doubles from 5 to 300 seconds. Plan, model, workspace and quota exhaustion start at 300 seconds.
 
 | What happened | When Factory checks |
 | --- | --- |

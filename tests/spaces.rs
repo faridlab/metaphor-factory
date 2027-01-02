@@ -28,6 +28,8 @@ impl Registry {
         ensure!(
             Command::new("git")
                 .current_dir(self.0.path().join(dir))
+                .env("HOME", self.0.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .args(args)
                 .status()?
@@ -57,6 +59,8 @@ impl Registry {
         let root = self.0.path();
         let output = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
             .current_dir(root)
+            .env_clear()
+            .env("HOME", root)
             .env("USER", "operator")
             .env(
                 "PATH",
@@ -153,7 +157,7 @@ fn spaces_refuse_overlaps_shared_git_and_cross_client_links() -> Result<()> {
     db.pragma_update(None, "foreign_keys", true)?;
     assert!(
         db.execute(
-            "INSERT INTO space_connections VALUES ('a','one','two','uses API',0,0)",
+            "INSERT INTO space_connections(workspace,user_space,used_space,reason,share_memory,added_at) VALUES ('a','one','two','uses API',0,0)",
             []
         )
         .is_err()
@@ -589,6 +593,156 @@ fn a_renamed_parent_moves_both_projects_and_their_shared_tracker() -> Result<()>
             |r| r.get::<_, u32>(0)
         )?,
         2
+    );
+    Ok(())
+}
+
+#[test]
+fn sign_ins_are_explicit_and_removal_leaves_files_alone() -> Result<()> {
+    let f = Registry::new()?;
+    f.spaces()?;
+    for (name, group) in [("two", "a"), ("three", "a"), ("four", "b")] {
+        f.checkout(name)?;
+        f.run(&["space", "add", name, "--workspace", group, "--no-tracker"])?;
+    }
+    let show = |key| f.run(&["space", "show", key]);
+    assert_eq!(show("b/four")?["sign_in"]["source"], "refused");
+    let set = |key, arg| f.run(&["space", "sign-in", key, arg]);
+    set("b/four", "--machine")?;
+    f.invoke(
+        &["space", "sign-in", "a/two", "--machine"],
+        Some("workspace"),
+    )?;
+    let dir = private_folder()?;
+    let path = dir.path().canonicalize()?;
+    let name = path.to_str().unwrap();
+    let marker = path.join("marker");
+    fs::write(&marker, "keep")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    f.invoke(&["space", "sign-in", "a/two", name], Some("private"))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    let link = f.0.path().join("alias");
+    std::os::unix::fs::symlink(&path, &link)?;
+    f.invoke(
+        &["space", "sign-in", "a/two", link.to_str().unwrap()],
+        Some("private"),
+    )?;
+    let missing = path.join("missing");
+    f.invoke(
+        &["space", "sign-in", "a/two", missing.to_str().unwrap()],
+        Some("Missing"),
+    )?;
+    let machine = f.0.path().canonicalize()?.join(".codex");
+    fs::create_dir(&machine)?;
+    fs::set_permissions(&machine, fs::Permissions::from_mode(0o700))?;
+    let unsafe_home = if machine.starts_with(Path::new("/tmp").canonicalize()?) {
+        "/tmp"
+    } else {
+        "machine"
+    };
+    f.invoke(
+        &["space", "sign-in", "a/two", machine.to_str().unwrap()],
+        Some(unsafe_home),
+    )?;
+    set("a/two", name)?;
+    assert_eq!(show("a/two")?["sign_in"]["source"], "own");
+    f.invoke(&["space", "sign-in", "a/one", name], Some("overlap"))?;
+    let child = tempfile::tempdir_in(&path)?;
+    fs::set_permissions(child.path(), fs::Permissions::from_mode(0o700))?;
+    f.invoke(
+        &["space", "sign-in", "a/one", child.path().to_str().unwrap()],
+        Some("overlap"),
+    )?;
+    let share = |from, to, error| {
+        f.invoke(
+            &[
+                "space",
+                "connect",
+                from,
+                to,
+                "--reason",
+                "uses API",
+                "--share-sign-in",
+            ],
+            error,
+        )
+    };
+    let link_details = share("a/one", "a/two", None)?;
+    assert!(
+        link_details["sign_in_setup"]["commands"][1]
+            .as_str()
+            .unwrap()
+            .contains(name)
+    );
+    assert!(
+        link_details["sign_in_setup"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("less")
+    );
+    assert_eq!(show("a/one")?["sign_in"]["source"], "shared");
+    assert_eq!(show("a/two")?["sign_in"]["also_used_by"], json!(["a/one"]));
+    share("a/three", "a/one", Some("own"))?;
+    share("a/one", "a/three", Some("sharing"))?;
+    f.invoke(&["space", "remove", "a/two"], Some("a/one"))?;
+    let cleared = set("a/two", "--clear")?;
+    let current = show("a/two")?;
+    assert_eq!(cleared["source"], "refused");
+    assert_eq!(cleared["message"], current["sign_in"]["message"]);
+    assert!(marker.exists());
+    assert_eq!(show("a/one")?["sign_in"]["source"], "refused");
+    set("a/two", name)?;
+    f.run(&["space", "disconnect", "a/one", "a/two"])?;
+    let removed = f.run(&["space", "remove", "a/two"])?;
+    let retained = removed["retained"].as_str().unwrap();
+    assert!(retained.contains(name) && retained.contains("machine sign-in"));
+    assert!(marker.exists());
+    Ok(())
+}
+
+fn private_folder() -> Result<tempfile::TempDir> {
+    let dir = if cfg!(target_os = "macos") {
+        tempfile::tempdir()?
+    } else {
+        tempfile::tempdir_in("/var/tmp")?
+    };
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+#[test]
+fn a_disconnected_space_needs_a_choice_until_the_last_selection_is_cleared() -> Result<()> {
+    let f = Registry::new()?;
+    f.spaces()?;
+    f.checkout("two")?;
+    f.run(&["space", "add", "two", "--workspace", "a", "--no-tracker"])?;
+    let source = || f.run(&["space", "show", "a/one"]);
+    assert_eq!(source()?["sign_in"]["source"], "machine");
+    f.run(&["space", "sign-in", "a/two", "--machine"])?;
+    assert_eq!(source()?["sign_in"]["source"], "refused");
+    f.run(&[
+        "space",
+        "connect",
+        "a/one",
+        "a/two",
+        "--reason",
+        "uses API",
+        "--share-sign-in",
+    ])?;
+    assert_eq!(source()?["sign_in"]["source"], "shared");
+    f.invoke(&["space", "remove", "a/two"], Some("disconnect"))?;
+    f.run(&["space", "disconnect", "a/one", "a/two"])?;
+    assert_eq!(source()?["sign_in"]["source"], "refused");
+    let cleared = f.run(&["space", "sign-in", "a/two", "--clear"])?;
+    assert_eq!(cleared["source"], "machine");
+    assert_eq!(cleared["message"], source()?["sign_in"]["message"]);
+    f.run(&["space", "sign-in", "a/two", "--machine"])?;
+    let removed = f.run(&["space", "remove", "a/two"])?;
+    assert!(
+        removed["retained"]
+            .as_str()
+            .unwrap()
+            .contains("machine sign-in")
     );
     Ok(())
 }

@@ -61,7 +61,8 @@ pub(crate) const CHANGE_SET_VERSION: u32 = 54;
 pub(crate) const TEAM_VERSION: u32 = 55;
 pub(crate) const HOTFIX_VERSION: u32 = 56;
 pub(crate) const SPACES_VERSION: u32 = 57;
-pub(crate) const SCHEMA_VERSION: u32 = SPACES_VERSION;
+pub(crate) const SIGN_INS_VERSION: u32 = 58;
+pub(crate) const SCHEMA_VERSION: u32 = SIGN_INS_VERSION;
 pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
@@ -863,6 +864,7 @@ fn record_markers(
 #[cfg(unix)]
 #[derive(Default)]
 struct Progress {
+    account: String,
     rate_limited: bool,
     pending_limit: Option<crate::provider::Role>,
     previous: Option<(&'static str, Option<String>)>,
@@ -926,17 +928,24 @@ impl Progress {
         }
         // A rejection notice starts the short pause. Only a failed call opens a wait.
         if event.name == "rate_limited" && !self.rate_limited {
-            let provider: String = tx.query_row(
-                "SELECT adapter FROM attempt_profiles WHERE attempt_id=?1",
-                [attempt],
-                |row| row.get(0),
+            crate::limits::backoff(
+                &tx,
+                &self.account,
+                crate::limits::clock(&tx)?,
+                event.at_least,
             )?;
-            crate::limits::backoff(&tx, &provider, crate::limits::clock(&tx)?, event.at_least)?;
             self.rate_limited = true;
             self.pending_limit = Some(request.role);
         }
         if let (Some(reset), Some(role)) = (event.reset, self.pending_limit) {
-            crate::limits::wait::limited_attempt(&tx, attempt, role, event.at_least, reset)?;
+            crate::limits::wait::limited_attempt(
+                &tx,
+                &self.account,
+                attempt,
+                role,
+                event.at_least,
+                reset,
+            )?;
             self.pending_limit = None;
         }
         // Save the report before waiting for process exit or cancellation.
@@ -1170,6 +1179,13 @@ impl Store {
                 migration.execute_batch(schema)?;
             }
         }
+        if version < SIGN_INS_VERSION
+            && !migration
+                .prepare("SELECT 1 FROM pragma_table_info('spaces') WHERE name='sign_in'")?
+                .exists([])?
+        {
+            migration.execute_batch(include_str!("spaces/sign_in.sql"))?;
+        }
         crate::history::initialize(&migration, version, existing)?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
@@ -1390,7 +1406,7 @@ impl Store {
         let _scope = crate::safety::for_store(self)?;
         crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
         let _lock = self.lock_attempt(id)?;
-        let provider = adapter.adapter_name();
+        let provider = adapter.account();
         self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
         crate::limits::check_usage(adapter.provider(), &self.limits)?;
         let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel);
@@ -1568,6 +1584,7 @@ impl Store {
             agent: agent.map_or("", crate::agent::Agent::id),
         };
         let mut progress = Progress {
+            account: adapter.account().to_owned(),
             count: usize::from(switched)
                 + usize::from(agent.is_some())
                 + templates.len()
@@ -1624,7 +1641,7 @@ impl Store {
         progress: &Progress,
         outcome: &Result<Completion, ExecutionError>,
     ) -> Result<(), StoreError> {
-        let provider = adapter.adapter_name();
+        let provider = adapter.account();
         let metered = !self.limits.is_empty() || adapter.extra_limits().is_some();
         let status = match outcome {
             _ if !started && metered => "not_started",
@@ -1667,6 +1684,7 @@ impl Store {
         if limited && let Some(role) = progress.pending_limit {
             crate::limits::wait::limited_attempt(
                 &finished,
+                provider,
                 attempt,
                 role,
                 0,

@@ -317,7 +317,7 @@ fn no_profiles_preserves_the_original_plan_prompt_and_model_arguments() -> Resul
         };
         let text = prompt(&policy)?;
         assert_eq!(prompt(&old)?, text);
-        let adapter = entry.install();
+        let adapter = entry.install(&crate::spaces::Account::default());
         let request = Request {
             role,
             checkout: &root,

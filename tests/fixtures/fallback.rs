@@ -1634,3 +1634,6 @@ mod space_runs;
 
 #[path = "fallback_baseline.rs"]
 mod baseline;
+
+#[path = "sign_ins.rs"]
+pub(super) mod sign_ins;

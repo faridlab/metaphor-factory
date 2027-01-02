@@ -69,7 +69,7 @@ fn captured_limits_end_both_roles_at_the_first_error() -> Result<()> {
         let capture =
             std::fs::read_to_string(format!("tests/fixtures/provider-events/{name}.jsonl"))?;
         for entry in registry.entries() {
-            let mut adapter = entry.install();
+            let mut adapter = entry.install(&metaphor_factory::spaces::Account::default());
             let mut lines = capture.lines();
             assert!(matches!(
                 adapter.decode(lines.next().unwrap())?,
@@ -99,7 +99,8 @@ fn captured_limits_end_both_roles_at_the_first_error() -> Result<()> {
 
 fn check_quotes(message: &str) -> Result<()> {
     let registry = Registry::default();
-    let mut adapter = registry.default_pair()?[0].install();
+    let mut adapter =
+        registry.default_pair()?[0].install(&metaphor_factory::spaces::Account::default());
     for item in [
         json!({"type":"agent_message","text":message}),
         json!({"type":"error","message":message}),
@@ -167,7 +168,8 @@ fn check_quotes(message: &str) -> Result<()> {
 #[test]
 fn only_final_seconds_give_a_reset() -> Result<()> {
     let registry = Registry::default();
-    let mut adapter = registry.default_pair()?[0].install();
+    let mut adapter =
+        registry.default_pair()?[0].install(&metaphor_factory::spaces::Account::default());
     for (suffix, minimum, delay) in [
         ("1.5s.", 2, Some(2)),
         ("400s.", 300, Some(400)),
@@ -197,7 +199,8 @@ fn only_final_seconds_give_a_reset() -> Result<()> {
 #[test]
 fn structured_limits_need_no_message() -> Result<()> {
     let registry = Registry::default();
-    let mut adapter = registry.default_pair()?[0].install();
+    let mut adapter =
+        registry.default_pair()?[0].install(&metaphor_factory::spaces::Account::default());
     for event in [
         json!({"type":"error","code":"rate_limit_exceeded"}),
         json!({"type":"error","status_code":429}),
@@ -214,7 +217,8 @@ fn structured_limits_need_no_message() -> Result<()> {
 #[test]
 fn text_limit_preserves_reported_usage() -> Result<()> {
     let registry = Registry::default();
-    let mut adapter = registry.default_pair()?[0].install();
+    let mut adapter =
+        registry.default_pair()?[0].install(&metaphor_factory::spaces::Account::default());
     let line = json!({"type":"turn.failed","usage":{"input_tokens":7},
         "error":{"message":"You’ve hit your usage limit. Try again later."}});
     let Some(Event::RateLimited {
@@ -232,7 +236,8 @@ fn text_limit_preserves_reported_usage() -> Result<()> {
 #[test]
 fn unrelated_failures_stay_failures() -> Result<()> {
     let registry = Registry::default();
-    let mut adapter = registry.default_pair()?[0].install();
+    let mut adapter =
+        registry.default_pair()?[0].install(&metaphor_factory::spaces::Account::default());
     for message in [
         "To use Codex with your ChatGPT plan, upgrade to Plus: ...",
         "stream disconnected before completion: The usage limit has been reached",

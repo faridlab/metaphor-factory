@@ -225,7 +225,7 @@ fn call(
     marker: Option<&Path>,
 ) -> Result<String> {
     let entry = registry.entries().iter().find(|e| e.id == id).unwrap();
-    let adapter = entry.install();
+    let adapter = entry.install(&metaphor_factory::spaces::Account::default());
     let role = if adapter.supports_role(Role::Implement) {
         Role::Implement
     } else {

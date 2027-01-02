@@ -888,17 +888,17 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn dispatch_queued(&self, run: RunId) -> Result<String, StoreError> {
-        self.dispatch_queued_for(run, [None, None])
+        self.dispatch_queued_for(run, [(None, ""); 2])
     }
 
     pub(crate) fn dispatch_queued_for(
         &self,
         run: RunId,
-        providers: [Option<crate::model_policy::Provider>; 2],
+        providers: [(Option<crate::model_policy::Provider>, &str); 2],
     ) -> Result<String, StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         // Another job can hit a limit while this one prepares its checkout.
-        self.check_providers_available(providers)?;
+        self.check_accounts(providers)?;
         let reserved = tx
             .query_row(
                 "UPDATE queue_entries SET dispatched = 1, hold_reason = NULL
