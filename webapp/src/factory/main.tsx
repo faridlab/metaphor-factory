@@ -13,7 +13,7 @@ import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import { chooseAppearance, chosenAppearance } from "@/lib/appearance";
 import { localeReady, setLocale } from "@/lib/i18n";
-import { buildRouter } from "./router";
+import { buildRouter, servedFrom } from "./router";
 import { setUpShell } from "./shell";
 
 setUpShell();
@@ -24,7 +24,7 @@ if (!chosenAppearance()) chooseAppearance("dark");
 const root = document.getElementById("root");
 if (!root) throw new Error('Root element "#root" not found');
 const client = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
-const router = buildRouter();
+const router = buildRouter(undefined, servedFrom(document.baseURI));
 
 void localeReady().then(() =>
   createRoot(root).render(

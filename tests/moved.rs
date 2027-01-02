@@ -703,3 +703,6 @@ impl Fixture {
         Ok(())
     }
 }
+
+#[path = "moved/shared.rs"]
+mod shared;

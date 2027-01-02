@@ -21,6 +21,8 @@ Keep the policy, executables, scripts, credentials and client configuration outs
 
 ## Files and review
 
+When integrating after the target moves, add a [shared migrations rule](moved-target.md#shared-files) to catch duplicate or out-of-order numbers before replay.
+
 Each path is a repository-relative migration directory. Keep unrelated files out of it. Factory compares the base and tested Git trees after every implementation commit. Editing, moving or removing any released file holds the run. Append migrations in increasing filename order with unique numeric versions. Keep numbers zero-padded. Factory recognizes `name.up.sql` and `name.down.sql` pairs automatically. Set `paired` to require them even in a new directory. For one-file migrations such as Laravel, omit `paired`. Both directions receive the same file.
 
 Changes under these paths require the additional runner gate named `migrations`. The round's `migration-assessment.json` records the static result even on a hold. SQL findings include the path and line. Reviewers see them with the check assessment. Destructive down statements are advisory. Enable `require_rls` for a warning when a created table lacks a matching enable statement in the same file. This cannot prove that policies correctly isolate companies. The reader recognizes a subset of DDL. It reports unknown effects for unsupported statements, procedural bodies, unreadable text and non-SQL migrations.

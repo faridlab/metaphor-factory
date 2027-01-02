@@ -1,5 +1,7 @@
 # Unreleased
 
+- The optional [local service](service.md) keeps the read-only console, app and JSON data available after the terminal closes.
+
 - Optional [team handovers](teamwork.md) return incomplete reports before commit and record how reviewers settle disagreements. Schema 55 stores private messages for `run messages`.
 
 - [Small review findings](local-audit.md#settling-small-findings) can get a second opinion with `remediation.settle_calls`. This is off unless the policy sets it. Policies from `policy init` now allow one review repair and two such calls. Existing policies do not change. Review totals and sensitive outcomes are visible before approval. Schema 52 stores private evidence and each new dismissal enters protected history.

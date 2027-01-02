@@ -49,6 +49,8 @@ mod remaining_cli;
 #[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
+mod service_cli;
+#[cfg(unix)]
 mod spaces_cli;
 #[cfg(unix)]
 mod spend_cli;
@@ -232,6 +234,12 @@ enum Command {
     Console {
         #[command(subcommand)]
         view: Option<console::View>,
+    },
+    /// Manage the read-only local console service.
+    #[cfg(unix)]
+    Service {
+        #[command(subcommand)]
+        action: service_cli::Action,
     },
     /// Inspect committed code health and local trends.
     #[cfg(unix)]
@@ -647,17 +655,6 @@ fn check_config(config: &Config, path: &std::path::Path, stdout: impl Write) -> 
     write_json(stdout, &json!({ "version": config.version }))
 }
 
-#[cfg(unix)]
-fn open_console(
-    view: Option<console::View>,
-    config: Result<Config, config::ConfigError>,
-    stdout: impl Write,
-) -> anyhow::Result<()> {
-    console::safely(config, stdout, |config, out| {
-        console::run(view, config, out)
-    })
-}
-
 fn dispatch(
     cli: Cli,
     config: impl Fn() -> Result<Config, config::ConfigError>,
@@ -718,15 +715,15 @@ fn dispatch(
         Command::CheckHandoff { file } => check_handoff(config().map(|_| &file)?, stdout),
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
-        Command::Console { view } => open_console(view, config(), stdout),
+        Command::Console { view } => console::run(view, config(), stdout),
+        #[cfg(unix)]
+        Command::Service { action } => service_cli::run(&action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Faults(args) => args.run(&config()?, stdout),
         #[cfg(unix)]
         Command::Health { view } => health_cli::run(view, config, stdout),
         #[cfg(unix)]
-        Command::Findings { view } => console::safely(config(), stdout, |config, out| {
-            findings_cli::run(view, config, out)
-        }),
+        Command::Findings { view } => findings(view, config(), stdout),
         Command::Context(args) => args.run(&cli.config, config, stdout),
         #[cfg(unix)]
         Command::Notify { action } => notify_cli::run(action, &config()?, stdout),
@@ -748,6 +745,17 @@ fn dispatch(
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn findings(
+    view: findings_cli::View,
+    config: Result<Config, config::ConfigError>,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    console::safely(config, stdout, |config, out| {
+        findings_cli::run(view, config, out)
+    })
 }
 
 #[cfg(unix)]

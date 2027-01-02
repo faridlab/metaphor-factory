@@ -14,6 +14,8 @@ use serde_json::json;
 
 #[path = "console_web/approval.rs"]
 mod approval;
+#[path = "console_web/data.rs"]
+mod data;
 #[path = "console_web/graph.rs"]
 mod graph;
 #[path = "console_web/now.rs"]

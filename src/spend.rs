@@ -11,7 +11,8 @@ use crate::{
     store::{CONTROL_VERSION, Store, TELEMETRY_VERSION, WAIT_VERSION, schema_version},
 };
 
-pub(crate) fn money(amount: f64) -> f64 {
+#[must_use]
+pub fn money(amount: f64) -> f64 {
     if amount == 0.0 {
         return 0.0;
     }

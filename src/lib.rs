@@ -86,6 +86,8 @@ mod scoped_prompt;
 #[cfg(unix)]
 mod secret_scan;
 #[cfg(unix)]
+pub mod service;
+#[cfg(unix)]
 pub mod solutions;
 #[cfg(unix)]
 pub mod spaces;
