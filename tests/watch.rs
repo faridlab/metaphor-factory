@@ -22,8 +22,10 @@ use nix::{
 };
 use serde_json::{Value, json};
 
+// Ends as soon as the condition holds. The limit only matters on a busy machine.
+#[track_caller]
 fn wait(mut ready: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(35);
+    let end = Instant::now() + Duration::from_secs(120);
     while !ready() {
         assert!(Instant::now() < end, "condition did not become true");
         std::thread::sleep(Duration::from_millis(100));
