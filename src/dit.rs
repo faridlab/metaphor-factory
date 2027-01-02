@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::run::RunId;
 #[cfg(unix)]
-use crate::{approval::Approval, store::Store};
+use crate::{approval::Approval, commands::public_field, store::Store};
 
 #[cfg(unix)]
 mod product;
@@ -687,7 +687,7 @@ impl Tracker<'_> {
         }
         let mut evidence = format!(
             "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
-            approval.operator,
+            public_field(&approval.operator),
             approval.run.get(),
             approval.tested.as_str(),
             approval.policy,
@@ -704,19 +704,19 @@ impl Tracker<'_> {
                 .find(|&index| text[index..].starts_with(char::is_whitespace))
                 .unwrap_or(text.len());
             evidence.push_str(" Reason: ");
-            evidence.push_str(&text[..end]);
+            evidence.push_str(public_field(&text[..end]));
             if !evidence.ends_with(['.', '!', '?']) {
                 evidence.push('.');
             }
         }
         if !approval.skipped_gates.is_empty() {
             evidence.push_str(" Skipped gates — ");
-            evidence.push_str(&approval.skipped_gates.join(", "));
+            evidence.push_str(public_field(&approval.skipped_gates.join(", ")));
             evidence.push('.');
         }
         if let Some(comment) = &approval.bugfix {
             evidence.push(' ');
-            evidence.push_str(comment);
+            evidence.push_str(public_field(comment));
         }
         if !approval.accepted_findings.is_empty() {
             use std::fmt::Write as _;

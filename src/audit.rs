@@ -592,6 +592,24 @@ impl RunAudit {
         Ok(())
     }
 
+    fn read_criteria(&mut self, db: &Connection, version: u32) -> rusqlite::Result<()> {
+        if version >= crate::store::ACCEPTANCE_VERSION
+            && let Some(review) = &mut self.review
+        {
+            review.criteria = db
+                .prepare(
+                    "SELECT entry.key, json_extract(entry.value, '$.evidence.kind')
+                         FROM run_acceptance a, json_each(a.evidence) entry
+                         WHERE a.run_id=?1 AND a.attempt_id=?2",
+                )?
+                .query_map((self.run.id.get(), review.attempt), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        Ok(())
+    }
+
     fn read_status(&mut self, store: &Store, version: u32) -> Result<(), StoreError> {
         #[cfg(unix)]
         if version >= crate::store::REPORTS_VERSION && self.run.status == RunStatus::ReportReady {
@@ -1017,20 +1035,7 @@ impl Store {
         report.rounds = read_rounds(&db, id, version, &report.attempts)?;
         if version >= 3 {
             report.review = read_review(&db, id, version)?;
-            if version >= crate::store::ACCEPTANCE_VERSION
-                && let Some(review) = &mut report.review
-            {
-                review.criteria = db
-                    .prepare(
-                        "SELECT entry.key, json_extract(entry.value, '$.evidence.kind')
-                         FROM run_acceptance a, json_each(a.evidence) entry
-                         WHERE a.run_id=?1 AND a.attempt_id=?2",
-                    )?
-                    .query_map((id.get(), review.attempt), |row| {
-                        Ok((row.get(0)?, row.get(1)?))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-            }
+            report.read_criteria(&db, version)?;
             report.approvals = read_approvals(
                 &db,
                 id,

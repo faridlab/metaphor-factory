@@ -253,6 +253,8 @@ impl Policy {
     }
 }
 
+pub(crate) const NO_REVIEWER: &str = "no independent reviewer for ";
+
 struct Failure {
     role: Role,
     reason: &'static str,
@@ -418,7 +420,7 @@ impl Choices {
             return Ok(changes);
         }
         Err(WorkflowError::ReviewHeld(format!(
-            "no independent reviewer for {} with {}. Approve another reviewer and register a new run",
+            "{NO_REVIEWER}{} with {}. Approve another reviewer and register a new run",
             options[0].id(),
             reviews[0].id()
         )))
@@ -426,12 +428,14 @@ impl Choices {
 }
 
 impl Store {
-    pub(super) fn switch_pending(&self, run: RunId) -> Result<bool, StoreError> {
+    pub(super) fn pending_switches(&self, run: RunId) -> Result<(bool, bool), StoreError> {
         Ok(self.connection.query_row(
             "SELECT COALESCE((SELECT started_attempt IS NULL FROM provider_switches
-             WHERE run_id=?1 ORDER BY id DESC LIMIT 1),0)",
+             WHERE run_id=?1 ORDER BY id DESC LIMIT 1),0),
+             COALESCE((SELECT started_attempt IS NULL FROM provider_switches
+             WHERE run_id=?1 AND role='implement' ORDER BY id DESC LIMIT 1),0)",
             [run.get()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
     }
 
@@ -471,6 +475,9 @@ impl Store {
                 params![id,change.role.as_str(),change.from,change.to,change.reason,change.wait,
                     revision.as_str(),claimed && change.reason!="review_independence"]).map_err(StoreError::from)?;
         }
+        // A pre-claim attempt may have stopped while the run was still registered.
+        tx.execute("DELETE FROM run_stops WHERE run_id=?1", [id])
+            .map_err(StoreError::from)?;
         tx.execute("DELETE FROM provider_checks", [])
             .map_err(StoreError::from)?;
         if cancel.load(Ordering::Relaxed)
@@ -494,7 +501,7 @@ impl Store {
 }
 
 impl Inputs<'_> {
-    pub(super) fn switched(&self, store: &Store) -> Result<bool, StoreError> {
+    pub(crate) fn switched(&self, store: &Store) -> Result<bool, StoreError> {
         Ok(self.policy.has_fallback()
             && store.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM provider_switches WHERE run_id=?1)",

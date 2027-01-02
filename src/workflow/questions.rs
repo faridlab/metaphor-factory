@@ -234,6 +234,7 @@ impl Record {
         if self.wait.over_limit {
             message.push_str(" Question limit exceeded. Held for the owner.");
         }
+        let header = message.len();
         for q in self.request.items() {
             let _ = write!(message, "\n{} {}", q.text, q.why);
             for (i, option) in q.options.iter().enumerate() {
@@ -243,6 +244,11 @@ impl Record {
         }
         if let Some(note) = self.access {
             let _ = write!(message, "\n{note}");
+        }
+        if !crate::commands::public_text(&message) {
+            // Keep the digest used to recognize a question on publication retry.
+            message.truncate(header);
+            message.push_str(" Review the questions locally because they include a local path.");
         }
         message
     }

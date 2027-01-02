@@ -1263,12 +1263,13 @@ fn finish_dispatch(
             .map_err(StoreError::from)?;
     }
     let task = store.run(input.run)?.task;
-    let (status, result) = publish_result(store, tracker, input, claim, &task, cancel, run);
+    let (status, result, reason) =
+        publish_result(store, tracker, input, claim, &task, cancel, run)?;
     let result = match pending {
         Some((worker, path)) => finish_worker(worker, &path, input.run, status, result),
         None => result,
     };
-    finish_run(store, input, claim, status, result)
+    finish_run(store, input, claim, status, result, reason.as_ref())
 }
 
 fn finish_run(
@@ -1277,6 +1278,7 @@ fn finish_run(
     claim: &crate::dit::Claim,
     status: RunStatus,
     mut result: Result<ReviewReady, WorkflowError>,
+    reason: Option<&crate::stop_reason::Reason>,
 ) -> Result<ReviewReady, WorkflowError> {
     let id = input.run;
     if status != RunStatus::Interrupted && safety::check().is_err() {
@@ -1308,7 +1310,13 @@ fn finish_run(
         return result;
     }
     if let Err(error) = &result {
-        store.finish_error(input, Some(claim), status, error)?;
+        if let Some(saved) =
+            reason.filter(|_| !matches!(error, WorkflowError::WorkerCleanup { .. }))
+        {
+            store.finish_with_reason(input, Some(claim), status, error, saved)?;
+        } else {
+            store.finish_error(input, Some(claim), status, error)?;
+        }
     } else {
         store.set_status(id, status)?;
     }
@@ -1369,6 +1377,12 @@ fn prepare_criteria(
     Ok(Some(task))
 }
 
+type Published = (
+    RunStatus,
+    Result<ReviewReady, WorkflowError>,
+    Option<crate::stop_reason::Reason>,
+);
+
 fn publish_result(
     store: &Store,
     tracker: &Tracker<'_>,
@@ -1377,14 +1391,14 @@ fn publish_result(
     task: &crate::run::TaskRef,
     cancel: &AtomicBool,
     run: Result<ReviewReady, WorkflowError>,
-) -> (RunStatus, Result<ReviewReady, WorkflowError>) {
+) -> Result<Published, WorkflowError> {
     if run.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
-        return (RunStatus::Interrupted, run);
+        return Ok((RunStatus::Interrupted, run, None));
     }
     if safety::check().is_err() {
-        return (RunStatus::TrackerHeld, Err(WorkflowError::Cancelled));
+        return Ok((RunStatus::TrackerHeld, Err(WorkflowError::Cancelled), None));
     }
-    let failure;
+    let mut saved = None;
     let next_step;
     let disposition = match &run {
         Ok(ready) => Disposition::reviewed(publication::blocking(&ready.review), task),
@@ -1392,7 +1406,11 @@ fn publish_result(
         Err(WorkflowError::NeedsInput { comment, .. }) => Disposition::NeedsInput(comment),
         Err(WorkflowError::NotReproduced(_)) => Disposition::NotReproduced,
         Err(error) => {
-            failure = crate::stop_reason::Reason::workflow(error, input);
+            let failure = match store.workflow_reason(input, error) {
+                Ok(Some(reason)) => saved.insert(reason),
+                Ok(None) => return Err(WorkflowError::ProviderSwitched),
+                Err(cause) => return Ok((RunStatus::Failed, Err(cause.into()), None)),
+            };
             next_step = crate::stop_reason::failure_action(failure.code, task, input.run);
             Disposition::Failed {
                 code: failure.code,
@@ -1417,10 +1435,11 @@ fn publish_result(
         }
         Ok(ready)
     });
-    (
+    Ok((
         final_status(&run, &recorded),
         workflow_result(run, recorded),
-    )
+        saved,
+    ))
 }
 
 fn finish_worker(
@@ -1981,6 +2000,11 @@ fn stages(
             step.resuming = true;
             round.number = step.number;
             round.history = history;
+            if archive && recheck && step.implementation.is_none() {
+                // Persist the new writer's scope history before its first attempt
+                // consumes the pending switch, in case that attempt is interrupted.
+                step.save(&round)?;
+            }
             step
         } else {
             resume::Progress::initial(&round, task[input.task.len()..].to_owned())?

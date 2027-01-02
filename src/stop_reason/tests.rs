@@ -5,7 +5,9 @@ use crate::{
 };
 
 fn reason(error: &WorkflowError) -> String {
-    Reason::error(error, Scanner::default(), None).sentence
+    Reason::error(error, Scanner::default(), None)
+        .unwrap()
+        .sentence
 }
 
 #[test]
@@ -60,7 +62,7 @@ fn gate_summaries_use_only_known_names_and_factory_messages() -> anyhow::Result<
         (format!("{}checks.sh", gate::CHECK), "checks.sh"),
     ] {
         let error = WorkflowError::GateHeld(message);
-        let saved = Reason::error(&error, Scanner::default(), Some(&policy));
+        let saved = Reason::error(&error, Scanner::default(), Some(&policy)).unwrap();
         assert!(saved.sentence.contains(expected), "{}", saved.sentence);
         assert!(!saved.sentence.contains("private-marker"));
     }
@@ -106,6 +108,15 @@ fn provider_summaries_keep_the_kind_without_the_diagnostic() {
         ),
         (ProviderError::ProbeFailed("private-marker"), "identify"),
         (ProviderError::AuthenticationUnavailable, "sign-in"),
+        (ProviderError::ConnectionLost, "connection"),
+        (
+            ProviderError::Compatibility {
+                provider: "private-marker".into(),
+                model: "private-marker".into(),
+                reason: "connection lost",
+            },
+            "connection",
+        ),
         (
             ProviderError::ModelUnavailable {
                 provider: "private-marker".into(),
@@ -131,6 +142,10 @@ fn provider_summaries_keep_the_kind_without_the_diagnostic() {
             "{text}"
         );
     }
+    let lost = WorkflowError::Exhausted(StoreError::Execution(ExecutionError::Protocol(
+        ProviderError::ConnectionLost,
+    )));
+    assert!(reason(&lost).contains("connection"));
     for (cause, kind) in [
         (ExecutionError::TimedOut, "time limit"),
         (ExecutionError::Protocol(ProviderError::Failed), "failed"),
@@ -141,4 +156,44 @@ fn provider_summaries_keep_the_kind_without_the_diagnostic() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn role_and_confirmation_failures_offer_specific_actions() -> anyhow::Result<()> {
+    let task = crate::run::TaskRef::new("fixture".into(), 1.try_into()?)?;
+    let run = "1".parse()?;
+    for (error, code, detail, action) in [
+        (
+            WorkflowError::FallbackProfile("planning"),
+            "fallback_profile",
+            "planning",
+            "providers.fallback",
+        ),
+        (
+            WorkflowError::Approval(crate::approval::ApprovalError::Presence(
+                crate::presence::Refused("private-marker").into(),
+            )),
+            "approval_refused",
+            "declined",
+            "terminal",
+        ),
+        (
+            WorkflowError::Dit(crate::dit::DitError::Presence(anyhow::anyhow!(
+                "private-marker"
+            ))),
+            "approval_missing",
+            "missing",
+            "terminal",
+        ),
+    ] {
+        let summary = Reason::error(&error, Scanner::default(), None).unwrap();
+        assert_eq!(summary.code, code);
+        assert!(summary.sentence.contains(detail));
+        assert!(!summary.sentence.contains("private-marker"));
+        let next = super::failure_action(code, &task, run);
+        assert!(next.contains(action));
+        assert_eq!(next.contains("run register"), code == "fallback_profile");
+    }
+    assert!(Reason::error(&WorkflowError::ProviderSwitched, Scanner::default(), None).is_none());
+    Ok(())
 }

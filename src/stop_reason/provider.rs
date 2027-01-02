@@ -33,6 +33,24 @@ pub(super) fn execution(error: &ExecutionError) -> Summary {
     }
 }
 
+const LOST: Summary = (
+    "provider",
+    "The provider lost its connection to the model service and could not restore it.",
+);
+
+pub(super) fn exhausted(error: &crate::store::StoreError) -> Summary {
+    match error {
+        crate::store::StoreError::Execution(ExecutionError::TimedOut) => (
+            "provider",
+            "The provider exceeded its time limit and used its retry budget.",
+        ),
+        crate::store::StoreError::Execution(ExecutionError::Protocol(
+            ProviderError::ConnectionLost,
+        )) => LOST,
+        _ => ("provider", "The provider failed and used its retry budget."),
+    }
+}
+
 fn protocol(error: &ProviderError) -> Summary {
     use ProviderError as E;
     match error {
@@ -42,7 +60,16 @@ fn protocol(error: &ProviderError) -> Summary {
             "Factory could not identify the installed provider program.",
         ),
         E::ProbeExecution(cause) => execution(cause),
-        E::AuthenticationUnavailable => ("provider", "The provider requires sign-in."),
+        E::AuthenticationUnavailable
+        | E::Compatibility {
+            reason: "sign-in required",
+            ..
+        } => ("provider", "The provider requires sign-in."),
+        E::ConnectionLost
+        | E::Compatibility {
+            reason: "connection lost",
+            ..
+        } => LOST,
         E::ModelUnavailable { .. } | E::ModelSelection | E::Compatibility { .. } => (
             "provider",
             "The selected model is unavailable or incompatible with this provider.",
@@ -64,10 +91,6 @@ fn protocol(error: &ProviderError) -> Summary {
         | E::Isolation(_) => (
             "provider",
             "The provider could not meet the required role or isolation policy.",
-        ),
-        E::ConnectionLost => (
-            "provider",
-            "The provider lost its connection to the model service and could not restore it.",
         ),
         E::Failed => PROVIDER,
     }

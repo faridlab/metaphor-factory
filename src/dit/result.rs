@@ -1,6 +1,6 @@
 //! Describe one result consistently on first publication and on retry.
 use super::{Disposition, RunId};
-use crate::commands::factory;
+use crate::commands::{public_field, tracker as factory};
 use crate::handoff::Revision;
 #[cfg(unix)]
 use crate::run::TaskRef;
@@ -52,6 +52,7 @@ impl<'a> Disposition<'a> {
                 reason,
                 next_step,
             } => {
+                let reason = public_field(reason);
                 return (
                     format!(
                         "Factory run {run} did not pass its required steps. [{code}] {reason} {next_step}"
@@ -59,7 +60,7 @@ impl<'a> Disposition<'a> {
                     "todo",
                 );
             }
-            Self::NeedsInput(message) => (message, "todo"),
+            Self::NeedsInput(message) => (public_field(message), "todo"),
             Self::NotReproduced => (
                 "could not reproduce the fault. Please provide a failing example and exact reproduction steps. See the evidence in the run audit",
                 "todo",
@@ -67,7 +68,11 @@ impl<'a> Disposition<'a> {
             Self::PlanPending => ("needs owner approval of the technical plan", "todo"),
             Self::OwnerStopped => ("was stopped by the owner", "todo"),
         };
-        let command = factory(&format!("run attempts {run}"));
+        let command = match self {
+            Self::NeedsInput(_) => factory(&format!("run questions {run}")),
+            Self::PlanPending => factory(&format!("console show {run}")),
+            _ => factory(&format!("run attempts {run}")),
+        };
         (
             format!(
                 "Factory run {run} {message}{revision}. Inspect the local run history with `{command}`."
@@ -82,6 +87,16 @@ impl<'a> Disposition<'a> {
 fn comments_distinguish_results_and_counts() -> anyhow::Result<()> {
     let task = TaskRef::new("fixture".into(), 1.try_into()?)?;
     let revision: Revision = "a".repeat(40).try_into()?;
+    let (failure, _) = Disposition::Failed {
+        code: "protected_change",
+        reason: "A protected file or sensitive path changed: /home/private-marker/check.",
+        next_step: "Review the local audit.",
+    }
+    .evidence("2".parse()?, None);
+    assert!(failure.contains("protected_change") && !failure.contains("private-marker"));
+    let (question, _) =
+        Disposition::NeedsInput("Use /home/private-marker/settings?").evidence("2".parse()?, None);
+    assert!(question.contains("run questions 2") && !question.contains("private-marker"));
     for (count, summary) in [
         (0, "is ready for review"),
         (1, "1 unresolved blocking finding."),

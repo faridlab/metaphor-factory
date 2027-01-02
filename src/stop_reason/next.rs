@@ -3,7 +3,7 @@ use super::{RunAudit, RunId, RunStatus, Store, StoreError, factory};
 use crate::{commands::quote, run::TaskRef, store::CHECKPOINT_VERSION};
 use rusqlite::OptionalExtension;
 
-fn release_limit(id: i64) -> String {
+fn release_limit(id: i64, factory: fn(&str) -> String) -> String {
     let command = factory(&format!("run release-limit {id}"));
     format!("When the budget permits, run `{command}` in a terminal and confirm the run ID.")
 }
@@ -12,14 +12,21 @@ fn release_limit(id: i64) -> String {
 // hold and will become gate_held once the tracker accepts the result.
 pub(crate) fn failure_action(code: &str, task: &TaskRef, run: RunId) -> String {
     if code == "provider_limit" {
-        release_limit(run.get())
+        release_limit(run.get(), crate::commands::tracker)
     } else {
-        register(code, task)
+        register(code, task, crate::commands::tracker)
     }
 }
 
-fn register(code: &str, task: &TaskRef) -> String {
+fn register(code: &str, task: &TaskRef, factory: fn(&str) -> String) -> String {
     let correction = match code {
+        "approval_missing" | "approval_refused" => {
+            return "Approve the run again at the terminal.".into();
+        }
+        "fallback_profile" => "Change providers.fallback or the role feature in the policy",
+        "review_independence" => {
+            "Approve another independent reviewer under providers.fallback.review"
+        }
         "outside_paths" => "Allow the path in write_paths or name the allowed files in the task",
         "protected_change" => {
             "Revise the task to preserve protected files and repository boundaries"
@@ -74,14 +81,14 @@ impl Store {
             RunStatus::GateHeld
                 if audit.limit_hold.is_some() && audit.cancel_requested_at.is_none() =>
             {
-                release_limit(id)
+                release_limit(id, factory)
             }
             RunStatus::NeedsInput => factory(&format!("run questions {id}")),
             RunStatus::GateHeld => self.gate_action(audit, version, code)?,
             RunStatus::NotReproduced => {
                 "Ask the reporter for a failing example and reproduction steps.".into()
             }
-            _ => register(code, &run.task),
+            _ => register(code, &run.task, factory),
         })
     }
 
@@ -121,7 +128,7 @@ impl Store {
                 "Inspect the dependency change with `{show}` and decide the finding before registering a fresh run."
             ));
         }
-        Ok(register(code, &run.task))
+        Ok(register(code, &run.task, factory))
     }
 
     fn publication_action(&self, run: RunId, version: u32) -> Result<String, StoreError> {

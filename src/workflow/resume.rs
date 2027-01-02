@@ -589,11 +589,16 @@ pub(super) fn check_dispatch(
         actor,
         issue_id: store.issue_binding(id)?.ok_or(StoreError::IssueBinding)?,
     };
+    let (pending, writer_pending) = if input.policy.has_fallback() {
+        store.pending_switches(id)?
+    } else {
+        (false, false)
+    };
     let archive = progress
         .as_ref()
         .is_none_or(|(step, _)| step.held_tree.is_some() || step.scope_repair)
         || provider
-        || (input.policy.has_fallback() && store.switch_pending(id)?);
+        || pending;
     if (reviewed || matches!(status, RunStatus::Checking | RunStatus::Reviewing))
         && progress
             .as_ref()
@@ -606,6 +611,9 @@ pub(super) fn check_dispatch(
     if let Some((step, _)) = &mut progress {
         // The archived checkout held the partial edit. Restart from the
         // parent (and any earlier answered question), keeping the debit.
+        if writer_pending {
+            step.named_paths.clear();
+        }
         step.scope_repair = false;
         if step.held_tree.is_some() {
             store

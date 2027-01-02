@@ -35,6 +35,20 @@ impl Store {
         status: RunStatus,
         error: &WorkflowError,
     ) -> Result<(), StoreError> {
+        if let Some(reason) = self.workflow_reason(input, error)? {
+            self.finish_with_reason(input, claim, status, error, &reason)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_with_reason(
+        &self,
+        input: &Inputs<'_>,
+        claim: Option<&Claim>,
+        status: RunStatus,
+        error: &WorkflowError,
+        reason: &crate::stop_reason::Reason,
+    ) -> Result<(), StoreError> {
         let tx = self.connection.unchecked_transaction()?;
         if status == RunStatus::TrackerHeld {
             // Keep the intended status as well as the reason. Questions and
@@ -60,7 +74,7 @@ impl Store {
                 [input.run.get()],
             )?;
         }
-        self.stop_workflow(input, status, error)?;
+        self.stop_with_reason(input.run, status, reason)?;
         tx.commit()?;
         Ok(())
     }

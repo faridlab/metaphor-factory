@@ -76,6 +76,8 @@ Use `metaphor-factory run audit "$RUN"` to inspect `provider_switches`. Each row
 
 `console show` and `console approve` list each switch with the role, both provider IDs and the reason so you can check who did the work before confirming. The [signed approval](approval-presence.md) still covers the run, attempt, tested revision and policy, with provider identities recorded separately in the audit.
 
+A switch appears in the audit without stopping the run. If a substitute fails or hits a provider limit, the stop reason describes the last failure and notes the substitution. For `review_independence`, approve another independent reviewer under `providers.fallback.review` and register a new run.
+
 The substitute receives fresh context at the last checkpointed commit, or the approved base before the first commit. A reviewer change keeps the implemented revision. Factory preserves unfinished tracked and untracked edits under `run-<id>-held-*/worktree` in the state directory. **Review these archives manually for retention and sensitive content.** Keep useful work before removing any archive.
 
 After an interruption, use `metaphor-factory run resume "$RUN"` for a claimed run. A queued dispatch and a run restarted after `run release-limit` also use the recorded choices. A crash before a switch commits leaves the previous choice in effect. Restore the approved policy and registry if a recorded ID is missing or a pinned input changed. See [recovery](recovery.md) for process checks.

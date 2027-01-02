@@ -392,9 +392,25 @@ fn bad_helpers_never_record_approval() -> Result<()> {
     ] {
         script(&path, body)?;
         helper.timeout = Duration::from_millis(500);
-        let error = case.approve(&helper).unwrap_err().to_string();
-        assert!(error.contains(message), "{error}");
+        let error = case.approve(&helper).unwrap_err();
+        assert_eq!(
+            matches!(
+                error.downcast_ref::<crate::approval::ApprovalError>(),
+                Some(crate::approval::ApprovalError::Presence(error)) if error.is::<super::Refused>()
+            ),
+            body == "exit 1"
+        );
+        assert!(error.to_string().contains(message), "{error}");
         case.empty()?;
+        let audit = case.store.audit(case.run)?;
+        assert_eq!(audit.run.status.as_str(), "awaiting_approval");
+        assert!(audit.stop.is_none());
+        assert_eq!(
+            case.store
+                .connection
+                .query_row("SELECT count(*) FROM run_stops", [], |r| r.get::<_, u32>(0))?,
+            0
+        );
     }
     Ok(())
 }

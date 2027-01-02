@@ -1076,6 +1076,19 @@ fn stops_are_safe_and_clear_on_dispatch() -> anyhow::Result<()> {
         .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
         .id;
     let scanner = crate::secret_scan::Scanner::default();
+    store.stop_with_error(
+        id,
+        RunStatus::Failed,
+        &WorkflowError::ProviderSwitched,
+        scanner,
+    )?;
+    assert_eq!(store.run(id)?.status.as_str(), "registered");
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT COUNT(*) FROM run_stops", [], |r| r.get::<_, u32>(0))?,
+        0
+    );
     let marker = format!("private-marker ghp_{}", "A7".repeat(16));
     for (error, code) in [
         (
@@ -1171,5 +1184,63 @@ fn switch_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
     let upgraded = Store::open_for_write(&path)?;
     assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
     assert_eq!(before, serde_json::to_value(upgraded.audit(id)?)?);
+    Ok(())
+}
+
+#[test]
+fn stop_upgrade_preserves_confirmation_and_switch_history() -> anyhow::Result<()> {
+    for version in [PRESENCE_VERSION, SWITCH_VERSION] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        let store = Store::open_for_write(&path)?;
+        store.connection.execute_batch(r#"DROP TRIGGER clear_run_stop;
+            DROP TABLE run_stops;
+            INSERT INTO runs VALUES(1,'fixture',1,'approved'),(2,'fixture',2,'failed');
+            INSERT INTO attempts(id,run_id,status,role) VALUES(1,1,'completed','review');
+            INSERT INTO approvals(run_id,attempt_id,revision,policy,operator) VALUES(1,1,'rev','policy','owner');
+            INSERT INTO approval_proofs(run_id,attempt_id,method,statement) VALUES(1,1,'terminal',
+            '{"purpose":"metaphor-factory approval","version":1,"operation":"approve-run","run":1,"attempt":1,"issue":null,"revision":"rev","policy":"policy","accepted_findings":[],"skipped_gates":[],"operator":"owner","method":"terminal","key":null,"signed_at":1234}');"#)?;
+        if version == PRESENCE_VERSION {
+            store
+                .connection
+                .execute_batch("DROP TABLE provider_switches")?;
+        } else {
+            store.connection.execute(
+                "INSERT INTO provider_switches(run_id, role, from_provider,to_provider,reason)
+                VALUES(2,'implement','writer','next-writer','unavailable')",
+                [],
+            )?;
+        }
+        store
+            .connection
+            .pragma_update(None, "user_version", version)?;
+        drop(store);
+        let bytes = std::fs::read(&path)?;
+        let old = Store::open_for_read(&path)?;
+        let audits = |db: &Store| -> anyhow::Result<_> {
+            Ok(serde_json::to_value([
+                db.audit(RunId::new(1)?)?,
+                db.audit(RunId::new(2)?)?,
+            ])?)
+        };
+        let before = audits(&old)?;
+        assert_eq!(before[0]["approvals"][0]["verified"], true);
+        assert_eq!(before[1]["stop"]["code"], "not_recorded");
+        if version == SWITCH_VERSION {
+            assert_eq!(
+                before[1]["provider_switches"][0]["to_provider"],
+                "next-writer"
+            );
+        }
+        drop(old);
+        assert_eq!(std::fs::read(&path)?, bytes);
+        let upgraded = Store::open_for_write(&path)?;
+        assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+        assert_eq!(audits(&upgraded)?, before);
+        upgraded.connection.prepare("SELECT code FROM run_stops")?;
+        upgraded
+            .connection
+            .prepare("SELECT role FROM provider_switches")?;
+    }
     Ok(())
 }

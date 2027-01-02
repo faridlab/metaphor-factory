@@ -4,7 +4,9 @@
 - Ordinary edits outside the write paths can be undone before staging using the gate repair budget.
 - Run, queue and console views show a safe stop reason and next step, including the failing gate, protected path or scan location when safe. The patch view locates uncommitted work.
 - A lost shared tracker claim no longer appears as a pending failure publication.
-- Tracker comments distinguish blocking findings from a passing review and include the supplied nondefault configuration path in commands.
+- Tracker comments distinguish blocking findings from a passing review. Commands use `"$FACTORY_CONFIG"` for private configuration paths and keep ordinary relative paths.
+- A substitute implementer keeps the remaining repair budget and gets its own chance to undo an outside edit.
+- Stop reasons identify a failed substitute or a missing independent reviewer.
 - Implementation plans show the blocking review severity.
 
 Factory lets Codex finish through recognized reconnect notices and reports connection loss when Codex gives up or exits while reconnecting.

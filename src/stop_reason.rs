@@ -129,8 +129,37 @@ impl Reason {
         }
     }
 
-    pub(crate) fn workflow(error: &WorkflowError, input: &Inputs<'_>) -> Self {
-        Self::error(error, input.scanner(), Some(input.policy))
+    fn review(message: &str) -> Summary {
+        if message.starts_with(crate::workflow::fallback::NO_REVIEWER) {
+            (
+                "review_independence",
+                "No approved reviewer is independent of all implementers.",
+            )
+        } else if message.starts_with("repair left the diff") {
+            (
+                "review_repeat",
+                "The review repair repeated an earlier change.",
+            )
+        } else {
+            (
+                "review",
+                "Factory could not complete or validate the review.",
+            )
+        }
+    }
+
+    fn confirmation(error: &anyhow::Error) -> Summary {
+        if error.is::<crate::presence::Refused>() {
+            (
+                "approval_refused",
+                "The owner declined the approval confirmation.",
+            )
+        } else {
+            (
+                "approval_missing",
+                "The required approval confirmation is missing or no longer valid.",
+            )
+        }
     }
 
     fn secret(error: &ScanError) -> Self {
@@ -151,24 +180,29 @@ impl Reason {
         }
     }
 
-    fn error(error: &WorkflowError, scanner: Scanner<'_>, policy: Option<&Policy>) -> Self {
+    fn error(error: &WorkflowError, scanner: Scanner<'_>, policy: Option<&Policy>) -> Option<Self> {
+        Self::classify(error, policy).map(|reason| reason.checked(scanner))
+    }
+
+    fn classify(error: &WorkflowError, policy: Option<&Policy>) -> Option<Self> {
         use WorkflowError as E;
         let (code, text) = match error {
-            E::TrackerUpdate { run, .. } => return Self::error(run, scanner, policy),
-            E::Worktree(cause) => return Self::worktree(cause).checked(scanner),
-            E::Approval(ApprovalError::Presence(_)) => (
-                "approval",
-                "The required operator confirmation was missing or refused.",
-            ),
-            E::FallbackProfile(_) => (
-                "policy",
-                "A substitute provider cannot preserve the required role settings.",
-            ),
+            E::ProviderSwitched => return None,
+            E::TrackerUpdate { run, .. } => return Self::classify(run, policy),
+            E::Worktree(cause) => return Some(Self::worktree(cause)),
+            E::Approval(ApprovalError::Presence(error))
+            | E::Dit(crate::dit::DitError::Presence(error)) => Self::confirmation(error),
+            E::FallbackProfile(feature) => {
+                return Some(Self::fixed(
+                    "fallback_profile",
+                    &format!("A substitute provider cannot preserve {feature}."),
+                ));
+            }
             E::Base => ("repository", "The source revision changed."),
             E::Secret(cause)
             | E::Gate(GateError::Secret(cause))
             | E::Approval(ApprovalError::Secret(cause)) => {
-                return Self::secret(cause).checked(scanner);
+                return Some(Self::secret(cause));
             }
             E::Approval(ApprovalError::Unproven) => {
                 ("gate", "The fault was not proven by the regression test.")
@@ -183,25 +217,14 @@ impl Reason {
             E::Gate(GateError::Execution(ExecutionError::Cleanup { .. }))
             | E::Store(StoreError::Resources(..))
             | E::WorkerCleanup { .. } => INTERRUPTED,
-            E::GateHeld(message) => return gate::summary(message, policy).checked(scanner),
+            E::GateHeld(message) => return Some(gate::summary(message, policy)),
             E::Gate(_) => GATE,
             E::Store(StoreError::Limit(_) | StoreError::Paused { .. }) => {
                 ("provider_limit", "A provider limit paused the run.")
             }
-            E::Exhausted(StoreError::Execution(ExecutionError::TimedOut)) => (
-                "provider",
-                "The provider exceeded its time limit and used its retry budget.",
-            ),
-            E::Exhausted(_) => ("provider", "The provider failed and used its retry budget."),
+            E::Exhausted(error) => provider::exhausted(error),
             E::Dit(_) | E::Store(StoreError::Claim(_)) => TRACKER,
-            E::ReviewHeld(message) if message.starts_with("repair left the diff") => (
-                "review_repeat",
-                "The review repair repeated an earlier change.",
-            ),
-            E::ReviewHeld(_) => (
-                "review",
-                "Factory could not complete or validate the review.",
-            ),
+            E::ReviewHeld(message) => Self::review(message),
             E::NeedsInput { .. } => ("question", "The run needs an owner decision."),
             E::InvalidQuestion => (
                 "question",
@@ -221,7 +244,6 @@ impl Reason {
                 "Factory could not validate the report or handoff.",
             ),
             E::Store(_)
-            | E::ProviderSwitched
             | E::Approval(_)
             | E::Io(_)
             | E::AlreadyStarted
@@ -256,7 +278,7 @@ impl Reason {
             | E::CommitSubject
             | E::DuplicateGate(_) => ("policy", "Factory could not apply the workflow policy."),
         };
-        Self::fixed(code, text).checked(scanner)
+        Some(Self::fixed(code, text))
     }
 
     fn save(&self, store: &Store, id: RunId) -> rusqlite::Result<()> {
@@ -274,13 +296,32 @@ pub(crate) fn findings(count: u32) -> String {
 }
 
 impl Store {
+    pub(crate) fn workflow_reason(
+        &self,
+        input: &Inputs<'_>,
+        error: &WorkflowError,
+    ) -> Result<Option<Reason>, StoreError> {
+        let Some(mut reason) = Reason::classify(error, Some(input.policy)) else {
+            return Ok(None);
+        };
+        if matches!(reason.code, "provider" | "provider_limit") && input.switched(self)? {
+            reason
+                .sentence
+                .push_str(" A substitute provider was in use.");
+        }
+        Ok(Some(reason.checked(input.scanner())))
+    }
+
     pub(crate) fn stop_workflow(
         &self,
         input: &Inputs<'_>,
         status: RunStatus,
         error: &WorkflowError,
     ) -> Result<(), StoreError> {
-        self.stop_with_reason(input.run, status, &Reason::workflow(error, input))
+        if let Some(reason) = self.workflow_reason(input, error)? {
+            self.stop_with_reason(input.run, status, &reason)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn stop_with_error(
@@ -290,8 +331,10 @@ impl Store {
         error: &WorkflowError,
         scanner: Scanner<'_>,
     ) -> Result<(), StoreError> {
-        let reason = Reason::error(error, scanner, None);
-        self.stop_with_reason(id, status, &reason)
+        if let Some(reason) = Reason::error(error, scanner, None) {
+            self.stop_with_reason(id, status, &reason)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn wait_for_tracker(
@@ -306,7 +349,7 @@ impl Store {
         )
     }
 
-    fn stop_with_reason(
+    pub(crate) fn stop_with_reason(
         &self,
         id: RunId,
         status: RunStatus,

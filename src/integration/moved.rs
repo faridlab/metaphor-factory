@@ -670,6 +670,7 @@ fn held_message(outcome: &str, target: &str, detail: &Value) -> String {
         items
             .iter()
             .filter_map(Value::as_str)
+            .map(crate::commands::public_field)
             .collect::<Vec<_>>()
             .join(", ")
     });
