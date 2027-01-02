@@ -1037,6 +1037,18 @@ fn codex_usage_holds_either_role_until_released() -> Result<()> {
         let path = case.fixture.root.path().join("state/factory.sqlite3");
         metaphor_factory::store::Store::open_for_write(&path)?.release_limit("1".parse()?)?;
         assert_eq!(case.audit()?["run"]["status"], "registered");
+        if limited == "writer" {
+            let db = rusqlite::Connection::open(&path)?;
+            db.execute("UPDATE provider_pauses SET until_time=unixepoch()-1", [])?;
+            db.execute("UPDATE provider_waits SET next_check=unixepoch()-1", [])?;
+            case.mode(limited, "ok")?;
+            let output = case.fixture.runner()?.args(case.args(false)).output()?;
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && message.contains("no round was committed yet"),
+                "{message}"
+            );
+        }
     }
     Ok(())
 }
@@ -1156,7 +1168,7 @@ fn releasing_a_limit_preserves_the_current_provider() -> Result<()> {
         calls.lines().filter(|&line| line == "writer role").count(),
         1
     );
-    assert_eq!(calls.matches("next-writer role").count(), 2);
+    assert_eq!(calls.matches("next-writer role").count(), 1);
     assert_eq!(case.audit()?["run"]["status"], "awaiting_approval");
     let outcome: String =
         db.query_row("SELECT outcome FROM provider_wait_checks", [], |r| r.get(0))?;
@@ -1562,6 +1574,11 @@ fn account_checks_refuse_tools_in_all_builtin_roles() -> Result<()> {
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             assert_eq!(outcomes, ["tool use refused", "passed"]);
+            if limited == reader {
+                let expected = format!("{writer} role");
+                assert_eq!(case.calls()?.lines().filter(|s| *s == expected).count(), 1);
+                assert_eq!(case.audit()?["attempts"].as_array().unwrap().len(), 3);
+            }
         }
     }
     Ok(())
@@ -1637,3 +1654,39 @@ mod baseline;
 
 #[path = "sign_ins.rs"]
 pub(super) mod sign_ins;
+
+#[test]
+fn changed_registry_after_a_review_hold_restarts_with_a_reason() -> Result<()> {
+    let mut case = Case::new("writer", "c-reader")?;
+    case.mode("c-reader", "unknown")?;
+    let audit = case.execute(Some("rate limited"))?;
+    assert_eq!(audit["run"]["status"], "gate_held");
+    let root = case.fixture.root.path();
+    let path = root.join("state/factory.sqlite3");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute("UPDATE provider_pauses SET until_time=unixepoch()-1", [])?;
+    db.execute("UPDATE provider_waits SET next_check=unixepoch()-1", [])?;
+    metaphor_factory::store::Store::open_for_write(&path)?.release_limit("1".parse()?)?;
+    case.mode("c-reader", "ok")?;
+    case.config["providers"][0]["limits"] = json!({"run":{"attempts":20}});
+    fs::write(root.join("factory.json"), serde_json::to_vec(&case.config)?)?;
+    let output = case.fixture.runner()?.args(case.args(false)).output()?;
+    let message = String::from_utf8_lossy(&output.stderr);
+    let reason = "resolved environment or providers changed";
+    assert!(
+        output.status.success() && message.contains(reason),
+        "{message}"
+    );
+    let details:String = db.query_row(
+        "SELECT document FROM history_entries JOIN history_details USING(seq) WHERE action='limit-restart'",
+        [],|r|r.get(0))?;
+    assert!(details.contains(reason));
+    assert_eq!(
+        case.calls()?
+            .lines()
+            .filter(|s| *s == "writer role")
+            .count(),
+        2
+    );
+    Ok(())
+}

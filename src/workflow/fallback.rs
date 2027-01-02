@@ -85,6 +85,15 @@ pub(crate) fn mark_started(
         )
         .optional()?;
     if let Some((from, reason)) = changed {
+        // Consume the scope reset with the first admitted call. A limit can
+        // still refuse the substitute before it spends this switch.
+        if role == "implement" {
+            db.execute(
+                "UPDATE run_checkpoints SET progress=json_remove(progress,'$[0].named_paths')
+                 WHERE run_id=?1 AND json_type(progress,'$[0].named_paths') IS NOT NULL",
+                [run.get()],
+            )?;
+        }
         // Event details have a 256-byte limit. Keep the complete IDs in the audit.
         let mut text = format!("{role}: {from} -> {provider} ({reason})");
         if text.len() > 256 {
@@ -249,7 +258,8 @@ impl Policy {
         id: RunId,
         registry: &'a Registry,
     ) -> Result<Option<[&'a Entry; 2]>, WorkflowError> {
-        let history = switches(&store.connection, id).map_err(StoreError::from)?;
+        let version = crate::store::schema_version(&store.connection).map_err(StoreError::from)?;
+        let history = audit(&store.connection, version, id).map_err(StoreError::from)?;
         let Some(choices) = &self.choices else {
             if !history.is_empty() {
                 return Err(WorkflowError::Resume(
@@ -468,6 +478,9 @@ impl Choices {
 
 impl Store {
     pub(super) fn pending_switches(&self, run: RunId) -> Result<(bool, bool), StoreError> {
+        if crate::store::schema_version(&self.connection)? < crate::store::SWITCH_VERSION {
+            return Ok((false, false));
+        }
         Ok(self.connection.query_row(
             "SELECT COALESCE((SELECT started_attempt IS NULL FROM provider_switches
              WHERE run_id=?1 ORDER BY id DESC LIMIT 1),0),

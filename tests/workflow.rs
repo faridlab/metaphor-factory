@@ -825,6 +825,8 @@ fn restart_held_run() -> Result<()> {
         .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
         .id;
     trace_build_permits(&root)?;
+    let target = root.join("local.yaml");
+    fs::write(&target, "local")?;
     let db = rusqlite::Connection::open(&path)?;
     db.execute_batch(
         "CREATE TRIGGER reserve_slot AFTER INSERT ON run_slots
@@ -855,7 +857,7 @@ fn restart_held_run() -> Result<()> {
                 task: "Update the answer",
                 brief: None,
                 policy: &policy,
-                orcargo: None,
+                orcargo: Some((&target, "local")),
                 worker: None,
             },
             &mut FixtureProvider {
@@ -898,9 +900,28 @@ fn restart_held_run() -> Result<()> {
         "retry and review",
     )?;
     check(RunStatus::Registered, 1)?;
+    check_missing_input(&root, &target, dispatch)?;
+    check(RunStatus::Registered, 1)?;
     dispatch()?;
     check(RunStatus::AwaitingApproval, 2)?;
-    assert_eq!(store.attempts(run)?.len(), 3);
+    assert_eq!(store.attempts(run)?.len(), 2);
+    Ok(())
+}
+
+fn check_missing_input(
+    root: &Path,
+    target: &Path,
+    dispatch: impl FnOnce() -> Result<workflow::ReviewReady, WorkflowError>,
+) -> Result<()> {
+    fs::remove_file(target)?;
+    assert!(matches!(dispatch(), Err(WorkflowError::Io(_))));
+    assert!(!fs::read_dir(root)?.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("run-1-held-")
+    }));
+    fs::write(target, "local")?;
     Ok(())
 }
 
@@ -3533,6 +3554,7 @@ fn implementer_questions() -> Result<()> {
     with_fixture_tracker("implementer_questions", || {
         for case in [
             "repair-question",
+            "lift-after-answer",
             "answer",
             "batch",
             "stale",
@@ -3672,7 +3694,11 @@ fn question_case(case: &str) -> Result<()> {
     let run = "1".parse()?;
     let task = "Export the answer as JSON and only as plain text";
     let execute = |policy: &Policy, script, review| {
-        let store = Store::open_for_write(&path)?;
+        let mut store = Store::open_for_write(&path)?;
+        if case == "lift-after-answer" {
+            store =
+                store.with_limits(serde_json::from_value(json!({"run":{"attempts":1}})).unwrap());
+        }
         let dispatch = if case == "batch" {
             workflow::execute_queued
         } else {
@@ -3848,6 +3874,9 @@ fn answer_question(
         assert!(answer(base.as_str(), &["--option", "1"]).is_err());
         return Ok(());
     }
+    if case == "lift-after-answer" {
+        lift_after_answer(root, || execute(policy, ANSWER_WRITER, ASSUMPTION_REVIEW))?;
+    }
     let ready = execute(policy, ANSWER_WRITER, ASSUMPTION_REVIEW)?;
     assert_eq!(
         fs::read_to_string(ready.worktree.join("answer.txt"))?,
@@ -3945,3 +3974,32 @@ fn answer_command(root: &Path, revision: &str, digest: &str, args: &[&str]) -> R
 
 #[path = "workflow/rules.rs"]
 mod rules;
+
+fn lift_after_answer(
+    root: &Path,
+    execute: impl Fn() -> Result<workflow::ReviewReady, WorkflowError>,
+) -> Result<()> {
+    let store = Store::open_for_write(&root.join("factory.sqlite3"))?
+        .with_limits(serde_json::from_value(json!({"run":{"attempts":1}}))?);
+    let run = "1".parse()?;
+    for value in ["2", "3"] {
+        assert!(matches!(
+            execute(),
+            Err(WorkflowError::Store(
+                metaphor_factory::store::StoreError::Limit(_)
+            ))
+        ));
+        if value == "2" {
+            fs::write(root.join("worktrees/run-1/answer.txt"), "unfinished")?;
+        }
+        store.raise_limit(
+            run,
+            metaphor_factory::limits::Scope::Run,
+            "attempts",
+            value,
+            "owner",
+            "finish work",
+        )?;
+    }
+    Ok(())
+}

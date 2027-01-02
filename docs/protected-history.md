@@ -57,6 +57,7 @@ Database decisions and their entries commit or roll back together. Identical ret
 | `tracker-comment`, `tracker-complete`, `tracker-return` | Approval and integration publication, completion and returning an issue to the queue, including held results |
 | `cancel`, `recover`, `resume-confirmed` | Cancellation request, recovery and takeover with `--confirmed-stopped`. Recovery can also stop external workers. |
 | `limit-raise`, `limit-release` | Provider budget increase and release of a provider hold |
+| `limit-continue`, `limit-restart` | After a limit is lifted, Factory records the commit it continues from or the reason it starts again. The reason stays in private details. |
 | `queue-stop`, `queue-start`, `queue-pause`, `queue-resume`, `queue-wait`, `series-stop` | Dispatch switch, individual holds, owner waits and ending a slice series |
 | `stop-all`, `start-all` | Emergency stop and confirmed restart |
 | `recovery-rule`, `recovery-approval` | Operator approval and withdrawal of test rules and individual [service recovery](service-recovery.md) approvals. Withdrawal has reason `withdrawn`. |

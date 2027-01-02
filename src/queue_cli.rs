@@ -166,7 +166,7 @@ pub(crate) enum View {
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Request {
     pub(crate) spec: ExecutionSpec,
-    fingerprint: [u8; 32],
+    pub(crate) fingerprint: [u8; 32],
     tracker_path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shared: Option<SharedRequest>,

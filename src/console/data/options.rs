@@ -105,6 +105,7 @@ fn argument(value: &str) -> Option<String> {
 
 pub(super) struct Context<'a> {
     pub config: &'a Config,
+    pub history: Option<&'a metaphor_factory::estimate::rest::Remaining>,
     pub store: &'a Store,
     pub path: &'a Path,
     pub item: &'a Decision,
@@ -273,8 +274,17 @@ impl Context<'_> {
         );
         let run = self.audit.run.id;
         let id = run.get();
-        let restart = "Use an interactive terminal and confirm the run number. Unfinished work is archived and the run restarts from the approved base.";
         if let Some(NextCommand::ReleaseLimit(_)) = self.store.next_command(self.audit)? {
+            let restart = format!(
+                "Use an interactive terminal and confirm the run number. {}",
+                crate::limit_cli::preview::console(
+                    self.config,
+                    self.store,
+                    run,
+                    self.history
+                        .ok_or_else(|| anyhow::anyhow!("missing history for limit estimate"))?
+                )?
+            );
             if let Some((limit, value)) = self
                 .audit
                 .limit_hold

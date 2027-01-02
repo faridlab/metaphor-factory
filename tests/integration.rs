@@ -1322,3 +1322,6 @@ mod progress;
 
 #[path = "integration/hotfix.rs"]
 mod hotfix;
+
+#[path = "fixtures/lifted.rs"]
+mod lifted;

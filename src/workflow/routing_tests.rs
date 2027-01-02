@@ -222,7 +222,7 @@ fn checkpoint_pins_the_attributed_decision_and_monthly_metrics() -> Result<()> {
         issue_id: "fixture".into(),
     };
     store.bind_issue(run, &claim.issue_id)?;
-    resume::start(&store, &input, &claim, false)?;
+    resume::start(&store, &input, &claim, false, None)?;
     let saved = store.saved_route(run)?.unwrap();
     assert_eq!(saved["override"]["operator"], "owner");
     assert_eq!(serde_json::to_value(store.audit(run)?)?["route"], saved);
