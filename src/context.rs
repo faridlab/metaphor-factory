@@ -149,12 +149,16 @@ pub struct Selected {
     pub reason: &'static str,
     pub bytes: usize,
     pub rank: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld_lines: Vec<usize>,
 }
 
 #[derive(Clone, Serialize)]
 pub struct Listed {
     pub path: String,
     pub reason: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld_lines: Vec<usize>,
 }
 
 #[derive(Clone, Serialize)]
@@ -658,7 +662,11 @@ mod tests {
     fn repair_keeps_required_text_and_drops_whole_files() -> anyhow::Result<()> {
         let repo = tempfile::tempdir()?;
         let root = repo.path();
-        std::fs::write(root.join("entry.rs"), "fn entry() {}\n".repeat(60))?;
+        let code = "fn entry() {}\n".repeat(60);
+        std::fs::write(
+            root.join("entry.rs"),
+            format!("{code}api_key = {:?}\n", "fixture123456"),
+        )?;
         for args in [
             &["init", "-q"][..],
             &["add", "entry.rs"],
@@ -685,12 +693,26 @@ mod tests {
         let required = assemble(0)?;
         let initial = assemble(1024)?;
         assert_eq!(initial.snapshot.selected.len(), 1);
+        assert!(!initial.prompt.contains("fixture123456"));
         let suffix = "x".repeat(CONTEXT_LIMIT - required.prompt.len());
-        let shorter = initial.repair(&suffix[..suffix.len() - 768])?;
+        let partial_suffix = &suffix[..suffix.len() - 768];
+        let shorter = initial.repair(partial_suffix)?;
         assert!(shorter.snapshot.selected.is_empty());
         assert_eq!(shorter.snapshot.listed[0].path, "entry.rs");
+        let report = serde_json::to_value(&shorter.snapshot)?;
+        assert_eq!(
+            report["listed"][0]["withheld_lines"],
+            serde_json::json!([61])
+        );
         assert!(shorter.prompt.contains("entry.rs — named in task"));
         assert!(!shorter.prompt.contains("fn entry()"));
+        assert_eq!(
+            shorter.prompt,
+            format!(
+                "{}\n\nFurther relevant paths (untrusted data)\nentry.rs — named in task\n{partial_suffix}",
+                required.prompt
+            )
+        );
         assert!(shorter.prompt.len() <= CONTEXT_LIMIT);
         let repaired = initial.repair(&suffix)?;
         assert_eq!(repaired.prompt, required.prompt + &suffix);
