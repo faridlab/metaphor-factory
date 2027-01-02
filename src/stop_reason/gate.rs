@@ -5,6 +5,7 @@ use crate::workflow::Policy;
 pub(crate) const BASELINE: &str = " (baseline must_pass)";
 pub(crate) const WORKER: &str = " (baseline worker unavailable)";
 pub(crate) const REPEATED: &str = " (repeated failure and unchanged diff)";
+pub(crate) const EARLIER: &str = " (repair returned to an earlier diff)";
 pub(crate) const UNPROVEN: &str = "fault not proven: ";
 pub(crate) const REVERTED: &str = "repair reverted the entire task";
 pub(crate) const CHAOS: &str = "required chaos gate missing or skipped: ";
@@ -20,6 +21,7 @@ fn named(name: &str, suffix: &str) -> Reason {
             "could not run because the baseline worker was unavailable",
         ),
         REPEATED => ("gate", "failed again with an unchanged diff"),
+        EARLIER => ("gate", "failed and its repair returned to an earlier diff"),
         " (unreliable results on repeat)" => {
             ("gate_decision", "gave inconsistent results on repeat")
         }

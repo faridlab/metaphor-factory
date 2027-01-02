@@ -243,6 +243,13 @@ pub struct Registered<'a> {
 }
 
 impl Registered<'_> {
+    /// Exclude only this checkout from the private read probes.
+    pub fn probe_root(&mut self, root: &Path) {
+        if let Installed::Codex(adapter) = &mut self.inner {
+            adapter.probe_root = Some(root.to_owned());
+        }
+    }
+
     pub(crate) fn disable_tools(&mut self) {
         match &mut self.inner {
             Installed::Codex(adapter) => {

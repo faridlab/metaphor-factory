@@ -29,6 +29,8 @@ pub(crate) const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENA
 /// Construct a fresh adapter for each provider run.
 #[derive(Default)]
 pub struct Codex {
+    #[cfg(unix)]
+    pub(crate) probe_root: Option<std::path::PathBuf>,
     executable: Option<String>,
     last_message: Option<String>,
     reconnect_detail: Option<String>,

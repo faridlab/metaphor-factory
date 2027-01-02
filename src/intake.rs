@@ -88,6 +88,7 @@ impl Entry {
         self.execution.policy = directory.join(&self.execution.policy).canonicalize()?;
         self.execution.task = directory.join(&self.execution.task).canonicalize()?;
         let prepared = Prepared::read(&self.execution, config)?;
+        prepared.guard(store, task.tracker())?;
         let (policy_sha256, task_sha256) = prepared.approved_checksums();
         anyhow::ensure!(
             policy_sha256 == self.policy_sha256 && task_sha256 == self.task_sha256,

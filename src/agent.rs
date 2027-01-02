@@ -344,6 +344,10 @@ impl Agent {
         self.context == ContextRule::PatchOnly
     }
 
+    pub(crate) fn requests_server(&self) -> bool {
+        self.mcp.is_some()
+    }
+
     pub(crate) fn reads_files(&self) -> bool {
         self.tool_permissions.review == Some(Permission::FilteredRead)
     }

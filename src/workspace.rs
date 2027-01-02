@@ -9,15 +9,15 @@ use thiserror::Error;
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceConfig {
     pub(crate) root: PathBuf,
-    source: ProjectSource,
+    pub(crate) source: ProjectSource,
     #[serde(default)]
     require_provider_isolation: bool,
     environments: BTreeMap<String, EnvironmentConfig>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum ProjectSource {
+pub(crate) enum ProjectSource {
     Metaphor,
     Git,
 }
@@ -47,32 +47,32 @@ struct ProjectData {
 }
 
 #[derive(Deserialize)]
-struct MetaphorProject {
-    name: String,
-    path: PathBuf,
+pub(crate) struct MetaphorProject {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
 }
 
 #[derive(Serialize)]
-pub(crate) struct Selection<'a> {
+pub(crate) struct Selection {
     pub(crate) workspace_root: PathBuf,
     pub(crate) project_root: PathBuf,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) require_provider_isolation: bool,
-    environment: &'a str,
-    orcargo: OrcargoCapability<'a>,
+    environment: String,
+    orcargo: OrcargoCapability,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum OrcargoCapability<'a> {
+enum OrcargoCapability {
     Configured {
         config: PathBuf,
-        environment: &'a str,
+        environment: String,
     },
     Unsupported,
 }
 
-impl Selection<'_> {
+impl Selection {
     #[cfg(unix)]
     pub(crate) fn orcargo_target(&self) -> Option<(&Path, &str)> {
         match &self.orcargo {
@@ -141,17 +141,29 @@ impl WorkspaceConfig {
         Some(&self.environments.get(name)?.orcargo.as_ref()?.environment)
     }
 
-    pub(crate) fn select<'a>(
-        &'a self,
+    pub(crate) fn select(
+        &self,
         project: &str,
-        environment: &'a str,
-    ) -> Result<Selection<'a>, WorkspaceError> {
+        environment: &str,
+    ) -> Result<Selection, WorkspaceError> {
+        self.select_project(project, environment, true)
+    }
+
+    pub(crate) fn select_project(
+        &self,
+        project: &str,
+        environment: &str,
+        configured: bool,
+    ) -> Result<Selection, WorkspaceError> {
         let target = self
             .environments
             .get(environment)
             .ok_or_else(|| WorkspaceError::UnknownEnvironment(environment.to_owned()))?;
         let root = canonical(&self.root)?;
-        check_git_root(&root)?;
+        // An automatically discovered manifest can live above the Git checkout.
+        if configured {
+            check_git_root(&root)?;
+        }
         let project_root = match self.source {
             ProjectSource::Metaphor => metaphor_project(&root, project)?,
             ProjectSource::Git => within_workspace(&root, Path::new(project))?,
@@ -169,7 +181,7 @@ impl WorkspaceConfig {
                 }
                 OrcargoCapability::Configured {
                     config: path,
-                    environment: &config.environment,
+                    environment: config.environment.clone(),
                 }
             }
         };
@@ -177,13 +189,13 @@ impl WorkspaceConfig {
             workspace_root: root,
             require_provider_isolation: self.require_provider_isolation,
             project_root,
-            environment,
+            environment: environment.to_owned(),
             orcargo,
         })
     }
 }
 
-fn metaphor_project(root: &Path, name: &str) -> Result<PathBuf, WorkspaceError> {
+pub(crate) fn projects(root: &Path) -> Result<Vec<MetaphorProject>, WorkspaceError> {
     let manifest = root.join("metaphor.yaml");
     if !manifest.is_file() {
         return Err(WorkspaceError::MissingManifest(manifest));
@@ -198,11 +210,12 @@ fn metaphor_project(root: &Path, name: &str) -> Result<PathBuf, WorkspaceError> 
     if response.version != 1 {
         return Err(WorkspaceError::MetadataVersion(response.version));
     }
-    let mut candidates = response
-        .data
-        .projects
-        .iter()
-        .filter(|project| project.name == name);
+    Ok(response.data.projects)
+}
+
+fn metaphor_project(root: &Path, name: &str) -> Result<PathBuf, WorkspaceError> {
+    let projects = projects(root)?;
+    let mut candidates = projects.iter().filter(|project| project.name == name);
     let project = candidates
         .next()
         .ok_or_else(|| WorkspaceError::UnknownProject(name.to_owned()))?;
@@ -212,7 +225,7 @@ fn metaphor_project(root: &Path, name: &str) -> Result<PathBuf, WorkspaceError> 
     within_workspace(root, &project.path)
 }
 
-fn check_git_root(path: &Path) -> Result<(), WorkspaceError> {
+pub(crate) fn check_git_root(path: &Path) -> Result<(), WorkspaceError> {
     let output = execute(
         "git",
         Command::new("git")

@@ -19,7 +19,7 @@ use crate::{Config, ExecutionSpec, read_input, workspace::Selection};
 pub(crate) struct Prepared<'a> {
     config: &'a Config,
     spec: &'a ExecutionSpec,
-    selected: Selection<'a>,
+    selected: Selection,
     policy: Policy,
     providers: [&'a Entry; 2],
     policy_digest: [u8; 32],
@@ -78,6 +78,7 @@ impl<'a> Prepared<'a> {
         {
             return Err(workflow::WorkflowError::HiddenPolicy.into());
         }
+        crate::spaces_cli::check_generic(config, &selected.project_root, &decoded)?;
         let providers = decoded.resolve_with_agents(&config.providers, &config.agents)?;
         for entry in providers
             .into_iter()
@@ -99,6 +100,18 @@ impl<'a> Prepared<'a> {
             task: String::from_utf8(task)?,
             base: spec.base.clone().try_into()?,
         })
+    }
+
+    pub(crate) fn guard(&self, store: &Store, tracker: &str) -> Result<(), IsolationError> {
+        crate::spaces_cli::guard(
+            store,
+            self.config,
+            self.spec,
+            &self.selected.project_root,
+            &self.policy,
+            tracker,
+        )
+        .map_err(|error| IsolationError::Space(error.to_string()))
     }
 
     pub(crate) fn monitor(
@@ -175,6 +188,8 @@ impl<'a> Prepared<'a> {
         queued_tracker: Option<&Tracker<'_>>,
         resume: Option<bool>,
     ) -> anyhow::Result<ReviewReady> {
+        let record = store.run(id)?;
+        self.guard(store, record.task.tracker())?;
         let checksum = digest_hex(&self.policy_digest);
         crate::history_cli::observe(store, self.config, &self.spec.target, &checksum)?;
         let request = if queued_tracker.is_none() {
@@ -190,7 +205,6 @@ impl<'a> Prepared<'a> {
         }
         let fingerprint = self.fingerprint()?;
         self.policy.bind_execution(request, fingerprint);
-        let record = store.run(id)?;
         // A repeated execute must not probe a provider while waiting for an answer.
         if matches!(
             record.status,
@@ -314,6 +328,7 @@ impl<'a> Prepared<'a> {
         // and instruction checks have run under the claim.
         let [mut implementation, mut reviewer] =
             pair.map(|entry| entry.install_for_run(worker.as_ref()));
+        implementation.probe_root(&self.selected.project_root);
         if resume.is_none()
             && worker.is_some()
             && !self.policy.is_report()
@@ -354,6 +369,7 @@ impl<'a> Prepared<'a> {
         tracker: &Tracker<'_>,
         cancel: &AtomicBool,
     ) -> anyhow::Result<Revision> {
+        self.guard(store, store.run(run)?.task.tracker())?;
         if self.config.unattended_worker.is_some() || self.policy.requires_container() {
             self.policy.verify_worker()?;
         }

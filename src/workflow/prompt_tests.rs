@@ -5,7 +5,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 fn document() -> Value {
-    json!({"version":1, "timeout_seconds":5, "attempts":1, "write_paths":["answer"],
+    json!({"version":1, "timeout_seconds":120, "attempts":1, "write_paths":["answer"],
         "gates":[{"name":"example","operation":{"kind":"native","program":"sh","args":["-c","test -s answer"]}}]})
 }
 
@@ -291,6 +291,17 @@ fn interrupted_run_rejects_new_wording_even_if_policy_digest_is_unchanged() -> R
     resume::start(&store, &input, &claim, false)?;
     assert_eq!(policy.previous_fingerprint(), resume::ORIGINAL);
     store.check_workflow(run, &policy)?;
+    // A fresh dispatch of the same run replaces the checkpoint after a limit release.
+    store.connection.execute(
+        r#"UPDATE run_checkpoints SET inputs=json_set(inputs,'$."prompt templates"',?2) WHERE run_id=?1"#,
+        rusqlite::params![run.get(), V3],
+    )?;
+    store.restart_dispatch(run)?;
+    resume::start(&store, &input, &claim, false)?;
+    assert!(matches!(
+        store.check_workflow(run, &policy)?,
+        prompts::TemplateSet::V3
+    ));
     store.set_status(run, RunStatus::Interrupted)?;
     store.connection.execute(
         r#"UPDATE run_checkpoints SET runner=NULL,inputs=json_remove(inputs,'$."prompt templates"') WHERE run_id=?1"#,
@@ -317,6 +328,7 @@ fn interrupted_run_rejects_new_wording_even_if_policy_digest_is_unchanged() -> R
         r#"UPDATE run_checkpoints SET inputs=json_set(inputs,'$."prompt templates"','different') WHERE run_id=?1"#,
         [run.get()],
     )?;
+    assert!(store.check_stored_workflow(run, &policy).is_err());
     assert!(
         matches!(resume::check(&store,&input,RunStatus::Interrupted,true),
         Err(WorkflowError::Resume(reason)) if reason.contains("prompt templates"))
@@ -635,6 +647,76 @@ fn scope_run(
             |row| row.get(0),
         )?;
         assert_eq!(left, 0);
+    }
+    Ok(())
+}
+
+const V3: &str = "bb534681eb223c0a04f9ac5277f2a1c461a606661c450121e409f072f5a02e3c";
+const V3_PINNED: &str = "e816ab8bc5d3e641e9cc083fad7ebf621642e172f804b7120838b3c7826667e2";
+
+#[test]
+fn resumed_gate_repair_uses_the_checkpoint_wording() -> Result<()> {
+    for saved in [V3, V3_PINNED] {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let source = state.join("source");
+        let base = initialize(&source)?;
+        let store = Store::open_for_write(&state.join("state.sqlite3"))?;
+        let run = store
+            .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+            .id;
+        let mut doc = document();
+        doc["remediation"] = json!({"gate_attempts":1});
+        doc["gates"][0]["operation"]["args"] = json!(["-c", "grep -qx 42 answer"]);
+        if saved == V3_PINNED {
+            let file = state.join("repair.txt");
+            let body = "Retry {{round}} of {{limit}} at {{revision}}.";
+            fs::write(&file, body)?;
+            doc["prompts"] =
+                json!({"repair":{"path":file,"version":"local","sha256":digest(body.as_bytes())}});
+        }
+        let policy = Policy::decode(&serde_json::to_vec(&doc)?)?;
+        assert_eq!(policy.v3_fingerprint(), saved);
+        assert_ne!(policy.prompt_fingerprint(), saved);
+        let input = Inputs {
+            run,
+            source: &source,
+            workspace_root: state,
+            expected_base: &base,
+            scope: Path::new("."),
+            state_dir: state,
+            environment: "fixture",
+            task: "Correct the answer",
+            brief: None,
+            policy: &policy,
+            orcargo: None,
+            worker: None,
+        };
+        let mut writer = Script {
+            scripts: &["interrupt", "run echo wrong >answer", "run echo 42 >answer"],
+            prompts: std::cell::RefCell::default(),
+        };
+        let mut reviewer = Script {
+            scripts: &["review"],
+            prompts: std::cell::RefCell::default(),
+        };
+        scripted::exercise_with_restart(&store, &input, &mut writer, &mut reviewer, || {
+            store.connection.execute(
+                r#"UPDATE run_checkpoints SET inputs=json_set(inputs,'$."prompt templates"',?2) WHERE run_id=?1"#,
+                rusqlite::params![run.get(),saved],
+            )?;
+            store.check_stored_workflow(run, &policy)?;
+            store.check_workflow(run, &policy)?;
+            Ok(())
+        })??;
+        let repair = &writer.prompts.borrow()[2];
+        assert!(repair.contains(if saved == V3_PINNED {
+            "Retry 2 of 2 at"
+        } else {
+            "Repair round 2 of 2."
+        }));
+        assert!(repair.contains(prompts::LOCKED_TESTS));
+        assert!(!repair.contains("You may correct a test"));
     }
     Ok(())
 }

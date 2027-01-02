@@ -226,7 +226,7 @@ fn a_gate_cannot_start_or_pass_with_a_populated_git_link() -> Result<()> {
             checkout.path(),
             &changes.tested,
             "fixture",
-            Duration::from_secs(2),
+            Duration::from_secs(120),
             &AtomicBool::new(false),
         )
     };

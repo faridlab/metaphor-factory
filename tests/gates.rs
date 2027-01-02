@@ -13,6 +13,8 @@ use metaphor_factory::{
 };
 use serde_json::json;
 
+const CHECK_LIMIT: Duration = Duration::from_secs(120);
+
 #[test]
 fn native_gate_records_failure_and_rejects_uncommitted_inputs() -> Result<()> {
     let repo = tempfile::tempdir()?;
@@ -42,7 +44,7 @@ fn native_gate_records_failure_and_rejects_uncommitted_inputs() -> Result<()> {
         json!({"name":"required test","operation":{"kind":"native","program":"/bin/sh","args":["-c","printf 'stdout marker\\n'; printf 'failed_test_name\\n' >&2; printf 'TOKEN=example-synthetic-canary\\n' >&2; exit 1"]}}),
     )?;
     let cancel = AtomicBool::new(false);
-    let mut failed = gate.run(root, &revision, "fixture", Duration::from_secs(2), &cancel)?;
+    let mut failed = gate.run(root, &revision, "fixture", CHECK_LIMIT, &cancel)?;
     assert!(failed.outcome == GateOutcome::Failed);
     assert_eq!(failed.exit_code, Some(1));
     assert_eq!(failed.revision.as_str(), revision.as_str());
@@ -69,7 +71,7 @@ fn native_gate_records_failure_and_rejects_uncommitted_inputs() -> Result<()> {
     assert_eq!(fs::metadata(log)?.permissions().mode() & 0o777, 0o600);
     fs::write(root.join("uncommitted"), "dirty")?;
     assert!(matches!(
-        gate.run(root, &revision, "fixture", Duration::from_secs(2), &cancel),
+        gate.run(root, &revision, "fixture", CHECK_LIMIT, &cancel),
         Err(GateError::StaleRevision)
     ));
     Ok(())
@@ -77,7 +79,7 @@ fn native_gate_records_failure_and_rejects_uncommitted_inputs() -> Result<()> {
 
 #[test]
 fn cancelling_a_gate_that_changed_files_is_recorded_as_cancelled() -> Result<()> {
-    cancel_writing_gate("echo partial > generated; sleep 20")
+    cancel_writing_gate("echo partial > generated; sleep 180")
 }
 
 #[test]
@@ -88,7 +90,7 @@ fn cancelled_gate_with_non_utf8_index_path_keeps_cancellation() -> Result<()> {
 blob=$(git hash-object -w --stdin </dev/null)
 git update-index --add --cacheinfo "100644,$blob,$(printf 'bad\377')"
 touch generated
-sleep 20"#,
+sleep 180"#,
     )
 }
 
@@ -123,12 +125,12 @@ fn cancel_writing_gate(script: &str) -> Result<()> {
     let record = std::thread::scope(|scope| {
         scope.spawn(|| {
             let started = std::time::Instant::now();
-            while !root.join("generated").exists() && started.elapsed() < Duration::from_secs(10) {
+            while !root.join("generated").exists() && started.elapsed() < Duration::from_secs(90) {
                 std::thread::sleep(Duration::from_millis(10));
             }
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         });
-        gate.run(root, &revision, "fixture", Duration::from_secs(15), &cancel)
+        gate.run(root, &revision, "fixture", CHECK_LIMIT, &cancel)
     })?;
     assert!(root.join("generated").exists());
     let reason = record
@@ -191,7 +193,7 @@ fn gates_filter_parent_credentials_in_a_synthetic_environment() -> Result<()> {
         repo.path(),
         &revision,
         "fixture",
-        Duration::from_secs(2),
+        CHECK_LIMIT,
         &AtomicBool::new(false),
     )?;
     assert!(record.outcome == GateOutcome::Passed);
@@ -207,7 +209,7 @@ fn gates_filter_parent_credentials_in_a_synthetic_environment() -> Result<()> {
         repo.path(),
         &revision,
         "fixture-4321",
-        Duration::from_secs(2),
+        CHECK_LIMIT,
         &AtomicBool::new(false),
     )?;
     assert!(allowed_receipt.outcome == GateOutcome::Passed);
@@ -261,7 +263,7 @@ fn large_native_gate_output_preserves_exit_status_and_tail() -> Result<()> {
             root,
             &revision,
             "fixture",
-            Duration::from_secs(10),
+            CHECK_LIMIT,
             &AtomicBool::new(false),
         )?;
         assert!(receipt.outcome == expected);

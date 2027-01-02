@@ -13,7 +13,7 @@ use super::{
     RunId, RunStatus, Store, StoreError, Tracker, Worker, WorkflowError, digest, review_repair,
     safety,
 };
-use crate::dit::Claim;
+use crate::{dit::Claim, prompts::TemplateSet};
 
 /// Continue an interrupted dispatch under its original claim.
 ///
@@ -53,7 +53,11 @@ impl Policy {
 impl Store {
     // A plan decision, postponed tracker update or integration can reopen a
     // run without going through the interrupted-provider checks below.
-    pub(crate) fn check_workflow(&self, run: RunId, policy: &Policy) -> Result<(), WorkflowError> {
+    pub(crate) fn check_workflow(
+        &self,
+        run: RunId,
+        policy: &Policy,
+    ) -> Result<TemplateSet, WorkflowError> {
         self.verify_workflow(run, policy, false)
     }
 
@@ -62,7 +66,7 @@ impl Store {
         run: RunId,
         policy: &Policy,
     ) -> Result<(), WorkflowError> {
-        self.verify_workflow(run, policy, true)
+        self.verify_workflow(run, policy, true).map(|_| ())
     }
 
     fn verify_workflow(
@@ -70,7 +74,7 @@ impl Store {
         run: RunId,
         policy: &Policy,
         stored_only: bool,
-    ) -> Result<(), WorkflowError> {
+    ) -> Result<TemplateSet, WorkflowError> {
         let saved: Option<String> = self
             .connection
             .query_row(
@@ -82,7 +86,7 @@ impl Store {
             .map_err(StoreError::from)?;
         if let Some(saved) = saved {
             let inputs: serde_json::Value = serde_json::from_str(&saved)?;
-            check_templates(&inputs, policy, stored_only)?;
+            let set = check_templates(&inputs, policy, stored_only)?;
             if (inputs.get("route").is_some() || policy.route().is_some())
                 && (inputs["policy digest"] != policy.digest
                     || policy
@@ -96,8 +100,9 @@ impl Store {
             {
                 return Err(WorkflowError::Resume("workflow definition changed".into()));
             }
+            return Ok(set);
         }
-        Ok(())
+        Ok(TemplateSet::Current)
     }
 
     /// Read the original direct command's paths without exposing them in the audit.
@@ -220,6 +225,10 @@ pub(super) fn start(
     keep_progress: bool,
 ) -> Result<(), WorkflowError> {
     let mut inputs = bindings(store, input)?;
+    // A released limit can restart the same run with a fresh checkpoint.
+    if !keep_progress && store.check_workflow(input.run, input.policy)? == TemplateSet::V3 {
+        inputs["prompt templates"] = input.policy.v3_fingerprint().into();
+    }
     let request = input
         .policy
         .execution
@@ -299,6 +308,8 @@ pub(super) struct Progress {
     pub gate_repairs: u8,
     pub previous: Option<(String, Option<i32>, String, [u8; 32])>,
     pub protected: BTreeSet<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub corrected_tests: BTreeSet<PathBuf>,
     pub patches: BTreeSet<[u8; 32]>,
     pub trees: safety::Trees,
     pub repair: Option<(Repair, Option<String>)>,
@@ -428,13 +439,16 @@ fn check_templates(
     saved: &serde_json::Value,
     policy: &Policy,
     stored_only: bool,
-) -> Result<(), WorkflowError> {
+) -> Result<TemplateSet, WorkflowError> {
     let expected = saved
         .get("prompt templates")
         .map_or(Some(ORIGINAL), serde_json::Value::as_str);
     let current = policy.prompt_fingerprint();
     if expected == Some(current.as_str()) {
-        return Ok(());
+        return Ok(TemplateSet::Current);
+    }
+    if expected == Some(policy.v3_fingerprint().as_str()) {
+        return Ok(TemplateSet::V3);
     }
     if expected != Some(policy.previous_fingerprint().as_str()) {
         return Err(WorkflowError::Resume(
@@ -444,7 +458,7 @@ fn check_templates(
     if !stored_only {
         return Err(WorkflowError::Resume("this run was started with the built-in prompts of an earlier Factory version. Finish it with that version or register a new run. Use --supersedes only for a current changes_required run on the same tracker and issue".into()));
     }
-    Ok(())
+    Ok(TemplateSet::V2)
 }
 
 fn check_bindings(
@@ -946,6 +960,7 @@ impl Progress {
             bugfix: None,
             refactor: None,
             previous: None,
+            corrected_tests: BTreeSet::new(),
             patches: BTreeSet::new(),
         };
         step.save(round)?;

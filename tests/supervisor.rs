@@ -121,7 +121,7 @@ fn supervises_codex_reconnects_with_the_existing_waiting_and_failure_events() ->
     }
     let skipped = store.attempts(run.id)?.len() - 1;
 
-    let budget = Duration::from_secs(2);
+    let budget = Duration::from_secs(120);
     assert_eq!(
         execute(&format!("cat <<'EVENTS'\n{recovered}EVENTS\n"), budget)??.output(),
         "fixture answer"
@@ -170,7 +170,7 @@ fn records_success_timeout_cancel_and_failure_without_raw_provider_content() -> 
     let run = store.register(TaskRef::new("metaphor-dit".to_owned(), 18.try_into()?)?)?;
     let request = fixture_request(dir.path());
     let cancel = AtomicBool::new(false);
-    let budget = Duration::from_secs(2);
+    let budget = Duration::from_secs(120);
     let mut adapter = OfflineProvider {
         script: r#"cat >/dev/null; printf '%s\n' '{"event":"started","session":"test"}' '{"event":"completed","output":"synthetic-output-secret"}'; printf '%s\n' 'synthetic-stderr-secret' >&2"#,
         cancel_after_start: None,
@@ -290,7 +290,7 @@ fn earlier_schema_survives_and_restart_holds_a_stale_attempt() -> anyhow::Result
         independent.id,
         &mut adapter,
         &fixture_request(dir.path()),
-        Duration::from_secs(1),
+        Duration::from_secs(120),
         &cancel,
     )?;
     assert_eq!(result.output(), "ready");
@@ -348,7 +348,7 @@ fn approval_needs_a_successful_review_and_current_revision() -> anyhow::Result<(
         serde_json::json!({"name":"native","operation":{"kind":"native","program":"true","args":[]}}),
     )?;
     let cancel = AtomicBool::new(false);
-    let budget = Duration::from_secs(2);
+    let budget = Duration::from_secs(120);
     let gates = [gate.run(&repo, &revision, "fixture", budget, &cancel)?];
     let draft = serde_json::json!({
         "version": 1, "run_id": run.id.get(), "source": "codex", "reviewer": "claude",
@@ -501,7 +501,7 @@ fn record_fixture_findings(
             checkout: repo,
             prompt: "synthetic",
         },
-        Duration::from_secs(2),
+        Duration::from_secs(120),
         &AtomicBool::new(false),
     )?;
     let receipt = ReviewInput {

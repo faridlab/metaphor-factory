@@ -1,6 +1,7 @@
 //! Read provider usage and the admission counters in a single snapshot.
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,16 +22,16 @@ pub(crate) fn money(amount: f64) -> f64 {
 }
 
 #[derive(Default)]
-struct Sum {
-    attempts: u64,
+pub(crate) struct Sum {
+    pub(crate) attempts: u64,
     running: u64,
-    without_cost: u64,
-    cost: Option<f64>,
+    pub(crate) without_cost: u64,
+    pub(crate) cost: Option<f64>,
     tokens: Option<u128>,
     missing_tokens: u64,
 }
 
-struct Usage {
+pub(crate) struct Usage {
     running: bool,
     input: Option<i64>,
     output: Option<i64>,
@@ -38,7 +39,7 @@ struct Usage {
 }
 
 impl Usage {
-    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             running: row.get(0)?,
             input: row.get(1)?,
@@ -49,7 +50,7 @@ impl Usage {
 }
 
 impl Sum {
-    fn add(&mut self, call: &Usage) {
+    pub(crate) fn add(&mut self, call: &Usage) {
         self.attempts += 1;
         self.running += u64::from(call.running);
         if let Some(price) = call.cost {
@@ -63,6 +64,10 @@ impl Sum {
         }
     }
 
+    pub(crate) fn cost_usd(&self) -> Option<f64> {
+        self.cost.map(money).or((self.attempts == 0).then_some(0.0))
+    }
+
     fn value(&self) -> Value {
         let empty = self.attempts == 0;
         let reason = match (self.without_cost > 0, self.missing_tokens > 0) {
@@ -72,7 +77,7 @@ impl Sum {
             (false, false) => None,
         };
         json!({"attempts":self.attempts,"running":self.running,
-          "cost_usd":self.cost.map(money).or(empty.then_some(0.0)),
+          "cost_usd":self.cost_usd(),
           "complete":self.without_cost==0,"without_cost":self.without_cost,
           "tokens":self.tokens.or(empty.then_some(0)),"tokens_complete":self.missing_tokens==0,
           "without_tokens":self.missing_tokens,"reason":reason})
@@ -168,7 +173,7 @@ impl Breakdown {
     }
 }
 
-fn calls(version: u32) -> String {
+pub(crate) fn calls(version: u32) -> String {
     let role = if version >= 3 { "a.role" } else { "NULL" };
     let (models, model_join) = if version >= 8 {
         (
@@ -204,43 +209,126 @@ fn calls(version: u32) -> String {
         WHERE a.status!='not_started' AND unixepoch(a.started_at)>=?1 AND unixepoch(a.started_at)<?2 ORDER BY a.id")
 }
 
-fn today(db: &Connection, now: i64) -> rusqlite::Result<String> {
+pub(crate) fn today(db: &Connection, now: i64) -> rusqlite::Result<String> {
     db.query_row("SELECT date(?1,'unixepoch','localtime')", [now], |r| {
         r.get(0)
     })
 }
 
-fn metrics(
+pub(crate) fn bounds(
     db: &Connection,
-    now: i64,
-    cap: Budget,
-    provider: Option<&str>,
-) -> rusqlite::Result<Value> {
-    let total = limits::daily(db, now, provider)?;
+    date: &str,
+    step: &str,
+) -> rusqlite::Result<(i64, i64, String, String)> {
+    db.query_row(
+        "SELECT unixepoch(?1,'utc'),unixepoch(?1,?2,'utc'),
+          strftime('%FT%TZ',?1,'utc'),strftime('%FT%TZ',?1,?2,'utc')",
+        (date, step),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+}
+
+#[derive(Serialize)]
+pub struct Metric<T> {
+    pub limit: T,
+    pub used: Option<T>,
+    pub left: T,
+    pub complete: bool,
+    pub reached: bool,
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Default, Serialize)]
+pub struct Metrics {
+    pub cost_usd: Option<Metric<f64>>,
+    pub tokens: Option<Metric<u128>>,
+    pub attempts: Option<Metric<u128>>,
+    pub sessions: Option<Metric<u128>>,
+    pub wall_seconds: Option<Metric<u128>>,
+}
+
+impl Metrics {
+    fn configured(&self) -> bool {
+        self.cost_usd.is_some()
+            || self.tokens.is_some()
+            || self.attempts.is_some()
+            || self.sessions.is_some()
+            || self.wall_seconds.is_some()
+    }
+}
+
+#[derive(Serialize)]
+pub struct ProviderLimits {
+    pub provider: String,
+    #[serde(flatten)]
+    pub metrics: Metrics,
+}
+
+#[derive(Default, Serialize)]
+pub struct BudgetView {
+    #[serde(flatten)]
+    pub metrics: Metrics,
+    pub providers: Vec<ProviderLimits>,
+}
+
+pub(crate) fn metrics(total: &limits::Total, now: i64, cap: Budget) -> Metrics {
     let integer = |limit: Option<u128>, used: u128, complete: bool, known: bool| {
-        limit.map(|max| {
-            json!({"limit":max, "used":known.then_some(used),
-                "left":max.saturating_sub(used), "complete":complete, "reached":used>=max,
-                "reason":(!complete).then_some("Some calls lack token counts.")})
+        limit.map(|limit| Metric {
+            limit,
+            used: known.then_some(used),
+            left: limit.saturating_sub(used),
+            complete,
+            reached: used >= limit,
+            reason: (!complete).then_some("Some calls lack token counts."),
         })
     };
-    let cost = cap.cost_usd.map(|max| {
-        let known = !total.missing_cost || total.priced>0;
-        json!({"limit":money(max), "used":known.then(||money(total.cost)),
-            "left":money((max-total.cost).max(0.0)), "complete":!total.missing_cost,
-            "reached":total.cost>=max, "reason":total.missing_cost.then_some("Some calls lack cost.")})
+    let cost_usd = cap.cost_usd.map(|max| Metric {
+        limit: money(max),
+        used: (!total.missing_cost || total.priced > 0).then(|| money(total.cost)),
+        left: money((max - total.cost).max(0.0)),
+        complete: !total.missing_cost,
+        reached: total.cost >= max,
+        reason: total.missing_cost.then_some("Some calls lack cost."),
     });
-    let tokens = integer(
-        cap.tokens,
-        total.tokens,
-        !total.missing_tokens,
-        !total.missing_tokens || total.metered > 0,
-    );
     let count = |max: Option<u64>, used: u64| integer(max.map(u128::from), used.into(), true, true);
-    Ok(json!({"cost_usd":cost, "tokens":tokens,
-        "attempts":count(cap.attempts,total.attempts),
-        "sessions":count(cap.sessions,total.sessions),
-        "wall_seconds":count(cap.wall_seconds,total.wall_seconds(now))}))
+    Metrics {
+        cost_usd,
+        tokens: integer(
+            cap.tokens,
+            total.tokens,
+            !total.missing_tokens,
+            !total.missing_tokens || total.metered > 0,
+        ),
+        attempts: count(cap.attempts, total.attempts),
+        sessions: count(cap.sessions, total.sessions),
+        wall_seconds: count(cap.wall_seconds, total.wall_seconds(now)),
+    }
+}
+
+pub(crate) fn budget_view(
+    scope: Scope,
+    limits: &Limits,
+    registry: &Registry,
+    mut measure: impl FnMut(Budget, Option<&str>) -> rusqlite::Result<Metrics>,
+) -> rusqlite::Result<BudgetView> {
+    let metrics = if let Some(&cap) = limits.get(&scope) {
+        measure(cap, None)?
+    } else {
+        Metrics::default()
+    };
+    let mut providers = Vec::new();
+    for entry in registry.entries() {
+        if let Some(&cap) = entry.limits.get(&scope) {
+            let metrics = measure(cap, Some(&entry.id))?;
+            if metrics.configured() {
+                providers.push(ProviderLimits {
+                    provider: entry.id.clone(),
+                    metrics,
+                });
+            }
+        }
+    }
+    Ok(BudgetView { metrics, providers })
 }
 
 pub(crate) fn budget(
@@ -249,31 +337,12 @@ pub(crate) fn budget(
     limits: &Limits,
     registry: &Registry,
 ) -> rusqlite::Result<Value> {
-    let mut result = metrics(
-        db,
-        now,
-        limits.get(&Scope::Day).copied().unwrap_or_default(),
-        None,
-    )?;
-    let mut providers = Vec::new();
-    for entry in registry.entries() {
-        if let Some(&cap) = entry.limits.get(&Scope::Day) {
-            let mut item = metrics(db, now, cap, Some(&entry.id))?;
-            if item
-                .as_object()
-                .is_some_and(|o| o.values().any(|v| !v.is_null()))
-            {
-                item["provider"] = json!(entry.id);
-                providers.push(item);
-            }
-        }
-    }
-    let configured = !providers.is_empty()
-        || result
-            .as_object()
-            .is_some_and(|o| o.values().any(|v| !v.is_null()));
+    let view = budget_view(Scope::Day, limits, registry, |cap, provider| {
+        Ok(metrics(&limits::daily(db, now, provider)?, now, cap))
+    })?;
+    let configured = !view.providers.is_empty() || view.metrics.configured();
+    let mut result = json!(view);
     result["day"] = json!(today(db, now)?);
-    result["providers"] = Value::Array(providers);
     result["when_reached"] = json!(configured.then_some(concat!(
         "Factory refuses the next call. Running calls may finish. ",
         "The run stays gate_held until an operator uses run release-limit or run raise-limit."
@@ -314,12 +383,7 @@ pub fn report(
         valid && date.len() == 10,
         "expected a valid local day YYYY-MM-DD or month YYYY-MM"
     );
-    let (from, until, start, end): (i64, i64, String, String) = db.query_row(
-        "SELECT unixepoch(?1,'utc'),unixepoch(?1,?2,'utc'),
-          strftime('%FT%TZ',?1,'utc'),strftime('%FT%TZ',?1,?2,'utc')",
-        (&date, step),
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    let (from, until, start, end) = bounds(&db, &date, step)?;
     let usage = Breakdown::load(&db, from, until)?;
     let features = groups(
         usage.features,

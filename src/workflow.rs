@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
@@ -38,6 +37,7 @@ use crate::{
 
 pub(crate) mod affected;
 mod agents;
+mod baseline_reuse;
 pub(crate) mod browser;
 mod comparison;
 pub use comparison::compare_fixture;
@@ -838,6 +838,7 @@ impl Policy {
             &self.document.parallel,
         )
         .with_team(self.document.team.as_ref().map(team::Settings::plan))
+        .with_substitutes(self.substitute_plan())
         .with_selection(self.document.selection_plan())
         .with_isolation(self.document.gate_isolation, None)
         .with_remediation(
@@ -1237,6 +1238,7 @@ fn execute_with_dispatch(
                     writer,
                     progress,
                     archive,
+                    substitute: dispatch == Dispatch::Substitute,
                 },
                 implementation,
                 reviewer,
@@ -1344,8 +1346,11 @@ fn finish_run(
         // Owner decisions break a failure streak, even when stored as gate_held.
         let failure = match (&result, status) {
             (Err(error), RunStatus::Failed) => Some(safety::failure_signature(error)),
-            (Err(error @ WorkflowError::GateHeld(_)), RunStatus::GateHeld)
-                if !store.has_dependency_hold(id)? && !store.gate_decision_pending(id)? =>
+            (Err(error @ WorkflowError::GateHeld(reason)), RunStatus::GateHeld)
+                // A repeated diff holds only its own run.
+                if !reason.ends_with(crate::stop_reason::gate::EARLIER)
+                    && !store.has_dependency_hold(id)?
+                    && !store.gate_decision_pending(id)? =>
             {
                 Some(safety::failure_signature(error))
             }
@@ -1947,6 +1952,7 @@ struct StageStart {
     writer: RepositoryWriter,
     progress: Option<resume::Saved>,
     archive: bool,
+    substitute: bool,
 }
 
 fn stages(
@@ -1969,7 +1975,9 @@ fn stages(
         writer,
         progress: saved,
         archive,
+        substitute,
     } = start;
+    let mut prior = None;
     if saved.is_none() && (archive || store.restarting(input.run).map_err(StoreError::from)?) {
         // A direct retry must not disable planning or change the approved policy
         // before the baseline gates run again.
@@ -1980,8 +1988,12 @@ fn stages(
         {
             return Err(WorkflowError::StalePlan);
         }
-        crate::clean::archive_held_work(store, input.run, input.source, input.state_dir)
-            .map_err(std::io::Error::other)?;
+        let folder =
+            crate::clean::archive_held_work(store, input.run, input.source, input.state_dir)
+                .map_err(std::io::Error::other)?;
+        if substitute {
+            prior = folder;
+        }
     }
     let check_providers = |implementation: &mut _, reviewer: &mut _| {
         input.policy.check_providers_before_run(
@@ -2014,7 +2026,7 @@ fn stages(
         let task = if let Some((progress, _)) = &saved {
             round.resumed_task(progress)?
         } else if baseline {
-            let task = round.baseline_task()?;
+            let task = round.baseline_task(prior.as_deref())?;
             check_providers(implementation, reviewer)?;
             task
         } else {
@@ -2164,6 +2176,7 @@ fn implement_round(
                     &round.checkout.patch(&step.parent)?,
                     &step.parent,
                     feedback,
+                    repair::test_rule(round, step)?,
                 )?,
                 resume::Repair::Review => round
                     .history
@@ -2245,23 +2258,9 @@ impl Candidate {
         let patch = checkout.patch(&changes.tested)?;
         input.scanner().patch(&patch)?;
         if round.number.is_some() {
-            repair::record(
-                input,
-                checkout,
-                &directory,
-                &step.parent,
-                &changes,
-                &mut step.protected,
-                &patch,
-            )?;
-            // Review repairs hold this run for unchanged or repeated diffs.
-            // The watchdog checks Git tree cycles only after those local rules pass.
-            if input.policy.document.remediation.review_rounds > 0
-                && !step.patches.insert(Sha256::digest(&patch).into())
-            {
-                return Err(WorkflowError::ReviewHeld(
-                    "repair left the diff unchanged or repeated an earlier diff".into(),
-                ));
+            repair::record(input, checkout, &directory, step, &changes, &patch)?;
+            if input.policy.document.remediation.review_rounds > 0 {
+                repair::check_patch(step, &patch)?;
             }
             step.trees
                 .observe(checkout.path(), changes.tested.as_str())?;
@@ -3098,6 +3097,9 @@ fn review_body(
         .transpose()?;
     if let Some(report) = step.and_then(|s| s.bugfix.as_ref()) {
         report.review(&mut instructions)?;
+    }
+    if let Some(progress) = step {
+        repair::review_tests(&mut instructions, &progress.corrected_tests)?;
     }
     instructions.push_str(&history.instructions()?);
     if let Some(plan) = proposal {
