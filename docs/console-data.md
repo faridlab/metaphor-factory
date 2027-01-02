@@ -14,6 +14,7 @@ metaphor-factory console data releases
 metaphor-factory console data production
 metaphor-factory console data workspaces
 metaphor-factory console data tools
+metaphor-factory console data knowledge
 ```
 
 Use the global `--config FILE` option to select a configuration. The command writes one JSON object to standard output.
@@ -33,6 +34,7 @@ the embedded app. Its data addresses are relative to the same dashboard.
 | `api/v1/production` | Watcher, services and recent incidents |
 | `api/v1/workspaces` | Registered workspaces and spaces with their counts and today's reported spend |
 | `api/v1/tools` | Recorded sign-ins and pauses, role tools, trackers and tool servers |
+| `api/v1/knowledge` | Files given to agents, recorded solutions and hand-over notes |
 | `api/v1/team` | Recent policies, roles, permissions and approval rules |
 | `api/v1/now` | Moving, waiting, queued and held runs, shared work and today's reported spend |
 | `api/v1/work` | Projects and six stages of work |
@@ -270,6 +272,24 @@ tracker or tool server, the address answers 404 `not_found` and the page says it
   decides whether it gets one. `writes` is zero: Factory refuses a tool that is not marked as reading.
 - `role_access` is empty. `looks`, `access_mode`, `held` and `requests` are null: Factory does not
   record them yet.
+
+## Knowledge
+
+The answer carries only what the records hold. With no saved context, solution record or hand-over note,
+the address answers 404 `not_found` and the page says it is not available.
+
+- Every entry names its `project` as a registered space or a workspace and project, or null when no
+  record says. `scope` names one project only if every entry belongs to it.
+- `sources` lists the instruction files, decision records and project files listed in the saved contexts
+  of the newest 200 runs. Only paths are read, never file contents. `read_at` is when the latest such
+  context was saved. Factory does not check whether a file changed since, and nothing switches a file
+  off, so `stale`, `changes_since_read` and `on` are null. There is no recorded code index.
+- `memories` lists [solution records](solutions.md) that were not withdrawn, including ones private to
+  their checkout. An operator writes them, and no acceptance step is recorded. A record is `in_doubt`
+  when a production error or the operator's fault list names its run. Factory runs no Git here, so it
+  does not check whether the recorded commit can still be reached.
+- `handovers` lists the hand-over messages of the newest 200 runs. Their evidence is not sent.
+- `waiting`, `lookup`, `report`, `gaps` and `start` are null. Factory does not record them.
 
 ## Decisions and the live view
 

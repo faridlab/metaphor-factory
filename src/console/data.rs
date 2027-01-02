@@ -14,6 +14,7 @@ use text::{Clock, command, name, project};
 
 mod decisions;
 mod forecast;
+mod knowledge;
 mod now;
 mod options;
 mod production;
@@ -40,6 +41,7 @@ pub(super) enum Question {
     Run(RunId),
     Workspaces,
     Tools,
+    Knowledge,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum, Serialize)]
@@ -69,6 +71,7 @@ pub(crate) enum Query {
     },
     Workspaces,
     Tools,
+    Knowledge,
 }
 
 pub(super) fn terminal(
@@ -88,6 +91,7 @@ pub(super) fn terminal(
         Query::Run { id } => Question::Run(id),
         Query::Workspaces => Question::Workspaces,
         Query::Tools => Question::Tools,
+        Query::Knowledge => Question::Knowledge,
     };
     match config
         .ok_or(Problem::UNAVAILABLE)
@@ -194,6 +198,9 @@ fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<
         // With nothing recorded the page is answered as one that is not sent.
         Question::Tools => serde_json::to_value(
             tools::read(config, path, store, &clock)?.ok_or(Problem::NOT_FOUND)?,
+        )?,
+        Question::Knowledge => serde_json::to_value(
+            knowledge::read(config, store, &clock)?.ok_or(Problem::NOT_FOUND)?,
         )?,
     };
     envelope(&clock, &data)

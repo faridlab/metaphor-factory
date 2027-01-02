@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::handoff::Revision;
 use crate::prompts::digest;
+use crate::run::RunId;
 use crate::spaces::{self, identity};
 use crate::store::Store;
 
@@ -206,15 +207,7 @@ impl<'a> Book<'a> {
         let group = Group::read(&store.path)?;
         // Runs that a production error points to, in addition to the operator's list.
         let mut faults = group.fault_runs;
-        faults.extend(
-            store
-                .connection
-                .prepare(
-                    "SELECT DISTINCT value FROM fault_groups, json_each(summary,'$.originals')",
-                )?
-                .query_map([], |row| row.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        );
+        faults.extend(fault_originals(&store.connection)?);
         let members = group
             .projects
             .into_iter()
@@ -303,6 +296,70 @@ impl<'a> Book<'a> {
             draft,
         })
     }
+}
+
+/// A record that has not been withdrawn, with who was given it.
+pub struct Recorded {
+    pub id: i64,
+    /// The checkout's identity, as registrations record it.
+    pub project: String,
+    pub revision: String,
+    pub run: Option<RunId>,
+    pub created: String,
+    pub problem: String,
+    pub solution: String,
+    /// A production error or the operator points to the run it came from.
+    pub faulted: bool,
+    /// The recorded role of each attempt that was given the record.
+    pub uses: Vec<Option<String>>,
+}
+
+impl Store {
+    /// Every active record of this machine's operator, newest first. Reading
+    /// runs no Git, so whether a commit can still be reached is not checked.
+    ///
+    /// # Errors
+    /// Returns an error if the records cannot be read.
+    pub fn recorded_solutions(&self) -> Result<Vec<Recorded>> {
+        if crate::store::schema_version(&self.connection)? < crate::store::SOLUTIONS_VERSION {
+            return Ok(Vec::new());
+        }
+        let db = &self.connection;
+        // An unusable operator file adds no run to the list.
+        let mut faults = Group::read(&self.path).map_or_else(|_| BTreeSet::new(), |g| g.fault_runs);
+        faults.extend(fault_originals(db)?);
+        let mut given =
+            db.prepare("SELECT a.role FROM solution_uses u JOIN attempts a ON a.id=u.attempt_id WHERE u.solution_id=?1")?;
+        let mut query = db.prepare("SELECT * FROM solutions WHERE withdrawn=0 ORDER BY id DESC")?;
+        let rows = query.query_map([], Record::read)?;
+        let mut result = Vec::new();
+        for row in rows {
+            let row = row?;
+            let draft: Draft = serde_json::from_str(&row.draft)?;
+            let uses = given
+                .query_map([row.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            result.push(Recorded {
+                id: row.id,
+                project: row.project,
+                revision: row.revision,
+                run: row.run.map(RunId::new).transpose()?,
+                created: row.date,
+                problem: draft.problem,
+                solution: draft.solution,
+                faulted: row.run.is_some_and(|id| faults.contains(&id)),
+                uses,
+            });
+        }
+        Ok(result)
+    }
+}
+
+/// Runs that a production error points to.
+fn fault_originals(db: &Connection) -> rusqlite::Result<Vec<i64>> {
+    db.prepare("SELECT DISTINCT value FROM fault_groups, json_each(summary,'$.originals')")?
+        .query_map([], |row| row.get(0))?
+        .collect()
 }
 
 fn words(text: &str) -> BTreeSet<String> {

@@ -5,6 +5,8 @@ use serde_json::Value;
 mod accounts;
 #[path = "decide.rs"]
 mod decide;
+#[path = "knowledge.rs"]
+mod knowledge;
 #[path = "operations.rs"]
 mod operations;
 #[path = "paused.rs"]
@@ -489,6 +491,23 @@ mod shape {
         "recorded_at",
         "queued_at",
         "reaches",
+        "scope",
+        "waiting",
+        "lookup",
+        "report",
+        "gaps",
+        "start",
+        "sources.items[].stale",
+        "sources.items[].changes_since_read",
+        "sources.items[].on",
+        "memories.items[].agent",
+        "memories.items[].learned_at",
+        "memories.items[].accepted_by",
+        "memories.items[].run_id",
+        "memories.items[].tracker",
+        "memories.items[].issue",
+        "memories.items[].check",
+        "memories.items[].note",
         "workspaces.items[].client",
         "workspaces.items[].spaces.items[].tracker",
         "add[].reason",
@@ -528,6 +547,7 @@ mod shape {
             "decisions" => &[],
             "workspaces" => &["workspaces", "paused"],
             "tools" => &["sign_ins", "role_tools", "connections", "tool_servers"],
+            "knowledge" => &["sources", "memories", "handovers"],
             _ => unreachable!(),
         };
         for &key in collections {
@@ -574,6 +594,11 @@ mod shape {
                 "/role_tools/items/0/groups/0/tools/0/access",
                 "/connections/items/0/name",
                 "/tool_servers/items/0/name",
+            ],
+            "knowledge" => &[
+                "/sources/items/0/read_at",
+                "/memories/items/0/learned_at",
+                "/handovers/items/0/at",
             ],
             _ => unreachable!(),
         };
