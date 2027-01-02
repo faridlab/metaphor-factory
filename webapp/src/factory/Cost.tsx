@@ -1,7 +1,8 @@
 import { Anchor, SegmentedControl } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import { CountTabs } from "@/components/desk/CountTabs";
 import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
@@ -20,10 +21,11 @@ import {
   runLabel,
   runNumbers,
   useDecisions,
+  words,
 } from "./common";
 import s from "./cost.module.css";
 import { closeness, counts, limitName, stillBinds } from "./limitWords";
-import type { Limit, List, Period, Spend, Sum } from "./spend.types";
+import type { Limit, List, ModelSum, Period, Spend, Sum } from "./spend.types";
 
 const calls = (sum: Sum) => sum.cost.calls_with_cost + sum.cost.calls_without_cost;
 const count = (value: number) => value.toLocaleString("en-US");
@@ -46,53 +48,6 @@ function unpriced(period: Period): string | null {
   return `${parts.join(" and ")} ${one ? "has" : "have"} no cost.`;
 }
 
-/** Today's spend in a sentence: a lower bound as soon as one call has no price. */
-function spent(sum: Sum): string {
-  const { usd, calls_without_cost } = sum.cost;
-  if (usd === null) return `Spend ${NOT_KNOWN}`;
-  return calls_without_cost ? `At least ${dollars(usd)} known` : dollars(usd);
-}
-
-function Today({ period, limits }: { period: Period; limits: Limit[] }) {
-  const budget = limits.find((l) => l.scope === "day" && !l.provider && l.metric === "cost_usd");
-  const missing = unpriced(period);
-  const left =
-    budget && budget.used !== null ? dollars(Math.max(0, budget.limit - budget.used)) : null;
-  return (
-    <Card title="Today" aria-label="Today" description={`${period.value}, the runner's day`}>
-      <p className={s.lead}>
-        {spent(period.total)}
-        {budget
-          ? ` of today's ${dollars(budget.limit)} budget.`
-          : " today. No daily budget is set."}
-      </p>
-      {left ? (
-        <p className={s.text}>
-          {budget?.complete ? `${left} left.` : `At most ${left} left, counted on known costs.`}
-        </p>
-      ) : null}
-      {missing ? (
-        <>
-          <p className={s.warn}>Not counted: {missing}</p>
-          <p className={s.text}>
-            A money limit counts only reported costs, so the rest never reaches it.{" "}
-            {stillBinds(limits)}
-          </p>
-        </>
-      ) : (
-        <p className={s.text}>
-          {calls(period.total) === 0 ? "No call has started today." : "Every call has a cost."}
-        </p>
-      )}
-      {period.total.running ? (
-        <p className={s.text}>
-          {plural(period.total.running, "call")} still running: usage is not in yet.
-        </p>
-      ) : null}
-    </Card>
-  );
-}
-
 /** A day's limit that is used up stops every run, so it is said before anything else. */
 function Reached({ limits, then }: { limits: Limit[]; then: string | null }) {
   const full = limits.filter((limit) => limit.scope === "day" && limit.reached);
@@ -109,7 +64,7 @@ function Reached({ limits, then }: { limits: Limit[]; then: string | null }) {
 }
 
 const toInbox = (
-  <Anchor component={Link} to={"/" as never} fz="inherit">
+  <Anchor component={Link} to={"/" as never} className={s.inbox} fz="inherit">
     Decide on Needs you
   </Anchor>
 );
@@ -137,18 +92,14 @@ function Stopped() {
           )}
         </p>
       ) : (
-        <ul className={s.rows}>
+        <ul className={s.looks}>
           {held.map((item) => (
             <li key={item.run_id ?? item.question}>
-              <p className={s.lead}>
-                <StatusPill status="Held" tone="warn" /> {item.title ?? item.question}
-              </p>
-              {item.decision ? <p className={s.text}>{item.decision.sentence}</p> : null}
-              {item.decision?.binds ? <p className={s.text}>{item.decision.binds}</p> : null}
-              <p className={s.text}>Waiting on you: {item.question}</p>
-              <p className={s.text}>
-                {item.run_id !== undefined && item.tracker && item.issue !== undefined ? (
-                  <>
+              <div>
+                <p className={s.lead}>{item.title ?? item.question}</p>
+                <p className={s.quiet}>
+                  <StatusPill status="Held" tone="warn" />{" "}
+                  {item.run_id !== undefined && item.tracker && item.issue !== undefined ? (
                     <RunLink id={item.run_id}>
                       {runNumbers({
                         run_id: item.run_id,
@@ -156,11 +107,13 @@ function Stopped() {
                         issue: item.issue,
                       })}
                     </RunLink>
-                    {" · "}
-                  </>
-                ) : null}
-                {toInbox}
-              </p>
+                  ) : null}
+                </p>
+              </div>
+              {item.decision ? <p className={s.note}>{item.decision.sentence}</p> : null}
+              {item.decision?.binds ? <p className={s.note}>{item.decision.binds}</p> : null}
+              <p className={s.warn}>Waiting on you: {item.question}</p>
+              <p className={s.act}>{toInbox}</p>
             </li>
           ))}
         </ul>
@@ -169,10 +122,49 @@ function Stopped() {
   );
 }
 
-function tokens(sum: Sum): string {
-  if (sum.tokens === null) return `tokens ${NOT_KNOWN}`;
-  const least = sum.calls_without_tokens ? "at least " : "";
-  return `${least}${count(sum.tokens)} tokens`;
+type PeriodName = "today" | "month";
+
+/** What each provider is known to have cost, in the order the models are listed. */
+function byProvider(models: ModelSum[]) {
+  const found = new Map<string, number | null>();
+  for (const row of models) {
+    const name = row.provider ?? `provider ${NOT_KNOWN}`;
+    const so_far = found.get(name) ?? null;
+    found.set(name, row.cost.usd === null ? so_far : (so_far ?? 0) + row.cost.usd);
+  }
+  return [...found].map(([name, usd]) => ({ name, usd }));
+}
+
+const SHADES = 4;
+
+/** The known spend split by provider, with what is left of the day's budget as the empty end. */
+function Providers({ models, left }: { models: ModelSum[]; left: number | null }) {
+  const providers = byProvider(models);
+  if (providers.length === 0) return null;
+  return (
+    <>
+      <div className={s.split} aria-hidden>
+        {providers.map((one, at) =>
+          one.usd ? (
+            <span key={one.name} data-shade={at % SHADES} style={{ flexGrow: one.usd }} />
+          ) : null,
+        )}
+        {left ? <span data-shade="left" style={{ flexGrow: left }} /> : null}
+      </div>
+      <ul className={s.legend} aria-label="Known spend by provider">
+        {providers.map((one, at) => (
+          <li key={one.name}>
+            <span
+              className={s.dot}
+              data-shade={one.usd === null ? "none" : at % SHADES}
+              aria-hidden
+            />
+            {one.name} {dollars(one.usd)}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
 }
 
 interface Named {
@@ -182,151 +174,221 @@ interface Named {
   sum: Sum;
 }
 
-function Breakdown({
-  title,
-  column,
-  period,
-  list,
-  rows,
-}: {
-  title: string;
-  column: string;
-  period: string;
-  list: List<unknown>;
-  rows: Named[];
-}) {
+function tokens(sum: Sum): string {
+  if (sum.tokens === null) return `tokens ${NOT_KNOWN}`;
+  const least = sum.calls_without_tokens ? "at least " : "";
+  return `${least}${count(sum.tokens)} tokens`;
+}
+
+const unpricedCalls = (sum: Sum) =>
+  sum.cost.calls_without_cost ? `${sum.cost.calls_without_cost} without a cost` : null;
+
+const More = ({ list }: { list: List<unknown> }) => {
   const rest = list.total - list.items.length;
+  return rest > 0 ? <p className={s.quiet}>and {rest} more</p> : null;
+};
+
+/** One grouping as rows: a name, a bar against the largest known spend, and the amount. */
+function Bars({ title, list, rows }: { title: string; list: List<unknown>; rows: Named[] }) {
+  const most = Math.max(0, ...rows.map((row) => row.sum.cost.usd ?? 0));
   return (
-    <Card title={title} aria-label={title} description={period}>
+    <div>
+      <h3 className={s.over}>{title}</h3>
       {list.total === 0 ? (
         <p className={s.quiet}>No calls recorded.</p>
       ) : (
-        <table className={s.table} aria-label={title}>
-          <thead>
-            <tr>
-              <th scope="col">{column}</th>
-              <th scope="col" className={s.number}>
-                Calls
-              </th>
-              <th scope="col" className={s.number}>
-                Known spend
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.key}>
-                <th scope="row">
-                  {row.name}
-                  <span className={s.sub}>
-                    {[row.detail, tokens(row.sum)].filter(Boolean).join(" · ")}
-                  </span>
-                </th>
-                <td className={s.number}>
-                  {count(calls(row.sum))}
-                  {row.sum.cost.calls_without_cost ? (
-                    <span className={s.sub}>{row.sum.cost.calls_without_cost} without a cost</span>
-                  ) : null}
-                </td>
-                <td className={s.number}>{dollars(row.sum.cost.usd)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ul className={s.bars} aria-label={title}>
+          {rows.map((row) => {
+            const { usd } = row.sum.cost;
+            return (
+              <li key={row.key}>
+                <span className={s.name}>{row.name}</span>
+                <span className={s.track} data-unknown={usd === null || undefined} aria-hidden>
+                  {usd ? <span style={{ width: `${(usd / most) * 100}%` }} /> : null}
+                </span>
+                <span className={usd === null ? s.unknown : s.amount}>{dollars(usd)}</span>
+                <span className={s.sub}>
+                  {[
+                    row.detail,
+                    plural(calls(row.sum), "call"),
+                    unpricedCalls(row.sum),
+                    tokens(row.sum),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
       )}
-      {rest > 0 ? <p className={s.quiet}>and {rest} more</p> : null}
+      <More list={list} />
+    </div>
+  );
+}
+
+const named = (name: PeriodName, period: Period) =>
+  name === "today" ? `Today, ${period.value}` : `This month, ${period.value}`;
+
+const said = (name: PeriodName, period: Period) =>
+  `${named(name, period)} · ${costNote(period.total.cost) ? "known part" : "every call has a cost"}`;
+
+/** The chosen period's total, what is not in it, and who spent it. */
+function Total({ name, period, limits }: { name: PeriodName; period: Period; limits: Limit[] }) {
+  const day = name === "today";
+  const budget = day
+    ? limits.find((l) => l.scope === "day" && !l.provider && l.metric === "cost_usd")
+    : undefined;
+  const left = budget && budget.used !== null ? Math.max(0, budget.limit - budget.used) : null;
+  const missing = unpriced(period);
+  const { usd } = period.total.cost;
+  const note = costNote(period.total.cost);
+  const title = day ? "Spend today" : "Spend this month";
+  const checks = period.account_checks;
+  return (
+    <Card title={title} aria-label={title} description={said(name, period)}>
+      <div className={s.stack}>
+        <div className={s.figureRow}>
+          <p className={s.figure}>
+            <span>{usd === null ? `Spend ${NOT_KNOWN}` : dollars(usd)}</span>
+            {usd !== null && note ? <small> known</small> : null}
+          </p>
+          <p className={s.quiet}>
+            {!day
+              ? "There is no monthly budget."
+              : !budget
+                ? "No daily budget is set."
+                : left === null
+                  ? `Of ${dollars(budget.limit)} a day: what is left is ${NOT_KNOWN}.`
+                  : `${budget.complete ? "" : "At most "}${dollars(left)} of ${dollars(budget.limit)} left${budget.complete ? "" : ", counted on known costs"}.`}
+          </p>
+        </div>
+        {period.by_model.total === period.by_model.items.length ? (
+          <Providers models={period.by_model.items} left={left} />
+        ) : null}
+        <p className={s.quiet}>
+          {plural(calls(period.total), "call")} · {tokens(period.total)}
+        </p>
+        {missing ? (
+          <div>
+            <p className={s.warn}>Not counted: {missing}</p>
+            <p className={s.note}>
+              A money limit counts only reported costs, so the rest never reaches it.{" "}
+              {stillBinds(limits)}
+            </p>
+          </div>
+        ) : (
+          <p className={s.note}>
+            {calls(period.total) === 0 ? "No call has started." : "Every call has a cost."}
+          </p>
+        )}
+        {period.total.running ? (
+          <p className={s.note}>
+            {plural(period.total.running, "call")} still running: usage is not in yet.
+          </p>
+        ) : null}
+        <div className={s.divided}>
+          <Bars
+            title="By role"
+            list={period.by_role}
+            rows={period.by_role.items.map((row) => ({
+              key: `${row.role} ${row.agent}`,
+              name: row.role ? words(row.role) : `Role ${NOT_KNOWN}`,
+              detail: row.agent ?? "No named agent",
+              sum: row,
+            }))}
+          />
+        </div>
+        {calls(checks) > 0 ? (
+          <p className={s.quiet}>
+            Also: {plural(calls(checks), "check")} whether a paused provider is back, cost{" "}
+            {dollars(checks.cost.usd)}. Not in the total above and under no limit.
+          </p>
+        ) : null}
+      </div>
     </Card>
   );
 }
 
-const PERIODS = [
-  { value: "today", label: "Today" },
-  { value: "month", label: "This month" },
-];
-
-function Breakdowns({ spend }: { spend: Spend }) {
-  const [chosen, setChosen] = useState<"today" | "month">("today");
-  const period = spend.periods[chosen];
-  const named = chosen === "today" ? `Today, ${period.value}` : `This month, ${period.value}`;
-  const note = costNote(period.total.cost);
-  const said = `${named} · ${note ? "known part" : "every call has a cost"}`;
-  const checks = period.account_checks;
+function Work({ name, period }: { name: PeriodName; period: Period }) {
   return (
-    <>
-      <SegmentedControl
-        aria-label="Period"
-        data={PERIODS}
-        value={chosen}
-        onChange={(value) => setChosen(value as "today" | "month")}
-        style={{ alignSelf: "flex-start" }}
-      />
-      <p className={s.text}>
-        {named}: {spent(period.total).replace("At least", "at least")},{" "}
-        {plural(calls(period.total), "call")}, {tokens(period.total)}
-        {note ? ` (${note})` : ""}.{chosen === "month" ? " There is no monthly budget." : ""}
-      </p>
-      <div className={s.tables}>
-        <Breakdown
-          title="By role"
-          column="Role and named agent"
-          period={said}
-          list={period.by_role}
-          rows={period.by_role.items.map((row) => ({
-            key: `${row.role} ${row.agent}`,
-            name: row.role ?? `Role ${NOT_KNOWN}`,
-            detail: row.agent ?? "No named agent",
-            sum: row,
-          }))}
-        />
-        <Breakdown
-          title="By model"
-          column="Model and provider"
-          period={said}
-          list={period.by_model}
-          rows={period.by_model.items.map((row) => ({
-            key: `${row.provider} ${row.model} ${row.model_source}`,
-            name: row.model ?? `Model ${NOT_KNOWN}`,
-            detail: [
-              row.provider ?? `provider ${NOT_KNOWN}`,
-              row.model_source === "reported" ? "name as the provider reported it" : null,
-            ]
-              .filter(Boolean)
-              .join(", "),
-            sum: row,
-          }))}
-        />
-        <Breakdown
-          title="By project"
-          column="Project"
-          period={said}
-          list={period.by_project}
-          rows={period.by_project.items.map((row) => ({
-            key: `${row.workspace} ${row.project}`,
-            name: row.project ?? `Project ${NOT_KNOWN}`,
-            detail: row.workspace ?? `workspace ${NOT_KNOWN}`,
-            sum: row,
-          }))}
-        />
-        <Breakdown
+    <Card title="Cost by work" aria-label="Cost by work" description={said(name, period)}>
+      <div className={s.stack}>
+        <Bars
           title="By tracker issue"
-          column="Issue"
-          period={said}
           list={period.by_issue}
           rows={period.by_issue.items.map((row) => ({
             key: `${row.tracker} ${row.issue}`,
-            name: runLabel(row),
-            detail: [row.title, plural(row.runs, "run")].filter(Boolean).join(" · "),
+            name: row.title ?? runLabel(row),
+            detail: [row.title ? runLabel(row) : null, plural(row.runs, "run")]
+              .filter(Boolean)
+              .join(" · "),
             sum: row,
           }))}
         />
+        <div className={s.divided}>
+          <Bars
+            title="By project"
+            list={period.by_project}
+            rows={period.by_project.items.map((row) => ({
+              key: `${row.workspace} ${row.project}`,
+              name: row.project ?? `Project ${NOT_KNOWN}`,
+              detail: row.workspace ?? `workspace ${NOT_KNOWN}`,
+              sum: row,
+            }))}
+          />
+        </div>
       </div>
-      {calls(checks) > 0 ? (
-        <p className={s.quiet}>
-          Also: {plural(calls(checks), "check")} whether a paused provider is back, cost{" "}
-          {dollars(checks.cost.usd)}. Not in the totals above and under no limit.
-        </p>
-      ) : null}
-    </>
+    </Card>
+  );
+}
+
+function Models({ name, period }: { name: PeriodName; period: Period }) {
+  const list = period.by_model;
+  return (
+    <Card title="Models in use" aria-label="Models in use" description={said(name, period)}>
+      {list.total === 0 ? (
+        <p className={s.quiet}>No calls recorded.</p>
+      ) : (
+        <ul className={s.tiles} aria-label="By model">
+          {list.items.map((row) => (
+            <li key={`${row.provider} ${row.model} ${row.model_source}`}>
+              <h3>{row.model ?? `Model ${NOT_KNOWN}`}</h3>
+              <p className={s.quiet}>
+                {[
+                  row.provider ?? `provider ${NOT_KNOWN}`,
+                  row.model_source === "reported" ? "name as the provider reported it" : null,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+              </p>
+              <dl>
+                <div>
+                  <dt>Known spend</dt>
+                  <dd className={row.cost.usd === null ? s.unknown : undefined}>
+                    {dollars(row.cost.usd)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Calls</dt>
+                  <dd>{count(calls(row))}</dd>
+                </div>
+                <div>
+                  <dt>Tokens</dt>
+                  <dd className={row.tokens === null ? s.unknown : undefined}>
+                    {row.tokens === null
+                      ? NOT_KNOWN
+                      : `${row.calls_without_tokens ? "at least " : ""}${count(row.tokens)}`}
+                  </dd>
+                </div>
+              </dl>
+              {unpricedCalls(row) ? <p className={s.warn}>{unpricedCalls(row)}</p> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      <More list={list} />
+    </Card>
   );
 }
 
@@ -334,46 +396,130 @@ function Limits({ spend }: { spend: Spend }) {
   const { items, total } = spend.limits;
   const rest = total - items.length;
   return (
-    <Card
-      title="Limits"
-      aria-label="Limits"
-      description="What the operator set, what each counts and how close it is"
-    >
-      {total === 0 ? (
-        <p className={s.text}>
-          No limit is set. Only each call's timeout and the number of tries the run's policy allows
-          stop spending.
-        </p>
+    <div className={s.limits}>
+      <Card
+        title="Limits"
+        aria-label="Limits"
+        description="What the operator set, what each counts and how close it is"
+      >
+        {total === 0 ? (
+          <p className={s.note}>
+            No limit is set. Only each call's timeout and the number of tries the run's policy
+            allows stop spending.
+          </p>
+        ) : (
+          <>
+            <ul className={s.rows}>
+              {items.map((limit) => (
+                <li key={`${limit.scope} ${limit.metric} ${limit.provider}`}>
+                  <p className={s.lead}>
+                    {limitName(limit)}{" "}
+                    {limit.reached ? <StatusPill status="Reached" tone="bad" /> : null}
+                  </p>
+                  {limit.used === null ? null : (
+                    <div className={s.track} data-reached={limit.reached || undefined} aria-hidden>
+                      <span
+                        style={{ width: `${Math.min(100, (limit.used / limit.limit) * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                  <p className={s.note}>{closeness(limit)}</p>
+                  <p className={s.quiet}>Counts: {counts(limit)}</p>
+                </li>
+              ))}
+            </ul>
+            {rest > 0 ? <p className={s.quiet}>and {rest} more</p> : null}
+          </>
+        )}
+      </Card>
+      <Card title="When a limit is reached" aria-label="When a limit is reached">
+        <div className={s.stack}>
+          {total === 0 ? null : (
+            <>
+              <p className={s.note}>
+                When one is reached: {spend.when_reached?.sentence ?? `${NOT_KNOWN}.`}
+              </p>
+              <p className={s.note}>
+                Raising a limit or releasing the hold starts the run again from the approved base;
+                the unfinished work is archived. What was spent stays counted. The cost of the fresh
+                start is {NOT_KNOWN}. Only you can raise a limit. <MayDoAloneLink />
+              </p>
+            </>
+          )}
+          <p className={s.quiet}>
+            Limits are set under provider_limits in the Factory's configuration. There is no monthly
+            budget.
+          </p>
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+const SECTIONS = ["spend", "models", "limits"] as const;
+type Section = (typeof SECTIONS)[number];
+
+const PERIODS = [
+  { value: "today", label: "Today" },
+  { value: "month", label: "This month" },
+];
+
+/** One section at a time. The section and the period are part of the address. */
+function Sections({ spend }: { spend: Spend }) {
+  const asked = useSearch({ strict: false }) as { section?: string; period?: string };
+  const section: Section = SECTIONS.find((name) => name === asked.section) ?? "spend";
+  const name: PeriodName = asked.period === "month" ? "month" : "today";
+  const navigate = useNavigate();
+  const go = (next: Section, period: PeriodName) =>
+    void navigate({
+      to: "/cost" as never,
+      search: { section: next, period: period === "month" ? period : undefined } as never,
+      replace: true,
+    });
+  const { today, month } = spend.periods;
+  const period = spend.periods[name];
+  const empty = calls(today.total) + calls(month.total) === 0;
+  const reached = spend.limits.items.filter((limit) => limit.reached).length;
+  return (
+    <>
+      <div className={s.controls}>
+        <CountTabs<Section>
+          label="Sections"
+          value={section}
+          onChange={(next) => go(next, name)}
+          variant="segment"
+          items={[
+            { value: "spend", label: "Spend", count: dollars(period.total.cost.usd) },
+            { value: "models", label: "Models", count: period.by_model.total },
+            {
+              value: "limits",
+              label: "Limits",
+              count: reached ? `${reached} reached` : `${spend.limits.total} set`,
+            },
+          ]}
+        />
+        {section === "limits" || empty ? null : (
+          <SegmentedControl
+            aria-label="Period"
+            data={PERIODS}
+            value={name}
+            onChange={(value) => go(section, value as PeriodName)}
+          />
+        )}
+      </div>
+      {section === "limits" ? (
+        <Limits spend={spend} />
+      ) : empty ? (
+        <EmptyState title="No spend recorded yet" body="No call has started this month." />
+      ) : section === "models" ? (
+        <Models name={name} period={period} />
       ) : (
-        <>
-          <ul className={s.rows}>
-            {items.map((limit) => (
-              <li key={`${limit.scope} ${limit.metric} ${limit.provider}`}>
-                <p className={s.lead}>
-                  {limitName(limit)}{" "}
-                  {limit.reached ? <StatusPill status="Reached" tone="bad" /> : null}
-                </p>
-                <p className={s.text}>{closeness(limit)}</p>
-                <p className={s.quiet}>Counts: {counts(limit)}</p>
-              </li>
-            ))}
-          </ul>
-          {rest > 0 ? <p className={s.quiet}>and {rest} more</p> : null}
-          <p className={s.text}>
-            When one is reached: {spend.when_reached?.sentence ?? `${NOT_KNOWN}.`}
-          </p>
-          <p className={s.text}>
-            Raising a limit or releasing the hold starts the run again from the approved base; the
-            unfinished work is archived. What was spent stays counted. The cost of the fresh start
-            is {NOT_KNOWN}. Only you can raise a limit. <MayDoAloneLink />
-          </p>
-        </>
+        <div className={s.pair}>
+          <Total name={name} period={period} limits={spend.limits.items} />
+          <Work name={name} period={period} />
+        </div>
       )}
-      <p className={s.quiet}>
-        Limits are set under provider_limits in the Factory's configuration. There is no monthly
-        budget.
-      </p>
-    </Card>
+    </>
   );
 }
 
@@ -384,9 +530,8 @@ export function Cost() {
     refetchInterval: EVERY,
   });
   const spend = data?.data;
-  const empty = spend && calls(spend.periods.today.total) + calls(spend.periods.month.total) === 0;
   return (
-    <Page title="Cost" sub="What has been spent, on what, and what stops spending.">
+    <Page title="Cost" sub="What has been spent, on what, and what stops spending." width="full">
       {error && data ? (
         <Callout tone="warn" title="Could not refresh" role="alert">
           This is what was read {formatDateTime(data.readAt)}.
@@ -398,22 +543,17 @@ export function Cost() {
       {!data && !error ? <CardSkeleton label="Reading what was spent" /> : null}
       {spend ? (
         <>
-          <p className={s.quiet}>
-            All projects in this Factory's own history. Amounts are what providers report, not an
-            invoice.
-          </p>
           <Reached limits={spend.limits.items} then={spend.when_reached?.sentence ?? null} />
-          {empty ? (
-            <EmptyState title="No spend recorded yet" body="No call has started this month." />
-          ) : (
-            <Today period={spend.periods.today} limits={spend.limits.items} />
-          )}
           <Stopped />
-          {empty ? null : <Breakdowns spend={spend} />}
-          <Limits spend={spend} />
+          <Sections spend={spend} />
         </>
       ) : null}
-      {data ? <p className={s.quiet}>Read {formatDateTime(data.readAt)}</p> : null}
+      {data ? (
+        <p className={s.quiet}>
+          All projects in this Factory's own history. Amounts are what providers report, not an
+          invoice. Read {formatDateTime(data.readAt)}.
+        </p>
+      ) : null}
     </Page>
   );
 }
