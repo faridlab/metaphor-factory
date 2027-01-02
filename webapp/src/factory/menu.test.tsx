@@ -60,6 +60,7 @@ describe("the menu", () => {
       "Cost",
       "Set up",
       "Team and rules",
+      "Tools and access",
     ]);
   });
 

@@ -13,6 +13,7 @@ import { OneRun } from "./OneRun";
 import { Production } from "./Production";
 import { Releases } from "./Releases";
 import { Team } from "./Team";
+import { Tools } from "./Tools";
 import { Work } from "./Work";
 
 /** The folder the page was opened from: the program puts an unguessable prefix in front of it. */
@@ -32,6 +33,7 @@ export function buildRouter(history?: RouterHistory, basepath = "/app") {
     page("/cost", Cost),
     page("/releases", Releases),
     page("/team", Team),
+    page("/tools", Tools),
     page("/production", Production),
     // The rail's button for the app leads here.
     createRoute({

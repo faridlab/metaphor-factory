@@ -3,6 +3,7 @@ import {
   IconBuildingFactory2,
   IconCoin,
   IconInbox,
+  IconKey,
   IconLayoutKanban,
   IconRocket,
   IconServer,
@@ -53,7 +54,10 @@ export const MENU: MenuDefinition = {
         },
         {
           label: "Set up",
-          items: [{ key: "team", label: "Team and rules", to: "/team", icon: IconUsers }],
+          items: [
+            { key: "team", label: "Team and rules", to: "/team", icon: IconUsers },
+            { key: "tools", label: "Tools and access", to: "/tools", icon: IconKey },
+          ],
         },
       ],
     },
