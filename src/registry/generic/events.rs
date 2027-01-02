@@ -154,6 +154,7 @@ impl Mapping {
             Event::Failed { usage: None }
         } else if Some(kind) == self.rate_limited.as_deref() {
             Event::RateLimited {
+                at_least: 0,
                 usage: None,
                 terminal: true,
             }

@@ -283,12 +283,18 @@ pub(crate) fn clock(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row("SELECT unixepoch()", [], |row| row.get(0))
 }
 
-pub(crate) fn backoff(db: &Connection, provider: &str, now: i64) -> rusqlite::Result<()> {
+pub(crate) fn backoff(
+    db: &Connection,
+    provider: &str,
+    now: i64,
+    at_least: u32,
+) -> rusqlite::Result<()> {
+    let first = at_least.clamp(5, crate::outage::MAX_PAUSE);
     db.execute(
-        "INSERT INTO provider_pauses(provider,seconds,until_time) VALUES(?1,5,?2+5)
-        ON CONFLICT(provider) DO UPDATE SET seconds=min(300,seconds*2),
-        until_time=max(until_time,?2+min(300,seconds*2))",
-        (provider, now),
+        "INSERT INTO provider_pauses(provider,seconds,until_time) VALUES(?1,?3,?2+?3)
+        ON CONFLICT(provider) DO UPDATE SET seconds=min(?4,max(?3,seconds*2)),
+        until_time=max(until_time,?2+min(?4,max(?3,seconds*2)))",
+        (provider, now, first, crate::outage::MAX_PAUSE),
     )?;
     Ok(())
 }

@@ -41,7 +41,7 @@ Use plain implementation and patch review. A substitute cannot preserve the perm
 
 ## When a switch is allowed
 
-Factory tries the existing retries first. It recognizes the following reasons.
+Factory uses the configured retries for retryable failures. A limit pauses the adapter immediately. It recognizes the following reasons.
 
 | Audit reason | Evidence |
 | --- | --- |
@@ -50,7 +50,7 @@ Factory tries the existing retries first. It recognizes the following reasons.
 | `unavailable` | A failed call reports HTTP 500–599. Claude also reports `connection_failed`. Codex can lose its connection or report exactly `Selected model is at capacity. Please try a different model.` |
 | `rate_limited` | A failed result reports 429, Codex reports a recognized usage or rate limit, a generic adapter reports a rate limit, or the selected adapter already has an active pause. The wait rule below applies. |
 
-Claude must report an error in the final result. Assistant text and retry notices do not establish an outage. For Codex errors and failed turns, Factory recognizes the leading status in `unexpected status NNN `, the 429 retry-limit message, `You’ve hit your usage limit.` and `rate limit exceeded: `. It can remove one exact `Reconnecting... N/M (...)` wrapper. Unrecognized messages from other CLI versions remain unknown failures. Model text, tool output, repository contents and stderr from role attempts cannot authorize a switch.
+Claude must report an error in the final result. Claude assistant text and retry notices do not establish an outage. For Codex, Factory reads only top-level `error` and `turn.failed` events. It recognizes the leading status in `unexpected status NNN ` and can remove one exact `Reconnecting... N/M (...)` wrapper. Unrecognized messages from other CLI versions remain unknown failures. Model text, tool output, repository contents and stderr from role attempts cannot authorize a switch.
 
 Factory lets Codex reconnect during a compatibility check, implementation or review. If Codex repeats the last recognized reconnect cause as its final error or exits while still reconnecting, Factory treats the service as unavailable. Progress or activity clears the reconnect state. A different final error is judged on its own. Waiting for the network until the timeout never triggers a switch.
 
@@ -60,7 +60,15 @@ A Codex login probe can report an unknown status even with an environment key. W
 
 Set `rate_limit_wait_seconds` from 0 to 604800. The default is 300. Factory switches only if the remaining wait is **strictly longer** than this setting, or the setting is zero. It uses the later of the existing pause deadline and a known reset. For Claude, the last rejected rate-limit notice in that call can supply an integer `resetsAt` in Unix seconds, in the future and at most 366 days away.
 
-An unknown wait keeps the usual outcome unless the setting is zero. A Codex plan limit gives only a local clock time. It can switch only with zero. The observed Codex text-only limit normally ends as a failed attempt without a pause. The existing 5–300 second backoff still applies to every entry sharing a paused adapter. Zero permits a switch and leaves that pause in force.
+Codex limits end the attempt at the first matching error, even inside a reconnect notice. Alongside structured limits, Factory recognizes these messages from Codex CLI 0.180.0.
+
+- `You’ve hit your usage limit.` followed by plan advice, or `You’ve hit your usage limit for Some Model. Switch to another model now` with the affected model’s name.
+- The [recorded messages](../tests/fixtures/provider-events/codex-limit/) for workspace credits, workspace spend caps and exhausted API quota. These must match in full.
+- HTTP 429, including `exceeded retry limit, last status: 429 `, and messages starting with `rate limit exceeded: `.
+
+Only a stream limit ending in `Please try again in <seconds>s.` gives a Codex reset. Factory rounds decimal seconds up and ignores milliseconds, minutes and delays over 366 days. A plan clock has no time zone. The first 429 notice can omit the delay, and Factory does not wait through retries to learn it.
+
+Plan, model, workspace and quota limits start a 300-second pause. With the default wait of 300, the run stays held. A setting of 60 allows a switch while more than 60 seconds remain. Zero allows a switch even when the wait is unknown. A switch leaves the pause in force for every entry using that adapter.
 
 ## Independence and limits
 

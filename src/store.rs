@@ -890,7 +890,7 @@ impl Progress {
                 [attempt],
                 |row| row.get(0),
             )?;
-            crate::limits::backoff(&tx, &provider, crate::limits::clock(&tx)?)?;
+            crate::limits::backoff(&tx, &provider, crate::limits::clock(&tx)?, event.at_least)?;
             self.rate_limited = true;
         }
         // Save the report before waiting for process exit or cancellation.
