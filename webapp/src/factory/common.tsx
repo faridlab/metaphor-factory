@@ -4,11 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { CopyIconButton } from "@/components/form/CopyField";
+import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
-import { StatusPill } from "@/components/primitives";
+import { Card } from "@/components/page/Card";
+import { EmptyState, StatusPill } from "@/components/primitives";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import {
   type Decisions,
+  FactoryError,
   type Money,
   type NewWork,
   type Option,
@@ -21,6 +24,35 @@ import s from "./common.module.css";
 export const EVERY = 30_000;
 
 export const NOT_KNOWN = "not known";
+
+/** The service has no such address: this version does not send a page's data yet. Not for one record, like a run. */
+const notSent = (error: unknown) => error instanceof FactoryError && error.status === 404;
+
+/** How often a whole page asks again. Never, once the service has said it does not send that page's data. */
+export const pageEvery = (query: { state: { data: unknown; error: unknown } }) =>
+  !query.state.data && notSent(query.state.error) ? false : EVERY;
+
+/** In place of a whole page that could not be read. */
+export function PageLoadError({
+  error,
+  what,
+  onRetry,
+}: {
+  error: unknown;
+  what: string;
+  onRetry: () => void;
+}) {
+  if (!notSent(error)) return <LoadError error={error} what={what} onRetry={onRetry} />;
+  return (
+    <Card role="status">
+      <EmptyState
+        compact
+        title="Not available in this version yet"
+        body="This version of the Factory does not send the data for this page. Nothing is wrong with your work."
+      />
+    </Card>
+  );
+}
 
 /** "billing #212": enough to name a run that has no title. */
 export const runLabel = (run: { tracker: string; issue: number }) => `${run.tracker} #${run.issue}`;

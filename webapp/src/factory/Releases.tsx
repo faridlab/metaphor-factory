@@ -1,7 +1,6 @@
 import { Anchor } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
 import { Page } from "@/components/page/Page";
@@ -12,9 +11,10 @@ import { readFactory } from "./api";
 import {
   CommandBox,
   durationText,
-  EVERY,
   MayDoAloneLink,
   NOT_KNOWN,
+  PageLoadError,
+  pageEvery,
   RunLink,
   timeText,
 } from "./common";
@@ -480,7 +480,7 @@ export function Releases() {
   const { data, error, refetch } = useQuery({
     queryKey: ["factory", "releases"],
     queryFn: ({ signal }) => readFactory<Answer>("releases", signal),
-    refetchInterval: EVERY,
+    refetchInterval: pageEvery,
   });
   const releases = data?.data;
   return (
@@ -491,7 +491,7 @@ export function Releases() {
         </Callout>
       ) : null}
       {error && !data ? (
-        <LoadError error={error} what="releases" onRetry={() => void refetch()} />
+        <PageLoadError error={error} what="releases" onRetry={() => void refetch()} />
       ) : null}
       {!data && !error ? <CardSkeleton label="Reading the releases" /> : null}
       {data && releases ? (

@@ -2,7 +2,6 @@ import { Anchor, SegmentedControl } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
-import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
 import { Page } from "@/components/page/Page";
@@ -13,9 +12,10 @@ import { readFactory } from "./api";
 import {
   costNote,
   dollars,
-  EVERY,
   MayDoAloneLink,
   NOT_KNOWN,
+  PageLoadError,
+  pageEvery,
   RunLink,
   runLabel,
   runNumbers,
@@ -381,7 +381,7 @@ export function Cost() {
   const { data, error, refetch } = useQuery({
     queryKey: ["factory", "spend"],
     queryFn: ({ signal }) => readFactory<Spend>("spend", signal),
-    refetchInterval: EVERY,
+    refetchInterval: pageEvery,
   });
   const spend = data?.data;
   const empty = spend && calls(spend.periods.today.total) + calls(spend.periods.month.total) === 0;
@@ -393,7 +393,7 @@ export function Cost() {
         </Callout>
       ) : null}
       {error && !data ? (
-        <LoadError error={error} what="spend" onRetry={() => void refetch()} />
+        <PageLoadError error={error} what="spend" onRetry={() => void refetch()} />
       ) : null}
       {!data && !error ? <CardSkeleton label="Reading what was spent" /> : null}
       {spend ? (

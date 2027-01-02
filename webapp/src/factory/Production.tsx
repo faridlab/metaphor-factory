@@ -2,7 +2,6 @@ import { Anchor } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
-import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
 import { Page } from "@/components/page/Page";
@@ -13,10 +12,11 @@ import { type Option, readFactory, type Who } from "./api";
 import {
   CommandBox,
   durationText,
-  EVERY,
   FoldedCommand,
   MayDoAloneLink,
   NOT_KNOWN,
+  PageLoadError,
+  pageEvery,
   RunLink,
   runNumbers,
   timeText,
@@ -501,7 +501,7 @@ export function Production() {
   const { data, error, refetch, dataUpdatedAt } = useQuery({
     queryKey: ["factory", "production"],
     queryFn: ({ signal }) => readFactory<ProductionData>("production", signal),
-    refetchInterval: EVERY,
+    refetchInterval: pageEvery,
   });
   const passed = useSecondsSince(dataUpdatedAt);
   const watch = data ? watchOf(data.data.watcher, data.readAt, passed) : null;
@@ -517,7 +517,7 @@ export function Production() {
         </Callout>
       ) : null}
       {error && !data ? (
-        <LoadError error={error} what="production view" onRetry={() => void refetch()} />
+        <PageLoadError error={error} what="production view" onRetry={() => void refetch()} />
       ) : null}
       {!data && !error ? <CardSkeleton label="Reading the watcher's records" /> : null}
       {data && watch ? (
