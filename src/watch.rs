@@ -49,6 +49,7 @@ struct Responder {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
+    recovery: Option<crate::recovery::Settings>,
     tracker: String,
     for_seconds: u32,
     recover_seconds: u32,
@@ -64,6 +65,7 @@ pub struct Monitor {
     pub settings: Settings,
     pub deployments: Deployments,
     pub providers: Registry,
+    pub approval: Option<crate::presence::Settings>,
     pub watchdog: Watchdog,
     pub limits: crate::limits::Limits,
     pub limit_checks: crate::limits::wait::Checks,
@@ -80,6 +82,10 @@ fn now() -> i64 {
 }
 
 impl Settings {
+    pub(crate) fn recovery(&self, name: &str) -> Option<&crate::recovery::Settings> {
+        self.targets.get(name)?.recovery.as_ref()
+    }
+
     /// # Errors
     /// Rejects untrusted configuration, invalid schedules and unknown deployments.
     pub fn validate(&self, path: &Path, deployments: &Deployments) -> Result<()> {
@@ -104,6 +110,10 @@ impl Settings {
                     && rule.for_seconds >= self.interval_seconds
                     && rule.recover_seconds >= self.interval_seconds
                     && rule.settle_seconds <= 86400
+                    && rule
+                        .recovery
+                        .as_ref()
+                        .is_none_or(|s| s.valid(rule.recover_seconds, self.interval_seconds))
                     && rule.evidence.len() <= 8
                     && rule.alerts.as_deref().is_none_or(probe::valid)
                     && rule
@@ -192,6 +202,9 @@ impl Monitor {
     /// # Errors
     /// Requires an exclusive lease, a writable store and a working guard process.
     pub fn run(self, config: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
+        for name in self.settings.targets.keys() {
+            self.deployments[name].validate_restart()?;
+        }
         let store = Store::open_for_write(&self.database)?;
         let folder = store.state_dir()?;
         let meta = folder.symlink_metadata()?;
@@ -207,9 +220,26 @@ impl Monitor {
         let (session, stale) = monitor.start(&store)?;
         let mut guard = guard::Guard::start(config, session)?;
         let worker = follow::spawn(&monitor, cancel)?;
-        let result = monitor.poll(&store, &mut guard, cancel, &worker, stale);
+        let recovery = crate::recovery::spawn(&monitor, cancel)?;
+        let result = monitor.poll(
+            &store,
+            &mut guard,
+            cancel,
+            &worker,
+            stale,
+            recovery.as_ref(),
+        );
         cancel.store(true, Ordering::Relaxed);
         worker.thread().unpark();
+        if let Some(handle) = recovery {
+            eprintln!(
+                "Stopping recovery. Waiting for any running step to finish within its program time limits."
+            );
+            handle.thread().unpark();
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("recovery worker failed"))?;
+        }
         let from = SystemTime::now();
         while !worker.is_finished()
             && from
@@ -234,12 +264,17 @@ impl Monitor {
         cancel: &AtomicBool,
         worker: &thread::JoinHandle<()>,
         stale: i64,
+        recovery: Option<&thread::JoinHandle<()>>,
     ) -> Result<()> {
         store.connection.busy_timeout(Duration::from_millis(250))?;
         let mut beat = now();
         while !cancel.load(Ordering::Relaxed) {
             guard.check()?;
             ensure!(!worker.is_finished(), "watch follow-up thread stopped");
+            ensure!(
+                recovery.is_none_or(|h| !h.is_finished()),
+                "watch recovery thread stopped"
+            );
             let readings = self.round(cancel)?;
             let at = now();
             while !cancel.load(Ordering::Relaxed) {

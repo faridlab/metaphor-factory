@@ -1333,3 +1333,32 @@ fn upgrade_preserves_initial_wait_and_attempt_cursors() -> anyhow::Result<()> {
     assert_eq!(steps[1].duration_ms, Some(125));
     Ok(())
 }
+
+#[test]
+fn outcome_upgrade_preserves_an_older_read_only_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE finding_outcomes")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", WAIT_VERSION)?;
+    drop(store);
+    let old = Store::open_for_read(&path)?;
+    let before = serde_json::to_value(old.audit(run)?)?;
+    assert!(before.get("finding_outcomes").is_none());
+    assert!(old.finding_details(run)?.open.is_empty());
+    drop(old);
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded
+        .connection
+        .prepare("SELECT document FROM finding_outcomes")?;
+    Ok(())
+}

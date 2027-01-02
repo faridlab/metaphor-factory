@@ -37,6 +37,12 @@ impl Limits {
             policy.map_or(5, |p| u64::from(p.remediation.gate_attempts)),
         );
         check(
+            "settle_calls",
+            self.settle_calls.map(u64::from),
+            0,
+            policy.map_or(3, |p| u64::from(p.remediation.settle_calls)),
+        );
+        check(
             "review_rounds",
             self.review_rounds.map(u64::from),
             0,

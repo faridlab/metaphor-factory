@@ -96,6 +96,9 @@ pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub finding_decisions: Vec<crate::finding_decisions::Decision>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finding_outcomes: Option<crate::outcomes::Totals>,
     pub predecessor_run: Option<i64>,
     pub dit_publication: Option<PublicationStatus>,
     pub token_usage: Option<TokenUsage>,
@@ -1030,6 +1033,8 @@ impl Store {
             integration_rechecks: crate::integration::moved::audit(&db, version, id)?,
             #[cfg(unix)]
             finding_decisions: Vec::new(),
+            #[cfg(unix)]
+            finding_outcomes: crate::outcomes::totals(&db, version, id)?,
             predecessor_run: None,
             dit_publication: None,
             token_usage: None,

@@ -23,6 +23,8 @@ pub(super) enum Kind {
     WatchStopped(bool),
     Blind(bool),
     Incident(bool),
+    Proposed(bool),
+    Stopped(bool),
 }
 
 impl Kind {
@@ -40,13 +42,20 @@ impl Kind {
             Self::WatchStopped(_) => "watch_stopped",
             Self::Blind(_) => "watch_blind",
             Self::Incident(_) => "incident",
+            Self::Proposed(_) => "recovery_proposed",
+            Self::Stopped(_) => "recovery_stopped",
         }
     }
 
     pub(super) fn urgent(self) -> bool {
         matches!(
             self,
-            Self::Stop | Self::WatchStopped(true) | Self::Blind(true) | Self::Incident(true)
+            Self::Stop
+                | Self::WatchStopped(true)
+                | Self::Blind(true)
+                | Self::Incident(true)
+                | Self::Proposed(true)
+                | Self::Stopped(true)
         )
     }
 
@@ -64,6 +73,8 @@ impl Kind {
             Self::WatchStopped(_) => "Watcher stopped.",
             Self::Blind(_) => "Watcher is blind.",
             Self::Incident(_) => "Incident open.",
+            Self::Proposed(_) => "Recovery step waits for approval.",
+            Self::Stopped(_) => "Recovery stopped. A person is needed.",
         }
     }
 }
@@ -205,6 +216,7 @@ impl Store {
             global(&mut facts, Kind::Queue, &id.to_string());
         }
         watch(db, &mut facts, now)?;
+        recovery(db, &mut facts)?;
         Ok(facts)
     }
 }
@@ -410,6 +422,39 @@ fn watch(db: &Connection, facts: &mut Facts, now: i64) -> rusqlite::Result<()> {
                 text: format!(
                     "{} {sentence} metaphor-factory watch show {id}",
                     project(&name)
+                ),
+            },
+        );
+    }
+    Ok(())
+}
+
+fn recovery(db: &Connection, facts: &mut Facts) -> rusqlite::Result<()> {
+    let mut query=db.prepare("SELECT i.id,i.target,i.production OR t.production,r.state='proposed'
+        FROM recoveries r JOIN incidents i ON r.incident=i.id JOIN watch_targets t ON t.name=i.target
+        WHERE i.closed_at IS NULL AND json_extract(i.details,'$.recovered_at') IS NULL
+        AND r.state IN ('proposed','stopped')
+        AND NOT EXISTS(SELECT 1 FROM notices WHERE fact='recovery_'||r.state||':'||i.id
+            AND closed_at IS NOT NULL AND state IN ('sent','reminded','unknown'))")?;
+    let mut rows = query.query([])?;
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        let name: String = r.get(1)?;
+        let urgent = r.get(2)?;
+        let kind = if r.get(3)? {
+            Kind::Proposed(urgent)
+        } else {
+            Kind::Stopped(urgent)
+        };
+        facts.insert(
+            format!("{}:{id}", kind.name()),
+            Fact {
+                kind,
+                run: 0,
+                text: format!(
+                    "{} {} metaphor-factory recovery show {id}",
+                    project(&name),
+                    kind.sentence()
                 ),
             },
         );

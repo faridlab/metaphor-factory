@@ -11,6 +11,7 @@ use crate::review::ReviewOutput;
 pub(super) struct Profile {
     pub(super) criteria: bool,
     pub(super) resolutions: bool,
+    pub(super) verdicts: bool,
     pub(super) directory: Cell<Option<tempfile::TempDir>>,
 }
 
@@ -57,7 +58,7 @@ impl Profile {
         let schema = directory.path().join("schema.json");
         std::fs::write(
             &schema,
-            crate::claude::review_schema(self.criteria, self.resolutions)?,
+            crate::claude::review_schema(self.criteria, self.resolutions, self.verdicts)?,
         )
         .map_err(private_file)?;
         let mut command = adapter.command();
@@ -110,6 +111,9 @@ impl Profile {
     }
 
     pub(super) fn output(&self, text: &str) -> Result<String, ProviderError> {
+        if self.verdicts {
+            return Ok(text.to_owned());
+        }
         // Read the original text to catch duplicate keys. Serde also accepts
         // positional arrays for structs, which are not review documents.
         if !text.trim_start().starts_with('{') {
@@ -117,7 +121,7 @@ impl Profile {
         }
         let review: ReviewOutput =
             serde_json::from_str(text).map_err(|_| ProviderError::InvalidField("review"))?;
-        if review.criteria.is_some() != self.criteria {
+        if review.verdicts.is_some() || review.criteria.is_some() != self.criteria {
             return Err(ProviderError::InvalidField("criteria"));
         }
         Ok(serde_json::to_string(&review)?)

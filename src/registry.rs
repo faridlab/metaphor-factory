@@ -391,6 +391,10 @@ impl Adapter for Registered<'_> {
         self.adapter_mut().require_resolutions(enabled);
     }
 
+    fn require_verdicts(&mut self, enabled: bool) {
+        self.adapter_mut().require_verdicts(enabled);
+    }
+
     fn verify_worker_host(
         &mut self,
         state: &Path,

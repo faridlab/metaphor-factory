@@ -221,6 +221,7 @@ impl Diagram {
         for (field, value) in [
             ("timeout_seconds", &data["timeout_seconds"]),
             ("attempts", &data["implementation_attempts"]),
+            ("settle_calls", &data["remediation"]["settle_calls"]),
             ("review_rounds", &data["remediation"]["review_rounds"]),
             ("gate_attempts", &data["remediation"]["gate_attempts"]),
         ] {

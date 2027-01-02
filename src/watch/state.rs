@@ -92,6 +92,8 @@ pub(super) struct Incident {
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct State {
     pub at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_failed: Option<bool>,
     pub health: Option<Health>,
     bad: i64,
     first: Option<i64>,

@@ -56,6 +56,8 @@ pub mod model_policy;
 pub mod notify;
 pub mod outage;
 #[cfg(unix)]
+pub mod outcomes;
+#[cfg(unix)]
 pub mod overlap;
 #[cfg(unix)]
 pub mod plan;
@@ -67,6 +69,8 @@ mod prompts;
 pub mod provider;
 #[cfg(unix)]
 pub mod queue;
+#[cfg(unix)]
+pub mod recovery;
 #[cfg(unix)]
 pub mod registry;
 pub mod review;

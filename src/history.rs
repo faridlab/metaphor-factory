@@ -22,8 +22,9 @@ use actions::observe;
 pub use actions::{Configuration, deployment_name, enrol, failed_command, run_start, stopped};
 #[cfg(unix)]
 pub(crate) use actions::{
-    Delivery, approval, comment, control, delivery, deploy, finding, pause, publish, reconcile,
-    recovery, release, report, restart, resume, return_issue, solution, switch, tracker, watch_off,
+    Delivery, approval, comment, control, delivery, deploy, dismissed, finding, pause, publish,
+    reconcile, recovery, release, report, restart, resume, return_issue, solution, switch, tracker,
+    watch_off,
 };
 #[cfg(unix)]
 pub(crate) use reader::same_comment;
@@ -231,6 +232,22 @@ impl Entry {
     pub(crate) fn details(mut self, data: Value) -> Self {
         self.data = Some(data);
         self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn service(
+        action: &'static str,
+        name: &str,
+        revision: &str,
+        reason: &'static str,
+    ) -> Self {
+        let mut event = Self::factory(action, "factory");
+        if matches!(action, "recovery-rule" | "recovery-approval") {
+            event.actor = "operator";
+        }
+        event.target = format!("deployment:{}", identifier(name));
+        event.reason = reason;
+        event.revision(revision)
     }
 
     fn document(&self, db: &Connection) -> Result<Option<(Option<String>, String)>> {

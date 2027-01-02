@@ -198,7 +198,7 @@ impl<'a> GateRun<'a> {
             plan.base.push(path.clone());
         }
         for (path, entry) in &after {
-            if !entry.starts_with("100644 blob ") && !entry.starts_with("100755 blob ") {
+            if !regular_file(entry) {
                 plan.refuse(
                     path,
                     "Migration file type is unknown. Only regular files are allowed",
@@ -333,6 +333,10 @@ impl<'a> GateRun<'a> {
     }
 }
 
+fn regular_file(entry: &str) -> bool {
+    entry.starts_with("100644 blob ") || entry.starts_with("100755 blob ")
+}
+
 fn tree(
     root: &Path,
     rev: &Revision,
@@ -375,4 +379,28 @@ fn out_of_order(old: &Path, new: &Path) -> bool {
         (Some(a), Some(b)) => a >= b,
         _ => old >= new,
     }
+}
+
+pub(super) fn comparison(
+    root: &Path,
+    policy: &Policy,
+    base: &Revision,
+    release: &Revision,
+) -> Option<&'static str> {
+    let settings = policy.document.migrations.as_ref()?;
+    let before = tree(root, base, settings).ok()?;
+    let after = tree(root, release, settings).ok()?;
+    // Two empty trees cannot prove a misspelled migration path is safe.
+    if !settings.paths.iter().all(|dir| {
+        after
+            .iter()
+            .any(|(path, meta)| path != dir && path.starts_with(dir) && regular_file(meta))
+    }) {
+        return None;
+    }
+    Some(if before == after {
+        "unchanged"
+    } else {
+        "changed"
+    })
 }

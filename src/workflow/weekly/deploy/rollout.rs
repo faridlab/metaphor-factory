@@ -2,11 +2,21 @@ use super::orcargo::{Attempt, History};
 use super::{
     Context, Kind, Phase, Record, Release, Result, Session, Value, Way, ensure, hash, json, now,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Copy)]
+pub(super) enum Database<'a> {
+    Restore,
+    Keep(i64, &'a AtomicBool),
+}
 
 impl Record {
     // Match the whole old prefix and only one exact change, optionally followed
     // by its reverse. A coincidental version in an older attempt is not proof.
-    fn changes<'a>(&self, history: &'a History) -> Result<(&'a Attempt, Option<&'a Attempt>)> {
+    pub(super) fn changes<'a>(
+        &self,
+        history: &'a History,
+    ) -> Result<(&'a Attempt, Option<&'a Attempt>)> {
         let (prefix, tail) = history
             .attempts
             .split_at_checked(self.attempts)
@@ -124,6 +134,8 @@ impl Session<'_> {
             returning_ms: None,
             recovery_ms: None,
             duration_ms: 0,
+            database: None,
+            incident: None,
         };
         self.save(&record)?;
         Ok(record)
@@ -207,7 +219,7 @@ impl Session<'_> {
             && self.host.config.kind == Kind::Test
             && (self.host.config.way_back == Way::Automatic || record.data_before.is_some())
         {
-            return self.restore(record);
+            return self.restore(record, Database::Restore);
         }
         Ok(proposal)
     }
@@ -237,21 +249,55 @@ impl Session<'_> {
             self.name, record.previous
         );
         confirm(id)?;
-        self.restore(&mut record)
+        self.restore(&mut record, Database::Restore)
     }
 
-    fn restore(&self, record: &mut Record) -> Result<Value> {
+    pub(super) fn restore(&self, record: &mut Record, database: Database<'_>) -> Result<Value> {
         let history = self.host.history()?;
-        let Ok((_, back)) = record.changes(&history) else {
-            return self.uncertain(record);
+        let (update, back) = match record.changes(&history) {
+            Ok(changes) => changes,
+            Err(_) if matches!(database, Database::Restore) => return self.uncertain(record),
+            Err(error) => return Err(error),
         };
-        if back.is_some() {
+        if let Database::Keep(incident, _) = database {
+            ensure!(
+                back.is_none() && update.ending.as_deref() == Some("succeeded"),
+                "change before rollback"
+            );
+            record.incident = Some(incident);
+            record.database = Some("keep".into());
+        } else if back.is_some() {
             return self.reconcile(record, false, true);
         }
         record.phase = Phase::Returning;
         record.returning_ms = Some(now()?);
         self.save(record)?;
-        let result = self.host.run(&["rollback", "--database", "restore", "-y"]);
+        let mode = match database {
+            Database::Restore => "restore",
+            Database::Keep(_, cancel) => {
+                self.host.unheld()?;
+                let fresh = self.host.history()?;
+                ensure!(
+                    self.host.config.current_config() && history.attempts == fresh.attempts,
+                    "change before rollback"
+                );
+                ensure!(!cancel.load(Ordering::Relaxed), "watch stopped");
+                "keep"
+            }
+        };
+        let result = self.host.run(&["rollback", "--database", mode, "-y"]);
+        if let Database::Keep(..) = database {
+            ensure!(result?.success(), "rollback failed");
+            let after = self.host.history()?;
+            let (_, back) = record.changes(&after)?;
+            ensure!(
+                back.is_some_and(
+                    |a| a.ending.as_deref() == Some("succeeded") && a.proven == Some(true)
+                ),
+                "rollback unproven"
+            );
+            return record.view();
+        }
         self.reconcile(record, true, result.is_ok_and(|out| out.success()))
     }
 

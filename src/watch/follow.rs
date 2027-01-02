@@ -1,5 +1,6 @@
 //! One worker owns the follow-up record. The polling thread owns measurements.
 //! Neither keeps a database transaction open across an external call.
+mod recovery;
 mod text;
 
 use std::collections::BTreeMap;
@@ -22,6 +23,8 @@ use crate::dit::{DitError, Tracker, short_reference};
 #[serde(default)]
 pub(super) struct Work {
     pub ticket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_event: Option<i64>,
     pub status: String,
     pub failure: Option<String>,
     pub explanation: Option<Value>,
@@ -254,6 +257,12 @@ impl Job {
             self.work.ticket = Some(id);
             return Ok(false);
         }
+        {
+            let _scope = safety::enter(state, &config.watchdog, None);
+            if !self.recovery_comments(store)? {
+                return Ok(false);
+            }
+        }
         if self.work.explanation.is_none() {
             self.estimate(store, config, cancel)?;
         }
@@ -261,6 +270,9 @@ impl Job {
             return Ok(false);
         }
         let _scope = safety::enter(state, &config.watchdog, None);
+        if !self.recovery_comments(store)? {
+            return Ok(false);
+        }
         if !self.work.posted
             && let Some(reply) = &self.work.explanation
         {
@@ -272,7 +284,9 @@ impl Job {
             self.work.posted = true;
             self.save(&store.connection, false)?;
         }
-        if let Some(at) = self.closed {
+        if let Some(at) = self.closed
+            && self.recovery_complete(store)?
+        {
             let text = self.closure(&store.connection, at)?;
             if self.comment("closed", &text).is_ok() {
                 return Ok(true);

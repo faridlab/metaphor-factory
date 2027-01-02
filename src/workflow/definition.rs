@@ -59,6 +59,7 @@ struct Limits {
     attempts: Option<u8>,
     gate_attempts: Option<u8>,
     review_rounds: Option<u8>,
+    settle_calls: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -391,6 +392,7 @@ impl Program {
         let repair = &mut policy.remediation;
         repair.gate_attempts = limits.gate_attempts.unwrap_or(repair.gate_attempts);
         repair.review_rounds = limits.review_rounds.unwrap_or(repair.review_rounds);
+        repair.settle_calls = limits.settle_calls.unwrap_or(repair.settle_calls);
         let mut claimed = BTreeSet::new();
         let mut steps = Vec::new();
         for step in doc.steps {

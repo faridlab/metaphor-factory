@@ -320,6 +320,55 @@ Factory returns the last complete review to the owner with `changes_required` if
 
 For these runs, `run audit` lists `rounds` in execution order with elapsed seconds, provider attempt IDs, revision, blocking count and a map of finding IDs to severities. A null blocking count means no complete review was recorded for that round. Private review receipts stay under each `round-N`, including `resolutions.json` for follow-up reviews. The run root exposes the final review for the console and integration.
 
+## Settling small findings
+
+For one repair and up to two independent checks in a run, use `"remediation": {"review_rounds": 1, "settle_calls": 2}`. Both limits default to zero and accept 0 to 3. **Set `review_rounds` above zero to let the implementer repair real findings without the owner.** With zero repair rounds the second agent can still disprove a finding.
+
+Factory runs at most one final check per round with the configured review adapter. The usual call, cost and time limits apply. Restarting does not restore spent calls. Failure, refusal or timeout follows the usual review failure rules.
+
+### What the agent can decide
+
+Only blocking minor or nit findings raised by a reviewer and anchored to a file in the tested revision qualify. Factory excludes its own checks, criteria, size exceptions and reviews using the implementation adapter.
+
+The agent receives the task, eligible findings and patch as untrusted data. It gets no implementation report or explanation. In context mode it can also read the filtered copy. Factory skips the call if the prompt is too large.
+
+- **Defect.** Uncertain cases stay open. The implementer can repair them within the round limit.
+- **Owner choice.** A business decision that code cannot answer stays open and blocks approval. The owner sees the consequence and reason. Factory leaves it out of repair prompts and stopping counts for this run. A successor task includes the finding and reason.
+- **Dismissal.** The agent must give a reason and one to four exact single-line code quotes. At least one must come from the reported file.
+
+A malformed reply or a missing, repeated or unknown ID leaves the batch open. New findings stay open too. Gates, criteria and size rules still apply.
+
+### What the evidence proves
+
+Factory checks the relative path, line and text against the tested Git blob, ignoring outer whitespace. Each line must have been visible on the new side of the patch or in a file the agent opened. Quotes need at least eight non-space characters.
+
+A simple line scan rejects comment lines, blocks delimited by `/* … */` or `<!-- … -->`, and strings between triple quotes. It can misread language-specific syntax and refuses ambiguous delimiters. **Factory verifies that the cited code exists. The reasoning can still be wrong.**
+
+Later reviewers see dismissals separately. They can report the issue again without resolving the dismissal. Factory looks for each quote in the same file after each repair. A missing quote or renewed finding reopens the issue without another judgment.
+
+### Sensitive findings
+
+Sensitive findings cannot be dismissed. Even with settling off, Factory checks the category, summary, consequence, suggested fix, file path and 20 lines on either side of the reported line. It checks the whole file when no line is given and the changed paths when no file is given. Protected names and operator `routing.sensitive_paths` count too.
+
+A sensitive verdict adds protection for the rest of the run. For a sensitive finding with a file, a reviewer's fix also requires a change to that file's Git blob since the preceding review.
+
+Factory looks for these words and stems, ignoring case and recognizing camel case, hyphens and underscores.
+
+- Sign-in and access include sign in, signin, log in, login, auth, session, permission, tenant, cookie, privilege and access control.
+- Money includes money, payment, price, amount, invoice, refund, balance, billing, currency, discount, payout, debit, credit, ledger, wallet and tax. Tax must start with a capital T or have no letter before it, so `salesTax` matches and `syntax` does not.
+- Data includes delet, eras, migrat, data loss, personal, privacy, backup, restore, truncat, overwrit, corrupt, wipe, purge, unlink, remove file, remove dir, rmtree, drop table, drop column, lose data, lost data, email and phone. The category `data` also counts.
+- Security includes security, secret, token, password, passwd, credential, redact, mask, crypt, inject, signature, API key, apikey, private key, CSRF, XSS, sanitiz, certificate, vulnerab, exploit, leak, bearer and JWT.
+
+Word lists miss risks and can flag harmless code. A false positive leaves the finding for review after a repair or for the owner.
+
+### Reading the results
+
+Each raised finding counts once as fixed, dismissed, accepted, rejected, open or not checked again. The last group covers earlier open findings without a later review of that ID after a fresh start. Only an explicit fix counts as fixed. Reuse advice is excluded.
+
+- `console show RUN` shows totals, open consequences and reasons, and how sensitive findings ended. Add `--findings` for dismissal reasons and citations.
+- The web run page shows totals. `run audit RUN` records counts and sensitive IDs, severities and statuses without reviewer text.
+- Both approval commands print totals and sensitive findings to standard error before approval. The owner can refuse a run even when every finding was dismissed.
+
 ## Secret checks
 
 Factory checks the full Git patch before saving a repair patch or sending it for review. That includes removed lines and nearby unchanged lines. It checks provider prompts, reviewer text, gate commands and output, DIT comments and pull request text. Before a push it checks each commit from the run, including changes a repair later undid. A match stops the operation. A failed workflow can still post its standard failure notice to DIT.

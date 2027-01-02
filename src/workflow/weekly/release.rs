@@ -211,7 +211,7 @@ impl Settings {
         operator: &Operator<'_>,
         confirm: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Value> {
-        self.with_selection(action, operator, confirm, |job, latest| {
+        self.with_selection(action, operator, false, confirm, |job, latest| {
             action.select(job, latest)
         })
     }
@@ -220,6 +220,7 @@ impl Settings {
         &self,
         action: &Action,
         operator: &Operator<'_>,
+        compare_migrations: bool,
         confirm: impl FnOnce(&str) -> Result<()>,
         select: impl FnOnce(&mut Job<'_>, &Path) -> Result<Selection>,
     ) -> Result<Value> {
@@ -303,23 +304,12 @@ impl Settings {
         let mut view = self
             .review(&job, &plan)
             .context("release inputs or evidence changed")?;
-        if preparing {
-            absent(&job, &tag)?;
-            selection.digest = Some(
-                view["digest"]
-                    .as_str()
-                    .context("missing record digest")?
-                    .to_owned(),
-            );
-            save(&latest, &selection)?;
-        } else {
-            ensure!(
-                selection.digest.as_deref() == view["digest"].as_str(),
-                Refused::Evidence("prepared record changed")
-            );
-        }
+        selection.check_digest(&job, &tag, &latest, &view)?;
         crate::history::release(&store, action, || {
             self.decision(&job, &store, action, &tag, &mut view)?;
+            if compare_migrations && let Some(fact) = self.migration_fact(&job, &plan) {
+                view["migrations"] = json!(fact);
+            }
             Ok(view)
         })
     }
@@ -460,4 +450,31 @@ fn absent(job: &Job<'_>, tag: &str) -> Result<()> {
         Refused::Evidence("release tag already exists")
     );
     Ok(())
+}
+
+impl Selection {
+    fn check_digest(
+        &mut self,
+        job: &Job<'_>,
+        tag: &str,
+        latest: &Path,
+        view: &Value,
+    ) -> Result<()> {
+        if self.digest.is_none() {
+            absent(job, tag)?;
+            self.digest = Some(
+                view["digest"]
+                    .as_str()
+                    .context("missing record digest")?
+                    .to_owned(),
+            );
+            save(latest, self)?;
+        } else {
+            ensure!(
+                self.digest.as_deref() == view["digest"].as_str(),
+                Refused::Evidence("prepared record changed")
+            );
+        }
+        Ok(())
+    }
 }

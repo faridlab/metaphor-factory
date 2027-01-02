@@ -63,6 +63,8 @@ struct RepairPlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     review_rounds: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    settle_calls: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_implementation_attempts: Option<u8>,
     rounds: Vec<u8>,
     scope_repair: &'static str,
@@ -421,9 +423,15 @@ impl<'a> Plan<'a> {
         self
     }
 
-    pub(crate) fn with_remediation(mut self, gate_attempts: u8, review_rounds: u8) -> Self {
+    pub(crate) fn with_remediation(
+        mut self,
+        gate_attempts: u8,
+        review_rounds: u8,
+        settle_calls: u8,
+    ) -> Self {
         let maximum = 1 + gate_attempts + review_rounds;
-        self.remediation = (maximum > 1).then(|| RepairPlan {
+        self.remediation = (maximum > 1 || settle_calls > 0).then(|| RepairPlan {
+            settle_calls: (settle_calls > 0).then_some(settle_calls),
             gate_attempts,
             review_rounds: (review_rounds > 0).then_some(review_rounds),
             max_implementation_attempts: (review_rounds > 0).then_some(maximum * self.implementation_attempts),

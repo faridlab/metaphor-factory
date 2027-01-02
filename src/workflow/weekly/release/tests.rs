@@ -420,7 +420,7 @@ fn deployment_requires_the_approved_digest_tag_and_published_bytes() -> Result<(
         retention_days: None,
     };
     let repo: Settings = serde_json::from_value(settings)?;
-    let verify = |expected: Option<&str>| repo.for_deployment("demo", expected, &operator);
+    let verify = |expected: Option<&str>| repo.for_deployment("demo", expected, &operator, false);
     assert!(verify(Some(id)).is_err());
     run(
         root,
