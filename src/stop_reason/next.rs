@@ -77,6 +77,11 @@ fn register(code: &str, task: &TaskRef, factory: fn(&str) -> String) -> String {
         task.tracker(),
         task.issue()
     ));
+    if code == "plan_topic" {
+        return format!(
+            "Inspect the change in the kept worktree. If you want it, register a new run with `{register}`. Its plan will name the topic and wait for the owner. Otherwise correct the task or write_paths first."
+        );
+    }
     format!("{correction}, then register a new run with `{register}`.")
 }
 

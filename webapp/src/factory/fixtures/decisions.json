@@ -46,6 +46,7 @@
               {
                 "label": "Read the findings first",
                 "sentence": "Shows the findings and the replies. Changes nothing.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings",
                 "recommended": true,
                 "reason": "The reviewers disagree and the finding is about money: read both sides before you decide."
@@ -53,6 +54,7 @@
               {
                 "label": "Accept the risk: A refund can be larger than what was paid",
                 "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
@@ -60,6 +62,7 @@
               {
                 "label": "Reject as wrong: A refund can be larger than what was paid",
                 "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
@@ -67,6 +70,7 @@
               {
                 "label": "Accept the risk: No test for a refund in another currency",
                 "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
@@ -74,6 +78,7 @@
               {
                 "label": "Reject as wrong: No test for a refund in another currency",
                 "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
@@ -81,6 +86,7 @@
               {
                 "label": "Approve",
                 "sentence": "Not possible yet: 2 findings are open and the reviewers disagree. Decide each open finding first.",
+                "refused": true,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -88,6 +94,7 @@
               {
                 "label": "Cancel the run",
                 "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 41",
                 "recommended": false,
                 "reason": null
@@ -124,6 +131,7 @@
               {
                 "label": "Read the plan first",
                 "sentence": "Shows the technical plan and what it touches. Changes nothing.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 38",
                 "recommended": true,
                 "reason": "Read what the plan changes before you decide."
@@ -131,6 +139,7 @@
               {
                 "label": "Approve the plan",
                 "sentence": "The work starts from this plan. The approval is recorded with your name.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console approve 38 --revision 5d20c8e6babbd4fe1b70ae358592d9a8f41d4aa7 --plan 3b9e1f0a6b9da7c3d8df1ce7422801174ac0ac49095c6995e29676d41ec6e625 --operator \"$OPERATOR\"",
                 "recommended": false,
                 "reason": null
@@ -138,6 +147,7 @@
               {
                 "label": "Reject the plan",
                 "sentence": "Rejects the plan, which cancels the run. This cannot be undone.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console approve 38 --revision 5d20c8e6babbd4fe1b70ae358592d9a8f41d4aa7 --plan 3b9e1f0a6b9da7c3d8df1ce7422801174ac0ac49095c6995e29676d41ec6e625 --operator \"$OPERATOR\" --reject",
                 "recommended": false,
                 "reason": null
@@ -171,6 +181,7 @@
               {
                 "label": "Approve",
                 "sentence": "Records your approval of the tested revision a84f3d2. The run moves to Approved; it is not released.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run approve 35 --revision a84f3d2f8191fb8473b02830069ad9e367d2dab1 --operator \"$OPERATOR\"",
                 "recommended": true,
                 "reason": "The checks passed and the review has no open finding."
@@ -178,6 +189,7 @@
               {
                 "label": "Read the review first",
                 "sentence": "Shows the findings of the review. Changes nothing.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 35 --findings",
                 "recommended": false,
                 "reason": null
@@ -185,6 +197,7 @@
               {
                 "label": "Cancel the run",
                 "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 35",
                 "recommended": false,
                 "reason": null
@@ -222,6 +235,7 @@
               {
                 "label": "Raise the limit to $8.00",
                 "sentence": "The run starts again from the approved base; the unfinished work is archived. It can spend up to the new limit. The command asks for the run number in your own terminal; it refuses piped input.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run raise-limit 40 --scope run --metric cost_usd --value 8 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": true,
                 "reason": "The known cost is just over the limit, so the work cannot finish under it."
@@ -229,6 +243,7 @@
               {
                 "label": "Release the hold",
                 "sentence": "Releases the hold under the current limits. The run starts again from the approved base; the unfinished work is archived. The limit has not changed, so it may stop again at once. The command asks for the run number in your own terminal; it refuses piped input.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run release-limit 40",
                 "recommended": false,
                 "reason": null
@@ -236,6 +251,7 @@
               {
                 "label": "Cancel the run",
                 "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 40",
                 "recommended": false,
                 "reason": null
@@ -243,6 +259,7 @@
               {
                 "label": "Leave it held",
                 "sentence": "Nothing runs and nothing more is spent. The run stays held until a person acts.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -270,6 +287,7 @@
               {
                 "label": "Read the release first",
                 "sentence": "Checks the evidence again and shows what is in release 2.4.0. Changes nothing in the release.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json release show invoices",
                 "recommended": true,
                 "reason": "Whether this release changes the database is not known until a deployment reads it: see what is in it before you sign."
@@ -277,6 +295,7 @@
               {
                 "label": "Approve the release",
                 "sentence": "Signs this exact release, at your terminal. It publishes and deploys nothing by itself, and there is no command that takes an approval back.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json release approve invoices --digest 9f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a60 --operator \"$OPERATOR\"",
                 "recommended": false,
                 "reason": null
@@ -284,6 +303,7 @@
               {
                 "label": "Leave it",
                 "sentence": "Nothing ships. The release stays prepared until someone approves it.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -308,6 +328,7 @@
               {
                 "label": "Renew the sign-in",
                 "sentence": "Cannot be done from here: signing in happens at the Git host.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -315,6 +336,7 @@
               {
                 "label": "Let it end",
                 "sentence": "Runs in rate-quotes cannot publish after the deadline, until someone signs in again.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -343,6 +365,7 @@
               {
                 "label": "Read the proposal first",
                 "sentence": "Shows the prepared step and what it rests on. Changes nothing.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json recovery show 3",
                 "recommended": true,
                 "reason": "Which later fixes would be removed is not known: read the proposal before you sign."
@@ -350,6 +373,7 @@
               {
                 "label": "Approve going back to 2.3.0",
                 "sentence": "Signs this one plan with Touch ID; the watcher then runs it. The database is kept. Which later fixes would be removed is not known. There is no second step for this incident.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json recovery approve 3 --plan 4be1d07a9c2f5e8813a6f0b2c7d94e15a8b3c60f1d2e7a94b5c8d01f6e3a2b79 --operator \"$OPERATOR\"",
                 "recommended": false,
                 "reason": null
@@ -357,6 +381,7 @@
               {
                 "label": "Start a fix instead",
                 "sentence": "Puts a bug fix for this incident at the front of the queue. It gives no right to deploy, and the service keeps failing meanwhile.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json hotfix start 3",
                 "recommended": false,
                 "reason": null
@@ -364,6 +389,7 @@
               {
                 "label": "Leave it",
                 "sentence": "The service stays as it is and keeps failing. Nothing is done on its own.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -393,6 +419,7 @@
               {
                 "label": "Add it to the notes",
                 "sentence": "Cannot be done from here: edit the project notes in the repository.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -400,6 +427,7 @@
               {
                 "label": "Leave it",
                 "sentence": "Nothing changes.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null

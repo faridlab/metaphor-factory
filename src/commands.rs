@@ -35,6 +35,14 @@ fn single_line(value: &str) -> bool {
         .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
+#[must_use]
+pub fn provider_label(value: &str) -> &str {
+    match value.split_once('@') {
+        Some((adapter @ ("codex" | "claude" | "generic"), _)) => adapter,
+        _ => value,
+    }
+}
+
 /// Quote a single POSIX shell argument.
 #[must_use]
 pub fn quote(value: &str) -> String {

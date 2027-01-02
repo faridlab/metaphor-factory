@@ -77,7 +77,7 @@ impl<'a> Subject<'a> {
         })?)
     }
 
-    fn check<'b>(
+    pub(super) fn check<'b>(
         &self,
         store: &Store,
         settings: Option<&presence::Settings>,

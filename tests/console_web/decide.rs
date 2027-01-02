@@ -144,11 +144,20 @@ fn questions(root: &Path, db: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn refused_approval(decision: &Value) {
+    let options = decision["options"].as_array().unwrap();
+    let approve = options.iter().find(|o| o["label"] == "Approve").unwrap();
+    assert_eq!(approve["refused"], true);
+    assert!(approve["command"].is_null());
+    assert!(approve["sentence"].is_string());
+}
+
 fn check_options(row: &Value) -> Vec<&str> {
     let options = row["options"].as_array().unwrap();
     assert!(!options.is_empty() || row["options_note"].is_string());
     assert!(options.iter().filter(|o| o["recommended"] == true).count() <= 1);
     for option in options {
+        assert!(option["refused"].is_boolean());
         assert_eq!(option["recommended"], option["reason"].is_string());
         if option["recommended"] == true {
             assert!(option["command"].is_string());
@@ -376,6 +385,9 @@ fn commands_follow_leases_and_current_evidence() -> Result<()> {
         UPDATE run_stops SET code='secret' WHERE run_id=5;
         UPDATE local_reports SET document=json_set(document,'$.hash','changed') WHERE run_id=14;",
     )?;
+    refused_approval(&detail("1")?["run"]["decision"]);
+    db.execute_batch("UPDATE technical_plans SET document='[]' WHERE run_id=9")?;
+    refused_approval(&detail("9")?["run"]["decision"]);
     assert!(!detail("1")?.to_string().contains("console approve"));
     assert!(!detail("14")?.to_string().contains("report approve"));
     let secret = detail("5")?;
@@ -389,5 +401,33 @@ fn commands_follow_leases_and_current_evidence() -> Result<()> {
     assert_eq!(secret["commands"], json!([]));
     safety::stop(&root.join("state"), "paused")?;
     assert!(!detail("17")?.to_string().contains("queue work"));
+    Ok(())
+}
+
+#[test]
+fn plan_question_names_topics_without_changing_old_or_damaged_plans() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    seed(&root, &db)?;
+    let question = || -> Result<Value> {
+        Ok(terminal(&root, &["run", "9"], true)?["data"]["run"]["decision"]["question"].clone())
+    };
+    let original = "Should work follow this technical plan?";
+    assert_eq!(question()?, original);
+    let plan = json!({"approach":"edit","files":["a.sql"],"reused_code":[],"risks":[],
+        "test_plan":["check"],"open_questions":[],"estimated_lines":1,
+        "topics":[{"topic":"database","files":["a.sql"]},{"topic":"money","files":["a.sql"]}]})
+    .to_string();
+    db.execute(
+        "UPDATE technical_plans SET document=?1,digest=?2 WHERE run_id=9",
+        [&plan, &digest(plan.as_bytes())],
+    )?;
+    assert_eq!(
+        question()?,
+        "This plan touches the database and money. Should work follow it?"
+    );
+    db.execute_batch("UPDATE technical_plans SET document='[]' WHERE run_id=9")?;
+    assert_eq!(question()?, original);
     Ok(())
 }

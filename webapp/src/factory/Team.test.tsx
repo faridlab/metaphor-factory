@@ -116,6 +116,28 @@ describe("Team and rules", () => {
     expect(actions.getByText(/the plan is estimated above 150 lines/)).toBeTruthy();
   });
 
+  it("leaves an action that a policy decides out of the count", async () => {
+    const [first] = fixture.data.actions.items;
+    const undecided = {
+      ...first,
+      code: "edit_files",
+      action: "Edit project files",
+      locked: false,
+      answer: { code: "by_policy", sentence: "The policy decides" },
+      decided_by: { ...first.decided_by, key: "write_paths", file: null },
+    };
+    open({
+      ...fixture,
+      data: { ...fixture.data, actions: { items: [first, undecided], total: 2 } },
+    });
+    await read();
+    const actions = region("What agents may do alone");
+    expect(actions.getByText("Agents ask you before 1 of 1 actions")).toBeTruthy();
+    const row = actions.getByRole("listitem", { name: "Edit project files" });
+    expect(row.textContent).toContain("The policy decides");
+    expect(row.textContent).toMatch(/write_paths$/);
+  });
+
   it("says which rules are checked and which are only advice, and filters them", async () => {
     open(fixture);
     await read();

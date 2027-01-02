@@ -400,3 +400,138 @@ fn direct_review_retry_checks_the_current_registry() -> Result<()> {
     assert!(!root.join("calls").exists() && !root.join("tracker/owner").exists());
     Ok(())
 }
+
+#[test]
+fn workspace_budget_holds_direct_and_queued_calls() -> Result<()> {
+    for queued in [false, true] {
+        let mut case = Case::new("writer", "c-reader")?;
+        let cap = usize::from(!queued);
+        case.config["workspace_limits"] = json!({"a":{"total":{"attempts":cap}}});
+        case.prepare()?;
+        let f = &case.fixture;
+        super::git(f.root.path(), &["clone", "-q", "tracker", "other"])?;
+        register(&case, false)?;
+        f.cli(
+            &["space", "add", "other", "--workspace", "a", "--no-tracker"],
+            None,
+        )?;
+        if queued {
+            f.cli(&case.args(true), None)?;
+            assert_eq!(f.cli(&["queue", "work"], None)?["status"], "gate_held");
+        } else {
+            f.cli(&case.args(false), Some("provider limit"))?;
+        }
+        let audit = case.audit()?;
+        assert_eq!(audit["attempts"].as_array().unwrap().len(), cap);
+        assert_eq!(
+            audit["limit_hold"],
+            format!("provider limit reached for workspace a attempts (used {cap}, limit {cap})")
+        );
+        let view = f.cli(&["workspace", "show", "a"], None)?;
+        assert_eq!(view["workspace_limits"]["total"]["calls"], cap);
+        let usage = f.cli(&["console", "usage"], None)?;
+        assert_eq!(usage["workspace_limits"]["a"], view["workspace_limits"]);
+        let preview = crate::hotfix::terminal(
+            f.root.path(),
+            "1",
+            &[
+                "run",
+                "raise-limit",
+                "1",
+                "--scope",
+                "workspace",
+                "--metric",
+                "attempts",
+                "--value",
+                "5",
+                "--operator",
+                "owner",
+                "--reason",
+                "finish review",
+            ],
+        )?;
+        assert!(preview.contains("Raise provider limit for workspace a attempts to 5 for run 1."));
+        assert_eq!(case.audit()?["limit_raises"][0]["scope"], "workspace a");
+        if queued {
+            f.cli(&["queue", "work"], None)?;
+            assert_eq!(case.audit()?["run"]["status"], "awaiting_approval");
+        }
+        let result = f.cli(&["space", "remove", "a/other"], None)?;
+        assert!(
+            result["workspace_limits"]
+                .as_str()
+                .unwrap()
+                .contains("Earlier calls still count")
+        );
+        f.cli(
+            &["workspace", "remove", "a"],
+            Some("remove workspace_limits.a first"),
+        )?;
+        assert_eq!(f.cli(&["audit", "verify"], None)?["state"], "intact");
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_workspace_limits_stop_work_before_claim_or_probe() -> Result<()> {
+    let mut case = Case::new("writer", "c-reader")?;
+    case.prepare()?;
+    let f = &case.fixture;
+    register(&case, false)?;
+    f.cli(&case.args(true), None)?;
+    case.config["workspace_limits"] =
+        json!({"absent":{"day":{"attempts":1}},"typo":{"total":{"attempts":1}}});
+    let root = f.root.path();
+    fs::write(root.join("factory.json"), serde_json::to_vec(&case.config)?)?;
+    assert_eq!(
+        f.cli(&["workspace", "list"], None)?["unknown_limits"],
+        json!(["absent", "typo"])
+    );
+    for args in [case.args(false), vec!["queue", "work"]] {
+        f.cli(&args, Some("unknown workspace absent"))?;
+    }
+    assert!(!root.join("calls").exists());
+    assert!(!root.join("tracker/owner").exists());
+    let db = Connection::open(root.join("state/factory.sqlite3"))?;
+    assert!(
+        !db.query_row("SELECT dispatched FROM queue_entries", [], |row| row
+            .get::<_, bool>(0))?
+    );
+    assert_eq!(case.audit()?["run"]["status"], "registered");
+    Ok(())
+}
+
+#[test]
+fn workspace_usage_requirements_apply_before_generic_provider_checks() -> Result<()> {
+    let mut case = Case::new("writer", "c-reader")?;
+    let root = case.fixture.root.path();
+    let mut generic: serde_json::Value =
+        serde_json::from_str(include_str!("../../docs/opencode.json"))?;
+    generic["executable"] = json!(root.join("writer"));
+    generic["cli"]["min_free_memory_bytes"] = serde_json::Value::Null;
+    case.config["providers"][0] = generic;
+    case.config["workspace_limits"] = json!({"a":{"day":{"tokens":100}}});
+    case.policy["providers"] = json!({"current":{
+        "implement":{"provider":"opencode","model":"local/writer","accepted_tool_version":"1.17.9"},
+        "review":profile("c-reader")
+    }});
+    case.prepare()?;
+    register(&case, false)?;
+    for args in [
+        case.args(false),
+        vec![
+            "check-providers",
+            "--policy",
+            "policy.json",
+            "--space",
+            "a/source",
+        ],
+    ] {
+        case.fixture
+            .cli(&args, Some("generic CLI usage is unknown"))?;
+    }
+    assert!(!root.join("calls").exists());
+    assert!(!root.join("tracker/owner").exists());
+    assert_eq!(case.audit()?["attempts"], json!([]));
+    Ok(())
+}

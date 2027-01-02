@@ -45,7 +45,18 @@ impl Target {
                 .is_none_or(|r| r.maximum.is_finite() && r.maximum >= 0.0 && valid(&r.command))
     }
 
-    pub(crate) fn production(&self) -> bool {
+    #[must_use]
+    pub fn has_recovery(&self) -> bool {
+        self.recovery_source.is_some()
+    }
+
+    #[must_use]
+    pub fn automatic_return(&self) -> bool {
+        !self.production() && self.way_back == super::Way::Automatic
+    }
+
+    #[must_use]
+    pub fn production(&self) -> bool {
         self.kind != Kind::Test
     }
 

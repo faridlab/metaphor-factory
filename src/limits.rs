@@ -1,5 +1,8 @@
 //! Operator budgets over the existing attempt history.
 mod holds;
+pub(crate) mod live;
+mod workspace;
+pub use workspace::{WorkspaceBudget, WorkspaceLimits, WorkspaceUsage};
 pub mod wait;
 
 use std::collections::BTreeMap;
@@ -7,7 +10,6 @@ use std::fmt::{self, Write as _};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::run::{RunId, RunStatus};
 use crate::store::{Store, StoreError};
@@ -21,6 +23,10 @@ pub enum Scope {
     Issue,
     Project,
     Day,
+    #[serde(skip_deserializing)]
+    Workspace,
+    #[serde(skip_deserializing)]
+    WorkspaceDay,
 }
 
 impl fmt::Display for Scope {
@@ -30,6 +36,8 @@ impl fmt::Display for Scope {
             Self::Issue => "issue",
             Self::Project => "project",
             Self::Day => "day",
+            Self::Workspace => "workspace",
+            Self::WorkspaceDay => "workspace-day",
         })
     }
 }
@@ -39,11 +47,11 @@ impl fmt::Display for Scope {
 pub struct Budget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sessions: Option<u64>,
-    pub(crate) attempts: Option<u64>,
+    pub attempts: Option<u64>,
     pub(crate) wall_seconds: Option<u64>,
     pub(crate) tokens: Option<u128>,
     #[serde(default, deserialize_with = "price")]
-    pub(crate) cost_usd: Option<f64>,
+    pub cost_usd: Option<f64>,
 }
 
 fn price<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
@@ -132,14 +140,37 @@ impl Total {
     }
 }
 
-#[derive(Debug, Error)]
-#[error("provider limit reached for {scope} {metric} (used {used}, limit {limit}){warning}")]
+#[derive(Debug)]
 pub struct Reached {
     pub scope: Scope,
+    pub workspace: Option<String>,
     pub metric: &'static str,
     pub used: String,
     pub limit: String,
     warning: String,
+}
+
+impl std::error::Error for Reached {}
+
+impl fmt::Display for Reached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "provider limit reached for {} {} (used {}, limit {}){}",
+            self.label(),
+            self.metric,
+            self.used,
+            self.limit,
+            self.warning
+        )
+    }
+}
+
+impl Reached {
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.scope.label(self.workspace.as_deref())
+    }
 }
 
 fn reached<T: PartialOrd + ToString>(used: &T, limit: Option<&T>) -> Option<(String, String)> {
@@ -147,7 +178,12 @@ fn reached<T: PartialOrd + ToString>(used: &T, limit: Option<&T>) -> Option<(Str
     (used >= limit).then(|| (used.to_string(), limit.to_string()))
 }
 
-fn decide(limits: &Limits, totals: &BTreeMap<Scope, Total>, now: i64) -> Result<String, Reached> {
+fn decide(
+    limits: &Limits,
+    totals: &BTreeMap<Scope, Total>,
+    now: i64,
+    workspace: Option<&str>,
+) -> Result<String, Reached> {
     let mut warning = String::new();
     for (scope, cap) in limits {
         let total = &totals[scope];
@@ -158,8 +194,17 @@ fn decide(limits: &Limits, totals: &BTreeMap<Scope, Total>, now: i64) -> Result<
             if missing {
                 let _ = write!(
                     warning,
-                    ". {scope} {metric} total incomplete, exact usage cannot be measured"
+                    ". {} {metric} total incomplete, exact usage cannot be measured",
+                    scope.label(workspace)
                 );
+                if scope.is_workspace() && metric == "cost_usd" {
+                    let _ = write!(
+                        warning,
+                        " ({} of {} calls reported no cost)",
+                        total.calls - total.priced,
+                        total.calls
+                    );
+                }
             }
         }
     }
@@ -178,6 +223,9 @@ fn decide(limits: &Limits, totals: &BTreeMap<Scope, Total>, now: i64) -> Result<
             if let Some((used, limit)) = values {
                 return Err(Reached {
                     scope,
+                    workspace: workspace
+                        .filter(|_| scope.is_workspace())
+                        .map(str::to_owned),
                     metric,
                     used,
                     limit,
@@ -203,6 +251,14 @@ fn reservation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Reservation>>
         .transpose()
 }
 
+const CALL_COLUMNS: &str = "unixepoch(a.started_at), unixepoch(a.finished_at),
+                u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds,
+                a.status='cancelled' AND EXISTS(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.name='owner_stopped'),
+                CASE WHEN a.status='running' THEN (
+                    SELECT d.summary FROM attempt_events e JOIN event_details d ON d.event_id=e.id
+                    WHERE e.attempt_id=a.id AND e.name='review_reservation'
+                ) END";
+
 fn totals(
     db: &Connection,
     id: RunId,
@@ -210,6 +266,7 @@ fn totals(
     now: i64,
     limits: &Limits,
     provider_id: Option<&str>,
+    workspace: Option<&str>,
 ) -> rusqlite::Result<BTreeMap<Scope, Total>> {
     let midnight: i64 = db.query_row(
         "SELECT unixepoch(?1,'unixepoch','localtime','start of day','utc')",
@@ -217,15 +274,18 @@ fn totals(
         |row| row.get(0),
     )?;
     let totals: BTreeMap<_, Total> = limits.keys().map(|&key| (key, Total::default())).collect();
-    let mut query = db.prepare(
+    let (membership, include, digest) = if limits.keys().any(|scope| scope.is_workspace()) {
+        (
+            workspace::MEMBERSHIP,
+            " OR in_workspace",
+            workspace.map(crate::history::digest),
+        )
+    } else {
+        ("", "", None)
+    };
+    let mut query = db.prepare(&format!(
         "SELECT a.run_id = current_run.id, r.tracker = current_run.tracker AND r.issue = current_run.issue,
-                u.project IS ?2, unixepoch(a.started_at), unixepoch(a.finished_at),
-                u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds,
-                a.status='cancelled' AND EXISTS(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.name='owner_stopped'),
-                CASE WHEN a.status='running' THEN (
-                    SELECT d.summary FROM attempt_events e JOIN event_details d ON d.event_id=e.id
-                    WHERE e.attempt_id=a.id AND e.name='review_reservation'
-                ) END
+                u.project IS ?2, {CALL_COLUMNS}{membership}
          FROM attempts a JOIN runs r ON r.id=a.run_id JOIN runs current_run ON current_run.id=?1
          LEFT JOIN attempt_usage u ON u.attempt_id=a.id
          LEFT JOIN attempt_timeouts t ON t.attempt_id=a.id
@@ -233,8 +293,8 @@ fn totals(
            AND (?8 IS NULL OR EXISTS (SELECT 1 FROM attempt_models m WHERE m.attempt_id=a.id AND m.provider=?8))
            AND (
             (?3 AND a.run_id=?1) OR (?4 AND r.tracker=current_run.tracker AND r.issue=current_run.issue)
-            OR (?5 AND u.project=?2) OR (?6 AND (a.finished_at IS NULL OR unixepoch(a.finished_at)>=?7)))")?;
-    let rows = query.query(params![
+            OR (?5 AND u.project=?2) OR (?6 AND (a.finished_at IS NULL OR unixepoch(a.finished_at)>=?7)){include})"))?;
+    let args = params![
         id.get(),
         project,
         limits.contains_key(&Scope::Run),
@@ -242,8 +302,12 @@ fn totals(
         limits.contains_key(&Scope::Project),
         limits.contains_key(&Scope::Day),
         midnight,
-        provider_id
-    ])?;
+        provider_id,
+        workspace,
+        digest
+    ];
+    let count = query.parameter_count();
+    let rows = query.query(&args[..count])?;
     accumulate(rows, totals, midnight)
 }
 
@@ -253,60 +317,77 @@ fn accumulate(
     midnight: i64,
 ) -> rusqlite::Result<BTreeMap<Scope, Total>> {
     while let Some(row) = rows.next()? {
-        let start: i64 = row.get(3)?;
-        let end: Option<i64> = row.get(4)?;
-        let input: Option<i64> = row.get(5)?;
-        let output: Option<i64> = row.get(6)?;
-        let cost: Option<f64> = row.get(7)?;
-        let reserved = reservation(row)?;
-        // Older attempts lack an exact timeout. Both workflow and compatibility
-        // policies allowed at most one hour. Bound the original interval before
-        // clipping it to the local day, even if recovery happened much later.
-        let timeout = row.get::<_, Option<i64>>(8)?.unwrap_or(3600);
-        let deadline = start.saturating_add(timeout);
-        for (scope, total) in &mut totals {
-            let from = match scope {
-                Scope::Run if !row.get::<_, bool>(0)? => continue,
-                Scope::Issue if !row.get::<_, bool>(1)? => continue,
-                Scope::Project if !row.get::<_, bool>(2)? => continue,
-                Scope::Day => start.max(midnight),
-                _ => start,
+        for (&scope, total) in &mut totals {
+            let include = match scope {
+                Scope::Run => row.get(0)?,
+                Scope::Issue => row.get(1)?,
+                Scope::Project => row.get(2)?,
+                Scope::Day => true,
+                Scope::Workspace | Scope::WorkspaceDay => row.get(11)?,
             };
-            if let Some(end) = end {
-                total.seconds = total
-                    .seconds
-                    .saturating_add(end.min(deadline).max(from).abs_diff(from));
-            } else {
-                total.sessions += 1;
-                total.running.push((from, deadline));
-            }
-            // Attribute indivisible reports and reservations to the day of dispatch.
-            if start < from {
-                continue;
-            }
-            if !row.get::<_, bool>(9)? {
-                total.attempts += 1;
-            }
-            // Distinguish a partial sum from a period with no reports at all.
-            total.calls += 1;
-            total.priced += u64::from(cost.is_some() || reserved.is_some());
-            total.metered += u64::from(input.is_some() || output.is_some() || reserved.is_some());
-            if let Some(value) = reserved {
-                total.tokens += u128::from(value.tokens);
-                total.cost += value.cost_usd;
-                continue;
-            }
-            total.missing_tokens |= input.is_none() || output.is_none();
-            total.missing_cost |= cost.is_none();
-            for count in [input, output].into_iter().flatten() {
-                total.tokens += u128::from(count.unsigned_abs());
-            }
-            if let Some(amount) = cost {
-                total.cost += amount;
+            if include {
+                count_call(row, total, scope, midnight)?;
             }
         }
     }
     Ok(totals)
+}
+
+fn count_call(
+    row: &rusqlite::Row<'_>,
+    total: &mut Total,
+    scope: Scope,
+    midnight: i64,
+) -> rusqlite::Result<()> {
+    let start: i64 = row.get(3)?;
+    let end: Option<i64> = row.get(4)?;
+    let input: Option<i64> = row.get(5)?;
+    let output: Option<i64> = row.get(6)?;
+    let cost: Option<f64> = row.get(7)?;
+    let reserved = reservation(row)?;
+    // Older attempts lack an exact timeout. Both workflow and compatibility
+    // policies allowed at most one hour. Bound the original interval before
+    // clipping it to the local day, even if recovery happened much later.
+    let timeout = row.get::<_, Option<i64>>(8)?.unwrap_or(3600);
+    let deadline = start.saturating_add(timeout);
+    let from = if matches!(scope, Scope::Day | Scope::WorkspaceDay) {
+        start.max(midnight)
+    } else {
+        start
+    };
+    if let Some(end) = end {
+        total.seconds = total
+            .seconds
+            .saturating_add(end.min(deadline).max(from).abs_diff(from));
+    } else {
+        total.sessions += 1;
+        total.running.push((from, deadline));
+    }
+    // Attribute indivisible reports and reservations to the day of dispatch.
+    if start < from {
+        return Ok(());
+    }
+    if !row.get::<_, bool>(9)? {
+        total.attempts += 1;
+    }
+    // Distinguish a partial sum from a period with no reports at all.
+    total.calls += 1;
+    total.priced += u64::from(cost.is_some() || reserved.is_some());
+    total.metered += u64::from(input.is_some() || output.is_some() || reserved.is_some());
+    if let Some(value) = reserved {
+        total.tokens += u128::from(value.tokens);
+        total.cost += value.cost_usd;
+        return Ok(());
+    }
+    total.missing_tokens |= input.is_none() || output.is_none();
+    total.missing_cost |= cost.is_none();
+    for count in [input, output].into_iter().flatten() {
+        total.tokens += u128::from(count.unsigned_abs());
+    }
+    if let Some(amount) = cost {
+        total.cost += amount;
+    }
+    Ok(())
 }
 
 pub(crate) fn daily(db: &Connection, now: i64, provider: Option<&str>) -> rusqlite::Result<Total> {
@@ -346,7 +427,7 @@ fn report_total(
     let limits = Limits::from([(scope, Budget::default())]);
     let mut result = if version >= LIMITS_VERSION {
         let run = RunId::new(id).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        totals(db, run, identity, now, &limits, provider)?
+        totals(db, run, identity, now, &limits, provider, None)?
     } else {
         let (midnight, _) = wait::day(db, now)?;
         let usage = if version >= TELEMETRY_VERSION {
@@ -400,13 +481,7 @@ impl Store {
     /// Apply the operator's configuration for this connection.
     #[must_use]
     pub fn with_limits(mut self, mut limits: Limits) -> Self {
-        limits.retain(|_, cap| {
-            cap.sessions.is_some()
-                || cap.attempts.is_some()
-                || cap.wall_seconds.is_some()
-                || cap.tokens.is_some()
-                || cap.cost_usd.is_some()
-        });
+        limits.retain(|_, cap| cap.configured());
         self.limits = limits;
         self
     }
@@ -434,24 +509,28 @@ impl Store {
         &self,
         adapters: [Option<crate::model_policy::Provider>; 2],
     ) -> Result<(), StoreError> {
-        self.check_accounts(adapters.map(|a| {
-            (
-                a,
-                a.map_or("unknown", crate::model_policy::Provider::as_str),
-            )
-        }))
+        self.check_account_limits(
+            adapters.map(|a| {
+                (
+                    a,
+                    a.map_or("unknown", crate::model_policy::Provider::as_str),
+                )
+            }),
+            &self.limits,
+        )
     }
 
-    pub(crate) fn check_accounts(
+    pub(crate) fn check_account_limits(
         &self,
         adapters: [(Option<crate::model_policy::Provider>, &str); 2],
+        limits: &Limits,
     ) -> Result<(), StoreError> {
         let now = clock(&self.connection)?;
         // IDs using one adapter share the signed-in account and its rate limit.
         // Switching models or registry entries must never bypass a pause.
         for (kind, account) in adapters {
             let Some(adapter) = kind else { continue };
-            check_usage(Some(adapter), &self.limits)?;
+            check_usage(Some(adapter), limits)?;
             self.check_pause(account, now)?;
         }
         Ok(())
@@ -491,7 +570,7 @@ impl Store {
     }
 
     pub(crate) fn note_missing_usage(
-        &self,
+        limits: &Limits,
         db: &Connection,
         id: RunId,
         attempt: i64,
@@ -504,7 +583,7 @@ impl Store {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let budgets = || {
-            self.limits
+            limits
                 .values()
                 .chain(extra.into_iter().flat_map(Limits::values))
         };
@@ -537,11 +616,13 @@ impl Store {
 
     pub(crate) fn review_width(
         &self,
+        project: &std::path::Path,
         adapter: &dyn crate::provider::Adapter,
         requested: usize,
         priced: bool,
-    ) -> usize {
-        self.limits
+    ) -> Result<usize, StoreError> {
+        Ok(self
+            .project_limits(project)?
             .values()
             .chain(adapter.extra_limits().into_iter().flat_map(Limits::values))
             .fold(requested, |width, cap| {
@@ -553,7 +634,7 @@ impl Store {
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(width);
                 width.min(sessions.max(1))
-            })
+            }))
     }
 
     pub(crate) fn reserve_admission(
@@ -567,21 +648,20 @@ impl Store {
         let now = clock(&tx)?;
         let account = adapter.account();
         self.check_pause(account, now)?;
-        let global = (!self.limits.is_empty())
-            .then(|| self.effective_limits(id))
-            .transpose()?;
+        let workspace = self.project_workspace(project)?;
+        let global = self.effective_limits(id, workspace.as_deref())?;
         let local = adapter
             .extra_limits()
             .map(|limits| (Some(adapter.provider_id()), limits));
-        for (provider_id, limits) in global
-            .as_ref()
-            .map(|limits| (None, limits))
+        for (provider_id, limits) in (!global.is_empty())
+            .then_some((None, &global))
             .into_iter()
             .chain(local)
         {
             check_usage(adapter.provider(), limits)?;
-            let history = totals(&tx, id, project, now, limits, provider_id)?;
-            let decision = decide(limits, &history, now).and_then(|warning| {
+            let name = workspace.as_deref();
+            let history = totals(&tx, id, project, now, limits, provider_id, name)?;
+            let decision = decide(limits, &history, now, name).and_then(|warning| {
                 if let Some(value) = reservation {
                     for (&scope, cap) in limits {
                         let total = &history[&scope];
@@ -592,6 +672,7 @@ impl Store {
                         {
                             return Err(Reached {
                                 scope,
+                                workspace: name.filter(|_| scope.is_workspace()).map(str::to_owned),
                                 metric: "tokens",
                                 used: tokens.to_string(),
                                 limit: limit.to_string(),
@@ -603,6 +684,7 @@ impl Store {
                         {
                             return Err(Reached {
                                 scope,
+                                workspace: name.filter(|_| scope.is_workspace()).map(str::to_owned),
                                 metric: "cost_usd",
                                 used: cost.to_string(),
                                 limit: limit.to_string(),
@@ -649,6 +731,15 @@ pub struct Raise {
 }
 
 impl Budget {
+    #[must_use]
+    pub fn configured(&self) -> bool {
+        self.sessions.is_some()
+            || self.attempts.is_some()
+            || self.wall_seconds.is_some()
+            || self.tokens.is_some()
+            || self.cost_usd.is_some()
+    }
+
     fn raise(&mut self, metric: &str, value: &str) -> Option<String> {
         fn increase<T: PartialOrd + ToString + std::str::FromStr>(
             slot: &mut Option<T>,
@@ -674,6 +765,21 @@ impl Budget {
     }
 }
 
+fn apply_raise(
+    limits: &mut Limits,
+    workspace: Option<&str>,
+    scope: &str,
+    metric: &str,
+    value: &str,
+) {
+    if let Some((_, budget)) = limits
+        .iter_mut()
+        .find(|(key, _)| key.label(workspace) == scope)
+    {
+        budget.raise(metric, value);
+    }
+}
+
 /// The operator action to apply under the workflow lease.
 #[derive(Clone, Copy)]
 pub enum Change<'a> {
@@ -694,6 +800,7 @@ pub const LIMIT_CHANGED: &str = "The run changed while you were deciding. Repeat
 #[derive(PartialEq, Eq)]
 pub struct LimitState {
     status: RunStatus,
+    workspace: Option<String>,
     reason: Option<String>,
     last_change: i64,
     checkpoint: bool,
@@ -703,21 +810,35 @@ pub struct LimitState {
 
 impl LimitState {
     #[must_use]
+    pub fn label(&self, scope: Scope) -> String {
+        scope.label(self.workspace.as_deref())
+    }
+
+    #[must_use]
+    pub fn held_workspace(&self) -> Option<String> {
+        Reached::parse(self.reason.as_deref()?)?.workspace
+    }
+
+    #[must_use]
     pub fn unstarted(&self) -> bool {
         self.status == RunStatus::Registered && !self.checkpoint
     }
 }
 
 impl Store {
-    fn effective_limits(&self, id: RunId) -> rusqlite::Result<Limits> {
-        let mut limits = self.limits.clone();
+    fn effective_limits(&self, id: RunId, workspace: Option<&str>) -> rusqlite::Result<Limits> {
+        let mut limits = self.merged_limits(workspace);
+        if limits.is_empty() {
+            return Ok(limits);
+        }
         for raise in self.raises(id)? {
-            if let Some((_, budget)) = limits
-                .iter_mut()
-                .find(|(scope, _)| scope.to_string() == raise.scope)
-            {
-                budget.raise(&raise.metric, &raise.value);
-            }
+            apply_raise(
+                &mut limits,
+                workspace,
+                &raise.scope,
+                &raise.metric,
+                &raise.value,
+            );
         }
         Ok(limits)
     }
@@ -747,21 +868,28 @@ impl Store {
         scope: Scope,
         metric: &str,
         value: &str,
-    ) -> anyhow::Result<(RunStatus, String)> {
+    ) -> anyhow::Result<(RunStatus, String, String)> {
         self.ensure_current(id)?;
         let status = self.run(id)?.status;
         anyhow::ensure!(
             matches!(status, RunStatus::Registered | RunStatus::GateHeld),
             "run is not available"
         );
+        let workspace = self.run_workspace(id)?;
+        if scope.is_workspace() && workspace.is_none() {
+            anyhow::bail!(
+                "run {} belongs to no workspace with a configured limit",
+                id.get()
+            );
+        }
         let previous = self
-            .effective_limits(id)?
+            .effective_limits(id, workspace.as_deref())?
             .get_mut(&scope)
             .and_then(|cap| cap.raise(metric, value))
             .ok_or_else(|| {
                 anyhow::anyhow!("supply a higher value for a configured provider limit")
             })?;
-        Ok((status, previous))
+        Ok((status, previous, scope.label(workspace.as_deref())))
     }
 
     /// Record an operator exception for one configured threshold on one run.
@@ -835,6 +963,7 @@ impl Store {
         };
         Ok(LimitState {
             status,
+            workspace: self.run_workspace(id)?,
             reason,
             last_change,
             checkpoint: saved.is_some(),
@@ -886,24 +1015,16 @@ impl Store {
             );
             scanner.check(name, text)?;
         }
-        let (status, previous) = self.check_raise(id, scope, metric, value)?;
+        let (status, previous, label) = self.check_raise(id, scope, metric, value)?;
         tx.execute(
             "INSERT INTO limit_raises(run_id,scope,metric,previous,value,operator,reason)
             VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![
-                id.get(),
-                scope.to_string(),
-                metric,
-                previous,
-                value,
-                operator,
-                reason
-            ],
+            params![id.get(), label, metric, previous, value, operator, reason],
         )?;
         crate::history::append(
             &tx,
             &crate::history::Entry::run("limit-raise", id).details(serde_json::json!({
-                "operator":operator, "reason":reason, "scope":scope.to_string(),
+                "operator":operator, "reason":reason, "scope":label,
                 "metric":metric, "value":value, "previous":previous
             })),
         )?;

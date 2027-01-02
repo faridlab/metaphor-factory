@@ -83,6 +83,10 @@ fn now() -> i64 {
 }
 
 impl Settings {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.targets.keys().map(String::as_str)
+    }
+
     /// Return the operator settings for one monitored target.
     #[must_use]
     pub fn hotfix(&self, name: &str) -> Option<&crate::hotfix::Settings> {
@@ -94,6 +98,11 @@ impl Settings {
         for rule in self.targets.values_mut().filter_map(|r| r.hotfix.as_mut()) {
             rule.policy = parent.join(&rule.policy);
         }
+    }
+
+    #[must_use]
+    pub fn can_recover(&self, name: &str) -> bool {
+        self.recovery(name).is_some()
     }
 
     pub(crate) fn recovery(&self, name: &str) -> Option<&crate::recovery::Settings> {
@@ -316,4 +325,9 @@ impl Monitor {
         }
         Ok(())
     }
+}
+
+pub(crate) fn saved_reading(raw: &str) -> Option<serde_json::Value> {
+    let state: state::State = serde_json::from_str(raw).ok()?;
+    Some(serde_json::json!({"health":state.health,"at":state.at,"blind_since":state.blind_since}))
 }

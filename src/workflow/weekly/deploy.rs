@@ -20,8 +20,10 @@ use crate::{
 mod orcargo;
 pub(crate) mod probe;
 pub(crate) mod receipts;
+mod recorded;
 pub(crate) mod recovery;
 mod rollout;
+pub use recorded::recorded;
 pub(crate) mod signing;
 #[cfg(test)]
 pub(crate) mod tests;

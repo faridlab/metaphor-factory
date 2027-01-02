@@ -177,6 +177,10 @@ fn unchanged(source: &Path, base: &Revision) -> Result<(), WorkflowError> {
     Ok(())
 }
 
+pub(super) const ARCHITECTURE_PAIR: [&str; 2] = ["lead-architect", "architecture-critic"];
+pub(super) const SECURITY_PAIR: [&str; 2] = ["security-engineer", "finding-critic"];
+pub(super) const PRODUCT_PAIR: [&str; 2] = ["product-analyst", "domain-expert"];
+
 struct Session<'a> {
     store: &'a Store,
     run: RunId,
@@ -347,7 +351,7 @@ pub(super) fn dispatch(
             return Err(DitError::IssueIdentity.into());
         }
     } else {
-        store.check_accounts(providers)?;
+        store.check_account_limits(providers, &store.run_limits(run).map_err(StoreError::from)?)?;
     }
     store.bind_issue(run, ready.issue_id())?;
     store.ensure_current(run)?;

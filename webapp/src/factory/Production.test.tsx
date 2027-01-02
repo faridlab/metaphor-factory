@@ -193,6 +193,7 @@ describe("Production", () => {
       gaps: none,
       action: {
         label: "Start the watcher",
+        refused: false,
         sentence: "Reads your checks until you stop it, and sends you notices.",
         command: "metaphor-factory --config ~/.metaphor-factory/factory.json watch run",
       },

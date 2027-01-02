@@ -158,7 +158,18 @@ impl Policy {
             .is_some_and(|p| p.fallback.is_some())
     }
 
-    pub(super) fn substitute_plan(&self) -> Option<serde_json::Value> {
+    #[must_use]
+    pub fn substitute_model(&self, role: Role, id: &str) -> Option<&str> {
+        self.choices
+            .as_ref()?
+            .list(role)
+            .iter()
+            .find(|choice| choice.id() == id)
+            .map(|choice| choice.model.model.as_str())
+    }
+
+    #[must_use]
+    pub fn substitute_plan(&self) -> Option<serde_json::Value> {
         use serde_json::json;
 
         let lists = self.document.providers.as_ref()?.fallback.as_ref()?;
@@ -668,9 +679,10 @@ impl Inputs<'_> {
         cancel: &AtomicBool,
     ) -> anyhow::Result<bool> {
         let sign_in = crate::spaces::Account::for_root(store, self.source)?;
-        match store
-            .check_accounts(entries.map(|e| (Some(e.adapter), sign_in.key(e.adapter.as_str()))))
-        {
+        match store.check_account_limits(
+            entries.map(|e| (Some(e.adapter), sign_in.key(e.adapter.as_str()))),
+            &store.project_limits(self.source)?,
+        ) {
             Ok(()) => Ok(true),
             Err(error @ StoreError::Paused { .. }) if self.policy.has_fallback() => {
                 let adapters = entries.map(|entry| entry.install(&sign_in));
