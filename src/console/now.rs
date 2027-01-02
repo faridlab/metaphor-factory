@@ -135,6 +135,26 @@ pub(super) fn overview(
     Ok((floor, history, report))
 }
 
+/// The worker's order, and whether a run passes the limit of open decisions.
+fn turns(store: &Store) -> Result<BTreeMap<i64, (usize, bool)>> {
+    Ok(store
+        .queued_requests()?
+        .iter()
+        .enumerate()
+        .map(|(turn, request)| (request.run.get(), (turn, request.hotfix || request.repair)))
+        .collect())
+}
+
+fn running(state: RunStatus) -> bool {
+    matches!(
+        state,
+        RunStatus::Implementing
+            | RunStatus::Checking
+            | RunStatus::Reviewing
+            | RunStatus::Cancelling
+    )
+}
+
 pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
     let decisions = data::decisions(config, store)?;
     let (status, items) = queue(config, store, decisions.len())?;
@@ -148,12 +168,7 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
     let queued: BTreeMap<i64, &QueueItem> =
         items.iter().map(|item| (item.run.id.get(), item)).collect();
     let waiting: BTreeSet<i64> = decisions.iter().map(|d| d.item.run.id.get()).collect();
-    let requests = store.queued_requests()?;
-    let turns: BTreeMap<i64, _> = requests
-        .iter()
-        .enumerate()
-        .map(|(turn, request)| (request.run.get(), (turn, request)))
-        .collect();
+    let turns = turns(store)?;
     for entry in store.run_page(None, None)? {
         let id = entry.id.get();
         let item = queued.get(&id).copied();
@@ -169,29 +184,22 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
         let hold = item
             .and_then(|item| item.hold_reason.as_deref())
             .or(entry.hold_reason.as_deref());
-        let running = matches!(
-            state,
-            RunStatus::Implementing
-                | RunStatus::Checking
-                | RunStatus::Reviewing
-                | RunStatus::Cancelling
-        );
+        let running = running(state);
         let starting = item.is_some_and(|item| item.dispatched)
             && state == RunStatus::Registered
             && hold.is_none();
         // A dispatched queue entry cannot move without its worker.
         let orphaned = item.is_some_and(|item| item.dispatched) && !status.worker_active;
         if pending && hold.is_none() {
-            let request = turns.get(&id);
-            // As in the worker, hotfixes and repairs pass the decision limit.
-            let full = !request.is_some_and(|(_, r)| r.hotfix || r.repair)
+            let (turn, passes) = turns.get(&id).copied().unwrap_or((usize::MAX, false));
+            let full = !passes
                 && config
                     .decision_limits
                     .full(&decisions, entry.project.as_ref());
             let reason = queue_reason(&status, full);
             floor.queued.push(Stopped {
                 action: None,
-                turn: request.map_or(usize::MAX, |(turn, _)| *turn),
+                turn,
                 reason,
                 run: audit.run,
                 project: entry.project,

@@ -188,11 +188,11 @@ pub(super) fn overview(
     let shared_work = store.map_or_else(List::empty, |_| shared(config, &floor));
     let total = &report["total"];
     let attempts = u64::deserialize(&total["attempts"])?;
-    let calls_without_cost = u64::deserialize(&total["without_cost"])?;
+    let unpriced = u64::deserialize(&total["without_cost"])?;
     let spend_today = Cost {
         usd: total["cost_usd"].as_f64(),
-        calls_with_cost: attempts - calls_without_cost,
-        calls_without_cost,
+        priced: attempts - unpriced,
+        unpriced,
     };
     let waiting_on_you = floor
         .decisions

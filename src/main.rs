@@ -695,9 +695,7 @@ fn dispatch(
         #[cfg(unix)]
         Command::Health { view } => health_cli::run(view, config, stdout),
         #[cfg(unix)]
-        Command::Findings { view } => console::safely(config(), stdout, |config, out| {
-            findings_cli::run(view, config, out)
-        }),
+        Command::Findings { view } => findings(view, config(), stdout),
         #[cfg(unix)]
         Command::Context {
             action: Some(action),
@@ -740,6 +738,17 @@ fn dispatch(
         Command::Clean { apply } => clean(&config()?, apply, stdout),
         Command::Run { command } => run_command(command, &config()?, stdout),
     }
+}
+
+#[cfg(unix)]
+fn findings(
+    view: findings_cli::View,
+    config: Result<Config, config::ConfigError>,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    console::safely(config, stdout, |config, out| {
+        findings_cli::run(view, config, out)
+    })
 }
 
 #[cfg(unix)]

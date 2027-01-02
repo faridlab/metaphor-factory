@@ -233,8 +233,10 @@ impl Agent {
 #[derive(Default, Serialize)]
 struct Cost {
     usd: Option<f64>,
-    calls_with_cost: u64,
-    calls_without_cost: u64,
+    #[serde(rename = "calls_with_cost")]
+    priced: u64,
+    #[serde(rename = "calls_without_cost")]
+    unpriced: u64,
 }
 
 impl Cost {
@@ -242,13 +244,13 @@ impl Cost {
         let mut cost = Self::default();
         for attempt in audit.attempts.iter().filter(|a| a.status != "not_started") {
             if let Some(price) = attempt.usage.as_ref().and_then(|u| u.cost.as_ref()) {
-                cost.calls_with_cost += 1;
+                cost.priced += 1;
                 *cost.usd.get_or_insert(0.0) += price.amount;
             } else {
-                cost.calls_without_cost += 1;
+                cost.unpriced += 1;
             }
         }
-        if cost.calls_with_cost == 0 && cost.calls_without_cost == 0 {
+        if cost.priced == 0 && cost.unpriced == 0 {
             cost.usd = Some(0.0);
         }
         cost.usd = cost.usd.map(metaphor_factory::spend::money);
