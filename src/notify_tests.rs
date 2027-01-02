@@ -1,3 +1,6 @@
+#[path = "notify/closed_tests.rs"]
+mod closed;
+
 use super::*;
 use crate::run::{RunId, RunStatus, TaskRef};
 use serde_json::json;
@@ -324,7 +327,7 @@ fn watch_facts_follow_quiet_hours_and_keep_one_key() -> anyhow::Result<()> {
         assert!(f.messages().contains(if production {
             "Incident open"
         } else {
-            "Incident recovered"
+            "Incident settling"
         }));
         db.execute("UPDATE incidents SET details='{}'", [])?;
         f.tick(30, 600)?;
