@@ -1574,7 +1574,10 @@ fn claim_for_dispatch(
         Dispatch::Resume(_) | Dispatch::Substitute => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
-            store.check_accounts(providers)?;
+            store.check_account_limits(
+                providers,
+                &store.run_limits(run).map_err(StoreError::from)?,
+            )?;
             store.issue_binding(run)?
         }
         Dispatch::Queue => Some(store.dispatch_queued_for(run, providers)?),

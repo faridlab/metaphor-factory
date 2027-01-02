@@ -591,6 +591,8 @@ pub enum StoreError {
 pub struct Store {
     #[cfg(unix)]
     pub(crate) limits: crate::limits::Limits,
+    #[cfg(unix)]
+    pub(crate) workspace_limits: crate::limits::WorkspaceLimits,
     pub(crate) connection: Connection,
     #[cfg(unix)]
     pub(crate) path: PathBuf,
@@ -1225,6 +1227,8 @@ impl Store {
             path: path.to_path_buf(),
             #[cfg(unix)]
             limits: crate::limits::Limits::default(),
+            #[cfg(unix)]
+            workspace_limits: crate::limits::WorkspaceLimits::default(),
         }
     }
 
@@ -1408,7 +1412,7 @@ impl Store {
         let _lock = self.lock_attempt(id)?;
         let provider = adapter.account();
         self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
-        crate::limits::check_usage(adapter.provider(), &self.limits)?;
+        crate::limits::check_usage(adapter.provider(), &self.project_limits(project)?)?;
         let capabilities = crate::provider::probe_for_run(adapter, timeout, cancel);
         // A claim can change hands during a slow sign-in probe.
         if capabilities.is_ok() {
@@ -1642,7 +1646,8 @@ impl Store {
         outcome: &Result<Completion, ExecutionError>,
     ) -> Result<(), StoreError> {
         let provider = adapter.account();
-        let metered = !self.limits.is_empty() || adapter.extra_limits().is_some();
+        let limits = self.run_limits(id)?;
+        let metered = !limits.is_empty() || adapter.extra_limits().is_some();
         let status = match outcome {
             _ if !started && metered => "not_started",
             Ok(_) => "completed",
@@ -1666,7 +1671,7 @@ impl Store {
             self.attempt_stop(id, Some(error))?;
         }
         if started && !owner_stop && metered {
-            self.note_missing_usage(&finished, id, attempt, adapter.extra_limits())?;
+            Self::note_missing_usage(&limits, &finished, id, attempt, adapter.extra_limits())?;
         }
         if outcome.is_ok() && !progress.rate_limited {
             finished.execute(

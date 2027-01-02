@@ -641,3 +641,65 @@ fn requirement_failure_keeps_its_policy_classification() {
     let wrapped = anyhow::Error::from(crate::approval::ApprovalError::Presence(public));
     assert_eq!(refusals::classify(&wrapped), Some("policy"));
 }
+
+#[test]
+fn removal_target_preserves_workspace_totals_after_cleanup() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("state");
+    let store = Store::open_for_write(&path)?.with_workspace_limits(serde_json::from_value(
+        json!({"a_b":{"total":{"attempts":5}},"axb":{"total":{"attempts":5}}}),
+    )?);
+    let db = &store.connection;
+    db.execute_batch(
+        "INSERT INTO client_workspaces VALUES('a_b',NULL,0),('axb',NULL,0);
+         INSERT INTO runs VALUES(1,'test',1,'failed');
+         INSERT INTO attempts(id,run_id,status) VALUES(1,1,'failed'),(2,1,'failed');
+         INSERT INTO attempt_usage(attempt_id,project) VALUES(1,'first'),(2,'second');",
+    )?;
+    let calls = |name: &str| -> Result<Value> {
+        let report = serde_json::to_value(store.workspace_usage()?)?;
+        Ok(report[name]["total"]["calls"].clone())
+    };
+    assert_eq!(calls("a_b")?, 0);
+    db.execute_batch(
+        "INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+        VALUES('a_b','one','w','p','/one','first',0);",
+    )?;
+    assert_eq!(calls("a_b")?, 1);
+    db.execute("UPDATE spaces SET root='/moved'", [])?;
+    assert_eq!(calls("a_b")?, 1);
+    crate::spaces::remove(&store, "a_b/one", true, "operator")?;
+    db.execute_batch("INSERT INTO attempts(id,run_id,status,started_at) VALUES(3,1,'failed',datetime('now','+1 hour'));
+        INSERT INTO attempt_usage(attempt_id,project) VALUES(3,'first');")?;
+    assert_eq!(calls("a_b")?, 1);
+    assert_eq!(calls("axb")?, 0);
+    let check_export = || -> Result<()> {
+        let mut bytes = Vec::new();
+        export(&path, &mut bytes)?;
+        let exported = String::from_utf8(bytes)?;
+        assert!(exported.contains(&format!("space:{}:first", digest("a_b"))));
+        assert!(!exported.contains("a_b"));
+        assert!(!exported.contains("/moved"));
+        Ok(())
+    };
+    check_export()?;
+    retain(
+        db,
+        &serde_json::from_value(json!({"details_days":0}))?,
+        true,
+    )?;
+    assert_eq!(calls("a_b")?, 1);
+    check_export()?;
+    assert_eq!(verify(&path, &[])?["state"], "intact");
+    let tx = immediate(db)?;
+    append(
+        &tx,
+        &Entry::registry(
+            "space-remove",
+            json!({"space":{"workspace":"a_b","identity":"second"}}),
+        ),
+    )?;
+    tx.commit()?;
+    assert_eq!(calls("a_b")?, 2);
+    Ok(())
+}

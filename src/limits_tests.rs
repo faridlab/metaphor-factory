@@ -71,7 +71,7 @@ fn history_counts_running_and_failed_calls_and_clips_time_at_local_midnight() ->
     let limits: Limits = serde_json::from_str(
         r#"{"run":{"tokens":10},"issue":{"cost_usd":0.375},"project":{"attempts":2},"day":{"wall_seconds":8}}"#,
     )?;
-    let usage = totals(&db.connection, id, "aa", now, &limits, None)?;
+    let usage = totals(&db.connection, id, "aa", now, &limits, None, None)?;
     for (scope, metric, used) in [
         (Scope::Run, "tokens", "10"),
         (Scope::Issue, "cost_usd", "0.375"),
@@ -79,7 +79,7 @@ fn history_counts_running_and_failed_calls_and_clips_time_at_local_midnight() ->
         (Scope::Day, "wall_seconds", "8"),
     ] {
         let only = Limits::from([(scope, limits[&scope])]);
-        let reason = decide(&only, &usage, now).unwrap_err();
+        let reason = decide(&only, &usage, now, None).unwrap_err();
         assert_eq!(reason.scope, scope);
         assert_eq!(reason.metric, metric);
         assert_eq!(reason.used, used);
@@ -87,7 +87,7 @@ fn history_counts_running_and_failed_calls_and_clips_time_at_local_midnight() ->
     }
     let fallback: Limits =
         serde_json::from_str(r#"{"project":{"cost_usd":1.0,"tokens":100,"attempts":3}}"#)?;
-    assert!(decide(&fallback, &usage, now)?.contains("incomplete"));
+    assert!(decide(&fallback, &usage, now, None)?.contains("incomplete"));
     Ok(())
 }
 
@@ -121,7 +121,7 @@ fn recovery_and_missing_end_times_cannot_exceed_the_reserved_timeout() -> anyhow
             "UPDATE attempts SET status=?1, finished_at=datetime(?2,'unixepoch')",
             (status, end),
         )?;
-        let usage = totals(db, id, "aa", later, &limits, None)?;
+        let usage = totals(db, id, "aa", later, &limits, None, None)?;
         for (scope, total) in &usage {
             assert_eq!(total.wall_seconds(later), expected, "{status} in {scope}");
         }
@@ -134,7 +134,7 @@ fn recovery_and_missing_end_times_cannot_exceed_the_reserved_timeout() -> anyhow
             "UPDATE attempts SET status=?1, finished_at=datetime(?2,'unixepoch')",
             (status, end),
         )?;
-        let usage = totals(db, id, "aa", next_day, &limits, None)?;
+        let usage = totals(db, id, "aa", next_day, &limits, None, None)?;
         assert_eq!(usage[&Scope::Day].wall_seconds(next_day), 0);
     }
     Ok(())
@@ -172,7 +172,7 @@ fn local_days_follow_daylight_saving_and_split_midnight_calls() -> anyhow::Resul
              VALUES (1,'running',datetime(?1-5,'unixepoch'))",
             [start],
         )?;
-        let before = totals(db, id, "aa", start - 1, &limits, None)?;
+        let before = totals(db, id, "aa", start - 1, &limits, None, None)?;
         assert_eq!(before[&Scope::Day].attempts, 1);
         assert_eq!(before[&Scope::Day].wall_seconds(start - 1), 4);
         db.execute(
@@ -190,12 +190,12 @@ fn local_days_follow_daylight_saving_and_split_midnight_calls() -> anyhow::Resul
         )?;
         // At the end of the short or long day, only seven seconds of the
         // previous day's call count. Its attempt and report stay on its start day.
-        let usage = totals(db, id, "aa", tomorrow - 1, &limits, None)?;
+        let usage = totals(db, id, "aa", tomorrow - 1, &limits, None, None)?;
         let day = &usage[&Scope::Day];
         assert_eq!(day.wall_seconds(tomorrow - 1), 27);
         assert_eq!((day.attempts, day.tokens), (1, 3));
         assert_eq!(day.cost.to_string(), "0.125");
-        let next = totals(db, id, "aa", tomorrow, &limits, None)?;
+        let next = totals(db, id, "aa", tomorrow, &limits, None, None)?;
         assert_eq!(next[&Scope::Day].wall_seconds(tomorrow), 0);
         assert_eq!(next[&Scope::Day].attempts, 0);
     }
@@ -253,7 +253,7 @@ fn owner_stop_keeps_elapsed_time_without_spending_an_attempt() -> anyhow::Result
     ",
     )?;
     let limits: Limits = serde_json::from_str(r#"{"run":{"attempts":1}}"#)?;
-    let usage = totals(&store.connection, id, "fixture", 110, &limits, None)?;
+    let usage = totals(&store.connection, id, "fixture", 110, &limits, None, None)?;
     assert_eq!(usage[&Scope::Run].attempts, 0);
     assert_eq!(usage[&Scope::Run].seconds, 5);
     Ok(())
@@ -430,8 +430,8 @@ fn daily_report_matches_refusal_including_a_running_review() -> anyhow::Result<(
         INSERT INTO event_details(event_id,summary) VALUES(1,'{"tokens":20,"cost_usd":0.25}');"#)?;
     let limits: Limits = serde_json::from_str(r#"{"day":{"cost_usd":0.25,"tokens":30}}"#)?;
     let now = 1_000_000_001;
-    let usage = totals(db, RunId::new(1)?, "a", now, &limits, None)?;
-    let refusal = decide(&limits, &usage, now).unwrap_err();
+    let usage = totals(db, RunId::new(1)?, "a", now, &limits, None, None)?;
+    let refusal = decide(&limits, &usage, now, None).unwrap_err();
     let budget = crate::spend::budget(db, now, &limits, &crate::registry::Registry::default())?;
     assert_eq!(budget["cost_usd"]["used"].to_string(), refusal.used);
     assert_eq!(budget["cost_usd"]["reached"], true);
@@ -459,5 +459,198 @@ fn unpriced_calls_and_registry_limits_are_visible_in_the_budget() -> anyhow::Res
     assert!(entry["cost_usd"]["used"].is_null() && entry["tokens"]["used"].is_null());
     assert_eq!(entry["tokens"]["left"], 30);
     assert!(budget["when_reached"].is_string());
+    Ok(())
+}
+
+#[test]
+fn workspace_scopes_are_reserved_for_workspace_limits() {
+    for key in ["workspace", "workspace_day", "workspace-day"] {
+        let bad = serde_json::json!({(key): {"attempts":1}});
+        assert!(serde_json::from_value::<Limits>(bad.clone()).is_err());
+        assert!(
+            serde_json::from_value::<crate::registry::Registry>(serde_json::json!([
+                {"id":"writer","adapter":"codex","roles":["implement"],"limits":bad}
+            ]))
+            .is_err()
+        );
+    }
+    for bad in [
+        r#"{"studio":{"week":{}}}"#,
+        r#"{"studio":{"day":{"minutes":2}}}"#,
+    ] {
+        assert!(serde_json::from_str::<WorkspaceLimits>(bad).is_err());
+    }
+}
+
+#[test]
+fn workspace_prices_include_both_spaces_and_split_at_local_midnight() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?.with_workspace_limits(
+        serde_json::from_str(r#"{"a_b-c":{"total":{"cost_usd":2},"day":{"cost_usd":1}}}"#)?,
+    );
+    let db = &store.connection;
+    db.execute_batch(
+        "INSERT INTO client_workspaces VALUES('a_b-c',NULL,0);
+         INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('a_b-c','one','w','p','/one','first',0),('a_b-c','two','w','q','/two','second',0);
+         INSERT INTO runs VALUES(1,'test',1,'failed'),(2,'test',2,'registered');
+         INSERT INTO run_controls(run_id,workspace,project) VALUES(2,'w','q');
+         INSERT INTO attempts(id,run_id,status,started_at,finished_at) VALUES
+         (1,1,'failed',datetime('now','localtime','start of day','-1 second','utc'),CURRENT_TIMESTAMP),
+         (2,1,'failed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),(3,1,'failed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+         (4,1,'failed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+         INSERT INTO attempt_usage(attempt_id,project,cost_usd) VALUES
+         (1,'first',0.5),(2,'first',0.25),(3,'second',0.75),(4,'first',NULL);")?;
+    let id = RunId::new(2)?;
+    let root = std::path::Path::new("/two");
+    assert_eq!(store.review_width(root, &Codex::default(), 3, false)?, 1);
+    assert_eq!(store.review_width(root, &Codex::default(), 3, true)?, 3);
+    let Err(StoreError::Limit(hold)) = store.admission(id, "second", &Codex::default()) else {
+        anyhow::bail!("expected day hold");
+    };
+    let text = hold.to_string();
+    assert_eq!(
+        text,
+        "provider limit reached for workspace-day a_b-c cost_usd (used 1, limit 1). workspace a_b-c cost_usd total incomplete, exact usage cannot be measured (1 of 4 calls reported no cost). workspace-day a_b-c cost_usd total incomplete, exact usage cannot be measured (1 of 3 calls reported no cost)"
+    );
+    assert!(store.higher_limit(id, &text).is_some());
+    assert!(
+        store
+            .higher_limit(id, &text.replace("1 of 3", "4 of 3"))
+            .is_none()
+    );
+    assert!(store.higher_limit(id, &format!("{text} changed")).is_none());
+    let providers = crate::registry::Registry::default();
+    assert!(
+        store
+            .limit_coverage(id, &providers)?
+            .unwrap()
+            .contains("1 of 3")
+    );
+    let report = serde_json::to_value(store.workspace_usage()?)?;
+    let view = &report["a_b-c"];
+    assert_eq!(view["total"]["cost_usd"]["used"], 1.5);
+    assert_eq!(view["day"]["cost_usd"]["used"], 1.0);
+    assert_eq!(view["day"]["calls_without_cost"], 1);
+    store.raise_limit(
+        id,
+        Scope::WorkspaceDay,
+        "cost_usd",
+        "3",
+        "owner",
+        "allow review",
+    )?;
+    let reservation = Reservation {
+        tokens: 2,
+        cost_usd: 0.75,
+    };
+    let Err(StoreError::Limit(reason)) =
+        store.reserve_admission(id, "second", &Codex::default(), Some(reservation))
+    else {
+        anyhow::bail!("expected reservation to exceed the total");
+    };
+    assert!(
+        reason.to_string().starts_with(
+            "provider limit reached for workspace a_b-c cost_usd (used 2.25, limit 2)"
+        )
+    );
+    assert_eq!(store.attempts(id)?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn first_call_raises_follow_one_run_and_one_workspace() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?.with_workspace_limits(
+        serde_json::from_str(r#"{"a":{"total":{"attempts":0}},"a.b":{"total":{"attempts":0}}}"#)?,
+    );
+    let db = &store.connection;
+    db.execute_batch(
+        "INSERT INTO client_workspaces VALUES('a',NULL,0),('a.b',NULL,0);
+         INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('a','one','w','p','/one','first',0);
+         INSERT INTO runs VALUES(1,'test',1,'registered'),(2,'test',2,'registered');
+         INSERT INTO run_controls(run_id,workspace,project) VALUES(2,'w','p');",
+    )?;
+    let id = RunId::new(1)?;
+    let other = RunId::new(2)?;
+    store.enqueue_run(
+        id,
+        "fixture",
+        r#"{"spec":{"target":{"workspace":"w","project":"p"}}}"#,
+    )?;
+    let held = |run| {
+        matches!(
+            store.admission(run, "first", &Codex::default()),
+            Err(StoreError::Limit(_))
+        )
+    };
+    store.dispatch_queued(id)?;
+    assert!(held(id));
+    store.release_limit(id)?;
+    store.dispatch_queued(id)?;
+    assert!(held(id));
+    assert_eq!(store.attempts(id)?.len(), 0);
+    store.raise_limit(id, Scope::Workspace, "attempts", "2", "owner", "allow work")?;
+    assert_eq!(store.raises(id)?[0].scope, "workspace a");
+    store.dispatch_queued(id)?;
+    let tx = store.admission(id, "first", &Codex::default())?;
+    tx.execute_batch(
+        "INSERT INTO attempts(id,run_id,status) VALUES(1,1,'failed');
+        INSERT INTO attempt_usage(attempt_id,project) VALUES(1,'first');",
+    )?;
+    tx.commit()?;
+    assert!(held(other));
+    crate::spaces::remove(&store, "a/one", true, "operator")?;
+    db.execute_batch(
+        "INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('a.b','one','new','q','/one','first',0);",
+    )?;
+    assert!(held(id));
+    assert!(
+        store
+            .audit(id)?
+            .limit_hold
+            .unwrap()
+            .contains("workspace a.b attempts (used 1, limit 0)")
+    );
+    let report = serde_json::to_value(store.workspace_usage()?)?;
+    for name in ["a", "a.b"] {
+        assert_eq!(report[name]["total"]["calls"], 1);
+    }
+    crate::spaces::remove(&store, "a.b/one", true, "operator")?;
+    db.execute_batch(
+        "INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('a.b','one','w','p','/replacement','second',0);",
+    )?;
+    let error = store
+        .raise_limit(id, Scope::Workspace, "attempts", "3", "owner", "retry")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "run 1 belongs to no workspace with a configured limit"
+    );
+    assert_eq!(store.run(id)?.status.as_str(), "gate_held");
+    assert_eq!(store.raises(id)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn daily_report_without_registry_keeps_old_query() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state");
+    let store = Store::open_for_write(&path)?;
+    store.connection.execute_batch(
+        "DROP TABLE space_connections; DROP TABLE spaces; DROP TABLE client_workspaces;
+        INSERT INTO runs VALUES(1,'test',1,'failed');
+        INSERT INTO attempts(id,run_id,status) VALUES(1,1,'failed');",
+    )?;
+    store
+        .connection
+        .pragma_update(None, "user_version", crate::store::HOTFIX_VERSION)?;
+    drop(store);
+    let reader = Store::open_for_read(&path)?;
+    let db = &reader.connection;
+    assert_eq!(daily(db, clock(db)?, None)?.attempts, 1);
     Ok(())
 }

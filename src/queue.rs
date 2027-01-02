@@ -950,7 +950,7 @@ impl Store {
     ) -> Result<String, StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         // Another job can hit a limit while this one prepares its checkout.
-        self.check_accounts(providers)?;
+        self.check_account_limits(providers, &self.run_limits(run)?)?;
         let reserved = tx
             .query_row(
                 "UPDATE queue_entries SET dispatched = 1, hold_reason = NULL

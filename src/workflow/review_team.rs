@@ -70,10 +70,11 @@ impl Round<'_> {
         let _lock = self.store.lock_attempt(run)?;
         let timeout = policy.agent_timeout(Role::Review);
         let width = self.store.review_width(
+            self.input.source,
             reviewer,
             settings.reviewers.len(),
             settings.reservation.is_some(),
-        );
+        )?;
         let mut replies = Vec::new();
         for names in settings.reviewers.chunks(width) {
             self.check_owner()?;

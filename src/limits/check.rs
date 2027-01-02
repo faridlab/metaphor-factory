@@ -176,6 +176,7 @@ impl Checker<'_> {
         worker: Option<&Worker>,
         candidates: impl Iterator<Item = String>,
     ) -> anyhow::Result<Option<(i64, Outcome)>> {
+        let limits = direct.map(|id| store.run_limits(id)).transpose()?;
         let mut seen = BTreeSet::new();
         let account = crate::spaces::Account::from_key(store, provider)?;
         let mut problem = "not installed";
@@ -196,7 +197,7 @@ impl Checker<'_> {
                 continue;
             }
             if entry
-                .check_requirements(worker.is_some(), &store.limits)
+                .check_requirements(worker.is_some(), limits.as_ref().unwrap_or(&store.limits))
                 .is_err()
             {
                 problem = "profile unavailable";

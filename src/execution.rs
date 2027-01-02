@@ -81,13 +81,14 @@ impl<'a> Prepared<'a> {
         }
         crate::spaces_cli::check_generic(config, &selected.project_root, &decoded)?;
         let providers = decoded.resolve_with_agents(&config.providers, &config.agents)?;
+        let limits = config.selected_limits(&selected.project_root)?;
         for entry in providers
             .into_iter()
             .chain(decoded.fallback_entries(&config.providers)?)
         {
             entry.check_requirements(
                 selected.require_provider_isolation || config.unattended_worker.is_some(),
-                &config.provider_limits,
+                &limits,
             )?;
         }
         decoded.verify_extensions(&selected.project_root)?;
@@ -476,11 +477,22 @@ pub(crate) fn check_providers(
         .iter()
         .any(|entry| entry.adapter == metaphor_factory::model_policy::Provider::Generic);
     if let Some(cfg) = &config {
+        let mut limits = cfg.provider_limits.clone();
+        if !cfg.workspace_limits.is_empty() {
+            let store = cfg.read_limit_store()?;
+            if let Some(key) = space {
+                let selected = metaphor_factory::spaces::registrations(Some(&store))?
+                    .into_iter()
+                    .find(|entry| entry.key() == key)
+                    .ok_or_else(|| anyhow::anyhow!("unknown space"))?;
+                limits = store.project_limits(&selected.root)?;
+            }
+        }
         for entry in entries
             .into_iter()
             .chain(policy.fallback_entries(&cfg.providers)?)
         {
-            entry.check_requirements(cfg.unattended_worker.is_some(), &cfg.provider_limits)?;
+            entry.check_requirements(cfg.unattended_worker.is_some(), &limits)?;
         }
     }
     let account = if let Some(key) = space {
