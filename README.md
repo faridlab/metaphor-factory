@@ -151,6 +151,8 @@ A hidden scenario mismatch, a failed browser check or a repairable native check 
 
 To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
 
+Set `remediation.settle_calls` to 1, 2 or 3 to let a fresh review call [check small blockers](docs/local-audit.md#settling-small-findings) against the tested code. The default is zero. This works even with no repair rounds. Sensitive findings stay visible through approval. Use `console show RUN --findings` to inspect dismissals and their evidence. Only the owner can approve, and the owner can still refuse the run.
+
 Use `run audit` for attempt numbers and rounds, and `console show` for the revisions and gate receipts. See [repair evidence and stopping rules](docs/local-audit.md#gate-repairs).
 
 For a Metaphor workspace with a configured `metaphor.done.json`, set `"metaphor_done": true` in the policy. Factory runs `metaphor done` from the workspace after independent review and the DIT transition to `review`. The check uses the detached checkout and approved base. Factory records the result in `completion.json` and requires a pass for the tested revision before approval.

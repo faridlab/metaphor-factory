@@ -1337,6 +1337,7 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
         );
     }
     let _lease = store.lock_workflow(id)?;
+    console::outcomes::before_approval(&store, id)?;
     let integration_required =
         store.integration_required(id, &integration_artifacts(config, id))?;
     anyhow::ensure!(

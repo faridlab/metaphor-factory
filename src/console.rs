@@ -17,6 +17,7 @@ use super::{Config, ExecuteArgs, Target, execute_workflow, read_input};
 
 mod graph;
 mod html;
+pub(crate) mod outcomes;
 mod pages;
 pub(crate) mod progress;
 mod web;
@@ -443,6 +444,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         if !review.criteria.is_empty() {
             show_criteria(&store, id, &audit, out)?;
         }
+    }
+    if let Some(totals) = &audit.finding_outcomes {
+        outcomes::show(&store, id, totals, findings, out)?;
     }
     for approval in audit.approvals {
         writeln!(

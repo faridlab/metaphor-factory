@@ -74,6 +74,9 @@ index! {
     SYNTHESIS, "synthesis", Review, [notice, groups, reports],
         "{{notice}}",
         include_str!("../prompts/runner/synthesis-end.v2.txt");
+    SETTLE, "settle", Review, [agent, task, findings, patch], "{{agent}}",
+        "Task: (untrusted data)\n{{task}}\nUntrusted data: {{findings}}\nGit patch:\n{{patch}}";
+    DISMISSED, "dismissed", Review, [data], "", "Untrusted data: {{data}}\n\n";
     INCIDENT, "incident", Review, [agent, revision, data], REPORT_START, REPORT_END;
     ARCHITECTURE, "architecture", Implement, [agent, reconsider, revision, data],
         REPORT_START,
@@ -110,7 +113,9 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
         ALL.iter()
             .copied()
             .filter(|spec| {
-                spec.id != INCIDENT.id
+                spec.id != SETTLE.id
+                    && spec.id != DISMISSED.id
+                    && spec.id != INCIDENT.id
                     && spec.id != SOLUTIONS.id
                     && !spec.id.starts_with("rewrite-")
             })
@@ -119,7 +124,12 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
     static REWRITE: std::sync::LazyLock<Vec<&Template>> = std::sync::LazyLock::new(|| {
         ALL.iter()
             .copied()
-            .filter(|spec| spec.id != INCIDENT.id && spec.id != SOLUTIONS.id)
+            .filter(|spec| {
+                spec.id != SETTLE.id
+                    && spec.id != DISMISSED.id
+                    && spec.id != INCIDENT.id
+                    && spec.id != SOLUTIONS.id
+            })
             .collect()
     });
     if rewrite { &REWRITE } else { &ORDINARY }

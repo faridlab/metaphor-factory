@@ -108,6 +108,8 @@ impl Report {
             }.into(),
         };
         Findings {
+            dismissed: Vec::new(),
+            owner_choices: std::collections::BTreeMap::new(),
             same_adapter_review: None,
             summary: "Dependency hold before gates. This revision has not passed review.".into(),
             findings: vec![Finding::Structured(RecordedFinding::from_report(

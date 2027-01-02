@@ -132,7 +132,23 @@ impl Round<'_> {
         Ok((review, offset))
     }
 
-    pub(super) fn review_passes(
+    pub(super) fn normal_passes(
+        &self,
+        reviewer: &mut impl Adapter,
+        review: &mut Context,
+        offset: usize,
+        plan: &Plan<'_>,
+        checks: &mut Assessment,
+    ) -> Result<Reports, WorkflowError> {
+        reviewer.require_criteria(self.input.policy.requires_criteria());
+        reviewer.require_resolutions(self.history.following_up());
+        let result = self.review_passes(reviewer, review, offset, plan, checks);
+        reviewer.require_criteria(false);
+        reviewer.require_resolutions(false);
+        result
+    }
+
+    fn review_passes(
         &self,
         reviewer: &mut impl Adapter,
         review: &mut Context,
@@ -235,7 +251,7 @@ impl Round<'_> {
         if !self.input.policy.document.parallel.reviewers.is_empty() {
             return self.team_pass(reviewer, team, prompt, label.as_deref(), snapshot, part);
         }
-        let attempt = self.review_attempt(reviewer, team.directory, prompt, label);
+        let attempt = self.review_attempt(reviewer, team.directory, prompt, label, None);
         let reads = if team.copy.is_some() {
             reviewer.take_review_reads()
         } else {
@@ -273,12 +289,13 @@ impl Round<'_> {
         }
     }
 
-    fn review_attempt(
+    pub(super) fn review_attempt(
         &self,
         reviewer: &mut impl Adapter,
         directory: &Path,
         prompt: &str,
         pass: Option<String>,
+        offers: Option<Vec<String>>,
     ) -> Result<RecordedAttempt, WorkflowError> {
         if prompt.len() > MAX_INPUT_BYTES {
             return Err(WorkflowError::ReviewHeld(
@@ -289,6 +306,15 @@ impl Round<'_> {
         self.check_owner()?;
         self.input.policy.recheck_skills(Role::Review)?;
         let mut options = self.review_options(pass.as_deref());
+        if let Some(ids) = offers {
+            options.kind = crate::store::AttemptKind::Settle(ids);
+            options.templates = self
+                .input
+                .policy
+                .document
+                .prompts
+                .identities(&[crate::prompts::SETTLE]);
+        }
         options.review_pass = pass;
         self.store
             .execute_round(

@@ -8,7 +8,7 @@ use crate::review::{Finding, Findings, Resolution, ResolutionStatus, ReviewOutpu
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct History {
-    previous: Option<Findings>,
+    pub(super) previous: Option<Findings>,
     repairs: u8,
     survived: BTreeSet<String>,
     // Never copy raw implementer replies into the checkpoint.
@@ -72,16 +72,26 @@ impl History {
 
     pub(super) fn should_repair(&self, review: &Findings, policy: &Policy) -> bool {
         let limit = policy.document.remediation.review_rounds;
-        if self.repairs >= limit || !review.blocks_approval() {
+        let repairable = |items: &Findings| {
+            items
+                .structured()
+                .filter(|f| {
+                    f.blocks(policy.document.review.blocking_severity)
+                        && !items.owner_choices.contains_key(&f.id)
+                })
+                .count()
+        };
+        let count = repairable(review);
+        if self.repairs >= limit || count == 0 {
             return false;
         }
         let Some(previous) = &self.previous else {
             return true;
         };
-        review.blocking_findings < previous.blocking_findings
-            && !review
-                .structured()
-                .any(|row| self.survived.contains(&row.id))
+        count < repairable(previous)
+            && !review.structured().any(|row| {
+                !review.owner_choices.contains_key(&row.id) && self.survived.contains(&row.id)
+            })
     }
 
     pub(super) fn begin(&mut self, mut review: Findings) {
@@ -233,7 +243,9 @@ pub(super) fn blockers(review: &Findings, threshold: Severity) -> Result<String,
         .findings
         .iter()
         .filter(|row| match row {
-            Finding::Structured(f) => f.blocks(threshold),
+            Finding::Structured(f) => {
+                f.blocks(threshold) && !review.owner_choices.contains_key(&f.id)
+            }
             Finding::Legacy(_) => true,
         })
         .collect();

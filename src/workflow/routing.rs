@@ -45,7 +45,7 @@ struct Override {
 pub(super) struct Settings {
     task_size: scope::Size,
     #[serde(default)]
-    sensitive_paths: Vec<PathBuf>,
+    pub(super) sensitive_paths: Vec<PathBuf>,
     #[serde(default)]
     unavailable_providers: BTreeSet<String>,
     #[serde(default)]
@@ -66,6 +66,7 @@ impl Settings {
             || doc.agents.implement.is_some()
             || doc.agents.review.is_some()
             || doc.remediation.enabled()
+            || doc.remediation.settle_calls > 0
             || !doc.parallel.reviewers.is_empty()
         {
             return Err(WorkflowError::Catalogue(
@@ -122,12 +123,7 @@ impl Settings {
                     "invalid routing agents or providers",
                 ));
             }
-            if profile.remediation.gate_attempts > 5 {
-                return Err(WorkflowError::RepairLimit);
-            }
-            if profile.remediation.review_rounds > 3 {
-                return Err(WorkflowError::ReviewLimit);
-            }
+            profile.remediation.validate()?;
             doc.parallel.check_reviewers(&profile.reviewers)?;
         }
         Ok(())
@@ -235,6 +231,9 @@ impl PolicyDocument {
             "gate_attempts": profile.remediation.gate_attempts,
             "review_rounds": profile.remediation.review_rounds,
         });
+        if profile.remediation.settle_calls > 0 {
+            decision["requested_repairs"]["settle_calls"] = json!(profile.remediation.settle_calls);
+        }
         if saved.is_some_and(|previous| previous != &decision) {
             return Err(WorkflowError::Resume("route definition changed".into()));
         }

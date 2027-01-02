@@ -68,6 +68,54 @@ pub struct ReviewOutput {
         deserialize_with = "decode_rows"
     )]
     pub(crate) resolutions: Option<Vec<Resolution>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "decode_rows"
+    )]
+    pub(crate) verdicts: Option<Vec<Verdict>>,
+    // Named reviewers can agree on the ID but give different locations or
+    // scenarios. Check all of them for sensitivity before discarding duplicates.
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) variants: Vec<RecordedFinding>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Verdict {
+    pub id: String,
+    #[serde(rename = "verdict")]
+    pub judgment: Judgment,
+    pub sensitive: bool,
+    pub reason: String,
+    pub evidence: Vec<Citation>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Judgment {
+    Defect,
+    NotADefect,
+    OwnerChoice,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Citation {
+    pub file: String,
+    pub line: u32,
+    pub quote: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dismissal {
+    pub finding: RecordedFinding,
+    pub judge_attempt: i64,
+    pub revision: String,
+    pub reason: String,
+    pub evidence: Vec<Citation>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -256,6 +304,10 @@ pub struct Findings {
     pub same_adapter_review: Option<String>,
     pub summary: String,
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed: Vec<Dismissal>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub owner_choices: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_findings: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

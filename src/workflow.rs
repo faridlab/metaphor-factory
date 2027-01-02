@@ -89,6 +89,9 @@ mod review_repair;
 mod review_team;
 #[cfg(test)]
 mod review_tests;
+pub(crate) mod settle;
+#[cfg(test)]
+mod settle_tests;
 pub mod slices;
 pub(crate) mod slots;
 pub use slots::ResourceLimits;
@@ -101,6 +104,8 @@ struct Remediation {
     gate_attempts: u8,
     #[serde(default)]
     review_rounds: u8,
+    #[serde(default)]
+    settle_calls: u8,
 }
 
 impl Remediation {
@@ -341,12 +346,7 @@ impl Policy {
         {
             return Err(WorkflowError::SecretExceptions);
         }
-        if document.remediation.gate_attempts > 5 {
-            return Err(WorkflowError::RepairLimit);
-        }
-        if document.remediation.review_rounds > 3 {
-            return Err(WorkflowError::ReviewLimit);
-        }
+        document.remediation.validate()?;
         if document.version != 1
             || document
                 .extensions
@@ -828,6 +828,7 @@ impl Policy {
         .with_remediation(
             self.document.remediation.gate_attempts,
             self.document.remediation.review_rounds,
+            self.document.remediation.settle_calls,
         )
         .with_context(
             self.document.context.as_ref(),
@@ -1892,6 +1893,7 @@ fn task_with_previous_findings(
         return Err(WorkflowError::Input);
     }
     let mut previous_review: Findings = serde_json::from_slice(&bytes)?;
+    let choices = std::mem::take(&mut previous_review.owner_choices);
     previous_review.findings.retain(
         |item| !matches!(item, crate::review::Finding::Structured(row) if row.id == "change-size"),
     );
@@ -1909,10 +1911,16 @@ fn task_with_previous_findings(
             serde_json::to_string(&previous_review.findings)?,
         )
     };
-    let task = format!(
+    let mut task = format!(
         "{}\n\nPrevious review findings from run {previous} ({label}):\n{findings}",
         input.task,
     );
+    if !choices.is_empty() {
+        task.push('\n');
+        task.push_str(&serde_json::to_string(
+            &serde_json::json!({"owner_choices": choices}),
+        )?);
+    }
     if task.len() > MAX_INPUT_BYTES {
         return Err(WorkflowError::Input);
     }
@@ -2914,12 +2922,13 @@ impl Round<'_> {
             dependencies,
             self.proposal.as_ref(),
         )?;
+        let outcomes = crate::outcomes::Ledger::load(&store.connection, input.run)?;
+        let body = settle::with_dismissals(input, &outcomes, body)?;
         let (mut review, offset) = self.prepare_review(changes, &body)?;
         write_record(&directory.join("review-context.json"), &review.snapshot)?;
         store.ensure_current(input.run)?;
         store.set_status(input.run, RunStatus::Reviewing)?;
-        reviewer.require_criteria(input.policy.requires_criteria());
-        reviewer.require_resolutions(self.history.following_up());
+        let factory_count = checks.findings.len();
         let measurement = health.for_review();
         let note = crate::health::Job::review_note(measurement.as_ref());
         let plan = review_passes::Plan {
@@ -2928,39 +2937,13 @@ impl Round<'_> {
             gates: records,
             patch,
         };
-        let result = self.review_passes(reviewer, &mut review, offset, &plan, &mut checks);
-        reviewer.require_criteria(false);
-        reviewer.require_resolutions(false);
-        let reports = result?;
-        self.check_owner()?;
-        let receipt = ReviewInput {
-            checkout: checkout.path(),
-            policy: &input.policy.digest,
-            handoff: &handoff,
-            gates: records,
-            result: &reports.attempt,
-            blocking_severity: input.policy.document.review.blocking_severity,
-            reviewed_context: &review.snapshot.instructions,
-        };
-        if let Some(record) = &reading {
-            record.check_paths(&receipt, &mut checks.findings)?;
-        }
-        let evaluated = store.evaluate_review(
-            input.run,
-            &receipt,
-            checks,
-            input.scanner(),
-            reports.groups,
-            reports.report,
-        );
-        if let Err(ApprovalError::Secret(error)) = &evaluated {
-            error.incident(&directory, changes.tested.as_str())?;
-        }
-        let (mut ready, more) = self.finish_review(
-            &receipt,
-            self.attribute(evaluated?, reports.sources, reports.attempt.id)?,
-            &reports.open,
-            &directory,
+        let reports = self.normal_passes(reviewer, &mut review, offset, &plan, &mut checks)?;
+        let (mut ready, more) = self.complete_review(
+            reviewer,
+            &plan,
+            &review.snapshot,
+            (checks, factory_count, outcomes),
+            reports,
             reading.as_ref(),
         )?;
         if !more {
@@ -2976,23 +2959,18 @@ impl Round<'_> {
         &self,
         receipt: &ReviewInput<'_>,
         mut review: Findings,
-        open: &BTreeSet<String>,
+        outcomes: &mut crate::outcomes::Ledger,
         directory: &Path,
         reading: Option<&crate::explanation::Reading>,
     ) -> Result<(ReviewReady, bool), WorkflowError> {
         let input = self.input;
-        let resolutions = self
-            .history
-            .reconcile(&mut review, open, receipt.blocking_severity)?;
-        if !resolutions.is_empty() {
-            write_record(&directory.join("resolutions.json"), &resolutions)?;
-        }
         let more = self.history.should_repair(&review, input.policy);
         // Only the owner decides size exceptions. Never send one back for repair.
         if !more
             && let Some(finding) = self.size_finding(receipt.handoff.details().tested.as_str())?
         {
             review.findings.push(finding);
+            settle::classify(receipt, &mut review, self.sensitive_paths(), outcomes);
             review.count_blocking(receipt.blocking_severity)?;
         }
         let stage = if more {
@@ -3015,6 +2993,7 @@ impl Round<'_> {
             receipt,
             &review,
             crate::approval::ReviewOptions {
+                outcomes,
                 requires_pull_request: input.policy.requires_pull_request(),
                 stage,
                 reading,

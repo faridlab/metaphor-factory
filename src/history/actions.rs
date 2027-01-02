@@ -82,6 +82,21 @@ pub(crate) fn approval(db: &Connection, approval: &Approval, changed: usize) -> 
     )
 }
 
+pub(crate) fn dismissed(
+    db: &Connection,
+    run: RunId,
+    policy: &str,
+    item: &crate::review::Dismissal,
+) -> Result<()> {
+    let mut event = Entry::run("finding-dismissed", run)
+        .revision(&item.revision)
+        .policy(policy)
+        .details(json!(item));
+    event.actor = "factory";
+    event.reason = "verified-citations";
+    append(db, &event)
+}
+
 pub(crate) fn finding(
     db: &Connection,
     run: RunId,

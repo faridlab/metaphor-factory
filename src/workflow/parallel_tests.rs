@@ -21,6 +21,7 @@ struct Reviewer<'a> {
     state: &'a Path,
     prompts: std::cell::RefCell<Vec<String>>,
     barrier: bool,
+    settling: bool,
 }
 
 impl Adapter for Reviewer<'_> {
@@ -46,16 +47,31 @@ impl Adapter for Reviewer<'_> {
         let mut findings = Vec::new();
         let finding = |summary: &str| {
             json!({"category":"boundary","file":"answer","line":1,
-            "severity":if number == 1 {"minor"} else {"major"},"summary":summary,
+            "severity":if number == 1 || self.settling {"minor"} else {"major"},"summary":summary,
             "failure_scenario":"Wrong result","suggested_fix":"Check the boundary"})
         };
         if request.prompt.contains("Review focus") {
-            findings.push(finding("Missing zero"));
+            let mut shared = finding("Missing zero");
+            if self.settling && number == 2 {
+                shared["failure_scenario"] = json!("Password exposed");
+            }
+            findings.push(shared);
             if number == 1 {
                 findings.push(finding("Missing negative"));
             }
         }
-        let report = json!({"summary":format!("report {number}"),"findings":findings});
+        let mut report = json!({"summary":format!("report {number}"),"findings":findings});
+        if self.settling && number == 3 {
+            let id = request
+                .prompt
+                .split_once(r#""id":""#)
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            report["verdicts"] = json!([{"id":id,"verdict":"defect","sensitive":false,"reason":"uncertain","evidence":[]}]);
+        }
         let reply = json!({"event":"completed","output":report.to_string()});
         let mut command = std::process::Command::new("sh");
         command.current_dir(self.state).args([
@@ -112,6 +128,7 @@ fn scenario(mut policy: Value, resume: bool, limits: Value) -> Result<Case> {
         state,
         prompts: std::cell::RefCell::default(),
         barrier,
+        settling: policy["remediation"]["settle_calls"] == 1,
     };
     let policy = Policy::decode(&serde_json::to_vec(&policy)?)?;
     let input = Inputs {
@@ -442,5 +459,29 @@ fn concurrent_review_admission_includes_other_reservations() -> Result<()> {
                 .all(|a| a["status"] != "running")
         );
     }
+    Ok(())
+}
+
+#[test]
+fn settling_keeps_review_sources_and_respects_a_sensitive_variant() -> Result<()> {
+    let mut policy = document(&[gate("check", "true")]);
+    policy["parallel"]["reviewers"] = json!(["logic", "edges"]);
+    policy["remediation"] = json!({"settle_calls":1});
+    let case = scenario(policy, false, json!({}))?;
+    case.result?;
+    assert_eq!(case.prompts.len(), 3);
+    assert!(case.prompts[2].contains("Missing negative"));
+    assert!(!case.prompts[2].contains("Missing zero"));
+    assert_eq!(
+        case.audit["review"]["unique_findings"],
+        json!({"logic":1,"edges":0})
+    );
+    assert_eq!(
+        case.audit["finding_outcomes"]["sensitive"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     Ok(())
 }

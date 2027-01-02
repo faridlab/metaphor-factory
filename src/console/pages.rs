@@ -602,6 +602,9 @@ fn detail(
     timeline(h, id, after, &events);
     gates(h, &audit, &events);
     h.heading("Findings");
+    if let Some(totals) = &audit.finding_outcomes {
+        h.note(totals);
+    }
     if let Some(review) = &audit.review {
         h.note(format_args!(
             "{} findings · {} blocking",
