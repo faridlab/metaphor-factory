@@ -42,7 +42,9 @@ pub fn failed_command(
         refusal(&db, &entry, classify(error))
     };
     if let Err(problem) = record() {
-        eprintln!("warning: could not record command failure: {problem}");
+        crate::commands::diagnostic(format!(
+            "warning: could not record command failure: {problem}"
+        ));
     }
 }
 
@@ -256,7 +258,7 @@ pub fn stopped(state: &Path, manual: bool) {
         Ok(())
     };
     if let Err(error) = record() {
-        eprintln!("warning: could not record emergency stop: {error}");
+        crate::commands::diagnostic(format!("warning: could not record emergency stop: {error}"));
     }
 }
 

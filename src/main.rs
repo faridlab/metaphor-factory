@@ -1008,8 +1008,12 @@ fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()
     #[cfg(unix)]
     {
         let preview = store.preview(id)?;
-        if audit.stop.is_some() || preview.is_some() {
+        let baseline = store.baseline_open(&audit.run)?;
+        if baseline || audit.stop.is_some() || preview.is_some() {
             let mut details = serde_json::to_value(audit.run)?;
+            if baseline {
+                details["step"] = json!("baseline");
+            }
             if let Some(stop) = audit.stop {
                 details["stop"] = serde_json::to_value(stop)?;
             }
@@ -1194,6 +1198,7 @@ fn execute_workflow(
         Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
     store.check_schedule()?;
     let cancel = execution::cancellation(terminal)?;
+    let _monitor = prepared.monitor(&store, args.id, terminal);
     if store.held_result(args.id)? {
         anyhow::ensure!(
             store.queue_request(args.id)?.is_none(),

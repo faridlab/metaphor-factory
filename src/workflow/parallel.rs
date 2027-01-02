@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Candidate, Gate, GateError, GateOutcome, GateRecord, Revision, Round, WorkflowError, Worktree,
-    definition, digest, repair, safety, slots, verify_revision,
+    definition, digest, repair, safety, slots, steps::Step, verify_revision,
 };
 use crate::gates::Operation;
 
@@ -142,6 +142,7 @@ impl Round<'_> {
 
     pub(super) fn finish_gate(
         &self,
+        step: Step<'_>,
         gate: &Gate,
         artifact: &Path,
         checkpoint: Option<(&str, &str)>,
@@ -161,10 +162,9 @@ impl Round<'_> {
             )),
             _ => None,
         };
-        let finished = self.store.gate_checkpoint(
-            input.run,
-            "gate_finished",
-            &gate.event_name(Some(&result)),
+        let finished = step.gate(
+            gate,
+            &result,
             receipt.as_ref().map(|(key, value)| (*key, value.as_str())),
         );
         let record = result?;
@@ -318,9 +318,9 @@ impl Round<'_> {
                 jobs.push((check.gate, path));
             }
             self.check_owner()?;
+            let step = Step::new(self.store, input.run, self.checkout.base(), tested);
             for check in &pending {
-                self.store
-                    .gate_event(input.run, "gate_started", check.gate.name())?;
+                step.start(check.gate.name())?;
             }
             let environment = input.environment;
             let scanner = input.scanner();
@@ -343,7 +343,7 @@ impl Round<'_> {
                 }
                 result
             });
-            let result = self.collect_checks(pending, results, owner, slot);
+            let result = self.collect_checks(step, pending, results, owner, slot);
             if result.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
                 // Recovery must confirm the process groups before removing their files.
                 for tree in trees {
@@ -357,6 +357,7 @@ impl Round<'_> {
 
     fn collect_checks(
         &self,
+        step: Step<'_>,
         checks: Vec<&mut Check<'_>>,
         results: Vec<Result<GateRecord, GateError>>,
         owner: Result<(), WorkflowError>,
@@ -367,7 +368,7 @@ impl Round<'_> {
         let mut cancelled = false;
         for (check, result) in checks.into_iter().zip(results) {
             let checkpoint = check.gate.reusable().then_some((check.key.as_str(), slot));
-            match self.finish_gate(check.gate, &check.artifact, checkpoint, result) {
+            match self.finish_gate(step, check.gate, &check.artifact, checkpoint, result) {
                 Ok(record) => {
                     if record.cancelled() {
                         cancelled = true;

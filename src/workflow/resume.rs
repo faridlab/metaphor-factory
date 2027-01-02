@@ -895,7 +895,10 @@ impl Round<'_> {
         let key = format!("$.g{index}");
         let path = self.input.state_dir.join(artifact);
         let saved = cached(self.store, self.input, gate, tested, &path, &key, slot)?;
-        if saved.is_none() {
+        if saved.is_some() {
+            super::steps::Step::new(self.store, self.input.run, self.checkout.base(), tested)
+                .reused(gate)?;
+        } else {
             self.store
                 .connection
                 .execute(
@@ -1075,7 +1078,8 @@ pub(super) fn refresh_external_gates(
             id.get()
         ));
         let execute = || {
-            store.gate_event(id, "gate_started", &gate.event_name(None))?;
+            let step = super::steps::Step::new(store, id, input.expected_base, tested);
+            step.start(&gate.event_name(None))?;
             let result = gate.run_with_worker(
                 checkout,
                 tested,
@@ -1084,7 +1088,7 @@ pub(super) fn refresh_external_gates(
                 cancel,
                 (input.worker, input.scanner()),
             );
-            let finished = store.gate_event(id, "gate_finished", &gate.event_name(Some(&result)));
+            let finished = step.gate(gate, &result, None);
             let mut record = result?;
             finished?;
             record.bind_policy(&input.policy.digest);

@@ -245,17 +245,19 @@ impl Suite {
         let input = round.input;
         self.validate(input)?;
         verify_revision(round.checkout.path(), tested)?;
-        round.store.gate_event(input.run, "gate_started", NAME)?;
-        let result =
+        let step = crate::workflow::steps::Step::new(
+            round.store,
+            input.run,
+            round.checkout.base(),
+            tested,
+        );
+        let mut record =
             input
                 .policy
                 .resource_limits
                 .run(round.store, input.run, &[], round.cancel, || {
-                    self.execute(round, tested)
-                });
-        let finished = round.store.gate_event(input.run, "gate_finished", NAME);
-        let mut record = result?;
-        finished?;
+                    step.check(NAME, || self.execute(round, tested))
+                })?;
         if !record.cancelled() {
             verify_revision(round.checkout.path(), tested)?;
             self.check_visible()?;

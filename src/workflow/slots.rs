@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -84,18 +84,38 @@ pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<(), WorkflowError> {
     })
 }
 
-fn wait(
-    store: &Store,
-    run: RunId,
-    previous: &mut Option<String>,
-    reason: String,
-) -> Result<(), StoreError> {
-    if previous.as_ref() != Some(&reason) {
-        store.gate_event(run, "resource_wait", &reason)?;
-        *previous = Some(reason);
+#[derive(Default)]
+struct Wait {
+    since: Option<Instant>,
+    previous: Option<String>,
+}
+
+impl Wait {
+    fn pause(&mut self, store: &Store, run: RunId, reason: String) -> Result<(), StoreError> {
+        self.since.get_or_insert_with(Instant::now);
+        if self.previous.as_ref() != Some(&reason) {
+            store.gate_event(run, "resource_wait", &reason)?;
+            self.previous = Some(reason);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        Ok(())
     }
-    std::thread::sleep(Duration::from_millis(150));
-    Ok(())
+
+    fn acquired(&self, store: &Store, run: RunId) -> Result<(), StoreError> {
+        if let Some(since) = self.since {
+            store.gate_checkpoint(
+                run,
+                "resource_acquired",
+                "",
+                crate::store::StepResult {
+                    result: None,
+                    duration_ms: i64::try_from(since.elapsed().as_millis()).ok(),
+                },
+                None,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl ResourceLimits {
@@ -125,15 +145,18 @@ impl ResourceLimits {
         cancel: &AtomicBool,
         execute: impl FnOnce() -> Result<T, WorkflowError>,
     ) -> Result<T, WorkflowError> {
-        let mut previous = None;
+        let mut wait = Wait::default();
         loop {
             check_cancel(cancel)?;
             let Some(reason) = self.try_take(store, run, names)? else {
                 break;
             };
-            wait(store, run, &mut previous, reason)?;
+            wait.pause(store, run, reason)?;
         }
-        let result = execute();
+        let result = wait
+            .acquired(store, run)
+            .map_err(WorkflowError::from)
+            .and_then(|()| execute());
         if !names.is_empty() && !result.as_ref().is_err_and(WorkflowError::unconfirmed_stop) {
             release(store, run)
                 .map_err(|error| StoreError::Resources(run.get(), error.to_string()))?;
@@ -443,7 +466,7 @@ impl Slot {
         }
         let root = state(store)?;
         let mark = mark(store, run)?;
-        let mut previous = None;
+        let mut wait = Wait::default();
         let mut slot = loop {
             check_cancel(cancel)?;
             let tx = Transaction::new_unchecked(&store.connection, TransactionBehavior::Immediate)
@@ -470,8 +493,9 @@ impl Slot {
                 break slot;
             }
             drop(tx);
-            wait(store, run, &mut previous, "no free slot port range".into())?;
+            wait.pause(store, run, "no free slot port range".into())?;
         };
+        wait.acquired(store, run)?;
         for (index, path) in [&slot.cache, &slot.temp].into_iter().enumerate() {
             DirBuilder::new().mode(0o700).create(path)?;
             slot.identities[index] = Some(clean::identity(&fs::symlink_metadata(path)?));
@@ -586,8 +610,8 @@ pub(super) fn with_slot<T>(
         // Report cleanup independently so neither the review nor the original
         // failure is lost, even if writing the progress event also fails.
         let message = format!("Slot cleanup pending. {error}");
-        eprintln!("{message}");
         let _ = store.gate_event(input.run, "slot_cleanup_pending", &message);
+        crate::commands::diagnostic(message);
     }
     result
 }

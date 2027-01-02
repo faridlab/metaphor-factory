@@ -210,6 +210,12 @@ impl Settings {
         artifact: &Path,
     ) -> Result<Option<GateRecord>, WorkflowError> {
         let input = round.input;
+        let step = crate::workflow::steps::Step::new(
+            round.store,
+            input.run,
+            round.checkout.base(),
+            &changes.tested,
+        );
         if !input.policy.document.selecting() && !self.needed(&changes.files) {
             write_record(
                 &artifact.with_file_name("browser-skipped.json"),
@@ -218,6 +224,7 @@ impl Settings {
                     "outcome":"not needed","reason":"no interface paths changed"
                 }),
             )?;
+            step.skipped(NAME)?;
             return Ok(None);
         }
         if input.policy.origin.is_none() || input.worker.is_some() {
@@ -228,17 +235,13 @@ impl Settings {
         let staging = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(directory)?;
-        round.store.gate_event(input.run, "gate_started", NAME)?;
-        let result =
+        let mut record =
             input
                 .policy
                 .resource_limits
                 .run(round.store, input.run, &[], round.cancel, || {
-                    self.execute(round, changes, staging.path())
-                });
-        let finished = round.store.gate_event(input.run, "gate_finished", NAME);
-        let mut record = result?;
-        finished?;
+                    step.check(NAME, || self.execute(round, changes, staging.path()))
+                })?;
         record.bind_policy(&input.policy.digest);
         record.persist(artifact)?;
         if let Some(browser) = &record.browser {
