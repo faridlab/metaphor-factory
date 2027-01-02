@@ -1,47 +1,51 @@
 :root {
-  color-scheme: light dark;
-  --paper: #f5f7f8; --panel: #fff; --ink: #142c37; --muted: #485e69;
-  --line: #d3dfe2; --link: #006555; --tint: #dcefe9; --focus: #b34100;
-  font: 100%/1.5 system-ui, sans-serif;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #10191f; --panel: #17242c; --ink: #ebf3f6; --muted: #b1c2cb;
-    --line: #364b56; --link: #80e4c6; --tint: #173e39; --focus: #ffba83;
-  }
+  color-scheme: dark;
+  --paper: #0a0a0a; --panel: #1c1c1c; --inner: #141414; --ink: #fafafa; --muted: #a1a1a1;
+  --line: #2e2e2e; --edge: #3f3f3f; --tint: #262626; --good: #4ade80; --focus: #fbbf24;
+  font: .8125rem/1.45 Geist, system-ui, sans-serif;
 }
 * { box-sizing: border-box }
-body { margin: 0; background: var(--paper); color: var(--ink); overflow-wrap: anywhere }
-header { background: var(--panel); border-bottom: 1px solid var(--line) }
-header div, main { max-width: 72rem; margin: auto; padding: 1rem clamp(1rem, 4vw, 3rem) }
-header div, nav, .bar { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem }
-header div, .bar { justify-content: space-between }
-strong { letter-spacing: -.03em; font-size: 1.15rem }
-a { color: var(--link); text-underline-offset: .2em; font-weight: 600 }
+body { margin: 0; display: flex; flex-wrap: wrap; min-height: 100vh; background: var(--paper); color: var(--ink); overflow-wrap: anywhere }
+header { flex: 1 1 13rem; padding: 18px 12px; border-right: 1px solid var(--tint) }
+main { flex: 999 1 35rem; min-width: 0; padding: 24px 28px 64px }
+strong { display: block; padding: 0 10px 16px; font-size: 15px; font-weight: 600 }
+nav { display: flex; flex-direction: column; gap: 2px }
+nav small { padding: 14px 10px 4px; font-size: 11px; color: #8a8a8a }
+nav a { display: flex; align-items: center; min-height: 36px; padding: 0 10px; border-radius: 8px; font-weight: 400; text-decoration: none }
+nav a:hover, [aria-current] { background: var(--tint) }
+[aria-current] { font-weight: 500 }
+.bar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px }
+.bar a { display: inline-flex; align-items: center; min-height: 32px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 16px; font-size: 12px; font-weight: 400; text-decoration: none; white-space: nowrap }
+.bar a:hover { background: var(--tint) }
+a { color: var(--ink); text-underline-offset: .2em; font-weight: 500 }
 a:hover { text-decoration-thickness: .15em }
-:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+.skip { flex: 0 0 100%; padding: 8px 12px }
 .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
-nav a, .bar a { padding: .45rem .65rem; border-radius: .4rem; font-size: .925rem; text-decoration: none }
-nav a:hover, [aria-current], .bar a { background: var(--tint) }
-main { padding-bottom: 4rem }
-h1 { font-size: clamp(1.65rem, 3vw, 2rem); letter-spacing: -.04em; margin: .5rem 0 }
-h2 { font-size: 1.1rem; margin: 1.6rem 0 .5rem; letter-spacing: -.02em }
+h1 { font-size: 26px; line-height: 1.15; font-weight: 600; letter-spacing: -.02em; margin: 0 }
+h2 { font-size: 15px; font-weight: 500; margin: 24px 0 8px }
 small, p, th, td::before { color: var(--muted) }
-p { margin: .45rem 0 }
-small { display: block; font-size: .85rem }
-table { background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; border-spacing: 0; width: 100%; font-size: .925rem; font-variant-numeric: tabular-nums; margin-bottom: .8rem }
-th, td { text-align: left; padding: .65rem .9rem; vertical-align: top }
+p { margin: 6px 0 }
+small { display: block; font-size: 12px }
+table { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; border-spacing: 0; width: 100%; font-variant-numeric: tabular-nums; margin-bottom: 12px }
+th, td { text-align: left; padding: 10px 18px; vertical-align: top }
 td { border-top: 1px solid var(--line); max-width: 24rem }
-th, td::before { font-weight: 600; font-size: .84rem }
+th, td::before { font-weight: 400; font-size: 12px }
 tbody tr:hover, tbody tr:focus-within { background: var(--tint) }
-code { display: inline-block; max-width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .75rem; color: var(--ink); white-space: pre-wrap }
-@media (max-width: 42rem) {
-  nav a { padding: .45rem .5rem }
+tbody tr:last-child td:first-child { border-bottom-left-radius: 16px }
+tbody tr:last-child td:last-child { border-bottom-right-radius: 16px }
+code { display: inline-block; max-width: 100%; background: var(--inner); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font: 12px/1.5 "Geist Mono", ui-monospace, monospace; color: var(--ink); white-space: pre-wrap }
+@media (max-width: 48rem) {
+  body { display: block }
+  header { border-right: 0; border-bottom: 1px solid var(--tint) }
+  main { padding: 16px 14px 48px }
+  nav { flex-direction: row; flex-wrap: wrap }
+  nav small { display: none }
   table, tbody, tr { display: block }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
-  tr { padding: .5rem .75rem }
+  tr { padding: 8px 14px }
   tr + tr { border-top: 1px solid var(--line) }
-  td { display: grid; grid-template-columns: 32% minmax(0,1fr); gap: 0 .5rem; padding: .22rem 0; border: 0; max-width: none }
+  td { display: grid; grid-template-columns: 32% minmax(0,1fr); gap: 0 .5rem; padding: 3px 0; border: 0; max-width: none }
   td::before { content: attr(data-label) }
   td small { grid-column: 2 }
 }
@@ -53,10 +57,10 @@ pre code { display: block; tab-size: 2 }
 .workflow rect { fill: var(--panel); stroke: var(--line) }
 .workflow rect + text { font-weight: bold; font-size: 17px }
 .workflow .edge { fill: none; stroke: var(--muted); stroke-width: 2; marker-end: url(#arrow) }
-.workflow .added { stroke: var(--link); stroke-width: 3 }
+.workflow .added { stroke: var(--good); stroke-width: 3 }
 .workflow .removed { stroke: var(--focus); stroke-dasharray: 5 4 }
 .workflow marker { fill: var(--muted) }
-.workflow :is([data-state="Added"], [data-state="Finished"]) rect { fill: var(--tint); stroke: var(--link) }
+.workflow :is([data-state="Added"], [data-state="Finished"]) rect { fill: var(--tint); stroke: var(--good) }
 .workflow :is([data-state="Current"], [data-state="Waiting"], [data-state="Changed"]) rect { stroke: var(--focus); stroke-width: 2 }
 .workflow :is([data-state="Removed"], [data-state="Skipped"]) rect { stroke: var(--muted); stroke-dasharray: 5 4 }
 @media (min-width: 42.01rem) {

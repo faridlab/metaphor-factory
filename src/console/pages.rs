@@ -18,14 +18,15 @@ use crate::queue_cli;
 
 const UNKNOWN: &str = "unknown";
 const NOT_FOUND: &str = "404 Not Found";
-const NAV: [(&str, &str); 7] = [
-    ("/", "Start"),
-    ("/projects", "Projects"),
-    ("/runs", "Runs"),
-    ("/queue", "Queue"),
-    ("/agents", "Agents"),
-    ("/workflows", "Workflows"),
-    ("/limits", "Limits"),
+// Group, address and name. A group name is shown once, above its first page.
+const NAV: [(&str, &str, &str); 7] = [
+    ("", "/", "Needs you"),
+    ("", "/runs", "Runs"),
+    ("", "/queue", "Queue"),
+    ("Set up", "/projects", "Projects"),
+    ("Set up", "/agents", "Agents"),
+    ("Set up", "/workflows", "Workflows"),
+    ("Set up", "/limits", "Limits"),
 ];
 
 #[derive(Clone, Copy)]
@@ -75,7 +76,7 @@ pub(super) fn render(
     let mut h = Html::new(prefix);
     let title = match page {
         Page::Workflows(_) => "Workflows".into(),
-        Page::Start => "Overview".into(),
+        Page::Start => "Needs you".into(),
         Page::Projects => "Projects and environments".into(),
         Page::Runs(_) => "Runs".into(),
         Page::Detail(id, _) => format!("Run {}", id.get()),
@@ -87,8 +88,15 @@ pub(super) fn render(
     h.text(&title);
     h.markup(" · Metaphor Factory</title><style>");
     h.markup(include_str!("style.css"));
-    h.markup("</style></head><body><a class=\"skip\" href=\"#main\">Skip to content</a><header><div><strong>Metaphor Factory</strong><nav aria-label=\"Main\">");
-    for (url, name) in NAV {
+    h.markup("</style></head><body><a class=\"skip\" href=\"#main\">Skip to content</a><header><strong>Factory</strong><nav aria-label=\"Main\">");
+    let mut shown = "";
+    for (group, url, name) in NAV {
+        if group != shown {
+            shown = group;
+            h.markup("<small>");
+            h.text(group);
+            h.markup("</small>");
+        }
         h.markup("<a href=\"");
         h.url(url);
         h.markup("\"");
@@ -102,7 +110,7 @@ pub(super) fn render(
         h.text(name);
         h.markup("</a>");
     }
-    h.markup("</nav></div></header><main id=\"main\" tabindex=\"-1\"><div class=\"bar\"><h1>");
+    h.markup("</nav></header><main id=\"main\" tabindex=\"-1\"><div class=\"bar\"><h1>");
     h.text(title);
     h.markup("</h1>");
     h.link(target, "Refresh");
