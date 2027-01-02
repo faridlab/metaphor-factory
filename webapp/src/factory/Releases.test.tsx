@@ -58,7 +58,8 @@ describe("Releases", () => {
     ).toBeTruthy();
     const look = region("Needs a look");
     expect(look.getByText("invoices 2.4.0 waits for your approval.")).toBeTruthy();
-    expect(look.getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
+    // One for the way back that waits, one for the release that waits.
+    expect(look.getAllByRole("link", { name: "Decide it on Needs you" })).toHaveLength(2);
     expect(look.getByText(/Weekly checks for rate-quotes: Did not run/)).toBeTruthy();
   });
 
@@ -73,7 +74,7 @@ describe("Releases", () => {
     expect(card.getByText(/Opening this page does not check them again/)).toBeTruthy();
     expect(card.getByRole("link", { name: "Run 33" }).getAttribute("href")).toBe("/app/run?id=33");
     expect(card.getByText("Title not known")).toBeTruthy();
-    expect(card.getByText(/^Run not known · billing #204/)).toBeTruthy();
+    expect(card.getByText(/^Run not known · billing #203/)).toBeTruthy();
     expect(card.getByText("Upgrade from the previous package")).toBeTruthy();
     expect(card.getByText("Approve the release")).toBeTruthy();
     expect(card.getByText("Approve the production deployment")).toBeTruthy();
@@ -107,41 +108,39 @@ describe("Releases", () => {
     });
   });
 
-  it("offers no way back for a deployment that passed, and says what would return and be lost", async () => {
+  it("puts the proposed way back first, with what is lost and the fixes that go with it", async () => {
     open(fixture);
     await read();
+    const [first] = region("Needs a look").getAllByRole("listitem");
+    expect(first.textContent).toContain(`2.3.1 on invoices: ${newest.way_back?.sentence}`);
+    expect(within(first).getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
     const back = region("Going back");
-    expect(back.getByText(newest.way_back?.sentence ?? "")).toBeTruthy();
     expect(back.getByText(newest.way_back?.loses ?? "")).toBeTruthy();
-    expect(back.getByText("None recorded")).toBeTruthy();
-    expect(back.queryByRole("link", { name: "Decide it on Needs you" })).toBeNull();
+    expect(back.getByText(/Incident 2: title not known/)).toBeTruthy();
+    expect(back.getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
     expect(screen.getAllByRole("region", { name: "Going back" })).toHaveLength(1);
+    expect(region("Deployments").getByText("and 4 more")).toBeTruthy();
   });
 
-  it("puts a stopped deployment first, with what is lost and the fixes that go with it", async () => {
+  it("offers no way back when none is proposed, and shows a stopped deployment without one", async () => {
     const stopped = {
       ...newest,
-      phase: { code: "proposed", sentence: "A check failed after the update." },
+      phase: { code: "blocked", sentence: "The update did not finish." },
       way_back: {
-        offered: true,
-        sentence: "A way back is proposed.",
-        returns: "2.2.1 and the database as it was at the backup.",
-        loses: "Everything written after the backup.",
-        removes_fixes: { items: [{ incident: 7, run_id: null, title: null }], total: 3 },
+        offered: false,
+        sentence: "No way back is proposed.",
+        returns: "Not known.",
+        loses: "Not known.",
+        removes_fixes: { items: [], total: 0 },
       },
     };
-    open(changed({ deployments: { items: [stopped], total: 5 } }));
+    open(changed({ deployments: { items: [stopped], total: 1 } }));
     await read();
     const look = region("Needs a look");
-    expect(look.getAllByRole("listitem")[0].textContent).toContain(
-      "2.3.0 on primary: A check failed after the update.",
-    );
+    expect(look.getByText("2.3.1 on invoices: The update did not finish.")).toBeTruthy();
     const back = region("Going back");
-    expect(back.getByText("Everything written after the backup.")).toBeTruthy();
-    expect(back.getByText(/Incident 7: title not known/)).toBeTruthy();
-    expect(back.getByText("and 2 more")).toBeTruthy();
-    expect(back.getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
-    expect(region("Deployments").getByText("and 4 more")).toBeTruthy();
+    expect(back.getByText("None recorded")).toBeTruthy();
+    expect(back.queryByRole("link", { name: "Decide it on Needs you" })).toBeNull();
   });
 
   it("calls out a signature that is no longer valid and says who signed the other step", async () => {

@@ -54,7 +54,7 @@ describe("Factory now", () => {
     const moving = region("Moving now");
     expect(moving.getByText("Round invoice totals per line")).toBeTruthy();
     expect(moving.getByText("In progress · Writing the change")).toBeTruthy();
-    expect(moving.getByText("implementer · claude")).toBeTruthy();
+    expect(moving.getByText("implementer · claude-writer")).toBeTruthy();
     expect(
       moving.getByText(
         "Whole run: 33 min of active work, estimate 25 min to 45 min (12 earlier runs); 5 min to 15 min left",

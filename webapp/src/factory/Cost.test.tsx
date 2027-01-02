@@ -58,7 +58,7 @@ describe("Cost", () => {
     expect(card.getByText("Not counted: 6 calls by codex have no cost.")).toBeTruthy();
     expect(
       card.getByText(
-        /What still stops that work: 80 calls per day \(54 used\); 4 h of provider time per run; and each call's timeout and the number of tries/,
+        /What still stops that work: 80 calls per day \(54 used\); 30 calls per run; 4 h of provider time per run; and each call's timeout and the number of tries/,
       ),
     ).toBeTruthy();
   });
@@ -70,7 +70,8 @@ describe("Cost", () => {
       expect(region(name).getByText("Today, 2027-01-02 · known part")).toBeTruthy();
     }
     const model = table("By model").getByRole("row", { name: /codex/ });
-    expect(model.textContent).toContain("Model not known");
+    expect(model.textContent).toContain("coding-large");
+    expect(table("By model").getByRole("row", { name: /Model not known/ })).toBeTruthy();
     expect(model.textContent).toContain("6 without a cost");
     expect(model.textContent).toContain("at least 410,000 tokens");
     expect(model.lastElementChild?.textContent).toBe("not known");
@@ -108,7 +109,7 @@ describe("Cost", () => {
     expect(
       limits.getByText("Run 40 · billing #215: at least $4.02 known used of $4.00. Reached."),
     ).toBeTruthy();
-    expect(limits.getByText("How close any one is: not known.")).toBeTruthy();
+    expect(limits.getAllByText("How close any one is: not known.")).toHaveLength(2);
     expect(limits.getByText(/Factory refuses the next call/)).toBeTruthy();
     expect(limits.getByText(/starts the run again from the approved base/)).toBeTruthy();
   });

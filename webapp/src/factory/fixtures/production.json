@@ -76,8 +76,8 @@
           },
           "last_reading_at": "2027-01-02T04:41:48Z",
           "blind_since": null,
-          "version": "2.4.0",
-          "deployed_at": "2027-01-01T18:30:00Z",
+          "version": "2.3.1",
+          "deployed_at": "2027-01-01T13:53:00Z",
           "recovery": {
             "code": "standing_rule",
             "sentence": "Factory may restart or go back on its own, at most once in 24 hours, under your rule.",

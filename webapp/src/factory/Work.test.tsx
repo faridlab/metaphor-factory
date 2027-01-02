@@ -64,7 +64,7 @@ describe("Work", () => {
     ]) {
       expect(within(full).getByText(words)).toBeTruthy();
     }
-    expect(stage("In progress").getByText("implementer · claude")).toBeTruthy();
+    expect(stage("In progress").getByText("implementer · claude-writer")).toBeTruthy();
   });
 
   it("says what is not known and leaves out what is not recorded", async () => {

@@ -1,18 +1,50 @@
-/** The four files of example data tell one story: a run has the same facts everywhere, and the totals add up. */
+/** The files of example data tell one story: a run has the same facts everywhere, and the totals add up. */
 import { describe, expect, it } from "vitest";
 import type { Decisions, InboxItem, Option } from "./api";
 import decisionsFile from "./fixtures/decisions.json";
 import nowFile from "./fixtures/now.json";
+import productionFile from "./fixtures/production.json";
+import releasesFile from "./fixtures/releases.json";
 import runFile from "./fixtures/run.json";
+import spendFile from "./fixtures/spend.json";
+import teamFile from "./fixtures/team.json";
 import workFile from "./fixtures/work.json";
 import type { Now } from "./now.types";
 import type { RunAnswer } from "./oneRun.types";
+import type { Production } from "./production.types";
+import type { Releases } from "./releases.types";
+import type { Spend } from "./spend.types";
+import type { Team } from "./team.types";
 import type { Work } from "./workData";
 
 const decisions = decisionsFile.data as Decisions;
 const now = nowFile.data as Now;
 const work = workFile.data as Work;
 const one = runFile.data as RunAnswer;
+const production = productionFile.data as unknown as Production;
+const releases = releasesFile.data as unknown as Releases;
+const spend = spendFile.data as unknown as Spend;
+const team = teamFile.data as unknown as Team;
+const files = [
+  decisionsFile,
+  nowFile,
+  workFile,
+  runFile,
+  productionFile,
+  releasesFile,
+  spendFile,
+  teamFile,
+];
+
+/** Every object anywhere inside a value. */
+function objects(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) return value.flatMap(objects);
+  if (typeof value !== "object" || value === null) return [];
+  return [value as Record<string, unknown>, ...Object.values(value).flatMap(objects)];
+}
+const everything = objects(files.map((file) => file.data));
+const waits = (kind: string) =>
+  decisions.groups.blocking.items.filter((item) => item.kind === kind);
 
 const readAt = Date.parse(nowFile.read_at);
 const inbox = [...decisions.groups.blocking.items, ...decisions.groups.suggestions.items];
@@ -176,6 +208,92 @@ describe("the example data", () => {
   });
 
   it("keeps the envelope's version", () => {
-    for (const file of [decisionsFile, nowFile, workFile, runFile]) expect(file.version).toBe(1);
+    for (const file of files) expect(file.version).toBe(1);
+  });
+
+  it("names one run, issue, title and incident the same way in every file", () => {
+    const seen = new Map<string, unknown>();
+    const same = (key: string, value: unknown) => {
+      if (value === null || value === undefined) return;
+      if (!seen.has(key)) seen.set(key, value);
+      expect(value, key).toEqual(seen.get(key));
+    };
+    for (const each of everything) {
+      const { run_id, tracker, issue, title, incident } = each;
+      if (typeof run_id === "number") {
+        same(`run ${run_id} tracker`, tracker);
+        same(`run ${run_id} issue`, issue);
+      }
+      if (typeof tracker === "string" && typeof issue === "number") {
+        same(`${tracker} #${issue} title`, title);
+      }
+      if (typeof incident === "number") same(`incident ${incident} run`, run_id);
+    }
+  });
+
+  it("tells one story about what runs in production", () => {
+    for (const target of production.targets.items) {
+      const deployment = releases.deployments.items.find((d) => d.target === target.name);
+      if (!deployment) continue;
+      expect(deployment.version, target.name).toBe(target.version);
+      expect(Date.parse(deployment.started_at ?? ""), target.name).toBeLessThan(
+        Date.parse(target.deployed_at ?? ""),
+      );
+    }
+    const [running] = releases.deployments.items;
+    expect(releases.past.items[0].version).toBe(running.version);
+    for (const release of releases.prepared.items) {
+      expect(release.previous_version).toBe(running.version);
+    }
+    for (const incident of production.open.items) {
+      if (incident.step?.state.code !== "proposed") continue;
+      const deployment = releases.deployments.items.find((d) => d.target === incident.target);
+      expect(deployment?.way_back?.offered).toBe(true);
+      expect(deployment?.version).toBe(incident.step.from);
+      expect(deployment?.previous_version).toBe(incident.step.to);
+      expect(deployment?.way_back?.removes_fixes?.items.map((fix) => fix.run_id)).toEqual(
+        incident.step.goes_with_it?.items.map((fix) => fix.run_id),
+      );
+    }
+  });
+
+  it("has an item on Needs you for everything a page sends there", () => {
+    const offered = releases.deployments.items.filter((d) => d.way_back?.offered);
+    expect(waits("recovery_approval")).toHaveLength(offered.length);
+    expect(waits("recovery_approval")).toHaveLength(
+      production.open.items.filter((i) => i.step?.state.code === "proposed").length,
+    );
+    for (const release of releases.prepared.items) {
+      if (release.state.code !== "waiting_for_approval") continue;
+      const commands = waits("release_approval").flatMap((item) =>
+        item.options.map((option) => option.command ?? ""),
+      );
+      expect(commands.some((command) => command.includes(release.digest))).toBe(true);
+    }
+    for (const limit of spend.limits.items) {
+      if (limit.scope !== "run" || !limit.reached) continue;
+      expect(waits("limit_hold").map((item) => item.run_id)).toContain(limit.run?.run_id);
+    }
+  });
+
+  it("states one set of limits and one amount for today", () => {
+    expect(spend.periods.today.total.cost).toEqual(now.spend_today);
+    const set = (code: string) => team.limits.items.find((limit) => limit.code === code)?.value;
+    const counted = (scope: string, metric: string) =>
+      spend.limits.items.find((limit) => limit.scope === scope && limit.metric === metric)?.limit;
+    expect(set("run_cost")).toBe(counted("run", "cost_usd"));
+    expect(set("day_cost")).toBe(counted("day", "cost_usd"));
+    expect(set("run_attempts")).toBe(counted("run", "attempts"));
+    expect(set("day_attempts")).toBe(counted("day", "attempts"));
+  });
+
+  it("names the same substitute, and the same paused provider", () => {
+    for (const role of team.roles.items) {
+      const used = role.substitute_in_use;
+      if (!used) continue;
+      const run = now.moving.items.find((r) => r.run_id === used.run_id);
+      expect(run?.provider).toBe(used.provider);
+      expect(now.providers.find((p) => p.name === used.instead_of)?.retry_at).toBe(used.retry_at);
+    }
   });
 });

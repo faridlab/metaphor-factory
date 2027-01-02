@@ -36,7 +36,7 @@
           "items": [
             {
               "role": "implementer",
-              "agent": "claude",
+              "agent": "claude-writer",
               "cost": {
                 "usd": 6.1,
                 "calls_with_cost": 21,
@@ -88,35 +88,48 @@
         "by_model": {
           "items": [
             {
-              "provider": "claude",
-              "model": "opus",
+              "provider": "claude-writer",
+              "model": "writer-large",
               "model_source": "requested",
               "cost": {
-                "usd": 7.92,
-                "calls_with_cost": 31,
+                "usd": 6.1,
+                "calls_with_cost": 21,
                 "calls_without_cost": 0
               },
               "running": 0,
-              "tokens": 2050000,
+              "tokens": 1420000,
               "calls_without_tokens": 0
             },
             {
               "provider": "claude",
-              "model": "sonnet",
+              "model": "review-large",
               "model_source": "requested",
               "cost": {
-                "usd": 3.12,
-                "calls_with_cost": 17,
+                "usd": 3.92,
+                "calls_with_cost": 19,
                 "calls_without_cost": 0
               },
               "running": 0,
-              "tokens": 480000,
+              "tokens": 860000,
+              "calls_without_tokens": 0
+            },
+            {
+              "provider": "claude",
+              "model": null,
+              "model_source": null,
+              "cost": {
+                "usd": 1.02,
+                "calls_with_cost": 8,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 250000,
               "calls_without_tokens": 0
             },
             {
               "provider": "codex",
-              "model": null,
-              "model_source": null,
+              "model": "coding-large",
+              "model_source": "requested",
               "cost": {
                 "usd": null,
                 "calls_with_cost": 0,
@@ -127,7 +140,7 @@
               "calls_without_tokens": 3
             }
           ],
-          "total": 3
+          "total": 4
         },
         "by_project": {
           "items": [
@@ -317,7 +330,7 @@
           "items": [
             {
               "role": "implementer",
-              "agent": "claude",
+              "agent": "claude-writer",
               "cost": {
                 "usd": 9.7,
                 "calls_with_cost": 35,
@@ -369,35 +382,48 @@
         "by_model": {
           "items": [
             {
-              "provider": "claude",
-              "model": "opus",
+              "provider": "claude-writer",
+              "model": "writer-large",
               "model_source": "requested",
               "cost": {
-                "usd": 12.32,
-                "calls_with_cost": 51,
+                "usd": 9.7,
+                "calls_with_cost": 35,
                 "calls_without_cost": 0
               },
               "running": 0,
-              "tokens": 3230000,
+              "tokens": 2300000,
               "calls_without_tokens": 0
             },
             {
               "provider": "claude",
-              "model": "sonnet",
+              "model": "review-large",
               "model_source": "requested",
               "cost": {
-                "usd": 4.92,
-                "calls_with_cost": 27,
+                "usd": 5.92,
+                "calls_with_cost": 30,
                 "calls_without_cost": 0
               },
               "running": 0,
-              "tokens": 840000,
+              "tokens": 1350000,
+              "calls_without_tokens": 0
+            },
+            {
+              "provider": "claude",
+              "model": null,
+              "model_source": null,
+              "cost": {
+                "usd": 1.62,
+                "calls_with_cost": 13,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 420000,
               "calls_without_tokens": 0
             },
             {
               "provider": "codex",
-              "model": null,
-              "model_source": null,
+              "model": "coding-large",
+              "model_source": "requested",
               "cost": {
                 "usd": null,
                 "calls_with_cost": 0,
@@ -408,7 +434,7 @@
               "calls_without_tokens": 3
             }
           ],
-          "total": 3
+          "total": 4
         },
         "by_project": {
           "items": [
@@ -501,12 +527,12 @@
               "title": "Send the invoice as a file by mail",
               "runs": 1,
               "cost": {
-                "usd": 2.71,
-                "calls_with_cost": 13,
+                "usd": 1.61,
+                "calls_with_cost": 8,
                 "calls_without_cost": 0
               },
               "running": 0,
-              "tokens": 700000,
+              "tokens": 466667,
               "calls_without_tokens": 0
             },
             {
@@ -535,6 +561,20 @@
               },
               "running": 0,
               "tokens": 420000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 210,
+              "title": null,
+              "runs": 1,
+              "cost": {
+                "usd": 1.1,
+                "calls_with_cost": 5,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 233333,
               "calls_without_tokens": 0
             },
             {
@@ -580,7 +620,7 @@
               "calls_without_tokens": 3
             }
           ],
-          "total": 9
+          "total": 10
         }
       }
     },
@@ -623,6 +663,16 @@
         {
           "scope": "run",
           "provider": null,
+          "metric": "attempts",
+          "limit": 30,
+          "used": null,
+          "complete": true,
+          "reached": null,
+          "run": null
+        },
+        {
+          "scope": "run",
+          "provider": null,
           "metric": "wall_seconds",
           "limit": 14400,
           "used": null,
@@ -631,7 +681,7 @@
           "run": null
         }
       ],
-      "total": 4
+      "total": 5
     },
     "when_reached": {
       "code": "gate_held",

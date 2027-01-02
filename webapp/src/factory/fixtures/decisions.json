@@ -406,25 +406,9 @@
               }
             ],
             "options_note": null
-          },
-          {
-            "kind": "suggestion",
-            "source": {
-              "code": "cost",
-              "label": "Cost"
-            },
-            "workspace": "harbour",
-            "project": null,
-            "title": "Plan with a smaller model",
-            "question": "Try a smaller model for planning?",
-            "who": null,
-            "deadline": null,
-            "blocks": null,
-            "options": [],
-            "options_note": "There is no command for this: the model for each role is set in the Factory configuration."
           }
         ],
-        "total": 2
+        "total": 1
       }
     }
   }

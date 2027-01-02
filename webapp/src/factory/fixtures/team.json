@@ -30,20 +30,6 @@
           }
         },
         {
-          "code": "limit_not_set",
-          "sentence": "No money limit per day is set.",
-          "detail": "Each run stops at $4.00, but the number of runs in a day is not capped by money. The day is capped at 120 provider calls.",
-          "at": null,
-          "run_id": null,
-          "file": "~/.metaphor-factory/factory.toml",
-          "change": {
-            "label": "Set one in the configuration",
-            "sentence": "Add cost_usd under provider_limits, day. A worker already running keeps its old limits until you restart it.",
-            "command": null,
-            "file": "~/.metaphor-factory/factory.toml"
-          }
-        },
-        {
           "code": "role_without_agent",
           "sentence": "The reviewer in the planned policy has no named agent.",
           "detail": "It works from the Factory's default instructions. That is allowed; name one if the reviews need a focus.",
@@ -58,7 +44,7 @@
           }
         }
       ],
-      "total": 3
+      "total": 2
     },
     "roles": {
       "items": [
@@ -278,9 +264,9 @@
         {
           "code": "day_cost",
           "label": "Money per day",
-          "value": null,
+          "value": 25.0,
           "unit": "usd",
-          "sentence": "No limit is set.",
+          "sentence": "Only cost a provider reports counts.",
           "file": "~/.metaphor-factory/factory.toml",
           "key": "provider_limits.day.cost_usd"
         },
@@ -296,7 +282,7 @@
         {
           "code": "day_attempts",
           "label": "Provider calls per day",
-          "value": 120,
+          "value": 80,
           "unit": "calls",
           "sentence": "New calls stop until the next day, or until you raise it for a run.",
           "file": "~/.metaphor-factory/factory.toml",

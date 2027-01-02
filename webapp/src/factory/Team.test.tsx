@@ -46,7 +46,6 @@ describe("Team and rules", () => {
     open(fixture);
     await read();
     const looks = region("Needs a look");
-    expect(looks.getByText("No money limit per day is set.")).toBeTruthy();
     expect(looks.getByText(/substitute is doing the implementing/)).toBeTruthy();
     expect(looks.getByText(/has no named agent/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "4 roles" })).toBeTruthy();
@@ -63,7 +62,7 @@ describe("Team and rules", () => {
     const reviewer = region("Reviewer and planner, planned policy");
     expect(reviewer.getByText("not known")).toBeTruthy();
     expect(reviewer.getByText(/No tools/)).toBeTruthy();
-    expect(region("Limits for every run").getByText("Money per day: Not set")).toBeTruthy();
+    expect(region("Limits for every run").getByText("Money per day: $25.00")).toBeTruthy();
   });
 
   it("gives one answer per action, with owner-only actions as locked text", async () => {
@@ -111,7 +110,7 @@ describe("Team and rules", () => {
     more.data.looks.total = 5;
     open(more);
     await read();
-    expect(screen.getByText("and 2 more", { selector: "section p" })).toBeTruthy();
+    expect(screen.getByText("and 3 more", { selector: "section p" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "6 roles" })).toBeTruthy();
   });
 
@@ -155,13 +154,13 @@ describe("Team and rules", () => {
     fetch.mockRejectedValue(new Error("down"));
     await act(() => client.refetchQueries());
     expect((await screen.findByRole("alert")).textContent).toMatch(/Could not refresh/);
-    expect(region("Needs a look").getByText("No money limit per day is set.")).toBeTruthy();
+    expect(region("Needs a look").getByText(fixture.data.looks.items[0].sentence)).toBeTruthy();
   });
 
   it("agrees with the live view", () => {
     const used = fixture.data.roles.items.find((r) => r.substitute_in_use)?.substitute_in_use;
     const run = now.data.moving.items.find((r) => r.run_id === used?.run_id);
-    expect(run?.provider).toBe("claude");
+    expect(run?.provider).toBe(used?.provider);
     expect(now.data.providers.find((p) => p.name === used?.instead_of)?.retry_at).toBe(
       used?.retry_at,
     );

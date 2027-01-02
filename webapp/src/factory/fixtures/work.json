@@ -68,7 +68,7 @@
             "project": "invoices",
             "workspace": "harbour",
             "role": "implementer",
-            "provider": "claude",
+            "provider": "claude-writer",
             "in_stage_seconds": 2220,
             "updated_at": "2027-01-02T04:41:00Z",
             "held": null,

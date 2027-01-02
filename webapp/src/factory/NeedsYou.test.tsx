@@ -34,8 +34,9 @@ afterEach(() => {
 });
 
 const region = (name: string) => within(screen.getByRole("region", { name }));
-const { blocking: listed } = fixture.data.groups;
+const { blocking: listed, suggestions } = fixture.data.groups;
 const blocking = listed.items;
+const counted = (n: number) => `${n} ${n === 1 ? "suggestion" : "suggestions"}`;
 const none = { items: [], total: 0 };
 const changed = (data: object) => ({ ...fixture, data: { ...fixture.data, ...data } });
 
@@ -44,11 +45,11 @@ describe("Needs you", () => {
     open(fixture);
     expect(
       await screen.findByText(
-        `${listed.total} things block work or have a deadline; 2 suggestions.`,
+        `${listed.total} things block work or have a deadline; ${counted(suggestions.total)}.`,
       ),
     ).toBeTruthy();
     expect(screen.getByText(`Blocks work or has a deadline (${listed.total})`)).toBeTruthy();
-    expect(screen.getByText("Suggestions (2)")).toBeTruthy();
+    expect(screen.getByText(`Suggestions (${suggestions.total})`)).toBeTruthy();
     const card = region("Refund a partly paid invoice");
     expect(card.getByText(blocking[0].question)).toBeTruthy();
     expect(card.getByText("Needs attention: high")).toBeTruthy();

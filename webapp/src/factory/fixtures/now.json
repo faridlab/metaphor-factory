@@ -42,7 +42,7 @@
             "sentence": "Writing the change"
           },
           "role": "implementer",
-          "provider": "claude",
+          "provider": "claude-writer",
           "started_at": "2027-01-02T04:05:00Z",
           "in_step_seconds": 1260,
           "estimate": {
