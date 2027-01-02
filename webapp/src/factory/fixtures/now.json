@@ -199,9 +199,16 @@
             44
           ],
           "since": "2027-01-02T04:40:00Z"
+        },
+        {
+          "code": "tracker",
+          "sentence": "Run 41 holds the tracker's record of billing #212.",
+          "held_by_run_id": 41,
+          "waiting_run_ids": [],
+          "since": "2027-01-02T03:02:00Z"
         }
       ],
-      "total": 1
+      "total": 2
     }
   }
 }

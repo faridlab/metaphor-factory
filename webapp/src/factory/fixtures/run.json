@@ -130,7 +130,7 @@
           "title": "No test for a refund in another currency",
           "severity": "medium",
           "state": "open",
-          "sentence": "The change was not tried with an invoice in a second currency."
+          "sentence": null
         },
         {
           "title": "Rounding differs from the invoice total",
@@ -145,7 +145,7 @@
       "items": [
         {
           "kind": "checks",
-          "sentence": "Formatting, static analysis and 212 tests passed.",
+          "sentence": "Formatting, static analysis and the tests passed.",
           "passed": true,
           "recorded_at": "2027-01-02T04:03:00Z"
         },
@@ -171,7 +171,7 @@
           "kind": "handoff",
           "sender": "planner",
           "receiver": "implementer",
-          "reason": "The plan is ready to build.",
+          "reason": null,
           "settled": true,
           "created_at": "2027-01-02T03:09:00Z"
         },
@@ -204,11 +204,7 @@
       },
       {
         "label": "Approve",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run approve 41"
-      },
-      {
-        "label": "Ask for changes",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run reject 41 --reason \"<your reason>\""
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run approve 41 --revision 7c1e2a9 --operator <your name>"
       },
       {
         "label": "Cancel the run",
