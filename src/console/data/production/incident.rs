@@ -1,4 +1,4 @@
-use super::{Clock, List, Value, Words, json, label, local, name, time};
+use super::{Clock, List, Path, Value, Words, command, json, label, name, time};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -115,7 +115,7 @@ fn notices(rows: &Value, clock: &Clock) -> List<Value> {
     List::bounded(items)
 }
 
-fn followups(item: &Value, hotfix: &Value) -> List<Value> {
+fn followups(path: &Path, item: &Value, hotfix: &Value) -> List<Value> {
     let mut items = Vec::new();
     let work = &item["work"];
     let incident = item["id"].as_i64();
@@ -130,15 +130,15 @@ fn followups(item: &Value, hotfix: &Value) -> List<Value> {
     ] {
         if ticket.is_some() || run.is_some() {
             let command = run
-                .map(|n| local(&format!("console show {n}")))
-                .or_else(|| incident.map(|id| local(&format!("watch show {id}"))));
+                .map(|n| command(path, &format!("console show {n}")))
+                .or_else(|| incident.map(|id| command(path, &format!("watch show {id}"))));
             items.push(json!({"label":title,"state":null,"ticket":ticket,"url":null,"run_id":run,"command":command}));
         }
     }
     List::bounded(items)
 }
 
-pub(super) fn view(item: &Value, data: &Value, clock: &Clock) -> Value {
+pub(super) fn view(path: &Path, item: &Value, data: &Value, clock: &Clock) -> Value {
     let details = &item["details"];
     let work = &item["work"];
     let key = item["id"].to_string();
@@ -178,5 +178,5 @@ pub(super) fn view(item: &Value, data: &Value, clock: &Clock) -> Value {
  "answers_again_at":time(clock,&details["recovered_at"]),"watching_until":null,"closed_at":time(clock,&item["closed"]),
  "close_reason":item["reason"].as_str().map(|_|"Monitoring ended for this incident."),"returns":details["returns"].as_u64(),
  "signals":List::bounded(signals),"cause":cause(work),"step":step(&data["steps"][&key],clock),"fix":fix(hotfix,clock),
- "still_wrong":null,"notices":notices(&data["notices"][&key],clock),"followups":followups(item,hotfix)})
+ "still_wrong":null,"notices":notices(&data["notices"][&key],clock),"followups":followups(path,item,hotfix)})
 }

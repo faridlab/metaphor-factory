@@ -1063,15 +1063,6 @@ impl Store {
         Ok(())
     }
 
-    /// Keep related console reads on one SQLite snapshot.
-    ///
-    /// # Errors
-    /// Returns a transaction or reader error.
-    pub fn read_snapshot<T>(&self, read: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let _snapshot = self.connection.unchecked_transaction()?;
-        read()
-    }
-
     #[cfg(unix)]
     pub(crate) fn state_dir(&self) -> Result<&Path, StoreError> {
         self.path.parent().ok_or(StoreError::MissingParent)

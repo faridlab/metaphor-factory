@@ -155,35 +155,27 @@ fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<
     let clock = Clock::new()?;
     let store = read(config)?.map(|s| s.with_limits(config.provider_limits.clone()));
     let store = store.as_ref();
-    let collect_data = || -> anyhow::Result<Value> {
-        Ok(match question {
-            Question::Decisions => {
-                serde_json::to_value(decisions::list(config, path, store, &clock)?)?
-            }
-            Question::Production => production::read(config, path, store, &clock)?,
-            Question::Releases => releases::read(config, path, store, &clock)?,
-            Question::Spend => spend::read(config, store)?,
-            Question::Team => team::read(config, path, store, &clock)?,
-            Question::Now => serde_json::to_value(now::overview(config, path, store, &clock)?)?,
-            Question::Work(filter, only) => serde_json::to_value(work::board(
-                config,
-                store,
-                filter.as_deref(),
-                *only,
-                &clock,
-            )?)?,
-            Question::Run(id) => serde_json::to_value(run::detail(
-                config,
-                path,
-                store.ok_or(StoreError::NotFound(id.get()))?,
-                *id,
-                &clock,
-            )?)?,
-        })
-    };
-    let data = match (question, store) {
-        (Question::Decisions | Question::Now, Some(db)) => db.read_snapshot(collect_data)?,
-        _ => collect_data()?,
+    let data = match question {
+        Question::Decisions => serde_json::to_value(decisions::list(config, path, store, &clock)?)?,
+        Question::Production => production::read(config, path, store, &clock)?,
+        Question::Releases => releases::read(config, path, store, &clock)?,
+        Question::Spend => spend::read(config, store)?,
+        Question::Team => team::read(config, path, store, &clock)?,
+        Question::Now => serde_json::to_value(now::overview(config, path, store, &clock)?)?,
+        Question::Work(filter, only) => serde_json::to_value(work::board(
+            config,
+            store,
+            filter.as_deref(),
+            *only,
+            &clock,
+        )?)?,
+        Question::Run(id) => serde_json::to_value(run::detail(
+            config,
+            path,
+            store.ok_or(StoreError::NotFound(id.get()))?,
+            *id,
+            &clock,
+        )?)?,
     };
     envelope(&clock, &data)
 }

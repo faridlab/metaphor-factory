@@ -325,7 +325,7 @@ pub(super) fn overview(
         summary: Summary::new(
             &floor,
             failed.total,
-            super::production::waiting(config, store, clock)?.len(),
+            super::production::waiting(config, path, store, clock)?.len(),
         ),
         failed,
         providers: status::providers(config, store, clock)?,

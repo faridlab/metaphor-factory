@@ -1,9 +1,10 @@
-use super::{Clock, Config, Store, Value, controls, json, label, local, time};
-fn option(title: &str, sentence: &str, args: Option<&str>, reason: Option<&str>) -> Value {
-    json!({"label":title,"sentence":sentence,"command":args.map(local),"recommended":reason.is_some(),"reason":reason})
-}
+use super::super::options::Choice;
+use super::{Clock, Config, Path, Store, Value, command, controls, json, label, time};
 
-fn decision(row: &Value, config: &Config, clock: &Clock) -> Value {
+fn decision(path: &Path, row: &Value, config: &Config, clock: &Clock) -> Value {
+    let option = |title: &str, sentence: &str, args: Option<&str>, reason: Option<&str>| {
+        Choice::service(title, sentence, args.map(|a| command(path, a)), reason)
+    };
     let mut options = Vec::new();
     let mut item = json!({"kind":row["kind"],"source":{"code":"production","label":"Production"},"workspace":null,
     "project":null,"who":{"role":"owner","name":null},"deadline":null,"waiting_since":time(clock,&row["at"]),"options_note":null});
@@ -33,11 +34,14 @@ fn decision(row: &Value, config: &Config, clock: &Clock) -> Value {
                 None,
             ));
         } else {
-            item["options_note"] = json!(if row["offline"] == true {
+            let reason = if row["offline"] == true {
                 "Approval is unavailable because the watcher is not running."
+            } else if row["changed"] == true {
+                "The proposal no longer matches the recorded plan or target settings."
             } else {
-                "Approval is unavailable. Check that the watcher is ready and that the plan, target and approval settings still match."
-            });
+                "The proposal could not be verified. Check the incident, watcher and approval settings."
+            };
+            options.push(Choice::refused("Approve the recovery", reason));
         }
         if let Some(settings) = row["name"]
             .as_str()
@@ -86,6 +90,7 @@ fn decision(row: &Value, config: &Config, clock: &Clock) -> Value {
 
 pub(in crate::console::data) fn waiting(
     config: &Config,
+    path: &Path,
     store: Option<&Store>,
     clock: &Clock,
 ) -> anyhow::Result<Vec<(bool, Value)>> {
@@ -95,6 +100,11 @@ pub(in crate::console::data) fn waiting(
     Ok(db
         .service_decisions(&controls(config))?
         .iter()
-        .map(|row| (row["production"] == true, decision(row, config, clock)))
+        .map(|row| {
+            (
+                row["production"] == true,
+                decision(path, row, config, clock),
+            )
+        })
         .collect())
 }

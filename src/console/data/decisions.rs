@@ -153,7 +153,7 @@ pub(super) fn list(
     let other_work = (moving + queued > 0).then(|| Other {
         sentence: format!("Moving runs: {moving}. Queued runs: {queued}."),
     });
-    let mut rows = super::production::waiting(config, store, clock)?;
+    let mut rows = super::production::waiting(config, path, store, clock)?;
     let services = !rows.is_empty();
     if let Some(db) = store {
         for item in &floor.decisions {

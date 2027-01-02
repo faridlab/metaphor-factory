@@ -686,18 +686,74 @@ fn recorded_release_does_not_trust_a_changed_file() -> Result<()> {
             operator: "owner".into(),
         },
     )?;
-    let mut approval = read_page()?["latest"]["approval"].clone();
+    let older = folder.join("0".repeat(64));
+    fs::create_dir(&older)?;
+    assert_eq!(read_page()?["past"], json!([]));
+    let choice = fs::read(folder.join("latest.json"))?;
+    let mut started: Value = serde_json::from_slice(&choice)?;
+    started["digest"] = Value::Null;
+    fs::write(folder.join("latest.json"), started.to_string())?;
+    assert_eq!(read_page()?["latest"]["unfinished"], true);
+    fs::write(folder.join("latest.json"), choice)?;
+    fs::write(older.join("record.json"), b"{}")?;
+    fs::write(older.join("approval.json"), b"bad")?;
+    let page = read_page()?;
+    assert_eq!(page["past"][0]["damaged"], true);
+    let mut approval = page["latest"]["approval"].clone();
     assert!(approval.is_object());
     let key = root.join("state/secret-scan.key");
     let before = fs::read(&key).ok();
     approval["operator"] = json!(format!("ghp_{}", "a".repeat(32)));
     fs::write(file.join("approval.json"), approval.to_string())?;
-    assert!(read_page().is_err());
+    assert_eq!(read_page()?["latest"]["invalid"], true);
     assert_eq!(before, fs::read(&key).ok());
     fs::remove_file(file.join("approval.json"))?;
     assert!(read_page()?["latest"]["approval"].is_null());
     fs::write(file.join("record.json"), b"{}")?;
-    assert!(read_page().is_err());
+    let broken = read_page()?;
+    assert!(broken["latest"]["record"].is_null());
+    assert_eq!(broken["past"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_damaged_selection_keeps_the_previous_approval() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    setup(root)?;
+    let first = prepare(root)?;
+    let signed = run(
+        root,
+        &Action::Approve {
+            repository: "demo".into(),
+            digest: first["digest"].as_str().unwrap().into(),
+            operator: "owner".into(),
+        },
+    )?;
+    let second = run(
+        root,
+        &Action::Prepare {
+            repository: "demo".into(),
+            version: Some(first["record"]["version"].as_str().unwrap().into()),
+            reason: Some("Prepare the same version again".into()),
+            hotfix: None,
+        },
+    )?;
+    assert_ne!(first["digest"], second["digest"]);
+    let folder = Path::new(second["record"]["directory"].as_str().unwrap());
+    fs::write(folder.join("record.json"), b"{}")?;
+    let settings: Settings = serde_json::from_slice(&fs::read(root.join("factory.json"))?)?;
+    let store = crate::store::Store::open_for_read(&root.join("state/factory.sqlite3"))?;
+    let page = settings.recorded(
+        &root.join("state/releases/demo"),
+        "demo",
+        Some(&store),
+        None,
+    )?;
+    assert!(page["latest"]["record"].is_null());
+    assert_eq!(page["past"].as_array().unwrap().len(), 1);
+    assert_eq!(page["past"][0]["digest"], first["digest"]);
+    assert_eq!(page["past"][0]["at"], signed["approval"]["at"]);
     Ok(())
 }
 

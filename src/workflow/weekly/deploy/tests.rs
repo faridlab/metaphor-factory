@@ -699,15 +699,21 @@ pub(crate) fn two_releases(root: &Path, config: &Target) -> Result<PathBuf> {
 #[test]
 fn recorded_snapshots_are_grouped_and_checked() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path();
+    let root = &dir.path().canonicalize()?;
     let config = fake(root, "good")?;
     let past = two_releases(root, &config)?;
     let rows = super::recorded(root, "sample")?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["release"]["version"], "1.2.0");
     let other = fs::read(past.with_file_name("current.json"))?;
-    fs::write(past, other)?;
+    fs::write(&past, other)?;
 
-    assert!(super::recorded(root, "sample").is_err());
+    let rows = super::recorded(root, "sample")?;
+    assert_eq!(rows[0]["release"]["version"], "1.2.0");
+    assert_eq!(rows.iter().filter(|r| r.is_null()).count(), 1);
+    fs::write(past.with_file_name("current.json"), b"{}")?;
+    let broken = super::recorded(root, "sample")?;
+    assert!(broken[0].is_null());
+    assert!(broken.iter().any(|r| r["release"]["version"] == "1.2.0"));
     Ok(())
 }

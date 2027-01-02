@@ -326,23 +326,13 @@ fn commands(root: &Path, value: &Value) -> Result<()> {
         Value::Object(fields) => {
             for (key, item) in fields {
                 if matches!(key.as_str(), "command" | "check_command") && !item.is_null() {
-                    let path = root.join("factory.json");
+                    let path = root.canonicalize()?.join("factory.json");
                     let prefix = format!(
                         "metaphor-factory --config {} ",
                         metaphor_factory::commands::quote(path.to_str().unwrap())
                     );
                     let raw = item.as_str().unwrap();
-                    if key == "check_command" && raw.is_empty() {
-                        assert!(matches!(
-                            fields["state"]["code"].as_str(),
-                            Some("unreadable" | "changed")
-                        ));
-                        continue;
-                    }
-                    let args = raw
-                        .strip_prefix(&prefix)
-                        .or_else(|| raw.strip_prefix("metaphor-factory --config factory.json "))
-                        .unwrap();
+                    let args = raw.strip_prefix(&prefix).unwrap();
                     assert!(
                         !args.contains(['<', '>'])
                             && !args.contains("REV")
@@ -753,7 +743,7 @@ mod shape {
                         (o.get("kind") == Some(&json!("recovery_approval"))) == service
                     });
                 }
-                let action = json!({"label":"","sentence":"","command":""});
+                let action = json!({"label":"","sentence":"","command":"","refused":false});
                 if objects.is_empty() && path == "watcher.action" {
                     objects.push(action.as_object().unwrap());
                 }

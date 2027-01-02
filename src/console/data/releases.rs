@@ -1,11 +1,10 @@
 use super::{
-    Clock, Config, List, Store, Value, Words, json, name,
+    Clock, Config, List, Store, Value, Words, command, json, name,
     options::argument,
     production::{label, time},
-    text::local,
 };
 use metaphor_factory::workflow::weekly::deploy::{self, Target};
-use std::{cmp::Reverse, path::Path};
+use std::{cmp::Reverse, collections::BTreeSet, path::Path};
 
 pub(super) fn location(row: &mut Value, config: &Config, path: &Path, data: &Value, repo: &str) {
     let Some(settings) = config.releases.get(repo) else {
@@ -43,8 +42,8 @@ fn gates(checks: &Value) -> List<Value> {
         let outcome = match row["outcome"].as_str() {
             Some("passed") => Words::new("passed", "Passed."),
             Some("failed") => Words::new("failed", "Failed."),
-            Some("skipped") => Words::new("skipped", "Skipped."),
-            _ => Words::new("unknown", "The outcome cannot be read."),
+            Some("skipped") => Words::new("did_not_run", "Skipped."),
+            _ => Words::new("did_not_run", "No result can be verified."),
         };
         let title = label(&row["name"]).unwrap_or_default();
         items.push(json!({"name":title,"label":title,"outcome":outcome}));
@@ -55,15 +54,15 @@ fn gates(checks: &Value) -> List<Value> {
 fn weekly(config: &Config, clock: &Clock) -> Option<Value> {
     let report = config.weekly.as_ref()?.recorded(config.state_dir()).ok()?;
     let monday = time(clock, &report["monday"]).unwrap_or_default();
-    let items=report["repositories"].as_object()?.iter().map(|(repo,row)|{
-    let status=match row["status"].as_str(){
-        Some("green")=>Words::new("green","The recorded checks passed."),
-        Some("unreadable")=>Words::new("red","The weekly report cannot be read."),
-        Some("red")=>Words::new("red","Checks failed or the saved evidence cannot be verified."),
-        _=>Words::new("skipped","No matching check result is available.")
-    };
-    json!({"repository":name(repo),"status":status,"revision":label(&row["revision"]),"checked_at":null,"gates":gates(row)})
- }).collect();
+    let items = report["repositories"].as_object()?.iter().map(|(repo, row)| {
+        let status = match row["status"].as_str() {
+            Some("green") => Words::new("green", "The recorded checks passed."),
+            Some("red") => Words::new("red", "Checks failed or the saved evidence cannot be verified."),
+            Some("did not run") => Words::new("did_not_run", "No matching check result is available."),
+            _ => Words::new("red", "The weekly report cannot be read."),
+        };
+        json!({"repository":name(repo),"status":status,"revision":label(&row["revision"]),"checked_at":null,"gates":gates(row)})
+    }).collect();
     Some(
         json!({"week_of":monday.get(..10).unwrap_or_default(),"repositories":List::bounded(items)}),
     )
@@ -81,13 +80,12 @@ fn contents(record: &Value, links: &Value) -> List<Value> {
 
 fn release_gates(record: &Value) -> List<Value> {
     let mut rows = gates(&record["checks"]);
-    for key in ["build", "install", "upgrade"] {
+    for key in ["install", "upgrade"] {
         if record[key].is_object() {
-            let passed = key == "build" || record[key]["outcome"] == "passed";
-            let outcome = if passed {
-                Words::new("passed", "Passed.")
-            } else {
-                Words::new("unknown", "No passing result was recorded.")
+            let outcome = match record[key]["outcome"].as_str() {
+                Some("passed") => Words::new("passed", "Passed."),
+                Some("failed") => Words::new("failed", "Failed."),
+                _ => Words::new("did_not_run", "No passing result was recorded."),
             };
             rows.total += 1;
             if rows.items.len() < 100 {
@@ -99,7 +97,7 @@ fn release_gates(record: &Value) -> List<Value> {
     rows
 }
 
-fn signature(target: Option<&str>, signed: bool, at: Option<String>) -> Value {
+fn signature(target: Option<&str>, signed: bool, at: Option<&str>) -> Value {
     let (code, title) = if target.is_none() {
         ("release_approval", "Approve the release")
     } else {
@@ -118,15 +116,26 @@ fn prepared(
     latest: &Value,
     links: &Value,
     signatures: Vec<Value>,
+    check_command: &str,
+    deployed: bool,
     clock: &Clock,
 ) -> Value {
     let record = &latest["record"];
     let approval = &latest["approval"];
-    let valid = record.is_object();
-    let state = if !valid {
+    let state = if !record.is_object() {
         Words::new(
-            "unreadable",
-            "The release evidence cannot be trusted. Check the saved files.",
+            "evidence_changed",
+            "The release evidence cannot be trusted. Check the saved files. If the inputs changed, prepare the release again.",
+        )
+    } else if latest["invalid"] == true {
+        Words::new(
+            "signature_invalid",
+            "The saved release approval cannot be verified.",
+        )
+    } else if deployed {
+        Words::new(
+            "approved",
+            "This release was deployed to production. The deployment checks passed.",
         )
     } else if approval.is_object() {
         Words::new(
@@ -139,8 +148,14 @@ fn prepared(
     let mut steps = vec![signature(
         None,
         approval.is_object(),
-        time(clock, &approval["at"]),
+        time(clock, &approval["at"]).as_deref(),
     )];
+    if latest["invalid"] == true {
+        steps[0]["state"] = json!(Words::new(
+            "invalid",
+            "The saved approval cannot be verified."
+        ));
+    }
     steps.extend(signatures);
     let files = record["build"]["files"]
         .as_object()
@@ -157,21 +172,17 @@ fn prepared(
         .filter(|a| a.len() == 3 && a.iter().all(Value::is_u64))
         .map(|v| format!("{}.{}.{}", v[0], v[1], v[2]));
     let digest = latest["digest"].as_str().unwrap_or_default();
-    let fixes = List::bounded(
+    let hotfixes = List::bounded(
         links["fixes"][digest]
             .as_array()
             .cloned()
             .unwrap_or_default(),
     );
-    let command = argument(repo)
-        .filter(|_| valid)
-        .map(|arg| local(&format!("release show {arg}")))
-        .unwrap_or_default();
     json!({"repository":name(repo),"workspace":null,"project":null,"version":label(&record["version"]).unwrap_or_default(),
  "previous_version":base,"tag":label(&record["tag"]).unwrap_or_default(),"commit":label(&record["commit"]).unwrap_or_default(),
  "digest":digest,"state":state,"checked_at":null,"contents":contents(record,links),"files":List::bounded(files),
  "gates":release_gates(record),"database":null,"hotfixes":{"code":"recorded","sentence":"Only fixes linked to this release are listed.",
- "items":fixes.items,"total":fixes.total},"steps":steps,"check_command":command})
+ "items":hotfixes.items,"total":hotfixes.total},"steps":steps,"check_command":check_command})
 }
 
 fn phase(value: &Value) -> Words {
@@ -217,10 +228,15 @@ fn deployment(
         } else {
             "There is no matching open rollback proposal."
         };
+        let effect = if database.code == "unchanged" {
+            "The database is kept."
+        } else {
+            "The effect on the database is not known."
+        };
         json!({
             "offered":offered, "sentence":sentence,
-            "returns":format!("Previous version {}.",label(&row["previous"]).unwrap_or_default()),
-            "loses":"The exact changes removed are not known.", "removes_fixes":null
+            "returns":format!("Return to version {}. {effect}",label(&row["previous"]).unwrap_or_default()),
+            "loses":format!("The changes in version {} stop running.",label(&release["version"]).unwrap_or_default()), "removes_fixes":null
         })
     });
     json!({"target":name(key),"kind":if target.production(){"production"}else{"test"},"environment":name(target.environment_name()),
@@ -229,6 +245,31 @@ fn deployment(
     "started_at":millis(clock,&row["started_ms"]),"duration_seconds":row["duration_ms"].as_u64().map(|v|v/1000),
     "backup_finished_at":time(clock,&row["backup"]["finished"]),"database":database,
     "approved_by":row["production_approval"].is_string().then_some("owner"),"checked_at":null,"way_back":way})
+}
+
+fn past_outcome(row: &Value, deployed: bool) -> Words {
+    if row["damaged"] == true {
+        Words::new("not_known", "The saved release evidence cannot be trusted.")
+    } else if deployed && row["invalid"] == true {
+        Words::new(
+            "deployed",
+            "Production deployment was verified. The saved release approval cannot be verified.",
+        )
+    } else if deployed {
+        Words::new(
+            "deployed",
+            "A verified deployment to production is recorded.",
+        )
+    } else if row["invalid"] == true {
+        Words::new("not_known", "The saved approval cannot be verified.")
+    } else if row["at"].is_number() {
+        Words::new("approved", "Release approval recorded.")
+    } else {
+        Words::new(
+            "not_known",
+            "No approval or verified production deployment is recorded.",
+        )
+    }
 }
 
 pub(super) fn read(
@@ -255,12 +296,23 @@ pub(super) fn read(
             targets.push((key, target, records));
         }
     }
+    let verified: BTreeSet<_> = targets
+        .iter()
+        .flat_map(|(_, target, rows)| {
+            rows.iter()
+                .filter(|row| row["phase"] == "verified")
+                .filter_map(move |row| {
+                    Some((target.repository(), row["release"]["digest"].as_str()?))
+                })
+        })
+        .collect();
     history.sort_by_key(|(at, _)| Reverse(*at));
     let deployments = List::bounded(history.into_iter().map(|(_, item)| item).collect());
     let mut current = Vec::new();
     let mut past = Vec::new();
     for (repo, settings) in &config.releases {
-        if argument(repo).is_none() || repo.contains('/') || repo == "." || repo == ".." {
+        let Some(arg) = argument(repo) else { continue };
+        if repo.contains('/') || repo == "." || repo == ".." {
             continue;
         }
         let folder = config.state_dir().join("releases").join(repo);
@@ -282,27 +334,33 @@ pub(super) fn read(
                 signature(
                     Some(key),
                     signed.is_some(),
-                    signed.and_then(|r| millis(clock, &r["approved_ms"])),
+                    signed
+                        .and_then(|r| millis(clock, &r["approved_ms"]))
+                        .as_deref(),
                 )
             })
             .collect();
-        let mut item = prepared(repo, latest, &links, steps, clock);
+        let deployed = |row: &Value| {
+            row["digest"]
+                .as_str()
+                .is_some_and(|id| verified.contains(&(repo.as_str(), id)))
+        };
+        let check = command(path, &format!("release show {arg}"));
+        let mut item = prepared(repo, latest, &links, steps, &check, deployed(latest), clock);
         if latest["record"].is_object() && !settings.inputs_match(path, &latest["record"]) {
-            item["check_command"] = json!("");
             item["state"] = json!(Words::new(
-                "changed",
-                "The release inputs changed or cannot be read. Restore the recorded settings and checkout before checking the release."
+                "evidence_changed",
+                "The release inputs changed or cannot be read. Prepare the release again."
             ));
         }
         location(&mut item, config, path, &links, repo);
-        current.push((latest["approval"]["at"].as_u64(), item));
+        // The digest is recorded last, so there is nothing to approve yet.
+        if latest["unfinished"] != true {
+            current.push((latest["approval"]["at"].as_u64(), item));
+        }
         for row in records["past"].as_array().into_iter().flatten() {
             let signed = row["at"].is_number();
-            let outcome = if signed {
-                Words::new("approved", "Release approval recorded.")
-            } else {
-                Words::new("unknown", "No approval evidence is available.")
-            };
+            let outcome = past_outcome(row, deployed(row));
             past.push(json!({"repository":name(repo),"version":label(&row["version"]).unwrap_or_default(),
             "approved_at":time(clock,&row["at"]),"approved_by":signed.then_some("owner"),"outcome":outcome}));
         }
@@ -313,4 +371,49 @@ pub(super) fn read(
     Ok(
         json!({"prepared":prepared,"deployments":deployments,"past":List::bounded(past),"weekly":weekly(config,clock)}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_recorded_results_can_pass() {
+        let record = json!({"build":{"files":{}},"install":{},"upgrade":{"outcome":"failed"}});
+        let results = release_gates(&record);
+        assert_eq!(results.total, 2);
+        assert_eq!(results.items[0]["outcome"]["code"], "did_not_run");
+        assert_eq!(results.items[1]["outcome"]["code"], "failed");
+    }
+
+    #[test]
+    fn deployment_and_approval_are_separate() -> anyhow::Result<()> {
+        let approved = json!({"record":{},"approval":{"at":1}});
+        let clock = Clock::new()?;
+        let check = command(Path::new("factory.json"), "release show 'demo'");
+        let item = prepared(
+            "demo",
+            &approved,
+            &Value::Null,
+            Vec::new(),
+            &check,
+            true,
+            &clock,
+        );
+        assert_eq!(item["state"]["code"], "approved");
+        assert!(
+            item["state"]["sentence"]
+                .as_str()
+                .unwrap()
+                .contains("deployed to production")
+        );
+        let past = json!({"at":1});
+        assert_eq!(past_outcome(&past, true).code, "deployed");
+        assert_eq!(past_outcome(&past, false).code, "approved");
+        assert_eq!(
+            past_outcome(&json!({"damaged":true}), false).code,
+            "not_known"
+        );
+        Ok(())
+    }
 }

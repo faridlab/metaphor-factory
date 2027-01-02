@@ -614,6 +614,76 @@ set +e"#
     Ok(folder)
 }
 
+fn config_prefix(root: &Path) -> Result<String> {
+    let path = root.canonicalize()?.join("factory.json");
+    Ok(format!(
+        "metaphor-factory --config {} ",
+        metaphor_factory::commands::quote(path.to_str().unwrap())
+    ))
+}
+
+fn evidence_bytes(path: &Path) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(path)? {
+        let file = entry?.path();
+        if file.is_dir() {
+            files.extend(evidence_bytes(&file)?);
+        } else {
+            let bytes = fs::read(&file)?;
+            files.insert(file, bytes);
+        }
+    }
+    Ok(files)
+}
+
+fn changed_evidence(f: &Fixture, directory: &Path) -> Result<()> {
+    let root = f.root.path();
+    let folder = root.join("state/releases/demo");
+    let page = || f.cli(&["console", "data", "releases"], None);
+    for (file, code, reason) in [
+        (
+            directory.join("approval.json"),
+            "signature_invalid",
+            "approval",
+        ),
+        (directory.join("record.json"), "evidence_changed", "changed"),
+        (root.join("checks.json"), "evidence_changed", "changed"),
+    ] {
+        let saved = fs::read(&file)?;
+        if file.ends_with("checks.json") {
+            let mut bytes = saved.clone();
+            bytes.push(b'\n');
+            fs::write(&file, bytes)?;
+        } else {
+            fs::write(&file, b"{}")?;
+        }
+        let before = evidence_bytes(&folder)?;
+        let data = page()?;
+        let item = &data["data"]["prepared"]["items"][0];
+        assert_eq!(item["state"]["code"], code);
+        if code == "signature_invalid" {
+            assert_eq!(item["steps"][0]["state"]["code"], "invalid");
+            assert!(item["steps"][0]["by"].is_null());
+        }
+        assert_eq!(
+            item["check_command"],
+            format!("{}release show 'demo'", config_prefix(root)?)
+        );
+        f.cli(&["release", "show", "demo"], Some(reason))?;
+        assert_eq!(evidence_bytes(&folder)?, before);
+        fs::write(file, saved)?;
+    }
+    fs::write(root.join("state/deployments/sample/current.json"), b"{}")?;
+    let production = f.cli(&["console", "data", "production"], None)?;
+    assert!(production["data"]["targets"]["items"][0]["version"].is_null());
+    let history = page()?;
+    let rows = history["data"]["deployments"]["items"].as_array().unwrap();
+    for code in ["verified", "unreadable"] {
+        assert!(rows.iter().any(|row| row["phase"]["code"] == code));
+    }
+    Ok(())
+}
+
 fn check_pages(f: &Fixture, digest: &str) -> Result<()> {
     let root = f.root.path();
     let trace = fs::read(root.join("git.trace"))?;
@@ -624,21 +694,48 @@ fn check_pages(f: &Fixture, digest: &str) -> Result<()> {
     assert!(prepared["files"]["items"][0]["size_bytes"].is_number());
     assert_eq!(prepared["steps"][0]["by"], "owner");
     assert_eq!(prepared["workspace"], "sample");
+    assert!(
+        !prepared["gates"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "build")
+    );
+    assert!(
+        !prepared["state"]["sentence"]
+            .as_str()
+            .unwrap()
+            .contains("deployed to production")
+    );
     let history = &releases["data"]["deployments"];
     assert_eq!(history["total"], 1);
     assert_eq!(history["items"][0]["phase"]["code"], "verified");
+    let way = &history["items"][0]["way_back"];
+    assert!(
+        way["loses"]
+            .as_str()
+            .unwrap()
+            .contains(prepared["version"].as_str().unwrap())
+    );
+    assert!(way["returns"].as_str().unwrap().contains("not known"));
+    assert!(way["removes_fixes"].is_null());
     let production = f.cli(&["console", "data", "production"], None)?;
     let target = &production["data"]["targets"]["items"][0];
     assert_eq!(target["version"], prepared["version"]);
     assert_eq!(target["health"]["code"], "unknown");
     for page in [&releases, &production] {
-        assert!(!page.to_string().contains(root.to_str().unwrap()));
+        assert!(
+            !page
+                .to_string()
+                .replace(&config_prefix(root)?, "")
+                .contains(root.to_str().unwrap())
+        );
     }
     assert_eq!(trace, fs::read(root.join("git.trace"))?);
     deployment_history(root)?;
     assert_eq!(
         prepared["check_command"],
-        "metaphor-factory --config factory.json release show 'demo'"
+        format!("{}release show 'demo'", config_prefix(root)?)
     );
     // Receipts pin their original paths. Run the command on a copy at the same path.
     fs::rename(root.join("state"), root.join("saved-state"))?;
@@ -650,6 +747,7 @@ fn check_pages(f: &Fixture, digest: &str) -> Result<()> {
             .success()
     );
     let shown = f.cli(&["release", "show", "demo"], None)?;
+    changed_evidence(f, Path::new(shown["record"]["directory"].as_str().unwrap()))?;
     fs::rename(root.join("state"), root.join("checked-state"))?;
     fs::rename(root.join("saved-state"), root.join("state"))?;
     assert_eq!(shown["digest"], digest);
@@ -731,12 +829,12 @@ fn recovery_can_offer_one_fix_for_a_recorded_ticket() -> Result<()> {
         VALUES(1,'proposed','approval-required','invalid')",
     )?;
     let inbox = || f.cli(&["console", "data", "decisions"], None);
-    let option = "metaphor-factory --config factory.json hotfix start 1";
+    let option = format!("{}hotfix start 1", config_prefix(&root)?);
     let before = inbox()?.to_string();
-    assert!(before.contains(option));
+    assert!(before.contains(&option));
     assert!(!before.contains("recovery approve"));
     let started = f.cli(&["hotfix", "start", "1"], None)?;
-    assert!(!inbox()?.to_string().contains(option));
+    assert!(!inbox()?.to_string().contains(&option));
     let page = f.cli(&["console", "data", "production"], None)?;
     let incident = &page["data"]["open"]["items"][0];
     assert_eq!(incident["fix"]["run_id"], started["run"]);
@@ -744,7 +842,7 @@ fn recovery_can_offer_one_fix_for_a_recorded_ticket() -> Result<()> {
     let id = started["run"].as_i64().context("missing run")?.to_string();
     assert_eq!(
         incident["followups"]["items"][0]["command"],
-        format!("metaphor-factory --config factory.json console show {id}")
+        format!("{}console show {id}", config_prefix(&root)?)
     );
     assert!(
         f.runner()?

@@ -157,7 +157,7 @@ fn seed(root: &Path) -> Result<Connection> {
             VALUES(1,'p','reported',2.0,'estimated',10,2),(2,'p','reported',1.5,'estimated',1,1),
             (3,'p',NULL,NULL,NULL,NULL,NULL),(4,'q',NULL,NULL,NULL,NULL,NULL);
         INSERT INTO attempt_events(id,attempt_id,name) VALUES(1,2,'agent'),(2,4,'review_reservation');
-        INSERT INTO event_details(event_id,summary) VALUES(1,'{"id":"backend-engineer"}'),(2,'{"tokens":10,"cost_usd":0.5}');
+        INSERT INTO event_details(event_id,summary) VALUES(1,'{"id":"backend-engineer","version":"1.0.0","sha256":"example"}'),(2,'{"tokens":10,"cost_usd":0.5}');
         INSERT INTO provider_waits(provider,since,selection,next_check,seconds)
             VALUES('codex@work',unixepoch(),'{}',unixepoch(),60);
         INSERT INTO provider_wait_checks(provider,started_at,finished_at,cost_usd)
@@ -194,7 +194,14 @@ fn checked(root: &Path, page: &str) -> Result<Value> {
     assert_eq!(snapshot(&root.join("state"))?, before);
     shape::check(page, &reply)?;
     commands(root, &reply)?;
-    let raw = reply.to_string();
+    let config = root.canonicalize()?.join("factory.json");
+    let raw = reply.to_string().replace(
+        &format!(
+            "--config {} ",
+            metaphor_factory::commands::quote(config.to_str().unwrap())
+        ),
+        "",
+    );
     for item in [
         root.to_str().unwrap(),
         "hidden-operator",

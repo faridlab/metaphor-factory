@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::DirBuilderExt;
 
 fn configure(site: &Site, kind: &str, body: &str) -> Result<Value> {
     let root = &site.root;
@@ -327,11 +328,28 @@ fn terminal_approval_is_bound_to_one_proposal_and_spent_once() -> Result<()> {
     assert_eq!(proposal["state"], "proposed");
     assert_eq!(proposal["plan"]["step"], "restart");
     let inbox = site.view(&["console", "data", "decisions"]);
-    let text = inbox.to_string();
-    assert!(text.contains(&format!(
-        "recovery approve 1 --plan {}",
-        proposal["digest"].as_str().unwrap()
-    )));
+    let options = inbox["data"]["groups"]["blocking"]["items"][0]["options"]
+        .as_array()
+        .unwrap();
+    let approve = options
+        .iter()
+        .find(|o| o["label"] == "Approve the recovery")
+        .unwrap();
+    assert_eq!(approve["refused"], false);
+    assert_eq!(
+        approve["command"],
+        format!(
+            r#"metaphor-factory --config {} recovery approve 1 --plan {} --operator "$OPERATOR""#,
+            metaphor_factory::commands::quote(
+                site.root
+                    .canonicalize()?
+                    .join("factory.json")
+                    .to_str()
+                    .unwrap()
+            ),
+            proposal["digest"].as_str().unwrap()
+        )
+    );
     let page = site.view(&["console", "data", "production"]);
     assert_eq!(page["data"]["watcher"]["state"]["code"], "watching");
     let mut command = [
@@ -426,7 +444,9 @@ fn stale_watcher_can_be_restarted_on_a_copy() -> Result<()> {
     site.stop(Signal::SIGTERM)?;
     let original = site.root.join("original-state");
     fs::rename(site.root.join("state"), &original)?;
-    fs::create_dir(site.root.join("state"))?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(site.root.join("state"))?;
     let path = site.root.join("state/factory.sqlite3");
     rusqlite::Connection::open(original.join("factory.sqlite3"))?
         .execute("VACUUM INTO ?1", [path.to_str().unwrap()])?;
@@ -436,7 +456,16 @@ fn stale_watcher_can_be_restarted_on_a_copy() -> Result<()> {
     assert_eq!(stopped["kind"], "watcher_stopped");
     assert_eq!(
         stopped["options"][0]["command"],
-        "metaphor-factory --config factory.json watch run"
+        format!(
+            "metaphor-factory --config {} watch run",
+            metaphor_factory::commands::quote(
+                site.root
+                    .canonicalize()?
+                    .join("factory.json")
+                    .to_str()
+                    .unwrap()
+            )
+        )
     );
     site.launch()?;
     assert!(

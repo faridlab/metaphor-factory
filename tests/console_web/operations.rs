@@ -43,6 +43,41 @@ fn setup(root: &Path) -> Result<Connection> {
 }
 
 #[test]
+fn service_commands_use_the_selected_configuration() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let _db = setup(&root)?;
+    let config = root.join("site settings.json");
+    fs::rename(root.join("factory.json"), &config)?;
+    let prefix = format!(
+        "metaphor-factory --config {} ",
+        metaphor_factory::commands::quote(config.to_str().unwrap())
+    );
+    for page in ["decisions", "production"] {
+        let result = Command::new(BIN)
+            .current_dir(&root)
+            .args(["--config", "site settings.json", "console", "data", page])
+            .output()?;
+        ensure!(result.status.success());
+        let response: Value = serde_json::from_slice(&result.stdout)?;
+        let data = &response["data"];
+        let command = if page == "production" {
+            &data["watcher"]["action"]["command"]
+        } else {
+            &data["groups"]["blocking"]["items"][0]["options"][0]["command"]
+        };
+        assert!(command.as_str().unwrap().starts_with(&prefix));
+        assert!(
+            !data
+                .to_string()
+                .replace(&prefix, "")
+                .contains(root.to_str().unwrap())
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn recorded_operations_are_read_only() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -86,6 +121,24 @@ fn recorded_operations_are_read_only() -> Result<()> {
                 assert_eq!(rows["total"], 2);
                 assert_eq!(rows["items"][0]["kind"], "recovery_approval");
                 assert_eq!(rows["items"][1]["kind"], "watcher_stopped");
+                let recovery = &rows["items"][0];
+                let options = recovery["options"].as_array().unwrap();
+                let approve = options
+                    .iter()
+                    .find(|o| o["label"] == "Approve the recovery")
+                    .unwrap();
+                assert_eq!(approve["refused"], true);
+                assert!(approve["command"].is_null());
+                assert!(
+                    approve["sentence"]
+                        .as_str()
+                        .unwrap()
+                        .contains("not running")
+                );
+                assert!(recovery["options_note"].is_null());
+                let leave = options.last().unwrap();
+                assert_eq!(leave["label"], "Leave it");
+                assert_eq!(leave["refused"], false);
                 assert!(!rows.to_string().contains("recovery approve"));
                 commands(root, &reply)?;
             }
@@ -130,6 +183,16 @@ fn watcher_states(root: &Path, db: &Connection) -> Result<()> {
     let lease = fs::File::create(root.join("state/watch.lock"))?;
     lease.lock()?;
     db.execute_batch("UPDATE watcher SET beat=unixepoch()")?;
+    let blocked = terminal(root, &["decisions"], true)?;
+    let approve = &blocked["data"]["groups"]["blocking"]["items"][0]["options"][1];
+    assert_eq!(approve["refused"], true);
+    assert!(approve["command"].is_null());
+    assert!(
+        !approve["sentence"]
+            .as_str()
+            .unwrap()
+            .contains("not running")
+    );
     let fresh = terminal(root, &["production"], true)?;
     assert_eq!(fresh["data"]["watcher"]["state"]["code"], "watching");
     assert_eq!(
@@ -208,7 +271,14 @@ fn damaged_evidence_marks_only_the_affected_rows() -> Result<()> {
     let reply = compare(root, &server, &server.cookie()?, "releases", &["releases"])?;
     shape::check("releases", &reply)?;
     let data = &reply["data"];
-    assert_eq!(data["prepared"]["items"][0]["state"]["code"], "unreadable");
+    let prepared = &data["prepared"]["items"][0];
+    assert_eq!(prepared["state"]["code"], "evidence_changed");
+    assert!(
+        prepared["check_command"]
+            .as_str()
+            .unwrap()
+            .ends_with("release show 'demo'")
+    );
     assert_eq!(
         data["deployments"]["items"][0]["phase"]["code"],
         "unreadable"

@@ -60,8 +60,9 @@ Ranges need at least five comparable results. The estimate uses recorded workflo
 It does not resolve a policy from disk or run Git, so a run that has not started can have no range. A started
 run is compared by the roles it has called so far, as in `run show`. `cost_estimate` requires complete cost coverage.
 
-Spend, Team, Releases, Production, Decisions and Now each read the database in one transaction. A writer can commit between the short
-queries of other answers. Refresh after a change. Reads do not upgrade older databases.
+Spend, Team, Releases and Production each use a short database snapshot for their
+records. Decisions and Now use short queries. A writer can commit between queries.
+A long read can block writers. Refresh after a change. Reads do not upgrade older databases.
 Fields that require unavailable records can be null.
 
 ## Spend
@@ -145,39 +146,51 @@ for each configured repository. It matches the digest of the saved record, check
 gate receipts, notes and packages, and checks the saved approval if present. A preparation
 folder has the digest of the plan. The selection has the digest of the record.
 A missing approval means no approval can be shown. It is also the normal state before
-approval. A damaged record gives an unreadable row. Required text fields without trusted
-values, including `check_command`, are empty in that row. The command is also empty
-if the configuration, policy or checkout no longer matches the recorded inputs.
+approval. Factory checks each record separately. Unreadable or changed evidence gives
+`evidence_changed`. Other required text fields can be empty if the evidence is lost.
+Changed inputs also give `evidence_changed`. Prepare the release again. If a saved
+approval fails verification, the release shows `signature_invalid` and its approval
+step shows `invalid`. No owner or approval time is shown for that step.
 
 - `prepared` gives the selected version, tag, commit, digest, contents, gates, files,
   linked hotfixes and approval steps. File sizes and SHA-256 values are recorded.
+  Gate results come from saved checks and the install and upgrade receipts. The build
+  receipt identifies the files. It has no separate passing result.
   `previous_version` needs a saved base version. Issue and hotfix titles are null.
   Free notes are not a title field. `tracker` and `run_id` need exactly one run for
   the same checkout, issue and recorded revision or merge commit.
 - `steps` separates release approval from production deployment approval. The first has
   no target. A signature shows the role `owner`. The role and time are null without
   corresponding evidence. An approved release need not have a deployment.
-  `past` lists earlier records. Its approval fields need the saved approval.
+  A verified production deployment of the same digest appears in the approval sentence.
+  In `past` this gives `deployed`. An approval alone gives `approved`. Otherwise the
+  outcome is `not_known`. A damaged record has its own row and explanation.
+  Approval fields need a valid saved approval.
 - `deployments` groups verified receipt files by target and attempt start. It shows
   the last phase of each attempt, newest first. A verified deployment passed its checks.
   It does not prove that customers received correct results. The environment, previous
   version, start, duration, backup finish and approving role need the corresponding record.
-  A test deployment can have no production approval.
+  A test deployment can have no production approval. Each damaged snapshot gives
+  one `unreadable` row. Other attempts and intact snapshots remain visible.
 - `database` is null at preparation. At deployment it describes the recorded migration
   file comparison. A missing comparison means unknown. Only the newest attempt can
   have a `way_back`. An open rollback proposal must match that receipt and both versions
-  for `offered` to be true. The lost fixes are unknown, so `removes_fixes` is null.
+  for `offered` to be true. A return stops the changes in the deployed version.
+  An unchanged comparison means the database is kept. Otherwise the effect on
+  the database is unknown. The lost fixes are unknown, so `removes_fixes` is null.
 - `weekly` uses the latest saved weekly report and its gate proofs. The week starts
-  on Monday. A missing report or configuration gives null. A skipped check can have
-  no revision. A damaged report shows a red row and an empty date if the week is lost.
+  on Monday. A missing report or configuration gives null. A check with no matching
+  result shows `did_not_run` and can have no revision. A damaged report shows a red row and an empty date if the week is lost.
   All `checked_at` values are null. Factory saves no verification time.
 - Project and workspace names need a matching registered checkout or a unique Git
   workspace. A target can also name its workspace and project in the hotfix settings.
   A repository name alone does not identify a project.
 
 The read does not call `release show` or `deploy show`. These commands can create
-folders, take locks or inspect live state. The displayed `release show` command can
-check the checkout again. Changes to the checkout can prevent it from succeeding.
+folders, take locks or inspect live state. For each safe repository name,
+`check_command` gives `release show REPOSITORY`, even for damaged evidence.
+It checks the release again and can refuse it. For a signed approval, also check
+`confirmation.verified`. A false value means the signature did not verify.
 
 ## Production
 
@@ -193,7 +206,8 @@ Each list shows up to 100 items and its full count.
 - A target needs a live, ready watcher and a recent reading to show health. Otherwise
   health is unknown. The reading time and start of lost visibility need saved times.
   Version and deployment time come from the last verified deployment. They are null
-  without that evidence. Project and workspace use the same match as Releases.
+  without that evidence or if the current receipt is damaged. An older snapshot
+  cannot replace a damaged current receipt. Project and workspace use the same match as Releases.
   Only an applicable signed test rule has an expiry. Production always needs approval
   for each recovery. A target without recovery settings only has monitoring.
 - Open incidents include those still settling. Closed incidents cover seven days.
@@ -229,7 +243,8 @@ summarizes moving and queued runs when there are any.
 - `recovery_approval` requires an open incident waiting for approval. Read the
   proposal first with `recovery show ID`. Factory checks the saved proposal,
   target, approval settings and live watcher before it offers approval. It does
-  not call `recovery approve` during the read. Production approval requires the
+  not call `recovery approve` during the read. If the check fails, the approval
+  option gives the reason and no command. Production approval requires the
   owner's Touch ID check at the terminal. The watcher then runs the approved step.
   A fix requires a ticket, hotfix settings and no conflicting fix, grant or run.
   The terminal still checks the tracker and checkout.
@@ -278,12 +293,16 @@ Cancellation requires a live cancellable worker and no pending cancellation.
 ## Options and commands
 
 **Treat every string as plain text. Never insert it as markup.** Review commands before copying them into
-a terminal. Run commands that specify `factory.json` from its folder.
-Set `FACTORY_CONFIG` if the path was withheld. Set `OPERATOR` to your operator name
+a terminal. Commands quote the absolute path of the selected configuration so that
+they work from another folder. Other local paths stay private.
+Set `FACTORY_CONFIG` if the configuration path was withheld. Set `OPERATOR` to your operator name
 and `REASON` to your explanation when requested.
 
-An option gives a label, a sentence explaining the effect, and a command or null. A null command can
-explain a refusal, a choice to do nothing or a step that needs more input. At most one command per list
+Each option has a label, a sentence, a command or null, and a boolean `refused`.
+This includes finding options and the watcher action. Only an action that Factory
+refuses now has `refused: true`. Its command is null and its sentence says why.
+Leaving work on hold or answering questions can also have a null command.
+These choices have `refused: false`. At most one command per list
 is recommended, with a reason from recorded evidence. An agent's preference is separate. `options_note`
 explains empty lists, busy runs and omitted findings. The console offers no changing decision while another
 command holds the run. A stop for a possible secret offers no commands.

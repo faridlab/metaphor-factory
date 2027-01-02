@@ -1,4 +1,4 @@
-use super::{Clock, Config, List, Store, Value, Words, json, name, text::local};
+use super::{Clock, Config, List, Path, Store, Value, Words, command, json, name};
 use metaphor_factory::{recovery::Controls, workflow::weekly::deploy};
 use std::collections::BTreeSet;
 mod inbox;
@@ -32,7 +32,7 @@ fn controls(config: &Config) -> Controls<'_> {
     }
 }
 
-fn watcher(data: &Value, clock: &Clock) -> Value {
+fn watcher(path: &Path, data: &Value, clock: &Clock) -> Value {
     let summary = &data["summary"];
     let state = match summary["state"].as_str() {
         Some("watching") => Words::new("watching", "Watching"),
@@ -56,7 +56,7 @@ fn watcher(data: &Value, clock: &Clock) -> Value {
         json!({
             "label": "Inspect the watcher",
             "sentence": "Read the last watcher status.",
-            "command": local("watch status")
+            "refused":false,"command": command(path, "watch status")
         })
     });
     json!({"state":state,"heartbeat_at":time(clock,&summary["beat"]),"stale_after_seconds":summary["stale_after"],
@@ -79,8 +79,10 @@ fn target(config: &Config, clock: &Clock, data: &Value, key: &str) -> Value {
                     .as_i64()
                     .is_some_and(|now| (at..=at.saturating_add(age)).contains(&now))
             });
-    let receipts = deploy::recorded(config.state_dir(), key);
-    let health = if receipts.is_err() || (!saved.is_null() && !state.is_object()) {
+    let receipts = deploy::recorded(config.state_dir(), key)
+        .ok()
+        .filter(|rows| rows.first().is_none_or(Value::is_object));
+    let health = if receipts.is_none() || (!saved.is_null() && !state.is_object()) {
         Words::new(
             "unknown",
             "The saved reading or deployment receipt cannot be read.",
@@ -94,7 +96,6 @@ fn target(config: &Config, clock: &Clock, data: &Value, key: &str) -> Value {
     };
     let deployed = receipts
         .as_ref()
-        .ok()
         .and_then(|rows| rows.iter().find(|r| r["phase"] == "verified"));
     let until = if production {
         None
@@ -126,7 +127,7 @@ fn target(config: &Config, clock: &Clock, data: &Value, key: &str) -> Value {
 
 pub(super) fn read(
     config: &Config,
-    path: &std::path::Path,
+    path: &Path,
     store: Option<&Store>,
     clock: &Clock,
 ) -> anyhow::Result<Value> {
@@ -167,7 +168,7 @@ pub(super) fn read(
             &mut closed
         };
         list.total = usize::try_from(item["total"].as_u64().unwrap_or_default())?;
-        list.items.push(incident::view(item, &data, clock));
+        list.items.push(incident::view(path, item, &data, clock));
     }
-    Ok(json!({"watcher":watcher(&data,clock),"targets":targets,"open":open,"closed":closed}))
+    Ok(json!({"watcher":watcher(path,&data,clock),"targets":targets,"open":open,"closed":closed}))
 }

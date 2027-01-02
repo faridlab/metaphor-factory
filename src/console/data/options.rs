@@ -22,6 +22,7 @@ pub(super) struct Choice {
     label: String,
     sentence: String,
     command: Option<String>,
+    refused: bool,
     recommended: bool,
     reason: Option<String>,
 }
@@ -33,8 +34,30 @@ impl Choice {
             label: label.into(),
             sentence: sentence.into(),
             command: None,
+            refused: false,
             recommended: false,
             reason: None,
+        }
+    }
+
+    pub(super) fn service(
+        label: &str,
+        sentence: &str,
+        command: Option<String>,
+        reason: Option<&str>,
+    ) -> Self {
+        Self {
+            command,
+            recommended: reason.is_some(),
+            reason: reason.map(str::to_owned),
+            ..Self::explain(label, sentence)
+        }
+    }
+
+    pub(super) fn refused(label: impl Into<String>, sentence: impl Into<String>) -> Self {
+        Self {
+            refused: true,
+            ..Self::explain(label, sentence)
         }
     }
 

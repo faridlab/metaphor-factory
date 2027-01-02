@@ -7,6 +7,7 @@ use metaphor_factory::{
 };
 
 pub(super) struct Source<'a> {
+    pub config_path: &'a std::path::Path,
     pub record: &'a PolicyUse,
     pub policy: &'a Policy,
     pub file: &'a str,
@@ -205,7 +206,7 @@ impl Source<'_> {
                     item["run_id"],
                     item["reason"]["sentence"].as_str().unwrap_or_default()
                 ));
-                look["change"] = json!({"label":"Check the queue","sentence":"Read the current queue status.","command":super::super::text::local("queue status"),"file":self.file});
+                look["change"] = json!({"label":"Check the queue","sentence":"Read the current queue status.","command":super::super::text::command(self.config_path, "queue status"),"file":self.file});
             }
         }
         if unnamed && role.code != "plan" && !self.policy.has_fallback() {
@@ -223,7 +224,8 @@ impl Source<'_> {
                 },
             );
             if let Some(look) = team.looks.last_mut() {
-                look["change"] = json!({"label":"List agents","sentence":"Read the agent catalogue.","command":super::super::text::local("agent list"),"file":self.file});
+                look["detail"] = json!(role.sentence);
+                look["change"] = json!({"label":"List agents","sentence":"Read the agent catalogue.","command":super::super::text::command(self.config_path, "agent list"),"file":self.file});
             }
         }
     }

@@ -133,6 +133,10 @@ fn full_check_pins_main_bisects_and_only_proposes_proved_rows() -> Result<()> {
     let reply: Value = serde_json::from_slice(&data.stdout)?;
     let saved = &reply["data"]["weekly"];
     assert_eq!(saved["repositories"]["items"][0]["status"]["code"], "green");
+    assert_eq!(
+        saved["repositories"]["items"][1]["status"]["code"],
+        "did_not_run"
+    );
     let weekday: String = rusqlite::Connection::open_in_memory()?.query_row(
         "SELECT strftime('%w',?1)",
         [saved["week_of"].as_str().unwrap()],
@@ -207,6 +211,15 @@ fn interrupted_repository_is_skipped_on_resume_and_missing_proof_is_rejected() -
     let report = weekly(root, &["run"])?;
     let row = &report["repositories"]["one"];
     fs::remove_file(row["cleared"][0]["proof"].as_str().unwrap())?;
+    let result = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+        .current_dir(root)
+        .args(["console", "data", "releases"])
+        .output()?;
+    ensure!(result.status.success());
+    let answer: Value = serde_json::from_slice(&result.stdout)?;
+    let damaged = &answer["data"]["weekly"]["repositories"]["items"][0];
+    assert_eq!(damaged["status"]["code"], "red");
+    assert_eq!(damaged["gates"]["total"], 0);
     assert_eq!(
         weekly(root, &["report"])?["repositories"]["one"]["cleared"],
         json!([])

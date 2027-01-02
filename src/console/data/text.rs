@@ -3,9 +3,6 @@ use rusqlite::Connection;
 use std::path::Path;
 
 pub(crate) fn command(path: &Path, args: &str) -> String {
-    if path.file_name().is_some_and(|file| file == "factory.json") {
-        return build("factory.json", args);
-    }
     let quoted = std::path::absolute(path)
         .ok()
         .and_then(|absolute| {
@@ -22,15 +19,7 @@ pub(crate) fn command(path: &Path, args: &str) -> String {
             .then(|| quote(value))
         })
         .unwrap_or_else(|| "\"$FACTORY_CONFIG\"".into());
-    build(&quoted, args)
-}
-
-pub(super) fn local(args: &str) -> String {
-    command(Path::new("factory.json"), args)
-}
-
-fn build(config: &str, args: &str) -> String {
-    format!("metaphor-factory --config {config} {args}")
+    format!("metaphor-factory --config {quoted} {args}")
 }
 
 pub(in crate::console) fn name(value: &str) -> String {

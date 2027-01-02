@@ -221,7 +221,14 @@ impl Store {
             let id: i64 = row.get(0)?;
             let name: String = row.get(1)?;
             let digest: String = row.get(3)?;
-            let allowed = approval::proposal(self, controls, id, &digest).is_ok();
+            let proposal = approval::proposal(self, controls, id, &digest);
+            let changed = matches!(
+                proposal
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<super::Refused>()),
+                Some(super::Refused::Evidence("plan changed"))
+            );
             let production = row.get::<_, bool>(2)?
                 || controls
                     .deployments
@@ -232,7 +239,7 @@ impl Store {
                 && crate::hotfix::can_start(self, id);
             items.push(
                 json!({"kind":"recovery_approval","incident":id,"name":name,"production":production,
-            "offline":offline,"digest":allowed.then_some(digest),"fix":fix,"at":row.get::<_,Option<i64>>(4)?}),
+            "offline":offline,"changed":changed,"digest":proposal.is_ok().then_some(digest),"fix":fix,"at":row.get::<_,Option<i64>>(4)?}),
             );
         }
         Ok(items)

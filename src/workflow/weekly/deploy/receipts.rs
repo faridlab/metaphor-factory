@@ -461,7 +461,10 @@ pub(super) fn snapshots(
     name: &str,
     release: Option<&str>,
     mut visit: impl FnMut(Record) -> Result<()>,
-) -> Result<()> {
+) -> Result<usize> {
+    // The history reader counts each bad file. Commands that use a specific
+    // release still stop on a read error.
+    let mut damaged = 0;
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
         if release.is_none() && path.extension().is_none_or(|ext| ext != "json") {
@@ -474,17 +477,26 @@ pub(super) fn snapshots(
         else {
             continue;
         };
-        if let Some(record) = load(&path, name)?
-            && release.is_none_or(|expected| record.release.digest == expected)
-        {
-            let matches = record.view()?["digest"] == id;
-            ensure!(matches || release.is_some(), "deployment digest changed");
-            if matches {
+        let record = match load(&path, name) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                if release.is_some() {
+                    return Err(error);
+                }
+                damaged += 1;
+                continue;
+            }
+        };
+        if release.is_none_or(|expected| record.release.digest == expected) {
+            if record.view()?["digest"] == id {
                 visit(record)?;
+            } else if release.is_none() {
+                damaged += 1;
             }
         }
     }
-    Ok(())
+    Ok(damaged)
 }
 
 // One approval pays for one attempt. Its pending and verified snapshots

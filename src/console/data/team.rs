@@ -123,7 +123,14 @@ impl Team {
         );
     }
 
-    fn add(&mut self, config: &Config, record: &PolicyUse, root: &Path, clock: &Clock) {
+    fn add(
+        &mut self,
+        config: &Config,
+        record: &PolicyUse,
+        root: &Path,
+        config_path: &Path,
+        clock: &Clock,
+    ) {
         let Some(path) = &record.path else {
             self.look(
                 Words::new("unreadable", "The policy request cannot be read."),
@@ -193,6 +200,7 @@ impl Team {
                 return;
             };
             let source = roles::Source {
+                config_path,
                 record,
                 policy: &policy,
                 file: &file,
@@ -225,7 +233,7 @@ pub(super) fn read(
     let folder = parent.canonicalize()?;
     let root = folder.as_path();
     for record in &records {
-        team.add(config, record, root, clock);
+        team.add(config, record, root, path, clock);
     }
     let count = records.first().map_or(0, |r| r.count);
     let mut names: Vec<_> = records
