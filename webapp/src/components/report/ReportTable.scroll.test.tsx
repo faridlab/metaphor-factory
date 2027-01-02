@@ -1,6 +1,6 @@
 import { MantineProvider } from "@mantine/core";
 import type { ColumnDef } from "@tanstack/react-table";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { setLocale } from "@/lib/i18n";
 import { ReportTable } from "./ReportTable";
@@ -13,6 +13,15 @@ interface Row {
   name: string;
 }
 const columns: ColumnDef<Row, unknown>[] = [{ id: "name", header: "Name", accessorKey: "name" }];
+
+// The table engine is a module the report fetches on its first draw. Reading it is no part of what is tested, so
+// it is read here, with room. The draw itself has no timer and no request: its first, cold pass takes about 0.4 s
+// of processor time on a free machine, too near the default wait of 1 s when the machine is busy, so the waits
+// get the 4 s the engine's other tests use.
+beforeAll(async () => {
+  await import("@/components/DataTable");
+}, 60_000);
+configure({ asyncUtilTimeout: 4000 });
 
 beforeAll(() => {
   setLocale("en");

@@ -7,8 +7,14 @@ import { defineConfig } from "vitest/config";
  * dan menjaga `test` ter-type dengan benar. Vitest memprioritaskan file ini.
  */
 export default defineConfig({
+  // Never read a developer's .env, .env.local or .env.test: a test must give the same result on every machine. A
+  // VITE_LOCALE there changes the words of every screen the tests read; without it they see the app's own defaults.
+  // Variables a test needs are set in `test.env` below.
+  envDir: false,
   resolve: {
     alias: { "@": path.resolve(import.meta.dirname, "./src") },
+    // One React for the app and a linked sibling package, as in vite.config.ts.
+    dedupe: ["react", "react-dom"],
   },
   test: {
     environment: "jsdom",

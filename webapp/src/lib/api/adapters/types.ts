@@ -317,7 +317,12 @@ export interface SessionAdapter {
     http: KyInstance,
     body: { token: string; email: string; password: string; passwordConfirmation: string },
   ): Promise<void>;
-  logout(http: KyInstance): Promise<void>;
+  /**
+   * Ends this sign-in on the service, and only it: the person's other devices stay signed in. `wanted` is asked as the
+   * request is about to leave: a sign-out must not end a sign-in made since. `again`: it is sent again with nobody
+   * watching, so it waits its full turn.
+   */
+  logout(http: KyInstance, sending?: { wanted: () => boolean; again: boolean }): Promise<void>;
   /** Present where the backend can hand a sign-in over; without it, another admin asks to sign in again. */
   readonly handover?: SessionHandover;
 }

@@ -35,6 +35,7 @@ afterEach(() => {
   cleanup();
   resetTimezone();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 const show = (node: ReactNode) => render(<MantineProvider>{node}</MantineProvider>);
@@ -113,6 +114,9 @@ describe("DateTimeInput", () => {
   });
 
   it("reads in another zone and says so: Makassar is WITA, Jayapura is WIT, Los Angeles is PST", () => {
+    // Los Angeles is written with the zone's abbreviation at the clock's date (PST in winter, PDT in summer): pin the
+    // date to the day of the start instants.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-11-19T03:00:00Z") });
     setTimezone("Asia/Makassar");
     const { unmount } = render(<Harness start="2026-11-19T03:00:00.000Z" />);
     expect(field().textContent).toBe("19 Nov 2026, 11:00");
@@ -126,6 +130,16 @@ describe("DateTimeInput", () => {
     setTimezone("America/Los_Angeles");
     render(<Harness start="2026-11-19T03:00:00.000Z" />);
     expect(field().textContent).toBe("18 Nov 2026, 19:00");
+    expect(screen.getByText("PST")).toBeTruthy();
+  });
+
+  it("names the zone as it is at the time shown, whatever today's date is", () => {
+    setTimezone("America/Los_Angeles");
+    // A summer time and a winter time of the same zone, each with its own name.
+    const { unmount } = render(<Harness start="2026-07-19T03:00:00.000Z" />);
+    expect(screen.getByText("PDT")).toBeTruthy();
+    unmount();
+    render(<Harness start="2026-01-19T03:00:00.000Z" />);
     expect(screen.getByText("PST")).toBeTruthy();
   });
 

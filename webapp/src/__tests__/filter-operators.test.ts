@@ -43,6 +43,25 @@ const PANEL_WORDS = new Set([
   "is empty",
   "is not empty",
 ]);
+/**
+ * The Logia API's own operator names, as its adapter writes them after translating from the generic ones.
+ * That file may use these and only these; every other file must use the generic set above.
+ */
+const LOGIA_WIRE = new Set([
+  "eq",
+  "neq",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "like",
+  "ilike",
+  "in",
+  "nin",
+  "between",
+  "null",
+  "notnull",
+]);
 /** laravel-search-query's spelling, which the salt adapter translates to (`salt.ts`). */
 const SALT_WIRE = new Set([
   "eq",
@@ -67,6 +86,7 @@ const SALT_WIRE = new Set([
 ]);
 
 const DIALECTS: Record<string, Set<string>> = {
+  "/src/lib/api/adapters/logia.ts": LOGIA_WIRE,
   "/src/lib/api/adapters/salt.ts": SALT_WIRE,
 };
 
@@ -83,7 +103,7 @@ describe("filter operators", () => {
   it("scans the app", () => {
     expect(Object.keys(files).length).toBeGreaterThan(100);
     // The two special files are really in the scan, or their exemptions would guard nothing.
-    expect(Object.keys(files)).toContain("/src/lib/api/adapters/salt.ts");
+    expect(Object.keys(files)).toContain("/src/lib/api/adapters/logia.ts");
     expect(Object.keys(files)).toContain("/src/crud/pages/ResourceListPage.tsx");
   });
 

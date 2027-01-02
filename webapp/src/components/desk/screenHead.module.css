@@ -28,7 +28,7 @@
 .sentence {
   margin: 0;
   max-width: 96ch;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   color: var(--bb-text);
   font-variant-numeric: tabular-nums;
 }

@@ -62,7 +62,7 @@
 
 .sectionTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 600;
   color: var(--bb-ink);
 }
@@ -288,7 +288,7 @@ a.tileLink:focus-visible {
 }
 .reportTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 600;
   color: var(--bb-ink);
 }
@@ -573,7 +573,7 @@ a.listRow:focus-visible {
 }
 .cardLabel {
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
   color: var(--bb-ink);
   overflow-wrap: anywhere;
@@ -586,7 +586,7 @@ a.listRow:focus-visible {
   align-items: center;
   gap: 4px;
   margin-top: 6px;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
   color: var(--bb-overview-cta, var(--bb-accent));
 }

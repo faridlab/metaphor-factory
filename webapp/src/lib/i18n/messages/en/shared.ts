@@ -2,6 +2,10 @@ import type { Messages } from "../../types";
 
 /** The shared parts a hand-written screen composes: action bar, rows and chip editors, copy and date fields, the save bar, the leave warning and the section index. */
 export const shared = {
+  "shared.choice.recommended": "Recommended",
+  "shared.choice.why": "Why:",
+  "shared.choice.chosen": "Chosen",
+  "shared.suggested.label": "Suggested",
   "shared.actionBar.more": "More actions",
   "shared.rows.remove": "Remove {what} {number}",
   "shared.rows.choose": "Choose…",

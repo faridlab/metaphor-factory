@@ -55,7 +55,7 @@ read [`getting-started`](guides/getting-started.md) then [`building-features`](g
 | Fill the shell: product logo, workspace and person menus, live counts  | [reference/shell](reference/shell.md)                                                                                              |
 | Pick another frame: a labelled sidebar with a header bar (`setLayout`) | [reference/shell §11](reference/shell.md#11-layout-presets-setlayout)                                                              |
 | Hold a role to one screen, with no navigation (`setFocusedRoles`)      | [reference/shell §12](reference/shell.md#12-a-role-held-to-one-screen-setfocusedroles)                                             |
-| Point the admin at a different backend (Backbone or salt)             | [reference/transport-adapters](reference/transport-adapters.md)                                                                    |
+| Point the admin at a different backend (Backbone or Logia)             | [reference/transport-adapters](reference/transport-adapters.md)                                                                    |
 | Pick the language, add words, name a resource on every screen          | [reference/i18n](reference/i18n.md)                                                                                                |
 | Light, dark or the device's own look; a product's brand file           | [reference/appearance](reference/appearance.md)                                                                                    |
 | Serve the admin under a sub-path such as `/admin/`                     | [guides/serving-under-a-sub-path](guides/serving-under-a-sub-path.md)                                                              |

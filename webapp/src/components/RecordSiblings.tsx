@@ -45,7 +45,7 @@ export function RecordSiblings({
       <Panel p="14px 10px 10px">
         <Stack gap={8}>
           <Group justify="space-between" px={6}>
-            <Text fz={14} fw={600} c="var(--bb-ink)">
+            <Text fz="var(--bb-font-size)" fw={600} c="var(--bb-ink)">
               {resource.label}
             </Text>
             {list.total ? (

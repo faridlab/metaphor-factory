@@ -7,7 +7,7 @@ import {
   IconClock,
   IconEyeOff,
 } from "@tabler/icons-react";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { useT } from "@/lib/i18n";
 import { TONE_VARS, type Tone } from "../theme/tone";
 import {
@@ -17,6 +17,7 @@ import {
   type ReactionPillData,
   ReactionPills,
 } from "./MessageMenu";
+import { moveMore, roveMore } from "./roving";
 import { AT_START_SLACK } from "./thread";
 import s from "./thread.module.css";
 import type { Delivery, GroupPosition } from "./threadRules";
@@ -64,6 +65,31 @@ export function ThreadView({
   const t = useT();
   const stick = useStickToBottom(count, ownNewest, newestKey);
   const canLoad = hasEarlier && !loadingEarlier && Boolean(onLoadEarlier);
+  // The thread is one tab stop: the "⋯" last focused (else the newest) is in the tab order, the arrows move between them.
+  const content = useRef<HTMLDivElement>(null);
+  const active = useRef<HTMLElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the buttons change with the thread's items and its children
+  useEffect(() => {
+    if (content.current) active.current = roveMore(content.current, active.current);
+  }, [count, children]);
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const root = content.current;
+    if (!root || !(event.target instanceof HTMLElement) || !event.target.matches("[data-more]"))
+      return;
+    const to = moveMore(root, event.target, event.key);
+    if (!to) return;
+    event.preventDefault();
+    to.focus();
+  };
+  const onFocus = (event: React.FocusEvent<HTMLDivElement>) => {
+    if (
+      content.current &&
+      event.target instanceof HTMLElement &&
+      event.target.matches("[data-more]")
+    ) {
+      active.current = roveMore(content.current, event.target);
+    }
+  };
   return (
     <div className={s.viewport}>
       {banner ? <div className={s.banner}>{banner}</div> : null}
@@ -78,7 +104,8 @@ export function ThreadView({
         aria-label={label}
         aria-busy={loadingEarlier || undefined}
       >
-        <div className={s.content}>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: the arrow keys move between the "⋯" buttons inside; each is a real button */}
+        <div ref={content} className={s.content} onKeyDown={onKeyDown} onFocus={onFocus}>
           {hasEarlier ? (
             <div className={s.earlier}>
               <button

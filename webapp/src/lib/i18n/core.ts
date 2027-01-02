@@ -86,9 +86,10 @@ export function chosenLocale(): Locale | null {
 }
 
 // A language the person chose beats the product's starting language, so it holds from the first render.
-const chosenAtStart = chosenLocale();
-let current: Locale = chosenAtStart ?? resolveLocale(LOCALE);
-if (chosenAtStart && typeof document !== "undefined") document.documentElement.lang = chosenAtStart;
+let current: Locale = chosenLocale() ?? resolveLocale(LOCALE);
+// The page says which language it is in before anything is drawn, chosen or not: a screen reader picks its voice
+// from it, and the page's own markup cannot know the product's starting language.
+if (typeof document !== "undefined") document.documentElement.lang = current;
 const listeners = new Set<() => void>();
 
 /**

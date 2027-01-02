@@ -201,7 +201,7 @@ export function magnitudeColumn<T>({
       const n = note?.(row.original);
       return (
         <Box ta="right">
-          <Text fz={14} fw={600} ff="var(--bb-mono)" c={COLOR[t]}>
+          <Text fz="var(--bb-font-size)" fw={600} ff="var(--bb-mono)" c={COLOR[t]}>
             {value(row.original)}
           </Text>
           {n ? (

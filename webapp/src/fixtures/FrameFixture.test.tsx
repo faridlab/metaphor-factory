@@ -51,7 +51,9 @@ describe("the frame fixture", () => {
     expect(await screen.findByRole("button", { name: "Send code" })).toBeTruthy();
     cleanup();
     show("reset");
-    expect(await screen.findByText(/We sent a 6-digit code to alex@example.test/)).toBeTruthy();
+    expect(
+      await screen.findByText(/If alex@example.test is registered, we sent a 6-digit code there/),
+    ).toBeTruthy();
     expect(screen.getByLabelText("Digit 1 of the code")).toBeTruthy();
   });
 });

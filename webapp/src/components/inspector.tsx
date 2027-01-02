@@ -40,7 +40,7 @@ export function Inspector({
         size={460}
         withCloseButton={false}
         padding={0}
-        aria-label={label}
+        attributes={{ content: { "aria-label": label } }}
       >
         {children}
       </Drawer>

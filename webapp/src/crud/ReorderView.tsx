@@ -353,7 +353,12 @@ function ReorderRow({
       </button>
       {row.picture ? <RecordPicture picture={row.picture} name={row.name} size={32} /> : null}
       <div className={s.name}>
-        <Text fz={14} fw={500} c={hidden ? "var(--bb-dim)" : "var(--bb-ink)"} truncate>
+        <Text
+          fz="var(--bb-font-size)"
+          fw={500}
+          c={hidden ? "var(--bb-dim)" : "var(--bb-ink)"}
+          truncate
+        >
           {row.name}
         </Text>
         {row.sub && row.sub !== "—" ? (

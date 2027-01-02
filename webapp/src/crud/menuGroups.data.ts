@@ -70,7 +70,7 @@ export interface ScreenRule {
   to: string;
   /** The permission needed to see it; none means everyone. */
   permission?: string;
-  /** The module it belongs to; hidden when the store does not run it (see `MenuItem.module`). */
+  /** The module (Logia context) it belongs to; hidden when the store does not run it (see `MenuItem.module`). */
   module?: string;
   icon?: IconType;
   /** Listed only while this answers true (see `MenuItem.when`). */

@@ -106,6 +106,25 @@ export const itemsOf = (appId: string): MenuItem[] => current().items.get(appId)
 export const findItem = (appId: string, key: string): MenuItem | undefined =>
   itemsOf(appId).find((i) => i.key === key);
 
+/**
+ * The app whose screen of its own (`MenuItem.to`) the path is on or under, for a product whose screens do not
+ * start with their app's id. The longest `to` wins, then menu order; "/" is home and belongs to no app.
+ */
+export function appOfPath(pathname: string): MenuApp | undefined {
+  let found: MenuApp | undefined;
+  let longest = 0;
+  for (const app of menuApps()) {
+    for (const { to } of itemsOf(app.id)) {
+      if (!to || to === "/" || to.length <= longest) continue;
+      if (pathname === to || pathname.startsWith(`${to}/`)) {
+        found = app;
+        longest = to.length;
+      }
+    }
+  }
+  return found;
+}
+
 /** The app a resource key belongs to, searched across every app. */
 export const appOfKey = (key: string): MenuApp | undefined => current().appOfKey.get(key);
 

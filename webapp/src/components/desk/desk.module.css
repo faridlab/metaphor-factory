@@ -402,7 +402,7 @@
 .qmag {
   font-family: var(--bb-font);
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 600;
   letter-spacing: -0.01em;
   text-align: right;
@@ -507,7 +507,7 @@
   color: var(--bb-warn);
 }
 .nextTitle {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--bb-ink);

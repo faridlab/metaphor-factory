@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Anchor, Button } from "@mantine/core";
+import { Alert, Anchor, Button } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle, IconCheck } from "@tabler/icons-react";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -9,7 +9,7 @@ import { z } from "zod";
 import { RHFTextInput } from "@/components/form/inputs";
 import { StateArt } from "@/components/stateArt";
 import { session } from "@/lib/api/adapters";
-import { api, getErrorMessage } from "@/lib/api/client";
+import { api, getErrorMessage, isRateLimited, withOwnRateLimitWords } from "@/lib/api/client";
 import { type Translate, useT } from "@/lib/i18n";
 import { AuthCard } from "./AuthCard";
 import s from "./AuthCard.module.css";
@@ -45,6 +45,8 @@ export function ForgotPasswordPage() {
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [wait, setWait] = useState(0);
   const [resending, setResending] = useState(false);
+  // The service refused one more request for this address: the page says to wait, and stays as it is.
+  const [limited, setLimited] = useState(false);
   const navigate = useNavigate();
   const byCode = passwordResetMode(session.passwordReset) === "code";
 
@@ -55,15 +57,27 @@ export function ForgotPasswordPage() {
     return () => clearTimeout(timer);
   }, [wait]);
 
-  const failed = (err: unknown) =>
+  const failed = (err: unknown) => {
+    if (isRateLimited(err)) {
+      setLimited(true);
+      return;
+    }
     notifications.show({
       color: "red",
       title: t("auth.forgot.failed"),
       message: getErrorMessage(err),
     });
+  };
+  const tooMany = limited ? (
+    <Alert color="yellow" role="alert">
+      {t(byCode ? "auth.forgotCode.tooMany" : "auth.forgot.tooMany")}
+    </Alert>
+  ) : null;
 
   async function send(email: string) {
-    await session.forgotPassword?.(api, email);
+    setLimited(false);
+    // The page says a refusal for asking too often itself (`tooMany`), so the shell's general notice stays away.
+    await withOwnRateLimitWords(async () => session.forgotPassword?.(api, email));
     setSentTo(email);
     setWait(session.forgotPasswordResendSeconds ?? forgotResendSeconds());
   }
@@ -80,8 +94,10 @@ export function ForgotPasswordPage() {
     }
     try {
       if (byCode) {
+        setLimited(false);
         // The code is typed on the reset page, which carries the address on and holds "Send a new code" shut a while.
-        await session.forgotPassword(api, values.email);
+        const ask = session.forgotPassword;
+        await withOwnRateLimitWords(() => ask(api, values.email));
         await navigate({
           to: "/reset-password",
           search: { email: values.email.trim(), sent: 1 },
@@ -134,6 +150,7 @@ export function ForgotPasswordPage() {
           <IconAlertTriangle size={20} aria-hidden style={{ flex: "none" }} />
           <span>{t("auth.forgot.spamTip")}</span>
         </div>
+        {tooMany}
         <Button
           variant="default"
           className={s.waiting}
@@ -161,6 +178,7 @@ export function ForgotPasswordPage() {
       footer={back}
     >
       <form onSubmit={handleSubmit(onSubmit)} style={{ display: "contents" }}>
+        {tooMany}
         <RHFTextInput
           control={control}
           name="email"
