@@ -79,5 +79,8 @@ fn a_live_test_without_a_guard_is_found() {
     };
     assert_eq!(inspect(&text("run();")).1, ["sample"]);
     assert_eq!(inspect(&text("live::requested(\"other\")?;")).1, ["sample"]);
-    assert!(inspect(&text("live::requested(\"sample\")?;")).1.is_empty());
+    assert_eq!(
+        inspect(&text("live::requested(\"sample\")?;")),
+        (vec!["sample".to_owned()], Vec::new())
+    );
 }
