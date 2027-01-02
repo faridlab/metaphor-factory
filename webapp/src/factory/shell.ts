@@ -37,11 +37,15 @@ export const MENU: MenuDefinition = {
           ],
         },
         {
-          label: "Set up and limits",
-          items: [{ key: "cost", label: "Cost", to: "/cost", icon: IconCoin }],
           label: "Run it",
           items: [{ key: "releases", label: "Releases", to: "/releases", icon: IconRocket }],
-          items: [{ key: "team", label: "Team and rules", to: "/team", icon: IconUsers }],
+        },
+        {
+          label: "Set up and limits",
+          items: [
+            { key: "team", label: "Team and rules", to: "/team", icon: IconUsers },
+            { key: "cost", label: "Cost", to: "/cost", icon: IconCoin },
+          ],
         },
       ],
     },
