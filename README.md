@@ -472,6 +472,8 @@ metaphor-factory queue work --watch --intake approved.json --jobs 2
 
 Intake registers and enqueues each approved issue together. Repeated imports return the existing run, including when the issue already has a manual run or its reviewed inputs have changed. Use explicit run registration for a retry or replacement. Watch mode rereads the catalog before each pass and reports rejected entries while advancing valid work. DIT still determines when each queued task can be claimed, and reviewed revisions still require operator approval.
 
+[Connect Codex or Claude Code](docs/agent-access.md) to inspect selected projects and prepare drafts. Review them with `metaphor-factory queue drafts` before importing an individual file.
+
 ## Shared DIT queue
 
 To coordinate several Factory runners, register a local clone of the same DIT workspace on each machine and add this object to each runner's Factory configuration.

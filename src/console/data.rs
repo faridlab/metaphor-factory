@@ -18,12 +18,12 @@ mod now;
 mod options;
 mod run;
 mod status;
-mod steps;
+pub(crate) mod steps;
 mod stuck;
-pub(super) mod text;
+pub(crate) mod text;
 mod work;
 
-pub(super) enum Question {
+pub(crate) enum Question {
     Decisions,
     Now,
     Work(Option<String>, Option<Only>),
@@ -78,7 +78,7 @@ pub(super) fn terminal(
 }
 
 #[derive(Clone, Copy, Serialize, Debug)]
-pub(super) struct Problem {
+pub(crate) struct Problem {
     pub code: &'static str,
     pub message: &'static str,
 }
@@ -119,7 +119,7 @@ fn locked(error: &rusqlite::Error) -> bool {
     )
 }
 
-pub(super) fn read(config: &Config) -> anyhow::Result<Option<Store>> {
+pub(crate) fn read(config: &Config) -> anyhow::Result<Option<Store>> {
     let db = config.database_path();
     Ok(db
         .try_exists()?
@@ -127,7 +127,7 @@ pub(super) fn read(config: &Config) -> anyhow::Result<Option<Store>> {
         .transpose()?)
 }
 
-pub(super) fn answer(
+pub(crate) fn answer(
     config: &Config,
     config_path: &Path,
     question: &Question,

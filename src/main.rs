@@ -32,6 +32,8 @@ mod integration_cli;
 #[cfg(unix)]
 mod limit_cli;
 #[cfg(unix)]
+mod mcp_cli;
+#[cfg(unix)]
 mod notify_cli;
 #[cfg(unix)]
 mod policy_cli;
@@ -95,6 +97,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve selected Factory records over standard input and output.
+    #[cfg(unix)]
+    Mcp {
+        #[command(subcommand)]
+        action: mcp_cli::Action,
+    },
     #[cfg(unix)]
     #[command(flatten)]
     Spaces(spaces_cli::Command),
@@ -661,6 +669,8 @@ fn dispatch(
 ) -> anyhow::Result<()> {
     let stdout = io::stdout().lock();
     match cli.command {
+        #[cfg(unix)]
+        Command::Mcp { action } => mcp_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Spaces(command) => spaces_cli::run(command, &config()?, stdout),
         #[cfg(unix)]
@@ -1377,9 +1387,14 @@ fn question_hold(config: &Config, store: &Store, id: RunId) -> anyhow::Result<se
 
 #[cfg(unix)]
 fn read_input(path: &std::path::Path) -> anyhow::Result<Vec<u8>> {
+    input_bytes(File::open(path)?)
+}
+
+#[cfg(unix)]
+fn input_bytes(file: File) -> anyhow::Result<Vec<u8>> {
     let max = u64::try_from(metaphor_factory::workflow::MAX_INPUT_BYTES)?;
     let mut bytes = Vec::new();
-    File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    file.take(max + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(
         u64::try_from(bytes.len())? <= max,
         "workflow input exceeds the size limit"

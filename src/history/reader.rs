@@ -205,6 +205,17 @@ impl Inspection {
     }
 }
 
+#[cfg(unix)]
+pub(super) fn intact(db: &Connection) -> Result<()> {
+    let mut report = Inspection::default();
+    report.scan(db, &BTreeMap::new())?;
+    ensure!(
+        report.count > 0 && report.wrong.is_none(),
+        "invalid protected history"
+    );
+    Ok(())
+}
+
 /// Verify a single read snapshot against optional external sequence and hash pairs.
 ///
 /// # Errors

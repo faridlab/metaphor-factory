@@ -45,6 +45,7 @@ system() {
   cargo test --locked --test moved
   fixture dit blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open
   fixture watch real_dit_watch_ticket
+  fixture mcp draft_leaves_the_tracker_unchanged
   fixture workflow workflow_tests_gates_review_approval_retry_and_cancellation
   fixture workflow metaphor_completion_runs_after_review_and_blocks_approval_on_failure
   fixture workflow independent_weakened_check_finding_blocks_approval

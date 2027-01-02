@@ -39,16 +39,23 @@ pub(crate) struct DraftArgs {
     execution: ExecutionSpec,
 }
 
-pub(crate) fn draft(
-    mut args: DraftArgs,
-    config: &Config,
-    mut stdout: impl Write,
-) -> anyhow::Result<()> {
+pub(crate) fn draft(args: DraftArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     let task = TaskRef::new(args.tracker, args.issue)?;
     let (_, issue_id) = identify_issue(&task)?;
-    args.execution.policy = args.execution.policy.canonicalize()?;
-    args.execution.task = args.execution.task.canonicalize()?;
-    let prepared = Prepared::read(&args.execution, config)?;
+    write_draft(&task, issue_id, args.execution, config, read_input, stdout)
+}
+
+pub(crate) fn write_draft(
+    task: &TaskRef,
+    issue_id: String,
+    mut execution: ExecutionSpec,
+    config: &Config,
+    read: impl Fn(&Path) -> anyhow::Result<Vec<u8>>,
+    mut stdout: impl Write,
+) -> anyhow::Result<()> {
+    execution.policy = execution.policy.canonicalize()?;
+    execution.task = execution.task.canonicalize()?;
+    let prepared = Prepared::read_with(&execution, config, None, read)?;
     let (policy_sha256, task_sha256) = prepared.approved_checksums();
     let entry = Entry {
         tracker: task.tracker().to_owned(),
@@ -56,7 +63,7 @@ pub(crate) fn draft(
         issue_id,
         policy_sha256,
         task_sha256,
-        execution: args.execution,
+        execution,
     };
     serde_json::to_writer_pretty(
         &mut stdout,
@@ -67,6 +74,24 @@ pub(crate) fn draft(
     )?;
     writeln!(stdout)?;
     Ok(())
+}
+
+pub(crate) fn describe(bytes: &[u8], store: Option<&Store>) -> anyhow::Result<serde_json::Value> {
+    let catalog: Catalog = serde_json::from_slice(bytes)?;
+    anyhow::ensure!(
+        catalog.version == 1 && catalog.entries.len() == 1,
+        "invalid draft"
+    );
+    let entry = &catalog.entries[0];
+    let task = TaskRef::new(entry.tracker.clone(), entry.issue)?;
+    let run = store
+        .map(|s| s.known_intake_run(&task, &entry.issue_id))
+        .transpose()?
+        .flatten();
+    let target = &entry.execution.target;
+    Ok(json!({"tracker":entry.tracker,"issue":entry.issue,
+        "workspace":target.workspace,"project":target.project,
+        "base":entry.execution.base,"has_run":run.is_some()}))
 }
 
 impl Entry {

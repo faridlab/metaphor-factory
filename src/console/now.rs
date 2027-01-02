@@ -157,7 +157,8 @@ fn running(state: RunStatus) -> bool {
 }
 
 pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
-    let decisions = data::decisions(config, store)?;
+    let mut decisions = data::decisions(config, store)?;
+    decisions.retain(|d| config.includes_project(d.project.as_ref()));
     let (status, items) = queue(config, store, decisions.len())?;
     let mut floor = Floor {
         queue_stopped: status.stopped,
@@ -171,6 +172,9 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
     let waiting: BTreeSet<i64> = decisions.iter().map(|d| d.item.run.id.get()).collect();
     let turns = turns(store)?;
     for entry in store.run_page(None, None)? {
+        if !config.includes_project(entry.project.as_ref()) {
+            continue;
+        }
         let id = entry.id.get();
         let item = queued.get(&id).copied();
         if waiting.contains(&id) || item.is_some_and(|item| !item.current) {
