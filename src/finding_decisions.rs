@@ -47,7 +47,105 @@ pub struct Decision {
     pub recorded_at: String,
 }
 
+/// A finding attached to the current review or dependency hold.
+pub struct OpenFinding {
+    pub id: String,
+    pub revision: String,
+    pub severity: String,
+    pub summary: String,
+    attempt: i64,
+    policy: String,
+    checkout: String,
+}
+
+impl OpenFinding {
+    fn check_rejection(&self) -> Result<(), ApprovalError> {
+        if self.id.starts_with("ac-") {
+            return Err(ApprovalError::CriterionDecision);
+        }
+        if self.id == "change-size" {
+            return Err(ApprovalError::SizeDecision);
+        }
+        if self.id.starts_with("interface-") {
+            return Err(ApprovalError::InterfaceDecision);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn requires_confirmation(&self) -> bool {
+        self.severity == "critical"
+    }
+
+    #[must_use]
+    pub fn can_reject(&self) -> bool {
+        self.check_rejection().is_ok()
+    }
+
+    #[must_use]
+    pub fn checkout_exists(&self) -> bool {
+        Path::new(&self.checkout).is_dir()
+    }
+}
+
 impl Store {
+    /// Undecided findings in blocking order, without running Git. A repeated
+    /// command may also look up its own previous decision for an idempotent retry.
+    ///
+    /// # Errors
+    /// Refuses a stale run or a review that is not final.
+    pub fn undecided_findings(
+        &self,
+        run: RunId,
+        revision: &str,
+    ) -> Result<Vec<OpenFinding>, ApprovalError> {
+        self.ensure_current(run)?;
+        Revision::try_from(revision.to_owned()).map_err(|_| ApprovalError::Stale)?;
+        self.open_findings(run, revision, None)
+    }
+
+    fn open_findings(
+        &self,
+        run: RunId,
+        revision: &str,
+        finding: Option<&str>,
+    ) -> Result<Vec<OpenFinding>, ApprovalError> {
+        let mut query=self.connection.prepare("WITH receipts AS (
+                 SELECT run_id, attempt_id, revision, policy, worktree FROM reviews WHERE run_id = ?1
+                 UNION ALL
+                 SELECT a.run_id, h.attempt_id, h.revision, h.policy, h.worktree
+                 FROM dependency_holds h JOIN attempts a ON a.id = h.attempt_id
+                 JOIN runs u ON u.id = a.run_id
+                 WHERE a.run_id = ?1 AND a.role = 'implement' AND a.status = 'completed'
+                   AND u.status = 'gate_held'
+             )
+             SELECT r.attempt_id, r.policy, r.worktree, f.severity, f.summary, f.id, r.revision
+             FROM receipts r JOIN review_findings f ON f.attempt_id = r.attempt_id
+             WHERE r.run_id = ?1 AND (?2 IS NULL OR f.id = ?2) AND r.revision = ?3 AND f.status = 'open'
+               AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = ?1 AND a.attempt_id = r.attempt_id)
+               AND (?2 IS NOT NULL OR NOT EXISTS(SELECT 1 FROM finding_decisions d WHERE d.attempt_id=r.attempt_id AND d.finding_id=f.id))
+             ORDER BY f.id GLOB 'reuse-*', (f.id GLOB 'ac-*' OR f.id='change-size') DESC,
+             CASE f.severity WHEN 'critical' THEN 4 WHEN 'major' THEN 3 WHEN 'minor' THEN 2 ELSE 1 END DESC, f.id")?;
+        let rows = query
+            .query_map(params![run.get(), finding, revision], |row| {
+                Ok(OpenFinding {
+                    attempt: row.get(0)?,
+                    policy: row.get(1)?,
+                    checkout: row.get(2)?,
+                    severity: row.get(3)?,
+                    summary: row.get(4)?,
+                    id: row.get(5)?,
+                    revision: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if let Some(first) = rows.first() {
+            self.require_final_review(run, first.attempt)?;
+        }
+        Ok(rows)
+    }
+
     /// Record an explicit decision for one finding in the latest clean review or dependency hold.
     /// # Errors
     /// Returns an error for stale or approved reviews, missing input, or an incompatible existing decision.
@@ -70,41 +168,25 @@ impl Store {
         scanner.check("decision operator", operator)?;
         scanner.check("decision reason", reason)?;
         let tx = self.connection.unchecked_transaction()?;
-        let (attempt, policy, checkout, severity, summary) = tx.query_row(
-            "WITH receipts AS (
-                 SELECT run_id, attempt_id, revision, policy, worktree FROM reviews WHERE run_id = ?1
-                 UNION ALL
-                 SELECT a.run_id, h.attempt_id, h.revision, h.policy, h.worktree
-                 FROM dependency_holds h JOIN attempts a ON a.id = h.attempt_id
-                 JOIN runs u ON u.id = a.run_id
-                 WHERE a.run_id = ?1 AND a.role = 'implement' AND a.status = 'completed'
-                   AND u.status = 'gate_held'
-             )
-             SELECT r.attempt_id, r.policy, r.worktree, f.severity, f.summary
-             FROM receipts r JOIN review_findings f ON f.attempt_id = r.attempt_id
-             WHERE r.run_id = ?1 AND f.id = ?2 AND r.revision = ?3 AND f.status = 'open'
-               AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)
-               AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = ?1 AND a.attempt_id = r.attempt_id)",
-            params![run.get(), input.finding, input.revision.as_str()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
-        ).optional()?.ok_or(ApprovalError::FindingUnavailable)?;
-        self.require_final_review(run, attempt)?;
-        verify_checkout(Path::new(&checkout), input.revision.as_str())?;
-        if input.finding.starts_with("ac-") && matches!(input.disposition, Disposition::Reject) {
-            return Err(ApprovalError::CriterionDecision);
+        let receipt = self
+            .open_findings(run, input.revision.as_str(), Some(input.finding))?
+            .into_iter()
+            .next()
+            .ok_or(ApprovalError::FindingUnavailable)?;
+        verify_checkout(Path::new(&receipt.checkout), input.revision.as_str())?;
+        if matches!(input.disposition, Disposition::Reject) {
+            receipt.check_rejection()?;
         }
-        if input.finding == "change-size" && matches!(input.disposition, Disposition::Reject) {
-            return Err(ApprovalError::SizeDecision);
-        }
-        if input.finding.starts_with("interface-")
-            && matches!(input.disposition, Disposition::Reject)
-        {
-            return Err(ApprovalError::InterfaceDecision);
-        }
-        if severity == "critical" && input.confirmation != Some(summary.as_str()) {
+        if receipt.requires_confirmation() && input.confirmation != Some(receipt.summary.as_str()) {
             return Err(ApprovalError::FindingConfirmation);
         }
+        let OpenFinding {
+            attempt,
+            policy,
+            severity,
+            summary,
+            ..
+        } = receipt;
         crate::history::finding(&tx, run, input, &policy, attempt, &summary)?;
         let changed = tx.execute(
             "INSERT INTO finding_decisions (attempt_id, finding_id, revision, policy, disposition, operator, reason)

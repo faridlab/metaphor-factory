@@ -2170,7 +2170,7 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
             &tracker,
             &input,
             &mut writer,
-            &mut registry.entries()[0].install(),
+            &mut registry.entries()[0].install(&metaphor_factory::spaces::Account::default()),
             &cancel,
         )
     } else {

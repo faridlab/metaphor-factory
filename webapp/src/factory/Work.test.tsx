@@ -8,7 +8,7 @@ import { dataAddress } from "./api";
 import fixture from "./fixtures/work.json";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
-import { durationText, workAddress } from "./workData";
+import { workAddress } from "./workData";
 
 function open(body: unknown, address = "/app/work") {
   const ask = vi.fn(async (_address: string) => new Response(JSON.stringify(body)));
@@ -39,38 +39,39 @@ afterEach(() => {
 describe("Work", () => {
   it("shows the stages in order, with totals and the cards", async () => {
     open(fixture);
-    expect(await screen.findByText("20 open, 37 done.")).toBeTruthy();
+    expect(await screen.findByText("21 open, 37 approved.")).toBeTruthy();
     const main = within(screen.getByRole("main"));
     expect(main.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual(
       fixture.data.stages.map((s) => s.label),
     );
-    const waiting = stage("Waiting to start");
-    expect(waiting.getByRole("heading").textContent).toBe("Waiting to start14");
+    const waiting = stage("Queued");
+    expect(waiting.getByRole("heading").textContent).toBe("Queued14");
     expect(waiting.getByText("and 12 more")).toBeTruthy();
-    expect(stage("Done").getByText("and 36 more")).toBeTruthy();
-    expect(stage("Checks").queryByText(/more$/)).toBeNull();
+    expect(stage("Approved").getByText("and 36 more")).toBeTruthy();
+    expect(stage("Checks").queryByText(/ more$/)).toBeNull();
 
-    const approval = stage("Your approval");
+    const approval = stage("Approval");
     const full = approval.getByRole("link", { name: /billing #212/ });
     expect(full.getAttribute("href")).toBe("/app/run?id=41");
     for (const words of [
       "Refund a partly paid invoice",
       "invoices · harbour",
       "Time in stage: 16 min",
-      "High risk",
-      "Waits for you",
-      "Something unusual needs your decision",
+      "Needs attention: high",
+      "Waiting on you",
+      "The review requires changes: 2 findings are open.",
+      "Stuck",
     ]) {
       expect(within(full).getByText(words)).toBeTruthy();
     }
-    expect(stage("In progress").getByText("implementer · claude")).toBeTruthy();
+    expect(stage("In progress").getByText("implementer · claude-writer")).toBeTruthy();
   });
 
   it("says what is not known and leaves out what is not recorded", async () => {
     open(fixture);
     const bare = await screen.findByRole("link", { name: /shipping #9/ });
     expect(bare.textContent).toBe(
-      "shipping #9Time in stage: not knownWaits for youApprove the reviewed change",
+      "Run 35 · shipping #9Time in stage: not knownNeeds attention: lowWaiting on youApprove the reviewed change",
     );
   });
 
@@ -97,7 +98,7 @@ describe("Work", () => {
     fireEvent.click(await screen.findByRole("button", { name: "rate-quotes" }));
     await waitFor(() => expect(asked(ask)).toBe(dataAddress("work?project=rate-quotes")));
     expect(history.location.search).toBe("?project=rate-quotes");
-    expect(await screen.findByText("20 open, 37 done in rate-quotes.")).toBeTruthy();
+    expect(await screen.findByText("21 open, 37 approved in rate-quotes.")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "All projects" }));
     await waitFor(() => expect(history.location.search).toBe(""));
@@ -112,7 +113,7 @@ describe("Work", () => {
 
   it("keeps the last answer and warns when a refresh fails", async () => {
     const { ask, client } = open(fixture);
-    await screen.findByText("20 open, 37 done.");
+    await screen.findByText("21 open, 37 approved.");
     ask.mockRejectedValue(new TypeError("refused"));
     await client.refetchQueries();
     expect(await screen.findByText("Could not refresh")).toBeTruthy();
@@ -128,16 +129,41 @@ describe("Work", () => {
     expect(screen.queryByRole("region", { name: "Review" })).toBeNull();
   });
 
-  it("writes an address and a time in stage", () => {
+  it("shows failed, held, stuck and approved runs, and how many are not shown", async () => {
+    open(fixture);
+    await screen.findByText("21 open, 37 approved.");
+    const failed = stage("Checks").getByRole("link", { name: /billing #217/ });
+    expect(within(failed).getByText("Failed")).toBeTruthy();
+    const held = stage("In progress").getByRole("link", { name: /billing #215/ });
+    expect(within(held).getByText("Held")).toBeTruthy();
+    const stuck = stage("In progress").getByRole("link", { name: /billing #219/ });
+    expect(within(stuck).getByText("The same test failed 3 times in this run.")).toBeTruthy();
+    expect(stage("Approved").getByText("Report ready")).toBeTruthy();
+    expect(screen.getByText("Not shown here: 3 cancelled, 1 replaced.")).toBeTruthy();
+  });
+
+  it("keeps the state filter in the address, beside the project", async () => {
+    const { ask, history } = open(fixture, "/app/work?project=invoices");
+    fireEvent.click(await screen.findByRole("button", { name: "Waiting on me" }));
+    await waitFor(() =>
+      expect(asked(ask)).toBe(dataAddress("work?project=invoices&only=waiting_on_you")),
+    );
+    expect(history.location.search).toBe("?project=invoices&only=waiting_on_you");
+    fireEvent.click(screen.getByRole("button", { name: "Held" }));
+    await waitFor(() => expect(history.location.search).toBe("?project=invoices&only=held"));
+    fireEvent.click(screen.getByRole("button", { name: "Held" }));
+    await waitFor(() => expect(history.location.search).toBe("?project=invoices"));
+  });
+
+  it("reads the state filter from the address it was opened with", async () => {
+    const { ask } = open(fixture, "/app/work?only=held");
+    const chip = await screen.findByRole("button", { name: "Held" });
+    expect(chip.getAttribute("aria-pressed")).toBe("true");
+    expect(asked(ask)).toBe(dataAddress("work?only=held"));
+  });
+
+  it("writes an address", () => {
     expect(workAddress(null)).toBe("work");
-    expect(workAddress("a&b c")).toBe("work?project=a%26b%20c");
-    expect([null, 30, 720, 3600, 9120, 90000].map(durationText)).toEqual([
-      "not known",
-      "under a minute",
-      "12 min",
-      "1 h",
-      "2 h 32 min",
-      "1 d 1 h",
-    ]);
+    expect(workAddress("a&b c", "held")).toBe("work?project=a%26b%20c&only=held");
   });
 });

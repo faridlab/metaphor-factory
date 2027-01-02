@@ -35,6 +35,7 @@ fn migration_keeps_runs_and_assignment_requires_unanimous_evidence() -> Result<(
         VALUES('a','one','w','p','/one','first',0),('b','two','w2','p','/two','second',0);
         INSERT INTO queue_entries(run_id,issue_id,request,dispatched) VALUES(1,'test','{}',1);",
     )?;
+    let id = crate::run::RunId::new(1)?;
     let owner = || -> Result<Option<String>> { Ok(overview::assignments(db)?[0].identity.clone()) };
     assert_eq!(owner()?, None);
     db.execute("UPDATE queue_entries SET request=json_object('spec',json_object('target',json_object('workspace','w','project','p')))",[])?;
@@ -49,11 +50,14 @@ fn migration_keeps_runs_and_assignment_requires_unanimous_evidence() -> Result<(
         [],
     )?;
     assert_eq!(owner()?, None);
+    assert!(Account::for_run(&store, id).is_err());
     db.execute("UPDATE attempt_usage SET project='second'", [])?;
     assert_eq!(owner()?, None);
+    assert!(Account::for_run(&store, id).is_err());
     db.execute("UPDATE queue_entries SET request='{}'", [])?;
     assert_eq!(owner()?.as_deref(), Some("second"));
     db.execute("UPDATE attempt_usage SET project='unknown'", [])?;
+    assert!(Account::for_run(&store, id)?.folder().is_none());
     assert_eq!(owner()?, None);
     Ok(())
 }
@@ -200,5 +204,276 @@ fn spend_follows_whole_runs_and_reconciles_with_the_local_day() -> Result<()> {
     assert_eq!(writer["wall_seconds"]["used"], 10);
     assert_eq!(writer["tokens"]["complete"], false);
     assert_eq!(writer["tokens"]["used"], Value::Null);
+    Ok(())
+}
+
+#[test]
+fn sign_in_upgrade_preserves_spaces_and_memory_links() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("factory.sqlite3");
+    let columns = |db: &Connection| -> rusqlite::Result<Vec<String>> {
+        db.prepare("SELECT name FROM pragma_table_info('spaces') UNION ALL SELECT name FROM pragma_table_info('space_connections')")?
+            .query_map([], |row| row.get(0))?.collect()
+    };
+    let fresh = {
+        let store = Store::open_for_write(&path)?;
+        let db = &store.connection;
+        let names = columns(db)?;
+        db.execute_batch(
+            "DROP TABLE space_connections; DROP TABLE spaces; DROP TABLE client_workspaces;",
+        )?;
+        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(
+            "INSERT INTO client_workspaces VALUES('a',NULL,0);
+          INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+          VALUES('a','one','a','one','/one','first',0),('a','two','a','two','/two','second',0);
+          INSERT INTO space_connections VALUES('a','one','two','uses API',1,0);",
+        )?;
+        db.pragma_update(None, "user_version", SPACES_VERSION)?;
+        names
+    };
+    {
+        let store = read(&path)?.unwrap();
+        assert_eq!(
+            view_for(&store)?.workspaces[0].spaces[0].sign_in.source,
+            "machine"
+        );
+        assert_eq!(registrations(Some(&store))?.len(), 2);
+        assert_eq!(private_files(root.path(), None)?, Vec::<PathBuf>::new());
+        assert!(Account::for_space(&store, "a/one")?.folder().is_none());
+        assert_eq!(schema_version(&store.connection)?, SPACES_VERSION);
+    }
+    let store = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&store.connection)?, SCHEMA_VERSION);
+    assert_eq!(columns(&store.connection)?, fresh);
+    let group = &view_for(&store)?.workspaces[0];
+    assert_eq!(group.spaces.len(), 2);
+    assert!(group.connections[0].shares_memory);
+    assert!(!group.connections[0].shares_sign_in);
+    assert!(group.spaces.iter().all(|s| s.sign_in.folder.is_none()));
+    Ok(())
+}
+
+#[test]
+fn only_active_runs_block_sign_in_repair() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::open_for_write(&root.path().join("factory.sqlite3"))?;
+    store.connection.execute_batch(
+        "INSERT INTO client_workspaces VALUES('a',NULL,0);
+      INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+      VALUES('a','one','w','one','/one','first',0);
+      INSERT INTO runs VALUES(1,'test',1,'registered');
+      INSERT INTO queue_entries(run_id,issue_id,request,dispatched)
+      VALUES(1,'test','{\"spec\":{\"target\":{\"workspace\":\"w\",\"project\":\"one\"}}}',0);",
+    )?;
+    set_sign_in(&store, "a/one", Some("machine"), "operator")?;
+    set_sign_in(&store, "a/one", None, "operator")?;
+    store
+        .connection
+        .execute("UPDATE queue_entries SET dispatched=1", [])?;
+    let _lease = store.lock_workflow(crate::run::RunId::new(1)?)?;
+    assert!(set_sign_in(&store, "a/one", Some("machine"), "operator").is_err());
+    Ok(())
+}
+
+// Run metadata checks with no inherited provider homes, even under a parallel test harness.
+fn temporary_home(check: fn() -> Result<()>) -> Result<()> {
+    let thread = std::thread::current();
+    let name = thread.name().context("expected a named test")?;
+    if std::env::var("FACTORY_HOME_TEST").as_deref() == Ok(name) {
+        return check();
+    }
+    let home = tempfile::tempdir()?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .env_clear()
+        .env("FACTORY_HOME_TEST", name)
+        .env("HOME", home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", home.path())
+        .args(["--exact", name])
+        .output()?;
+    let log = String::from_utf8_lossy(&result.stdout);
+    ensure!(
+        result.status.success() && log.contains("1 passed"),
+        "{log} {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn github_requires_a_private_regular_file_before_invoking_gh() -> Result<()> {
+    temporary_home(check_github_files)
+}
+
+fn check_github_files() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir()?;
+    let store = Store::open_for_write(&root.path().join("factory.sqlite3"))?;
+    store.connection.execute_batch(
+        "INSERT INTO client_workspaces VALUES('a',NULL,0);
+      INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+      VALUES('a','one','w','one','/one','first',0);",
+    )?;
+    let dir = if cfg!(target_os = "macos") {
+        tempfile::tempdir()?
+    } else {
+        tempfile::tempdir_in("/var/tmp")?
+    };
+    let path = dir.path().canonicalize()?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    set_sign_in(&store, "a/one", path.to_str(), "operator")?;
+    let account = Account::for_space(&store, "a/one")?;
+    assert!(account.github_home().is_err());
+    let git_dir = root.path().join(".git");
+    std::fs::create_dir_all(git_dir.join("refs"))?;
+    std::fs::create_dir(git_dir.join("objects"))?;
+    std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n")?;
+    account.git_remote(root.path(), "/local/repo")?;
+    std::fs::write(
+        git_dir.join("config"),
+        "[url \"ssh://example.invalid/\"]\n insteadOf = /local/\n",
+    )?;
+    assert!(account.git_remote(root.path(), "/local/repo").is_err());
+    let gh = path.join("gh");
+    std::fs::create_dir(&gh)?;
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700))?;
+    let file = gh.join("hosts.yml");
+    symlink(root.path(), &file)?;
+    assert!(account.github_home().is_err());
+    std::fs::remove_file(&file)?;
+    std::fs::write(&file, "synthetic")?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+    assert!(account.github_home().is_err());
+    Ok(())
+}
+
+#[test]
+fn pauses_follow_the_folder_and_clearing_releases_held_runs() -> Result<()> {
+    temporary_home(check_folder_waits)
+}
+
+fn check_folder_waits() -> Result<()> {
+    use crate::{
+        provider::Adapter,
+        run::{RunStatus, TaskRef},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let dir = if cfg!(target_os = "macos") {
+        tempfile::tempdir()?
+    } else {
+        tempfile::tempdir_in("/var/tmp")?
+    };
+    let root = dir.path().canonicalize()?;
+    let store = Store::open_for_write(&root.join("state/factory.sqlite3"))?;
+    let db = &store.connection;
+    db.execute_batch(
+        "INSERT INTO client_workspaces VALUES('a',NULL,0);
+      INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+      VALUES('a','one','w','one','/one','first',0),('a','two','w','two','/two','second',0),
+            ('a','three','w','three','/three','third',0);",
+    )?;
+    let registry = crate::registry::Registry::default();
+    let entry = &registry.entries()[0];
+    let resolve = |key| Account::for_space(&store, key);
+    assert_eq!(entry.install(&resolve("a/one")?).account(), "codex");
+    for name in ["one", "two"] {
+        let path = root.join(name);
+        std::fs::create_dir(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+        set_sign_in(&store, &format!("a/{name}"), path.to_str(), "operator")?;
+    }
+    connect(
+        &store,
+        "a/three",
+        "a/one",
+        Some("uses API"),
+        false,
+        true,
+        "operator",
+    )?;
+    let mut definition: Value = serde_json::from_str(include_str!("../../docs/opencode.json"))?;
+    definition["executable"] = json!(root.join("absent-cli"));
+    let generic: crate::registry::Entry = serde_json::from_value(definition)?;
+    let account = resolve("a/one")?;
+    assert!(
+        account
+            .check_pair(
+                [&generic, &generic],
+                false,
+                &std::sync::atomic::AtomicBool::new(false)
+            )
+            .is_err()
+    );
+    let first = entry.install(&account);
+    let second = entry.install(&resolve("a/two")?);
+    let third = entry.install(&resolve("a/three")?);
+    let key = first.account();
+    assert_eq!(key, third.account());
+    assert_ne!(key, second.account());
+    assert_eq!(
+        Account::from_key(&store, key)?.folder(),
+        Some(root.join("one").as_path())
+    );
+    assert!(Account::from_key(&store, "codex")?.folder().is_none());
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.enqueue_run(
+        id,
+        "sample",
+        r#"{"spec":{"target":{"workspace":"w","project":"one"}}}"#,
+    )?;
+    store.dispatch_queued(id)?;
+    db.execute(
+        "INSERT INTO provider_waits(provider,since,selection,next_check,seconds)
+        VALUES(?1,10,'{}',0,60)",
+        [key],
+    )?;
+    store.hold_for_provider(id, key, "limited")?;
+    assert!(store.check_pause(third.account(), 0).is_err());
+    store.check_pause(second.account(), 0)?;
+    set_sign_in(&store, "a/one", None, "operator")?;
+    store.release_waits()?;
+    assert!(matches!(store.run(id)?.status, RunStatus::Registered));
+    assert!(Account::from_key(&store, key).is_err());
+    Ok(())
+}
+
+#[test]
+fn login_prepares_only_the_requested_private_directories() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let temp = tempfile::tempdir()?;
+    for (program, expected) in [
+        ("codex", &["codex"][..]),
+        ("claude", &["claude", "anthropic"][..]),
+        ("gh", &["gh"][..]),
+    ] {
+        let root = temp.path().join(format!("owner's files {program}"));
+        fs::create_dir(&root)?;
+        let command = sign_in::login(root.to_str().unwrap(), program);
+        let (mkdir, _) = command
+            .split_once(" && env ")
+            .context("missing setup step")?;
+        assert!(
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("HOME", temp.path())
+                .env("PATH", "/bin:/usr/bin")
+                .args(["-c", mkdir])
+                .status()?
+                .success()
+        );
+        for name in ["codex", "claude", "anthropic", "gh"] {
+            let path = root.join(name);
+            if expected.contains(&name) {
+                let meta = path.symlink_metadata()?;
+                assert!(meta.is_dir());
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+            } else {
+                assert!(!path.try_exists()?);
+            }
+        }
+    }
     Ok(())
 }

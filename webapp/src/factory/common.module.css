@@ -1,0 +1,61 @@
+.command {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 2px 2px 2px 12px;
+  border-radius: var(--bb-r-ctl);
+  background: var(--bb-surface-sunken);
+}
+
+.command code {
+  min-width: 0;
+  padding: 6px 0;
+  font-family: var(--bb-mono);
+  color: var(--bb-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fold {
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.fold summary {
+  cursor: pointer;
+  color: var(--bb-muted);
+}
+
+.options {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.options > li {
+  padding: 8px 0;
+  border-top: 1px solid var(--bb-rule);
+  overflow-wrap: anywhere;
+}
+
+.label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.reason {
+  margin: 2px 0 0;
+  color: var(--bb-good);
+}
+
+.says {
+  margin: 2px 0 0;
+  color: var(--bb-text);
+}

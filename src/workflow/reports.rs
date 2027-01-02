@@ -336,13 +336,13 @@ pub(super) fn dispatch(
     }
     let binding = store.issue_binding(run)?;
     let ready = tracker.ready_issue(issue, binding.as_deref(), None)?;
-    let providers = [author.provider(), critic.provider()];
+    let providers = [author.availability(), critic.availability()];
     if dispatch == Dispatch::Queue {
         if store.dispatch_queued_for(run, providers)? != ready.issue_id() {
             return Err(DitError::IssueIdentity.into());
         }
     } else {
-        store.check_providers_available(providers)?;
+        store.check_accounts(providers)?;
     }
     store.bind_issue(run, ready.issue_id())?;
     store.ensure_current(run)?;

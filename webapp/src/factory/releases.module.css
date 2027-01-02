@@ -1,0 +1,100 @@
+.heading {
+  margin: 12px 0 4px;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.strong,
+.line,
+.quiet {
+  margin: 0;
+}
+
+.strong {
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--bb-text);
+}
+
+.quiet {
+  color: var(--bb-muted);
+}
+
+.list,
+.gates {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gates li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.list > li {
+  padding: 6px 0;
+}
+
+.list > li + li {
+  border-top: 1px solid var(--bb-rule);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  align-items: start;
+  gap: 0 24px;
+}
+
+.columns > section {
+  min-width: 0;
+}
+
+.back {
+  margin-top: 4px;
+  padding: 0 12px 8px;
+  border-radius: var(--bb-r-ctl);
+  background: var(--bb-surface-sunken);
+}
+
+.pairs {
+  margin: 4px 0;
+}
+
+.pairs > div {
+  margin-top: 4px;
+}
+
+.pairs dt {
+  color: var(--bb-muted);
+}
+
+.pairs dd {
+  margin: 0;
+  color: var(--bb-ink);
+}
+
+.fold {
+  margin-top: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fold summary {
+  cursor: pointer;
+  color: var(--bb-muted);
+}

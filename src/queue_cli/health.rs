@@ -33,7 +33,7 @@ pub(super) fn choice(
             request
                 .shared
                 .as_ref()
-                .map(|s| s.open(task.tracker(), entry.run))
+                .map(|s| s.open(store, task.tracker(), entry.run))
                 .transpose()?
         } else {
             None

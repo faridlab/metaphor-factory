@@ -65,24 +65,28 @@
   color: var(--bb-muted);
 }
 
-.command {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 4px;
-  padding: 4px 4px 4px 12px;
-  border-radius: 10px;
-  background: var(--bb-surface-sunken);
+.question {
+  margin: 0;
+  font-weight: 600;
+  color: var(--bb-ink);
 }
 
-.command code {
-  min-width: 0;
-  padding: 6px 0;
-  font-family: var(--bb-mono);
-  color: var(--bb-ink);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.reply {
+  margin: 4px 0 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--bb-rule);
+  color: var(--bb-text);
+}
+
+.decider {
+  margin: 4px 0 0;
+  color: var(--bb-warn);
+}
+
+.stuck {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--bb-rule);
 }
 
 .links {

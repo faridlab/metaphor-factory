@@ -189,7 +189,7 @@ impl ChangeSets<'_> {
             && tree(&part.root, &facts.base)? != tree(&part.root, &facts.revision)?
         {
             ensure!(
-                !integration::observe(part, facts)?.merged,
+                !integration::observe(self.store, part, facts)?.merged,
                 "cannot replace merged part {project}"
             );
         }

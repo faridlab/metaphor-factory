@@ -509,7 +509,7 @@ Ctrl-C or a Factory safety stop ends the session. Restart the command for a fres
 
 After sign-in, append `app/` to the dashboard address to open the embedded app. The same session protects
 the [read-only JSON addresses](docs/console-data.md) under `api/v1/`. Without a server, use
-`console data decisions`, `console data now`, `console data work [--project NAME]` or `console data run ID`.
+`console data decisions`, `console data now`, `console data work [--project NAME] [--only waiting_on_you|held]` or `console data run ID`.
 
 ```sh
 metaphor-factory console

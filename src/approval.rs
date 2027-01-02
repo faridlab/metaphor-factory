@@ -488,6 +488,24 @@ impl Store {
         Ok(operator)
     }
 
+    /// Check only the stored checkout directory. Git verification still happens on approval.
+    ///
+    /// # Errors
+    /// Returns an error when the checkout record cannot be read.
+    pub fn approval_checkout_present(
+        &self,
+        run: RunId,
+        status: crate::run::RunStatus,
+    ) -> rusqlite::Result<bool> {
+        let sql = if status == crate::run::RunStatus::GateHeld {
+            "SELECT worktree FROM run_retention WHERE run_id=?1"
+        } else {
+            "SELECT worktree FROM reviews WHERE run_id=?1"
+        };
+        let path: String = self.connection.query_row(sql, [run.get()], |r| r.get(0))?;
+        Ok(Path::new(&path).is_dir())
+    }
+
     /// Check the recorded evidence for a local approval without a reading choice.
     ///
     /// # Errors

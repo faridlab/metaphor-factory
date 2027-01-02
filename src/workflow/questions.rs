@@ -210,7 +210,30 @@ pub struct Record {
     access: Option<&'static str>,
 }
 
+pub struct Batch {
+    pub questions: Vec<String>,
+    pub revision: String,
+    pub digest: String,
+    pub interactive: bool,
+    pub over_limit: bool,
+    pub available: bool,
+    pub answers: Vec<Answer>,
+}
+
+pub struct Answer {
+    pub number: usize,
+    pub text: String,
+    pub preferred: bool,
+}
+
 impl Record {
+    fn interactive(&self) -> bool {
+        self.request
+            .items()
+            .iter()
+            .any(|q| q.reason == Reason::ChangedScope)
+    }
+
     pub(super) fn hold(&self) -> WorkflowError {
         WorkflowError::NeedsInput {
             comment: self.comment(),
@@ -354,6 +377,110 @@ impl Store {
         Ok(self.questions(run)?.pop().filter(|q| q.answer.is_none()))
     }
 
+    fn answer_state(&self, run: RunId) -> anyhow::Result<&Path> {
+        self.ensure_current(run)?;
+        self.ensure_resources_released(run)?;
+        let state = self.state_dir()?;
+        ensure!(
+            !crate::isolation::Worker::record_path(state, run).try_exists()?,
+            "worker cleanup pending"
+        );
+        Ok(state)
+    }
+
+    fn check_answer(
+        &self,
+        run: RunId,
+        record: &Record,
+        expected: Option<(&str, &str)>,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            self.run(run)?.status == RunStatus::NeedsInput
+                && !record.wait.over_limit
+                && !self.cancel_requested(run)?
+                && expected.is_none_or(|(revision, digest)| record.wait.digest == digest
+                    && record.wait.revision == revision),
+            "question or revision is no longer available"
+        );
+        Ok(())
+    }
+
+    fn check_answer_checkpoint(&self, run: RunId, record: &Record) -> anyhow::Result<()> {
+        let current: bool = self.connection.query_row(
+            r#"SELECT EXISTS(SELECT 1 FROM run_questions
+            WHERE run_id=?1 AND digest=?2 AND answer IS NULL
+              AND attempt_id=(SELECT max(id) FROM attempts WHERE run_id=?1)
+              AND EXISTS(SELECT 1 FROM attempts WHERE id=run_questions.attempt_id AND role='implement' AND status='completed')
+              AND EXISTS(SELECT 1 FROM run_checkpoints WHERE run_id=?1 AND json_extract(inputs,'$."policy digest"')=?3
+                 AND json_extract(progress,'$[0].held_tree')=?4))"#,
+            params![run.get(), record.wait.digest, record.policy, record.tree],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            current,
+            "question no longer matches the execution checkpoint"
+        );
+        Ok(())
+    }
+
+    fn answer_source(&self, run: RunId) -> rusqlite::Result<String> {
+        self.connection.query_row(
+            r#"SELECT json_extract(inputs,'$."source worktree"') FROM run_checkpoints WHERE run_id=?1"#,
+            [run.get()],
+            |row| row.get(0),
+        )
+    }
+
+    /// Return the pending questions and the answers allowed by the recorded checkpoint.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable questions or a corrupt binding.
+    pub fn question_choices(&self, run: RunId) -> anyhow::Result<Option<Batch>> {
+        let Some(record) = self.pending_question(run)? else {
+            return Ok(None);
+        };
+        let available = self.answer_state(run).is_ok_and(|state| {
+            state.join(format!("worktrees/run-{}", run.get())).is_dir()
+                && state.join(format!("artifacts/run-{}", run.get())).is_dir()
+        }) && self.check_answer(run, &record, None).is_ok()
+            && Revision::try_from(record.wait.revision.clone()).is_ok()
+            && self
+                .answer_source(run)
+                .is_ok_and(|source| Path::new(&source).is_dir())
+            && self.check_answer_checkpoint(run, &record).is_ok();
+        let mut answers = Vec::new();
+        if available && let [question] = record.request.items() {
+            let scanner = Scanner::new(self.state_dir()?, &[]);
+            for (index, text) in question.options.iter().enumerate() {
+                let number = index + 1;
+                if scanner
+                    .check("operator decision", &record.choice(&[number])?)
+                    .is_ok()
+                {
+                    answers.push(Answer {
+                        number,
+                        text: text.clone(),
+                        preferred: number == question.recommendation,
+                    });
+                }
+            }
+        }
+        Ok(Some(Batch {
+            questions: record
+                .request
+                .items()
+                .iter()
+                .map(|q| q.text.clone())
+                .collect(),
+            interactive: record.interactive(),
+            revision: record.wait.revision,
+            digest: record.wait.digest,
+            over_limit: record.wait.over_limit,
+            available,
+            answers,
+        }))
+    }
+
     /// Release one batch for a fresh dispatch. Text answers cover the whole batch.
     ///
     /// # Errors
@@ -369,33 +496,15 @@ impl Store {
     ) -> anyhow::Result<()> {
         let _lease = self.lock_workflow(run)?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        self.ensure_current(run)?;
-        self.ensure_resources_released(run)?;
-        let state = self.state_dir()?;
-        ensure!(
-            !crate::isolation::Worker::record_path(state, run).try_exists()?,
-            "worker cleanup pending"
-        );
+        let state = self.answer_state(run)?;
         let scanner = Scanner::new(state, &[]);
         check_text(scanner, operator, 128)?;
         let operator = self.approval_operator(operator)?;
         let record = self
             .pending_question(run)?
             .ok_or_else(|| anyhow::anyhow!("no pending question"))?;
-        ensure!(
-            self.run(run)?.status == RunStatus::NeedsInput
-                && !record.wait.over_limit
-                && !self.cancel_requested(run)?
-                && record.wait.digest == expected
-                && record.wait.revision == revision.as_str(),
-            "question or revision is no longer available"
-        );
-        if record
-            .request
-            .items()
-            .iter()
-            .any(|q| q.reason == Reason::ChangedScope)
-        {
+        self.check_answer(run, &record, Some((revision.as_str(), expected)))?;
+        if record.interactive() {
             crate::safety::require_operator()?;
         }
         let answer = if let Some(answer) = text {
@@ -406,11 +515,7 @@ impl Store {
             record.choice(options)?
         };
         scanner.check("operator decision", &answer)?;
-        let source: String = tx.query_row(
-            r#"SELECT json_extract(inputs,'$."source worktree"') FROM run_checkpoints WHERE run_id=?1"#,
-            [run.get()],
-            |row| row.get(0),
-        )?;
+        let source = self.answer_source(run)?;
         crate::clean::held_work(
             self,
             run,
@@ -420,17 +525,12 @@ impl Store {
         )?;
         let checkout = state.join(format!("worktrees/run-{}", run.get()));
         verify_held(&checkout, revision, &record.tree)?;
-        let updated = tx.execute("UPDATE run_questions SET operator=?3,answer=?4,answered_at=CURRENT_TIMESTAMP
-            WHERE run_id=?1 AND digest=?2 AND answer IS NULL
-              AND attempt_id=(SELECT max(id) FROM attempts WHERE run_id=?1)
-              AND EXISTS(SELECT 1 FROM attempts WHERE id=run_questions.attempt_id AND role='implement' AND status='completed')
-              AND EXISTS(SELECT 1 FROM run_checkpoints WHERE run_id=?1 AND json_extract(inputs,'$.\"policy digest\"')=?5
-                 AND json_extract(progress,'$[0].held_tree')=?6)",
-            params![run.get(),expected,operator,answer,record.policy,record.tree])?;
-        ensure!(
-            updated == 1,
-            "question no longer matches the execution checkpoint"
-        );
+        self.check_answer_checkpoint(run, &record)?;
+        tx.execute(
+            "UPDATE run_questions SET operator=?3,answer=?4,answered_at=CURRENT_TIMESTAMP
+            WHERE run_id=?1 AND digest=?2",
+            params![run.get(), expected, operator, answer],
+        )?;
         self.restart_dispatch(run)?;
         crate::history::append(
             &tx,

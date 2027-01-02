@@ -73,7 +73,7 @@ impl ChangeSets<'_> {
         let mut target = None;
         let (state, message) = match facts.filter(|_| inspect) {
             None => ("unknown", "The target has not been checked.".to_owned()),
-            Some(review) => match integration::observe(part, review) {
+            Some(review) => match integration::observe(self.store, part, review) {
                 Err(error) => ("unknown", format!("Cannot read the target: {error}.")),
                 Ok(seen) => {
                     target = Some(seen.commit.clone());

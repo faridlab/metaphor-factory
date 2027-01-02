@@ -12,6 +12,7 @@ use crate::{
 };
 
 pub(super) struct Client<'a> {
+    account: &'a crate::spaces::Account,
     pub(super) start: Instant,
     timeout: Duration,
     cancel: &'a AtomicBool,
@@ -20,8 +21,13 @@ pub(super) struct Client<'a> {
 }
 
 impl<'a> Client<'a> {
-    pub(super) fn new(timeout: Duration, cancel: &'a AtomicBool) -> Self {
+    pub(super) fn new(
+        timeout: Duration,
+        cancel: &'a AtomicBool,
+        account: &'a crate::spaces::Account,
+    ) -> Self {
         Self {
+            account,
             start: Instant::now(),
             timeout,
             cancel,
@@ -63,6 +69,9 @@ impl<'a> Client<'a> {
                 self.backoff()?;
             }
             let mut command = provider_process("gh", &["GH_CONFIG_DIR"]);
+            self.account
+                .gh(&mut command)
+                .map_err(|_| Problem::Connection)?;
             command
                 .current_dir("/")
                 .env("GH_PROMPT_DISABLED", "1")

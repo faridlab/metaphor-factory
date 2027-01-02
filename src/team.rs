@@ -286,6 +286,15 @@ pub struct Counts {
     pub by_kind: BTreeMap<String, u32>,
     pub by_settlement: BTreeMap<String, u32>,
     pub open_disagreements: u32,
+    #[serde(skip)]
+    open: std::collections::BTreeSet<String>,
+}
+
+impl Counts {
+    #[must_use]
+    pub fn disputed(&self, id: &str) -> bool {
+        self.open.contains(&format!("finding:{id}"))
+    }
 }
 
 pub(crate) fn counts(
@@ -313,6 +322,7 @@ pub(crate) fn counts(
         *counts.by_kind.entry(kind).or_default() += 1;
     }
     counts.open_disagreements = u32::try_from(open.len()).unwrap_or(u32::MAX);
+    counts.open = open;
     Ok((!counts.by_kind.is_empty()).then_some(counts))
 }
 

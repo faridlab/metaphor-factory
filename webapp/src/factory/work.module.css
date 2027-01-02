@@ -27,22 +27,19 @@
   opacity: 0.5;
 }
 
-/* Columns side by side; when six do not fit, the board scrolls, not the page. */
+/* As many columns as fit at a width where a card's lines still read; the rest go on the next row. */
 .board {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(146px, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   align-items: start;
   gap: 8px;
-  overflow-x: auto;
 }
 
-@container (max-width: 600px) {
-  .board {
-    grid-auto-flow: row;
-    grid-auto-columns: auto;
-    grid-template-columns: minmax(0, 1fr);
-  }
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 24px;
 }
 
 .column {
@@ -108,6 +105,15 @@
   gap: 4px;
   margin-top: 4px;
   color: var(--bb-warn);
+}
+
+.bad {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 4px;
+  color: var(--bb-bad);
 }
 
 .quiet {
