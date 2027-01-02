@@ -70,7 +70,7 @@
 .name {
   flex: 1;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

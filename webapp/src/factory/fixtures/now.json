@@ -44,6 +44,12 @@
             "high_seconds": 2700,
             "runs_compared": 12
           },
+          "active_seconds": 1980,
+          "remaining": {
+            "low_seconds": 300,
+            "high_seconds": 900,
+            "runs_compared": 12
+          },
           "cost": {
             "usd": 1.18,
             "calls_with_cost": 6,
@@ -76,6 +82,8 @@
           "started_at": "2027-01-02T03:50:00Z",
           "in_step_seconds": 95,
           "estimate": null,
+          "active_seconds": null,
+          "remaining": null,
           "cost": {
             "usd": null,
             "calls_with_cost": 0,

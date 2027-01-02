@@ -18,6 +18,9 @@ export interface ToastMessage {
 
 interface ToastState {
   toasts: ToastMessage[];
+  /** The newest toast while it is up: what the page's live region says (`ToastHost`). An older toast still on
+   *  screen is never said again when a newer one goes first. */
+  said: ToastMessage | null;
   /** `long` keeps a plain confirmation up as long as one with an action: for a line carrying a value to copy. */
   toast: (text: string, action?: ToastMessage["action"], options?: { long?: boolean }) => void;
   dismissToast: (id: number) => void;
@@ -32,9 +35,11 @@ const ACTION_TOAST_MS = 12000;
 
 export const useToasts = create<ToastState>((set, get) => ({
   toasts: [],
+  said: null,
   toast: (text, action, options) => {
     const id = ++toastSeq;
-    set((s) => ({ toasts: [...s.toasts, { id, text, action }] }));
+    const raised = { id, text, action };
+    set((s) => ({ toasts: [...s.toasts, raised], said: raised }));
     // Auto-dismiss, but only if nothing else already cleared it.
     setTimeout(
       () => {
@@ -43,7 +48,11 @@ export const useToasts = create<ToastState>((set, get) => ({
       action || options?.long ? ACTION_TOAST_MS : TOAST_MS,
     );
   },
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  dismissToast: (id) =>
+    set((s) => ({
+      toasts: s.toasts.filter((t) => t.id !== id),
+      said: s.said?.id === id ? null : s.said,
+    })),
 }));
 
 /** Raise a toast. Stable across renders. */

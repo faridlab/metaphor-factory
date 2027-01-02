@@ -32,6 +32,12 @@ nothing is filtered by module. See [transport-adapters](transport-adapters.md)).
 
 A resource is in **one** app: when two apps list a key, the first listed owns it.
 
+### Screens at any address (`to`)
+
+A screen of the product's own does not have to live under its app's id. The open app is the one the address starts
+with; on any other address it is the app whose item's `to` is that address or a path above it (the longest wins,
+`appOfPath`), so the rail and the sidebar show where the person is. `/` is home and belongs to no app.
+
 ### Items that only some installations have (`when`)
 
 An item may carry `when: () => boolean`, read every time the menu is drawn (the sidebar, the rail, an app's

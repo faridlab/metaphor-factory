@@ -759,7 +759,7 @@ export function PhoneBarButton({
   return (
     <Button
       variant={active ? "light" : "default"}
-      h={36}
+      h="var(--bb-button-height)"
       radius="md"
       fw={500}
       fz={13}

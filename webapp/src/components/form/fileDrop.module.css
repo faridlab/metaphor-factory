@@ -8,7 +8,7 @@
 }
 
 .label {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
   color: var(--bb-ink);
 }
@@ -64,7 +64,7 @@
 }
 
 .prompt {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
   color: var(--bb-ink);
 }
@@ -92,7 +92,7 @@
 }
 
 .name {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
   color: var(--bb-ink);
   overflow: hidden;

@@ -41,6 +41,7 @@ import { session } from "@/lib/api/adapters";
 import { CACHE_BUSTER, CACHE_MAX_AGE } from "@/lib/query/persister";
 
 let accessToken: string | null = null;
+let cleared = 0;
 
 /** Where earlier builds kept the refresh token; only ever deleted now. */
 const REFRESH_KEY = "backbone.refresh";
@@ -98,6 +99,10 @@ safeRemove("localStorage", REFRESH_KEY);
 export const tokenStore = {
   getAccess(): string | null {
     return accessToken ?? (keepsToken ? safeGet("localStorage", ACCESS_KEY) : null);
+  },
+  /** How often the local session has ended in this tab, for work that began before it did. */
+  timesCleared(): number {
+    return cleared;
   },
   set(access: string) {
     accessToken = access;
@@ -183,6 +188,7 @@ export const tokenStore = {
    *  a key written under an earlier storage split can't linger. The cookie is
    *  the service's to clear (POST /auth/logout). */
   clear() {
+    cleared += 1;
     accessToken = null;
     safeRemove("localStorage", ACCESS_KEY);
     safeRemove(PROFILE_STORE, USER_KEY);

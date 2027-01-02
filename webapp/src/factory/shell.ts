@@ -4,10 +4,11 @@ import {
   IconLayoutKanban,
   IconRoute,
 } from "@tabler/icons-react";
+import { setSuppliedSession } from "@/auth/suppliedSession";
 import { type MenuDefinition, setMenu } from "@/menu";
 import { setLayout } from "@/shell/layout";
 import { setHomeEntry, setProductMark } from "@/shell/mark";
-import { setLanguageChoice } from "@/shell/menus";
+import { setInboxChoice, setLanguageChoice, setLogoutChoice } from "@/shell/menus";
 
 /**
  * The menu. "Needs you" is the home screen, which the shell lists above every app; the other screens of the
@@ -36,6 +37,12 @@ export const MENU: MenuDefinition = {
 
 /** Fill the shared shell's extension points. Called once, before the first render. */
 export function setUpShell(): void {
+  // The program has signed the person in before the page loads and refuses what they may not see, so the page has no
+  // sign-in of its own. The person's name and role arrive later, with the data, and the session is read only once at
+  // startup: the shell shows them as not known.
+  setSuppliedSession({ permissions: ["*"] });
+  setLogoutChoice(false);
+  setInboxChoice(false);
   setMenu(MENU);
   // The sidebar lists every screen whatever the address, so all four pages are always in sight.
   setLayout("rail-full");

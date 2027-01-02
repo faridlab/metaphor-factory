@@ -2,9 +2,12 @@
 
 > **In Metaphor Factory this folder is a copy of the skeleton.** The Factory's own page is `src/factory/`, built by
 > `vite.factory.config.ts` into `page/`, which is committed: run `scripts/page.sh` after a change and commit both.
-> The copy was taken from the public copy in the Orcargo repository at commit
-> `4efde0be111283a783e110050852df8e78056335`. Change the rest only to take over a newer public copy, and keep
-> product names out. "This repo" below means the skeleton.
+> The copy was taken from `https://github.com/faridlab/backbone-webapp` at commit
+> `4e24fa9174bc5d904eedccb2d2364dc3dc2198d4`, without its GitHub workflows. This repository is public, so the names
+> of people and products and one private path were replaced in comments, documents and test data; no code changed.
+> Besides that, the Factory's own additions are the package name, the `dev:page` and `build:page` scripts and the
+> `!page` entry of `biome.json`. Change the rest only to take over a newer skeleton, and keep product names out.
+> "This repo" below means the skeleton.
 
 Behavior rules for working in this repo. Lean and prescriptive. Read it fully
 before changing code. Depth lives in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
@@ -32,7 +35,8 @@ client-regen scripts and sidebar taxonomy also belong in the product repo, never
 
 ### 1.1 One skeleton, shared by every webapp (MUST)
 
-This repo is **upstream of every webapp cloned from it** (a product repo). They all share one engine, one component library and one set of
+This repo is **upstream of every webapp cloned from it** (the product repos).
+They all share one engine, one component library and one set of
 features. The skeleton's own layout and design are the **default**, not a uniform look every clone must
 wear: a product that brings a different layout or design gets it, through tokens or composition. Every
 product's use cases should leave this repo richer. A clone takes updates with
@@ -41,7 +45,7 @@ product's use cases should leave this repo richer. A clone takes updates with
 - **Everything generic lives here**: the CRUD engine, the datatable, the shell and layout, components,
   design tokens and theme, hooks, transport adapters, and the tests of all of them. A clone never keeps a
   generic change of its own.
-- **A change or idea that starts in a clone comes here.** Port it as a PR on the skeleton,
+- **A change or idea that starts in a clone comes here.** Port it as a PR on `faridlab/backbone-webapp`,
   with tests on the shared fixtures (`src/test/fixtures.ts`, never a product's entities), merge it, and the
   clone merges `main` and drops its own copy. A fix found downstream is fixed here first.
 - **Stay product-neutral.** No product names, business words, endpoints, branding or menu here. Where a
@@ -65,7 +69,7 @@ product's use cases should leave this repo richer. A clone takes updates with
 
 > Full picture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). New here? Start at the
 > **docs hub → [`docs/README.md`](docs/README.md)** (onboarding paths + "I want to X → read this").
-> Pointing the admin at Backbone or salt (`VITE_API_FLAVOR`) → [`docs/reference/transport-adapters.md`](docs/reference/transport-adapters.md).
+> Pointing the admin at Backbone or Logia (`VITE_API_FLAVOR`) → [`docs/reference/transport-adapters.md`](docs/reference/transport-adapters.md).
 > Giving the engine your menu (`setMenu`) → [`docs/reference/menu-registry.md`](docs/reference/menu-registry.md).
 > Words, names and the language (`t`, `setLocale`, `setResourceLabels`, `fieldLabels`, `valueLabels`) → [`docs/reference/i18n.md`](docs/reference/i18n.md).
 > Light, dark and the device's own look; colours are tokens with a dark value (`setAppearanceChoice`, `tokens.css`) → [`docs/reference/appearance.md`](docs/reference/appearance.md).

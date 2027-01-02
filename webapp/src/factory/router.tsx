@@ -6,8 +6,10 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { AppLayout } from "@/components/AppLayout";
+import { FactoryNow } from "./FactoryNow";
 import { NeedsYou } from "./NeedsYou";
-import { NotBuilt } from "./NotBuilt";
+import { OneRun } from "./OneRun";
+import { Work } from "./Work";
 
 /** Where the program serves the page; the development server uses the same. */
 export const BASE_PATH = "/app";
@@ -18,9 +20,9 @@ export function buildRouter(history?: RouterHistory) {
     createRoute({ getParentRoute: () => root, path, component });
   const routes = [
     page("/", NeedsYou),
-    page("/now", () => <NotBuilt title="Factory now" />),
-    page("/work", () => <NotBuilt title="Work" />),
-    page("/run", () => <NotBuilt title="One run" />),
+    page("/now", FactoryNow),
+    page("/work", Work),
+    page("/run", OneRun),
     // The rail's button for the app leads here.
     createRoute({
       getParentRoute: () => root,

@@ -1,6 +1,8 @@
-import { Button } from "@mantine/core";
+import { Button, TextInput } from "@mantine/core";
 import { useState } from "react";
 import { MinorMoneyInput } from "@/components/form/MinorMoneyInput";
+import { RecommendedChoice } from "@/components/form/RecommendedChoice";
+import { SuggestedValues } from "@/components/form/SuggestedValues";
 import { Card } from "@/components/page/Card";
 import { Lock, Locked } from "@/components/page/Locked";
 import { Page } from "@/components/page/Page";
@@ -72,16 +74,65 @@ const grouped: TimelineItem[] = [
   ),
 ];
 
+const deliveries = [
+  { value: "today", label: "Send today", description: "Arrives this evening" },
+  { value: "tomorrow", label: "Send tomorrow", description: "Arrives by noon" },
+  { value: "hold", label: "Hold until asked", description: "Nothing is sent yet" },
+];
+
 export function PartsScreen({ role = "member" }: { role?: "member" | "owner" }) {
   const [fee, setFee] = useState<number | null>(1_500_000);
   const [price, setPrice] = useState<number | null>(1250);
   const [euro, setEuro] = useState<number | null>(123_450);
   const [capped, setCapped] = useState<number | null>(25_000);
   const [rupiah, setRupiah] = useState<number | null>(19_600_050);
+  const [delivery, setDelivery] = useState<string | null>(null);
+  const [note, setNote] = useState("");
   const owner = role === "owner";
 
   return (
-    <Page title="Parts" sub="Timeline, lock and minor-unit money" width="wide">
+    <Page
+      title="Parts"
+      sub="Choices, suggestions, timeline, lock and minor-unit money"
+      width="wide"
+    >
+      <Card
+        title="Recommended choice"
+        description="One option marked with why; the person still picks. Below it, the read-only form"
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <RecommendedChoice
+            label="How should the parcel be sent?"
+            options={deliveries}
+            recommended="today"
+            reason="The courier is nearby and the price is the same."
+            value={delivery}
+            onChange={setDelivery}
+          />
+          <RecommendedChoice
+            label="How the last parcel was sent"
+            options={deliveries}
+            recommended="today"
+            reason="The courier is nearby and the price is the same."
+            value="tomorrow"
+            readOnly
+            row
+          />
+        </div>
+      </Card>
+
+      <Card title="Suggested values" description="Under any text input; typing still works">
+        <TextInput
+          label="Note for the courier"
+          value={note}
+          onChange={(e) => setNote(e.currentTarget.value)}
+        />
+        <SuggestedValues
+          values={["Leave it at the front desk", "Call on arrival", "Fragile"]}
+          onPick={setNote}
+        />
+      </Card>
+
       <Card
         title="Timeline"
         description="Grouped by day, with a dotted thread, states, actor and amount"

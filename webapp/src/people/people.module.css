@@ -43,7 +43,7 @@
   flex-wrap: wrap;
   gap: 6px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   color: var(--bb-text);
   overflow-wrap: anywhere;
 }
@@ -143,7 +143,7 @@
 }
 
 .roleOptionName {
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 600;
   color: var(--bb-text);
 }

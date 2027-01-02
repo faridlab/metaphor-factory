@@ -28,6 +28,7 @@ import { appGroupName, productMark } from "@/shell/mark";
 import {
   appearanceChoiceOn,
   languageChoiceOn,
+  logoutChoiceOn,
   logoutConfirmOn,
   type ShellMenuEntry,
   userMenu,
@@ -215,7 +216,7 @@ function ProductTile({ active, tooltip = true }: { active: boolean; tooltip?: bo
 
 /**
  * The person: their avatar opens a menu that names them, then the product's entries (or, without any, their
- * own account screen), and ends with Log out.
+ * own account screen), and ends with Log out, where it is offered (`setLogoutChoice`).
  *
  * `placement` is where the button stands: at the rail's foot (`rail`, the avatar alone, the menu opening beside
  * it) or at the end of a header bar (`header`, the avatar with the person's name and the workspace under it, the
@@ -236,14 +237,16 @@ export function UserMenu({
   // With a current workspace, the header names it rather than the product.
   const workspaceName = useWorkspaceName();
   useAppearance(); // the ticked look in the menu follows a pick
-  const name = user?.name ?? t("shell.user.account");
+  // A name that is not known is said as "Account", and the avatar shows its own neutral mark, never initials of it.
+  const name = user?.name?.trim() || t("shell.user.account");
+  const initials = user?.name?.trim() ? initialsOf(user.name) : undefined;
   const productEntries = bare ? [] : userMenu();
   // The product's own screen for the person, else their record in a resource named `user`, else none.
   const userApp = appOfKey("user");
   const accountTo = bare
     ? focusAccountPath(user?.roles)
     : (accountPath() ??
-      (user && userApp ? paths.record(userApp.id, "user", String(user.id)) : null));
+      (user?.id && userApp ? paths.record(userApp.id, "user", String(user.id)) : null));
   const own: ShellMenuEntry[] =
     productEntries.length > 0
       ? productEntries
@@ -266,6 +269,7 @@ export function UserMenu({
       ? [...switcher, { key: "bb-workspace-split", divider: true }, ...mine]
       : [...switcher, ...mine];
 
+  const canLogOut = logoutChoiceOn();
   const header = placement === "header";
   const look = userMenuLookOf();
   const badge = user
@@ -293,7 +297,7 @@ export function UserMenu({
               fw={600}
               classNames={{ placeholder: s.personAvatar }}
             >
-              {initialsOf(user?.name)}
+              {initials}
             </Avatar>
             <span className={s.personText}>
               <span className={s.personName}>{name}</span>
@@ -303,7 +307,7 @@ export function UserMenu({
         ) : (
           <UnstyledButton aria-label={name} title={name} className={s.railBtn}>
             <Avatar size={30} radius="xl" color="blue" variant="light" fz={11} fw={600}>
-              {initialsOf(user?.name)}
+              {initials}
             </Avatar>
           </UnstyledButton>
         )}
@@ -319,15 +323,15 @@ export function UserMenu({
               classNames={{ placeholder: s.personAvatar }}
               className={s.menuHeadAvatar}
             >
-              {initialsOf(user?.name)}
+              {initials}
             </Avatar>
           ) : (
             <Avatar size={32} radius="xl" color="blue" variant="light" fz={12} fw={600}>
-              {initialsOf(user?.name)}
+              {initials}
             </Avatar>
           )}
           <div style={{ minWidth: 0 }}>
-            <Text fz={14} fw={600} truncate>
+            <Text fz="var(--bb-font-size)" fw={600} truncate>
               {name}
             </Text>
             {user?.email ? (
@@ -338,26 +342,28 @@ export function UserMenu({
             {badge ? <span className={s.menuBadge}>{badge}</span> : null}
           </div>
         </div>
-        <Menu.Divider />
+        {entries.length > 0 || canLogOut ? <Menu.Divider /> : null}
         <ShellMenuEntries entries={entries} />
-        {entries.length > 0 ? <Menu.Divider /> : null}
-        <Menu.Item
-          color={look.logout === "danger" ? "red" : undefined}
-          leftSection={<IconLogout size={16} stroke={1.5} />}
-          onClick={() =>
-            logoutConfirmOn()
-              ? modals.openConfirmModal({
-                  title: t("shell.user.logoutConfirm.title"),
-                  children: <Text size="sm">{t("shell.user.logoutConfirm.body")}</Text>,
-                  labels: { confirm: t("shell.user.logout"), cancel: t("common.cancel") },
-                  confirmProps: { color: "red" },
-                  onConfirm: () => void logout(),
-                })
-              : logout()
-          }
-        >
-          {t("shell.user.logout")}
-        </Menu.Item>
+        {canLogOut && entries.length > 0 ? <Menu.Divider /> : null}
+        {canLogOut ? (
+          <Menu.Item
+            color={look.logout === "danger" ? "red" : undefined}
+            leftSection={<IconLogout size={16} stroke={1.5} />}
+            onClick={() =>
+              logoutConfirmOn()
+                ? modals.openConfirmModal({
+                    title: t("shell.user.logoutConfirm.title"),
+                    children: <Text size="sm">{t("shell.user.logoutConfirm.body")}</Text>,
+                    labels: { confirm: t("shell.user.logout"), cancel: t("common.cancel") },
+                    confirmProps: { color: "red" },
+                    onConfirm: () => void logout(),
+                  })
+                : logout()
+            }
+          >
+            {t("shell.user.logout")}
+          </Menu.Item>
+        ) : null}
       </Menu.Dropdown>
     </Menu>
   );

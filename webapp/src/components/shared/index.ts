@@ -90,6 +90,11 @@ export {
 } from "../form/MinorMoneyInput";
 export { MoneyInput, type MoneyInputProps, roundTo } from "../form/MoneyInput";
 export { NumberWithUnit, type NumberWithUnitProps } from "../form/NumberWithUnit";
+export {
+  type ChoiceOption,
+  RecommendedChoice,
+  type RecommendedChoiceProps,
+} from "../form/RecommendedChoice";
 export { RemoveButton } from "../form/RemoveButton";
 export {
   blankRow,
@@ -103,6 +108,7 @@ export {
 } from "../form/RowsEditor";
 export { canScanCodes, ScanCodeButton } from "../form/ScanCodeButton";
 export { type Slot, SlotPicker } from "../form/SlotPicker";
+export { SuggestedValues } from "../form/SuggestedValues";
 export { toggleWeekday, WEEKDAYS, WeekdayPicker, weekdayName } from "../form/WeekdayPicker";
 export { Composer, ComposerTool, type Suggestion, SuggestionList } from "../inbox/Composer";
 export {

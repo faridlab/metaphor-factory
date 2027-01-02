@@ -13,6 +13,7 @@
       "!**/*.md",
       "!**/src/generated",
       "!**/dist",
+      "!**/public/brand",
       "!page",
       "!**/node_modules",
       "!**/graphify-out"

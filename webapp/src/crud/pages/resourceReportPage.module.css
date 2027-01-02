@@ -26,7 +26,7 @@
 
 .figureLabel {
   color: var(--bb-muted);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
 }
 
 .figureValue {
@@ -101,6 +101,6 @@
   align-items: center;
   align-self: flex-start;
   gap: 6px;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   font-weight: 500;
 }

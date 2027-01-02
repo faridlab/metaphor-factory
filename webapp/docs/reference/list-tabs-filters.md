@@ -186,7 +186,7 @@ takes a column's filter or sort back out with a `columns` override:
 export const columns = [{ field: "orders_count", filterable: false, sortable: false }];
 ```
 
-Some services refuse a filter they were not told about (answering 400 `invalid_query`) instead of ignoring
+Some services refuse a filter they were not told about (Logia answers 400 `invalid_query`) instead of ignoring
 it. A webapp on one of them asks, once at startup, for header filters only where a resource names them; the
 named filters in the toolbar keep doing the filtering:
 

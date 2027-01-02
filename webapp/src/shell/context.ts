@@ -2,7 +2,7 @@ import { useLocation } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { type LiveResource, useLiveResource } from "@/data/live";
 import type { ResourceDef } from "@/data/types";
-import { findApp, type MenuApp } from "@/menu";
+import { appOfPath, findApp, type MenuApp } from "@/menu";
 
 /**
  * Where the user currently is, derived from the URL.
@@ -12,12 +12,14 @@ import { findApp, type MenuApp } from "@/menu";
  * of truth, with no context provider to keep in sync with navigation.
  *
  * The path is `/<app>[/<resource>[/<record> | new | import | export]]`, where `<app>`
- * is a menu app id (`@/menu`) and `<resource>` a CRUD registry key.
+ * is a menu app id (`@/menu`) and `<resource>` a CRUD registry key. A screen of the product's own may live at any
+ * address; it belongs to the app whose menu item names it (`MenuItem.to`).
  */
 export interface AppContext {
   /** The app being viewed, or null outside any app (home, sign-in, unknown). */
   app: MenuApp | null;
-  /** The app id, or "" outside an app. */
+  /** The app id, or "" outside an app. On a screen of the product's own whose address does not start with an app's
+   *  id, the app that lists it. */
   appId: string;
   /** The resource in view, described the way the screens expect (schema-derived). */
   resource: ResourceDef | null;
@@ -48,10 +50,11 @@ export function parsePath(pathname: string): PathContext {
   const app = parts[0] ? findApp(parts[0]) : undefined;
 
   // Outside an app: /, /login, or a first segment the menu does not declare. This is why an
-  // app id may not collide with a product page: the page would win and the app go unreachable.
+  // app id may not collide with a product page: the page would win and the app go unreachable. A screen an app's
+  // menu lists elsewhere still names that app, so the rail and the sidebar show where the person is.
   if (!app) {
     return {
-      appId: "",
+      appId: appOfPath(pathname)?.id ?? "",
       resourceId: null,
       recordId: null,
       page: parts[0] ?? "",

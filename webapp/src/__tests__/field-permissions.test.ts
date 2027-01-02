@@ -87,7 +87,7 @@ describe("callerHolds wildcard semantics", () => {
     expect(callerHolds("worker:read_confidential")).toBe(false);
   });
 
-  it("holds exactly the listed permissions, a raw backend spelling among them", () => {
+  it("holds exactly the listed permissions, a raw Logia spelling among them", () => {
     setCallerGrants({
       roles: ["staff"],
       permissions: new Set(["worker:read", "commerce.orders.ship"]),

@@ -57,8 +57,10 @@ export function DateTimeInput({
 }: DateTimeInputProps) {
   const t = useT();
   const zone = getTimezone();
-  const label = zoneLabel(zone);
   const shown = toZonedPicker(value);
+  // The zone's name at the time shown, not at today's date: a zone with summer time has two names a year.
+  const held = shown && value ? new Date(value) : undefined;
+  const label = zoneLabel(zone, held);
   // The clear button and the zone label share the right of the field.
   const withClear = clearable && !!shown && !rest.disabled && !rest.readOnly;
   return (

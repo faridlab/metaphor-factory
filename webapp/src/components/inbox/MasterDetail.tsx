@@ -134,7 +134,7 @@ export function MasterDetail({
       aria-label={contextTitle}
     >
       <div className={s.paneHead}>
-        <Text fw={600} fz={14} c="var(--bb-ink)" truncate>
+        <Text fw={600} fz="var(--bb-font-size)" c="var(--bb-ink)" truncate>
           {contextTitle}
         </Text>
         <ActionIcon
@@ -245,7 +245,7 @@ export function PaneTitle({
     <div className={s.title}>
       {lead}
       <div className={s.titleText}>
-        <Text fw={600} fz={14} c="var(--bb-ink)" truncate>
+        <Text fw={600} fz="var(--bb-font-size)" c="var(--bb-ink)" truncate>
           {title}
         </Text>
         {status ? (

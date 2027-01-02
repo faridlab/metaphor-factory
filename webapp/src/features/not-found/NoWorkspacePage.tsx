@@ -6,6 +6,7 @@ import { LoadError } from "@/components/LoadError";
 import { RoutePending } from "@/components/page/RoutePending";
 import { StateArt } from "@/components/stateArt";
 import { useT } from "@/lib/i18n";
+import { logoutChoiceOn } from "@/shell/menus";
 import classes from "./NotFoundPage.module.css";
 
 /**
@@ -29,9 +30,11 @@ export function NoWorkspacePage() {
           onRetry={() => void retryWorkspaces()}
           style={{ maxWidth: 480, width: "100%" }}
         />
-        <Button variant="default" onClick={() => void logout()}>
-          {t("shell.noMember.signOut")}
-        </Button>
+        {logoutChoiceOn() ? (
+          <Button variant="default" onClick={() => void logout()}>
+            {t("shell.noMember.signOut")}
+          </Button>
+        ) : null}
       </Stack>
     );
   }
@@ -53,7 +56,9 @@ export function NoWorkspacePage() {
         </Title>
         <Text className={classes.description}>{t("shell.workspace.noneBody")}</Text>
         <Group gap={8} justify="center">
-          <Button onClick={() => void logout()}>{t("shell.noMember.signOut")}</Button>
+          {logoutChoiceOn() ? (
+            <Button onClick={() => void logout()}>{t("shell.noMember.signOut")}</Button>
+          ) : null}
         </Group>
       </Stack>
     );
