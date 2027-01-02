@@ -18,6 +18,8 @@ pub(crate) struct Reading {
     pub health: Health,
     pub failures: BTreeMap<String, Value>,
     pub unknown: Vec<String>,
+    #[serde(skip)]
+    pub passed: Vec<String>,
 }
 
 impl Reading {
@@ -80,7 +82,17 @@ fn join(signals: &mut Signals, reading: &Reading, now: i64) {
 }
 
 #[derive(Deserialize, Serialize)]
+struct Tally {
+    first: i64,
+    last: Option<i64>,
+    passed: u64,
+    unknown: u64,
+}
+
+#[derive(Deserialize, Serialize)]
 pub(super) struct Incident {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checks: Option<BTreeMap<String, Tally>>,
     pub started_at: i64,
     pub opened_at: i64,
     pub recovered_at: Option<i64>,
@@ -89,6 +101,28 @@ pub(super) struct Incident {
     pub last_return_at: Option<i64>,
     pub signals: Signals,
     settling: i64,
+}
+
+impl Incident {
+    fn count_checks(&mut self, reading: &Reading, now: i64) {
+        let checks = self.checks.get_or_insert_with(BTreeMap::new);
+        let empty = || Tally {
+            first: now,
+            last: None,
+            passed: 0,
+            unknown: 0,
+        };
+        for name in &reading.passed {
+            let tally = checks.entry(name.clone()).or_insert_with(empty);
+            tally.passed += 1;
+            tally.last = Some(now);
+        }
+        for name in &reading.unknown {
+            if name.starts_with("check:") {
+                checks.entry(name.clone()).or_insert_with(empty).unknown += 1;
+            }
+        }
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -185,10 +219,14 @@ impl State {
                         recovered_at: None,
                         returns: 0,
                         last_return_at: None,
+                        checks: None,
                         signals: std::mem::take(&mut self.pending),
                         settling: 0,
                     });
                 }
+            }
+            if let Some(issue) = &mut self.incident {
+                issue.count_checks(reading, now);
             }
         }
         if reading.health != Health::Healthy {

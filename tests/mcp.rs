@@ -274,6 +274,13 @@ fn invalid_messages_do_not_desynchronize_the_stream() -> Result<()> {
     Ok(())
 }
 
+fn neighbour_incident(db: &Connection) -> Result<()> {
+    db.execute_batch(r#"INSERT INTO incidents(target,production,tracker,marker,details,deployment,work)
+        VALUES('neighbour',1,'demo','other','{"started_at":1,"signals":{"alert:capacity":{"count":1,"last":1}},"checks":{}}','{}',
+            '{"explanation":{"likely_cause":"neighbour timeout"}}');"#)?;
+    Ok(())
+}
+
 #[test]
 fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -281,6 +288,7 @@ fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
     db.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(4) UNION ALL SELECT n+1 FROM ids WHERE n<18)
         INSERT INTO runs SELECT n,'hidden',n,'registered' FROM ids;
         INSERT INTO run_controls(run_id,workspace,project) SELECT id,'studio','app' FROM runs WHERE id>3;")?;
+    neighbour_incident(&db)?;
     let mut server = Server::start(&mut command(dir.path()), ONE)?;
     for name in [
         "list_runs",
@@ -296,6 +304,8 @@ fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
             "studio",
             "hidden",
             "other_work",
+            "neighbour",
+            "alert:capacity",
             "not_shown",
             "by_model",
             "by_role",
@@ -654,7 +664,11 @@ fn draft_loops_are_counted_but_publication_always_has_a_pair() -> Result<()> {
     };
     assert_eq!(entries("decision='refused'")?, 10);
     assert_eq!(pending()?, 20);
+    neighbour_incident(&db)?;
     let first = server.tool(DRAFT, &args, false)?;
+    for hidden in ["neighbour", "alert:capacity"] {
+        assert!(!first.to_string().contains(hidden));
+    }
     server.finish()?;
     assert_eq!(entries("target='calls:20'")?, 1);
     let mut server = Server::start(&mut tracker(root)?, ONE)?;

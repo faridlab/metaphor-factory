@@ -35,6 +35,14 @@ fn readings_distinguish_failed_service_from_failed_measurement() -> Result<()> {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
         let mut result = read(&target, false);
         assert_eq!(result.health, expected, "{body}");
+        assert_eq!(
+            result.passed,
+            if expected == Healthy {
+                vec!["check:api"]
+            } else {
+                vec![]
+            }
+        );
         result.offline();
         assert_eq!(
             result.health,

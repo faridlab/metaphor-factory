@@ -100,15 +100,7 @@ pub(in crate::console::data) fn waiting(
     Ok(db
         .service_decisions(&controls(config))?
         .iter()
-        .filter(|row| {
-            // A service belongs to the project that receives its fixes. Without
-            // one, only a reader of every project may see the row.
-            let project = row["name"]
-                .as_str()
-                .and_then(|key| config.watch.as_ref()?.hotfix(key))
-                .map(|s| (s.workspace.clone(), s.project.clone()));
-            config.includes_project(project.as_ref())
-        })
+        .filter(|row| super::visible(config, row["name"].as_str()))
         .map(|row| {
             (
                 row["production"] == true,

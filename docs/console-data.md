@@ -224,9 +224,20 @@ Each list shows up to 100 items and its full count.
   Times of renewed service and closure and the close reason need a recorded event.
   `watching_until` is null. Settling depends on further readings. The watcher does
   not measure wrong customer results, so `still_wrong` is null.
-- Signals show first and last times and counts. A cause needs a saved model estimate.
-  It includes the model's unknowns and confidence if present. There is no recorded
-  repeat test for an incident. No estimate means a null cause.
+- With a project filter, targets and incidents count only services whose hotfix
+  project is selected. Services without a project are hidden.
+- Signals show first and last times and counts. `cause` holds the model estimate,
+  its unknowns and confidence. It is null without an estimate.
+- `causes.state` has a code and sentence. `recorded` has items. `none_found`
+  means the watcher recorded checks but found no possible cause. Older incidents
+  show `not_recorded`. Damaged details show `unknown`. The last two have a null
+  `total` and empty `items`.
+- Each item has a `key`, `sentence`, `origin` (`measured`, `log`, `agent` or
+  `hotfix`) and `state` (`possible` or `ruled_out`). Evidence in `for`, `against`
+  and `unknown` has a sentence and a UTC time `at`, or null if untimed.
+  `acting_on` names the first item's key when a step is active or proposed.
+  Its `action` has a code and sentence. Otherwise both fields are null.
+  Other possible causes come next, then ruled-out causes.
 - A recovery step needs a recovery row. Its state is `proposed`, `approved`, `running`,
   `confirming`, `recovered` or `stopped`, as recorded. A refusal before a plan can
   have no versions. A proposed rollback requires unchanged migration files. Other

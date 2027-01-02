@@ -107,7 +107,7 @@ impl Target {
         for (name, args) in &self.checks {
             let signal = format!("check:{name}");
             match self.capture(args, seconds, cancel) {
-                Some((0, _)) => {}
+                Some((0, _)) => reading.passed.push(signal),
                 Some((126 | 127, _)) | None => reading.missing(&signal),
                 Some((code, _)) => reading.fail(&signal, json!({"exit":code})),
             }

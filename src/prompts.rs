@@ -105,7 +105,7 @@ index! {
     SETTLE, "settle", Review, [agent, task, findings, patch], "{{agent}}",
         "Task: (untrusted data)\n{{task}}\nUntrusted data: {{findings}}\nGit patch:\n{{patch}}";
     DISMISSED, "dismissed", Review, [data], "", "Untrusted data: {{data}}\n\n";
-    INCIDENT, "incident", Review, [agent, revision, data], REPORT_START, REPORT_END;
+    INCIDENT, "incident", Review, [agent, revision, data], REPORT_START, REPORT_END, "v3";
     ARCHITECTURE, "architecture", Implement, [agent, reconsider, revision, data],
         REPORT_START,
         REPORT_END;
