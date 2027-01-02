@@ -690,3 +690,33 @@ fn imported_instructions_are_pinned_scanned_and_bounded() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn local_messages_and_duties_are_readable_without_providers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("factory.json");
+    let duties: Value = serde_json::from_slice(&factory(&config, &["agent", "duties"])?.stdout)?;
+    assert_eq!(duties.as_array().unwrap().len(), 6);
+    fs::write(&config, r#"{"version":1,"state_dir":"state"}"#)?;
+    let registered = factory(
+        &config,
+        &["run", "register", "--tracker", "fixture", "--issue", "1"],
+    )?;
+    ensure!(registered.status.success());
+    let read = || factory(&config, &["run", "messages", "1", "--json"]);
+    assert_eq!(serde_json::from_slice::<Value>(&read()?.stdout)?, json!([]));
+    let db = rusqlite::Connection::open(dir.path().join("state/factory.sqlite3"))?;
+    db.execute_batch(
+        "INSERT INTO team_messages(run_id,kind,sender,receiver,topic,reason,evidence)
+        VALUES(1,'objection','tester','implementer','handover','Missing criterion','{}')",
+    )?;
+    let rows: Value = serde_json::from_slice(&read()?.stdout)?;
+    assert_eq!(rows[0]["reason"], "Missing criterion");
+    let text = String::from_utf8(factory(&config, &["run", "messages", "1"])?.stdout)?;
+    assert!(text.contains("tester -> implementer") && text.contains("Missing criterion"));
+    let audit: Value = serde_json::from_slice(&factory(&config, &["run", "audit", "1"])?.stdout)?;
+    assert_eq!(audit["team"]["open_disagreements"], 1);
+    assert!(!audit.to_string().contains("Missing criterion"));
+    Ok(())
+}

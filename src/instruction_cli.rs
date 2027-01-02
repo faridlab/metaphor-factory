@@ -37,3 +37,33 @@ pub(crate) fn questions(id: RunId, config: &Config, stdout: impl Write) -> Resul
     }
     write_json(stdout, &store.questions(id)?)
 }
+
+pub(crate) fn messages(
+    id: RunId,
+    json: bool,
+    config: &Config,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let store = Store::open_for_read(&config.database_path())?;
+    let rows = store.messages(id)?;
+    if json {
+        return write_json(stdout, &rows);
+    }
+    for row in rows {
+        let field = |key: &str| row[key].as_str().unwrap_or("-");
+        writeln!(
+            stdout,
+            "{}  reply_to={}  {}  {} -> {}  {}  {}  {}  settled={}",
+            row["id"],
+            row["reply_to"],
+            field("topic"),
+            field("sender"),
+            field("receiver"),
+            field("kind"),
+            row["reason"],
+            row["evidence"],
+            field("settled")
+        )?;
+    }
+    Ok(())
+}

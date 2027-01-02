@@ -271,6 +271,7 @@ impl Proposal {
                 "version":1, "write_paths":paths, "attempts":1, "timeout_seconds":180,
                 "gate_isolation":"container", "gates":found.gates,
                 "review":{"require_criteria":true,"mode":"context"},
+                "remediation":{"review_rounds":1,"settle_calls":2},
                 "context":{"budget_bytes":context::DEFAULT_BUDGET}
             });
             Policy::decode(&serde_json::to_vec_pretty(&value)?)?.verify_worker()?;

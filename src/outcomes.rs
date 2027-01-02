@@ -27,6 +27,7 @@ pub(crate) fn reserve(db: &Connection, attempt: i64, ids: &[String]) -> rusqlite
 
 #[derive(Default)]
 pub(crate) struct Ledger {
+    pub messages: Vec<crate::team::Checked>,
     pub sensitive: BTreeSet<String>,
     pub fixed: Vec<RecordedFinding>,
     pub reasons: BTreeMap<String, String>,
@@ -77,6 +78,9 @@ impl Ledger {
         input: &ReviewInput<'_>,
         review: &Findings,
     ) -> Result<(), ApprovalError> {
+        for message in &self.messages {
+            message.save(db, run)?;
+        }
         let attempt = input.result.id;
         let revision = input.handoff.details().tested.as_str();
         let mut insert = db.prepare(

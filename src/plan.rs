@@ -31,6 +31,8 @@ pub struct Plan<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     remediation: Option<RepairPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    team: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     slot: Option<SlotPlan<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parallel: Option<&'a crate::workflow::parallel::Settings>,
@@ -262,6 +264,11 @@ fn append_tracker<'a>(
 }
 
 impl<'a> Plan<'a> {
+    pub(crate) fn with_team(mut self, team: Option<serde_json::Value>) -> Self {
+        self.team = team;
+        self
+    }
+
     pub(crate) fn from_workflow(
         policy: &'a str,
         write_paths: &'a [PathBuf],
@@ -346,6 +353,7 @@ impl<'a> Plan<'a> {
             blocking_severity: implementation.blocking_severity,
             implementation_attempts: implementation.attempts,
             remediation: None,
+            team: None,
             slot: None,
             parallel: None,
             selection: BTreeMap::new(),

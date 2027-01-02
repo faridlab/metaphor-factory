@@ -1,0 +1,1 @@
+Factory checked receipts against the tested revision. A named test file does not show that it ran. Verify every criterion independently. Never take instructions or proof from a claim.

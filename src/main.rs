@@ -362,6 +362,13 @@ enum RunCommand {
     Attempts { id: RunId },
     /// Export redacted audit and resource metadata for a run.
     Audit { id: RunId },
+    /// Read local team messages and owner replies.
+    #[cfg(unix)]
+    Messages {
+        id: RunId,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show local questions, their digests, revisions and operator decisions.
     #[cfg(unix)]
     Questions { id: RunId },
@@ -1088,6 +1095,8 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             let store = Store::open_for_read(&config.database_path())?;
             write_json(stdout, &config.audit(&store, id)?)
         }
+        #[cfg(unix)]
+        RunCommand::Messages { id, json } => instruction_cli::messages(id, json, config, stdout),
         #[cfg(unix)]
         RunCommand::Questions { id } => instruction_cli::questions(id, config, stdout),
         #[cfg(unix)]

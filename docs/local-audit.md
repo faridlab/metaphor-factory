@@ -320,6 +320,10 @@ Factory returns the last complete review to the owner with `changes_required` if
 
 For these runs, `run audit` lists `rounds` in execution order with elapsed seconds, provider attempt IDs, revision, blocking count and a map of finding IDs to severities. A null blocking count means no complete review was recorded for that round. Private review receipts stay under each `round-N`, including `resolutions.json` for follow-up reviews. The run root exposes the final review for the console and integration.
 
+## Team messages
+
+For [team handovers](teamwork.md), `run messages RUN --json` reads private evidence and owner replies locally. The optional `team` audit field reports counts by kind and settlement and the number of open disagreements.
+
 ## Settling small findings
 
 For one repair and up to two independent checks in a run, use `"remediation": {"review_rounds": 1, "settle_calls": 2}`. Both limits default to zero and accept 0 to 3. **Set `review_rounds` above zero to let the implementer repair real findings without the owner.** With zero repair rounds the second agent can still disprove a finding.

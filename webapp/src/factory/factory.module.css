@@ -1,0 +1,25 @@
+/* The Factory's pages write their text at 13px. The shared shell around them keeps its own size. */
+.page {
+  font-size: 13px;
+}
+
+.command {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 10px;
+  background: var(--bb-surface-sunken);
+}
+
+.command code {
+  font-family: var(--bb-mono);
+  overflow-wrap: anywhere;
+}
+
+.quiet {
+  margin: 0;
+  color: var(--bb-muted);
+}
