@@ -4,13 +4,13 @@ use crate::run::TaskRef;
 use crate::{claude::Claude, codex::Codex};
 
 #[test]
-fn only_structured_rejections_pause_a_provider() -> anyhow::Result<()> {
+fn unrecognized_limit_wording_does_not_pause_a_provider() -> anyhow::Result<()> {
     let mut claude = Claude::default();
     assert!(matches!(
         claude.decode(include_str!(
             "../tests/fixtures/provider-events/rate-limited.jsonl"
         ))?,
-        Some(Event::RateLimited { .. })
+        Some(Event::RateLimited { at_least: 0, .. })
     ));
     assert_eq!(claude.decode(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","overageStatus":"rejected"}}"#)?,None);
     assert!(matches!(
@@ -24,7 +24,7 @@ fn only_structured_rejections_pause_a_provider() -> anyhow::Result<()> {
     ));
     assert!(matches!(
         codex.decode(r#"{"type":"turn.failed","error":{"code":"rate_limit_exceeded"}}"#)?,
-        Some(Event::RateLimited { .. })
+        Some(Event::RateLimited { at_least: 0, .. })
     ));
     Ok(())
 }
@@ -36,7 +36,7 @@ fn pauses_survive_reopen_grow_and_expire() -> anyhow::Result<()> {
     let mut now = 100;
     for wait in [5, 10, 20, 40, 80, 160, 300, 300] {
         let db = Store::open_for_write(&path)?;
-        backoff(&db.connection, "claude", now)?;
+        backoff(&db.connection, "claude", now, 0)?;
         let other = Store::open_for_write(&path)?;
         assert!(other.check_pause("claude", now + wait - 1).is_err());
         other.check_pause("codex", now)?;
@@ -274,12 +274,115 @@ fn ids_have_separate_extra_budgets_but_share_account_pauses() -> anyhow::Result<
         store.admission(run, "project", &east),
         Err(StoreError::Limit(_))
     ));
-    backoff(db, "codex", clock(db)? + 60)?;
+    backoff(db, "codex", clock(db)? + 60, 0)?;
     for adapter in [&east, &west] {
         assert!(matches!(
             store.admission(run, "project", adapter),
             Err(StoreError::Paused { .. })
         ));
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_limits_pause_every_entry_until_expiry() -> anyhow::Result<()> {
+    use crate::provider::{Invocation, Request, Role};
+    use crate::store::{AttemptKind, PreparedCall};
+    use std::{process::Command, sync::atomic::AtomicBool, time::Duration};
+
+    let registry: crate::registry::Registry = serde_json::from_str(
+        r#"[
+        {"id":"east","adapter":"codex","roles":["implement"]},
+        {"id":"west","adapter":"codex","roles":["implement"]}
+    ]"#,
+    )?;
+    for (capture, waits) in [
+        (
+            include_str!("../tests/fixtures/provider-events/codex-limit/plan-clock.jsonl"),
+            [300, 300],
+        ),
+        (
+            include_str!("../tests/fixtures/provider-events/unavailable/codex-429.jsonl"),
+            [5, 10],
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_for_write(&dir.path().join("state"))?;
+        let id = store
+            .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+            .id;
+        let db = &store.connection;
+        let call = |entry: &crate::registry::Entry| {
+            let mut command = Command::new("printf");
+            command.args(["%s", capture]);
+            store.execute_prepared(
+                &mut entry.install(),
+                Duration::from_secs(5),
+                &AtomicBool::new(false),
+                PreparedCall {
+                    id,
+                    request: &Request {
+                        role: Role::Implement,
+                        checkout: dir.path(),
+                        prompt: "",
+                    },
+                    project: dir.path(),
+                    selection: None,
+                    agent: None,
+                    templates: Vec::new(),
+                    round: None,
+                    kind: AttemptKind::Role,
+                    review_pass: None,
+                    version: "1",
+                    invocation: Ok(Invocation {
+                        command,
+                        stdin: Vec::new(),
+                    }),
+                },
+            )
+        };
+        for (index, wait) in waits.into_iter().enumerate() {
+            let before = clock(db)?;
+            let Err(StoreError::Paused { until, .. }) = call(&registry.entries()[index]) else {
+                anyhow::bail!("expected a shared pause");
+            };
+            assert!((before + wait..=clock(db)? + wait).contains(&until));
+            let seconds: i64 = db.query_row(
+                "SELECT seconds FROM provider_pauses WHERE provider='codex'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(seconds, wait);
+            for entry in registry.entries() {
+                assert!(matches!(call(entry), Err(StoreError::Paused { .. })));
+            }
+            assert_eq!(store.attempts(id)?.len(), index + 1);
+            store.check_pause("codex", until)?;
+            db.execute("UPDATE provider_pauses SET until_time=unixepoch()", [])?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pause_floor_is_bounded_and_never_shortens_an_active_pause() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?;
+    let db = &store.connection;
+    for (now, minimum, seconds, deadline) in [
+        (100, 2, 5, 105),
+        (105, 30, 30, 135),
+        (135, 0, 60, 195),
+        (195, u32::MAX, 300, 495),
+        (190, 0, 300, 495),
+    ] {
+        backoff(db, "codex", now, minimum)?;
+        let row: (i64, i64) = db.query_row(
+            "SELECT seconds,until_time FROM provider_pauses WHERE provider='codex'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(row, (seconds, deadline));
     }
     Ok(())
 }

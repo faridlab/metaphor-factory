@@ -466,6 +466,7 @@ fn completion_clears_a_nonterminal_limit() -> anyhow::Result<()> {
     let mut adapter = entry.install();
     // The generic JSON mapping only emits terminal limits.
     let notice = Event::RateLimited {
+        at_least: 0,
         usage: None,
         terminal: false,
     };

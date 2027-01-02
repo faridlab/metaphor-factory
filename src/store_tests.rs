@@ -406,6 +406,7 @@ fn bounded_pages_preserve_the_terminal_event_and_gate_names() -> anyhow::Result<
                 path,
                 model: None,
                 usage: None,
+                at_least: 0,
             },
         )
     };

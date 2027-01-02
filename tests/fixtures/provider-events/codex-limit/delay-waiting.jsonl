@@ -1,0 +1,3 @@
+{"type": "thread.started", "thread_id": "00000000-0000-0000-0000-000000000001"}
+{"type": "turn.started"}
+{"type": "error", "message": "Reconnecting... 1/5 (rate limit exceeded: Rate limit reached for fixture-model. Please try again in 400s.)"}

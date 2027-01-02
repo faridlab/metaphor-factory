@@ -46,6 +46,15 @@ if (check and mode == 'lost-check') or (not check and mode in ['lost','lost-exit
     if mode == 'lost-hang': time.sleep(20)
     if mode != 'lost-exit': emit(type='error',message=detail)
     sys.exit(1)
+if mode == ('usage-check' if check else 'usage'):
+    emit(type='error',message='You’ve hit your usage limit. Try again later.')
+    sys.exit(1)
+if mode == 'stream-limit' and not check:
+    emit(type='error',message='Reconnecting... 1/5 (rate limit exceeded: Rate limit reached for M. Please try again in 400s.)')
+    time.sleep(20)
+if mode == 'stderr-limit':
+    print('You’ve hit your usage limit. Try again later.', file=sys.stderr)
+    sys.exit(1)
 review = dict(summary='checked',findings=[])
 if not check:
     stop = root / ('stop-implement' if name.endswith('writer') else 'stop-review')
@@ -71,9 +80,6 @@ if not check:
         if mode != 'unknown':
             emit(type='rate_limit_event',rate_limit_info=dict(status='rejected',resetsAt=int(time.time()) + (600 if mode == 'long' else 30)))
         mode = '429'
-    if mode == 'usage':
-        emit(type='error',message='You’ve hit your usage limit. Try again later.')
-        sys.exit(1)
     if mode.isdigit() or mode == 'refusal':
         if claude:
             emit(type='result',subtype='success',is_error=True,api_error_status=int(mode) if mode.isdigit() else None)
@@ -837,20 +843,145 @@ fn retries_precede_switches_and_exhaustion_preserves_the_error() -> Result<()> {
     Ok(())
 }
 
+fn check_codex_pause(case: &Case) -> Result<()> {
+    let db = rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+    let pauses: i64 = db.query_row("SELECT count(*) FROM provider_pauses", [], |r| r.get(0))?;
+    assert_eq!(pauses, 1);
+    let seconds: i64 = db.query_row(
+        "SELECT seconds FROM provider_pauses WHERE provider='codex'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(seconds, 300);
+    Ok(())
+}
+
 #[test]
-fn codex_usage_text_has_no_deadline_or_structured_pause() -> Result<()> {
-    for wait in [0, 300] {
-        let mut case = Case::new("writer", "c-reader")?;
-        case.mode("writer", "usage")?;
-        case.policy["providers"]["fallback"]["rate_limit_wait_seconds"] = json!(wait);
-        let audit = case.execute((wait > 0).then_some("retry budget exhausted"))?;
-        assert_eq!(case.calls()?.contains("next-writer role"), wait == 0);
-        assert!(audit["provider_switches"][0]["wait_seconds"].is_null());
-        let db =
-            rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
-        let pauses: i64 = db.query_row("SELECT count(*) FROM provider_pauses", [], |r| r.get(0))?;
-        assert_eq!(pauses, 0);
+fn codex_usage_holds_either_role_until_released() -> Result<()> {
+    for (writer, reader, limited) in [
+        ("writer", "c-reader", "writer"),
+        ("c-writer", "reader", "reader"),
+    ] {
+        let mut case = Case::new(writer, reader)?;
+        case.policy["providers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("fallback");
+        case.policy["attempts"] = json!(2);
+        case.mode(limited, "usage")?;
+        let audit = case.execute(Some("rate limited"))?;
+        assert_eq!(audit["run"]["status"], "gate_held");
+        assert!(audit.get("provider_switches").is_none());
+        assert_eq!(
+            audit["attempts"].as_array().unwrap().len(),
+            if limited == "reader" { 2 } else { 1 }
+        );
+        let call = format!("{limited} role");
+        assert_eq!(
+            case.calls()?.lines().filter(|&line| line == call).count(),
+            1
+        );
+        check_codex_pause(&case)?;
+        let path = case.fixture.root.path().join("state/factory.sqlite3");
+        metaphor_factory::store::Store::open_for_write(&path)?.release_limit("1".parse()?)?;
+        assert_eq!(case.audit()?["run"]["status"], "registered");
     }
+    Ok(())
+}
+
+#[test]
+fn codex_usage_switches_only_for_a_shorter_wait() -> Result<()> {
+    for (limited, mode, wait) in [
+        ("writer", "usage", None),
+        ("writer", "usage", Some(0)),
+        ("writer", "usage", Some(60)),
+        ("reader", "usage", None),
+        ("reader", "usage", Some(0)),
+        ("reader", "usage", Some(60)),
+        ("writer", "stream-limit", None),
+    ] {
+        let (mut case, substitute) = if limited == "writer" {
+            (Case::new("writer", "c-reader")?, "c-writer")
+        } else {
+            (Case::new("c-writer", "reader")?, "c-next-reader")
+        };
+        case.mode(limited, mode)?;
+        if mode == "stream-limit" {
+            case.policy["timeout_seconds"] = json!(5);
+        }
+        case.policy["attempts"] = json!(2);
+        case.policy["providers"]["allow_same_adapter"] = json!(true);
+        case.policy["providers"]["fallback"] = if limited == "writer" {
+            json!({"implement":[profile(substitute)]})
+        } else {
+            json!({"review":[profile(substitute)]})
+        };
+        if let Some(seconds) = wait {
+            case.policy["providers"]["fallback"]["rate_limit_wait_seconds"] = json!(seconds);
+        }
+        let switch = wait.is_some() || mode == "stream-limit";
+        let audit = case.execute((!switch).then_some("rate limited"))?;
+        let calls = case.calls()?;
+        let first = format!("{limited} role");
+        let next = format!("{substitute} role");
+        assert_eq!(calls.lines().filter(|&s| s == first).count(), 1);
+        assert_eq!(calls.lines().any(|s| s == next), switch);
+        if switch {
+            assert_eq!(audit["run"]["status"], "awaiting_approval");
+            let change = &audit["provider_switches"][0];
+            assert_eq!(change["reason"], "rate_limited");
+            assert_eq!(change["to_provider"], substitute);
+            let remaining = change["wait_seconds"].as_i64().unwrap();
+            let range = if mode == "stream-limit" {
+                301..=400
+            } else {
+                61..=300
+            };
+            assert!(range.contains(&remaining));
+        } else {
+            assert_eq!(audit["run"]["status"], "gate_held");
+            assert!(audit.get("provider_switches").is_none());
+        }
+        check_codex_pause(&case)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_compatibility_limit_stops_both_metered_and_unmetered_checks() -> Result<()> {
+    for metered in [false, true] {
+        let mut case = Case::new("writer", "c-reader")?;
+        if metered {
+            case.config["limits"] = json!({"run":{"attempts":10}});
+        }
+        case.mode("writer", "usage-check")?;
+        let audit = case.execute(Some("rate limited"))?;
+        assert_eq!(audit["run"]["status"], "gate_held");
+        assert!(audit.get("provider_switches").is_none());
+        assert_eq!(
+            audit["attempts"].as_array().unwrap().len(),
+            usize::from(metered)
+        );
+        check_codex_pause(&case)?;
+        let path = case.fixture.root.path().join("state/factory.sqlite3");
+        metaphor_factory::store::Store::open_for_write(&path)?.release_limit("1".parse()?)?;
+        case.fixture.cli(&case.args(false), Some("rate limited"))?;
+        let calls = case.calls()?;
+        assert_eq!(calls.matches(" check").count(), 1);
+        assert!(!calls.contains(" role"));
+    }
+    Ok(())
+}
+
+#[test]
+fn compatibility_stderr_cannot_pause_codex() -> Result<()> {
+    let case = Case::new("writer", "c-reader")?;
+    case.mode("writer", "stderr-limit")?;
+    let audit = case.execute(Some("provider failure"))?;
+    assert!(audit.get("provider_switches").is_none());
+    let db = rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+    let pauses: i64 = db.query_row("SELECT count(*) FROM provider_pauses", [], |r| r.get(0))?;
+    assert_eq!(pauses, 0);
     Ok(())
 }
 

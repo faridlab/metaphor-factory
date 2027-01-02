@@ -151,11 +151,13 @@ pub(crate) struct Observation<'a> {
     pub model: Option<&'a str>,
     pub path: Option<&'a str>,
     pub usage: Option<&'a Usage>,
+    pub at_least: u32,
 }
 
 impl<'a> Observation<'a> {
     fn from_event(event: &'a Event) -> Self {
         let mut usage = None;
+        let mut at_least = 0;
         let mut model = None;
         let mut path = None;
         let name = match event {
@@ -174,7 +176,12 @@ impl<'a> Observation<'a> {
                 usage = report.as_ref();
                 "provider_completed"
             }
-            Event::RateLimited { usage: report, .. } => {
+            Event::RateLimited {
+                usage: report,
+                at_least: minimum,
+                ..
+            } => {
+                at_least = *minimum;
                 usage = report.as_ref();
                 "rate_limited"
             }
@@ -188,6 +195,7 @@ impl<'a> Observation<'a> {
             model,
             path,
             usage,
+            at_least,
         }
     }
 }
