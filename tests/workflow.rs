@@ -3155,73 +3155,72 @@ printf '%s\n' '{"event":"started","session":"review"}' '{"event":"completed","ou
 }
 
 #[test]
-fn large_run_audits_health_skip_without_a_partial_sample() -> Result<()> {
-    with_fixture_tracker(
-        "large_run_audits_health_skip_without_a_partial_sample",
-        || {
-            let fixture = tempfile::tempdir()?;
-            let root = fixture.path().canonicalize()?;
-            let source = root.join("source");
-            initialize_source(&source)?;
-            fs::create_dir(source.join(".dit"))?;
-            fs::write(source.join(".dit/config.yaml"), "")?;
-            fs::write(source.join("scenario"), "review")?;
-            for i in 0..513 {
-                fs::write(source.join(format!("module_{i}.rs")), "fn small() {}\n")?;
-            }
-            command(&source, "git", &["add", "--", "*.rs"])?;
-            command(&source, "git", &["commit", "-qm", "Add modules"])?;
-            let base = command(&source, "git", &["rev-parse", "HEAD"])?
-                .trim()
-                .to_owned()
-                .try_into()?;
-            let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
-            let run = store
-                .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
-                .id;
-            store.record_target(run, "demo", ".")?;
-            let ready = workflow::execute(
-                &store,
-                &Tracker::Checkout(&source),
-                &Inputs {
-                    run,
-                    source: &source,
-                    workspace_root: &root,
-                    expected_base: &base,
-                    scope: Path::new("."),
-                    state_dir: &root,
-                    environment: "fixture",
-                    task: "Set the answer",
-                    brief: None,
-                    policy: &policy("true")?,
-                    orcargo: None,
-                    worker: None,
-                },
-                &mut FixtureProvider {
-                    script: CHANGE,
-                    cancel_on_start: None,
-                },
-                &mut FixtureProvider {
-                    script: REVIEW,
-                    cancel_on_start: None,
-                },
-                &AtomicBool::new(false),
-            )?;
-            assert!(!ready.review.blocks_approval());
-            assert_eq!(store.attempts(run)?.len(), 2);
-            let audit = store.audit(run)?.health.unwrap();
-            assert_eq!(audit["status"], "skipped");
-            let reason = audit["reason"].as_str().unwrap();
-            for expected in ["file limit", "512", "513", "health compare"] {
-                assert!(reason.contains(expected), "{reason}");
-            }
-            assert_eq!(
-                store.health_trend("demo", ".", "repair")?["points"],
-                json!([])
-            );
-            Ok(())
-        },
-    )
+fn large_run_audits_partial_health_without_a_sample() -> Result<()> {
+    with_fixture_tracker("large_run_audits_partial_health_without_a_sample", || {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let source = root.join("source");
+        initialize_source(&source)?;
+        fs::create_dir(source.join(".dit"))?;
+        fs::write(source.join(".dit/config.yaml"), "")?;
+        fs::write(source.join("scenario"), "review")?;
+        for i in 0..513 {
+            fs::write(source.join(format!("module_{i}.rs")), "fn small() {}\n")?;
+        }
+        command(&source, "git", &["add", "--", "*.rs"])?;
+        command(&source, "git", &["commit", "-qm", "Add modules"])?;
+        let base = command(&source, "git", &["rev-parse", "HEAD"])?
+            .trim()
+            .to_owned()
+            .try_into()?;
+        let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+        let run = store
+            .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+            .id;
+        store.record_target(run, "demo", ".")?;
+        let ready = workflow::execute(
+            &store,
+            &Tracker::Checkout(&source),
+            &Inputs {
+                run,
+                source: &source,
+                workspace_root: &root,
+                expected_base: &base,
+                scope: Path::new("."),
+                state_dir: &root,
+                environment: "fixture",
+                task: "Set the answer",
+                brief: None,
+                policy: &policy("true")?,
+                orcargo: None,
+                worker: None,
+            },
+            &mut FixtureProvider {
+                script: CHANGE,
+                cancel_on_start: None,
+            },
+            &mut FixtureProvider {
+                script: REVIEW,
+                cancel_on_start: None,
+            },
+            &AtomicBool::new(false),
+        )?;
+        assert!(!ready.review.blocks_approval());
+        assert_eq!(store.attempts(run)?.len(), 2);
+        let audit = store.audit(run)?.health.unwrap();
+        assert_eq!(audit["status"], "partial");
+        let reason = audit["reason"].as_str().unwrap();
+        for expected in ["file limit", "512", "513"] {
+            assert!(reason.contains(expected), "{reason}");
+        }
+        let missing = audit["not_compared"].as_str().unwrap();
+        assert!(missing.contains("health compare"), "{missing}");
+        assert_eq!(
+            store.health_trend("demo", ".", "repair")?["points"],
+            json!([])
+        );
+        Ok(())
+    })
 }
 
 fn size_base(source: &Path) -> Result<Revision> {

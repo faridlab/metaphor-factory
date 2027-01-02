@@ -49,6 +49,12 @@ impl Components {
     }
 }
 
+pub(super) fn identity(function: &Function) -> Site {
+    let mut site = super::scan::location(function);
+    site.fingerprint = Some(Sha256::digest(&function.body).into());
+    site
+}
+
 pub(super) fn groups(
     mut functions: Vec<Function>,
     check_time: impl Fn() -> Result<()>,
@@ -62,8 +68,7 @@ pub(super) fn groups(
     let mut members: Vec<Vec<Site>> = Vec::new();
     for function in functions {
         check_time()?;
-        let mut site = super::scan::location(&function);
-        site.fingerprint = Some(Sha256::digest(&function.body).into());
+        let site = identity(&function);
         if let Some(last) = representatives.last()
             && last.kind == function.kind
             && last.body == function.body
@@ -119,26 +124,22 @@ fn consume<K: Ord>(counts: &mut BTreeMap<K, usize>, key: &K) -> bool {
     false
 }
 
-pub(super) fn additions(
-    base: &Measurement,
-    groups: &[Finding],
-    moves: &BTreeMap<&str, &str>,
-) -> Vec<Finding> {
+// Both scans consume each prior occurrence at most once, including repeated
+// names at a single path. Only singletons require an identical body.
+pub(super) fn survivors<'a>(
+    members: impl Iterator<Item = &'a Site>,
+    singletons: impl Iterator<Item = &'a Site>,
+    moves: &'a BTreeMap<&str, &'a str>,
+) -> impl FnMut(&'a Site) -> bool {
     let mut old = BTreeMap::new();
-    for site in base
-        .evidence
-        .get(&Copies)
-        .into_iter()
-        .flatten()
-        .flat_map(|f| &f.sites)
-    {
+    for site in members {
         *old.entry((site.path.as_str(), site.function.as_deref()))
             .or_default() += 1;
     }
     // When a first copy appears the unchanged original also enters a group.
     // Count the new member only. A rewritten singleton can itself be new.
     let mut single = BTreeMap::new();
-    for site in &base.singletons {
+    for site in singletons {
         *single
             .entry((
                 site.path.as_str(),
@@ -147,16 +148,31 @@ pub(super) fn additions(
             ))
             .or_default() += 1;
     }
+    move |site: &'a Site| {
+        let path = moves.get(site.path.as_str()).copied().unwrap_or(&site.path);
+        let name = site.function.as_deref();
+        consume(&mut single, &(path, name, site.fingerprint)) || consume(&mut old, &(path, name))
+    }
+}
+
+pub(super) fn additions(
+    base: &Measurement,
+    groups: &[Finding],
+    moves: &BTreeMap<&str, &str>,
+) -> Vec<Finding> {
+    let members = base
+        .evidence
+        .get(&Copies)
+        .into_iter()
+        .flatten()
+        .flat_map(|f| &f.sites);
+    let mut survived = survivors(members, base.singletons.iter(), moves);
     let mut additions = Vec::new();
     for group in groups {
         let mut existing = Vec::new();
         let mut new = Vec::new();
         for site in &group.sites {
-            let path = moves.get(site.path.as_str()).copied().unwrap_or(&site.path);
-            let name = site.function.as_deref();
-            if consume(&mut single, &(path, name, site.fingerprint))
-                || consume(&mut old, &(path, name))
-            {
+            if survived(site) {
                 if existing.len() < 2 {
                     existing.push(site.clone());
                 }

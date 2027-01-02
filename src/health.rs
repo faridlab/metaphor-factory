@@ -12,6 +12,8 @@ mod copies;
 mod cycles;
 mod history;
 mod scan;
+#[cfg(test)]
+mod tests;
 
 const VERSION: u32 = 2;
 const LONG_FILE: usize = 1_000;
@@ -181,32 +183,48 @@ pub struct Comparison {
     added: Evidence,
 }
 
+fn additions(base: &Evidence, result: &Evidence, moves: &BTreeMap<&str, &str>) -> Evidence {
+    let mut added = Evidence::new();
+    let original = BTreeMap::new();
+    for (&measure, items) in result {
+        if measure == Copies {
+            continue;
+        }
+        let mut old = BTreeMap::new();
+        for item in base.get(&measure).into_iter().flatten() {
+            *old.entry(item.key(&original)).or_insert(0_usize) += 1;
+        }
+        for item in items {
+            if let Some(count) = old.get_mut(&item.key(moves))
+                && *count > 0
+            {
+                *count -= 1;
+            } else {
+                added.entry(measure).or_default().push(item.clone());
+            }
+        }
+    }
+    added
+}
+
+fn advisory(base: &str, revision: &str, added: &Evidence) -> Option<serde_json::Value> {
+    (!added.is_empty()).then(|| {
+        serde_json::json!({
+            "version": VERSION, "base":base, "revision":revision, "added":added
+        })
+    })
+}
+
 impl Comparison {
     fn new(base: Measurement, result: Measurement, moves: &BTreeMap<&str, &str>) -> Self {
-        let mut added = Evidence::new();
-        let original = BTreeMap::new();
-        for (&measure, items) in &result.evidence {
-            if measure == Copies {
-                if base.complete() && result.complete() {
-                    let new = copies::additions(&base, items, moves);
-                    if !new.is_empty() {
-                        added.insert(Copies, new);
-                    }
-                }
-                continue;
-            }
-            let mut old = BTreeMap::new();
-            for item in base.evidence.get(&measure).into_iter().flatten() {
-                *old.entry(item.key(&original)).or_insert(0_usize) += 1;
-            }
-            for item in items {
-                if let Some(count) = old.get_mut(&item.key(moves))
-                    && *count > 0
-                {
-                    *count -= 1;
-                } else {
-                    added.entry(measure).or_default().push(item.clone());
-                }
+        let mut added = additions(&base.evidence, &result.evidence, moves);
+        if base.complete()
+            && result.complete()
+            && let Some(items) = result.evidence.get(&Copies)
+        {
+            let new = copies::additions(&base, items, moves);
+            if !new.is_empty() {
+                added.insert(Copies, new);
             }
         }
         Self {
@@ -217,12 +235,7 @@ impl Comparison {
     }
 
     pub(crate) fn note(&self) -> Option<serde_json::Value> {
-        (!self.added.is_empty()).then(|| {
-            serde_json::json!({
-                "version": VERSION, "base":self.base.revision, "revision":self.result.revision,
-                "added":self.added
-            })
-        })
+        advisory(&self.base.revision, &self.result.revision, &self.added)
     }
 }
 
@@ -231,7 +244,7 @@ impl Comparison {
 /// # Errors
 /// Returns an error for incomplete history, invalid Git data or exceeded scan limits.
 pub fn measure(root: &Path, revision: &str) -> Result<Measurement> {
-    let scan = scan::Scan::new(root, scan::Budget::Operator);
+    let scan = scan::Scan::new(root, scan::Budget::OPERATOR);
     scan.read(&scan.tree(revision)?)
 }
 
@@ -240,7 +253,7 @@ pub fn measure(root: &Path, revision: &str) -> Result<Measurement> {
 /// # Errors
 /// Returns an error if either revision cannot be read or a scan budget is exhausted.
 pub fn compare(root: &Path, base: &str, revision: &str) -> Result<Comparison> {
-    compare_with(root, base, revision, scan::Budget::Operator, || {})
+    compare_with(root, base, revision, scan::Budget::OPERATOR, || {})
 }
 
 fn compare_with(
@@ -258,7 +271,7 @@ fn compare_with(
     }
     let base = scan.read(&before)?;
     let result = scan.read(&after)?;
-    if matches!(budget, scan::Budget::Run) {
+    if !budget.operator {
         for item in [&base, &result] {
             if let Some(coverage) = &item.incomplete_coverage {
                 anyhow::bail!(
@@ -275,11 +288,74 @@ fn compare_with(
     Ok(report)
 }
 
+pub(crate) struct Partial {
+    base: String,
+    revision: String,
+    reason: String,
+    added: Evidence,
+}
+
+impl Partial {
+    fn note(&self) -> serde_json::Value {
+        let base = &self.base;
+        let revision = &self.revision;
+        serde_json::json!({
+            "version":VERSION, "base":base, "revision":revision, "status":"partial",
+            "reason":self.reason, "added":self.added,
+            "not_compared":format!(
+                "Whole-tree totals were not compared. No trend or queue sample was recorded. \
+                 To measure everything, run health compare --base {base} --revision {revision} \
+                 with its own {} s limit.", scan::Budget::OPERATOR.seconds
+            )
+        })
+    }
+}
+
+pub(crate) enum RunReport {
+    Full(Box<Comparison>),
+    Changed(Partial),
+}
+
+impl RunReport {
+    fn review_note(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::Full(report) => report.note(),
+            Self::Changed(report) => advisory(&report.base, &report.revision, &report.added),
+        }
+    }
+}
+
+fn compare_run(
+    root: &Path,
+    base: &str,
+    revision: &str,
+    small: impl FnOnce(),
+    full: scan::Budget,
+    changed: scan::Budget,
+) -> Result<RunReport> {
+    let reason = match compare_with(root, base, revision, full, small) {
+        Ok(report) => return Ok(RunReport::Full(Box::new(report))),
+        Err(error) => error.to_string(),
+    };
+    let scan = scan::Scan::new(root, changed);
+    let added = scan.changed(base, revision).map_err(|error| {
+        anyhow::anyhow!(
+            "Full comparison failed ({reason}). Changed-files comparison failed ({error})"
+        )
+    })?;
+    Ok(RunReport::Changed(Partial {
+        base: base.into(),
+        revision: revision.into(),
+        reason,
+        added,
+    }))
+}
+
 // Start with verification. Large or still unknown trees get no extra time
 // at review. Only a known small pair gets a short grace period.
 pub(crate) struct Job {
     small: Arc<AtomicBool>,
-    result: mpsc::Receiver<Result<Comparison>>,
+    result: mpsc::Receiver<Result<RunReport>>,
     started: std::time::Instant,
 }
 
@@ -297,14 +373,15 @@ impl Job {
             .name("health".into())
             .spawn(move || {
                 let _scope = crate::safety::install(control);
-                let report = compare_with(
+                let report = compare_run(
                     &path,
                     base.as_str(),
                     tested.as_str(),
-                    scan::Budget::Run,
                     || {
                         flag.store(true, Ordering::Release);
                     },
+                    scan::Budget::RUN,
+                    scan::Budget::CHANGED,
                 );
                 let _ = send.send(report);
             });
@@ -315,7 +392,7 @@ impl Job {
         }
     }
 
-    pub(crate) fn for_review(&self) -> Option<Result<Comparison>> {
+    pub(crate) fn for_review(&self) -> Option<Result<RunReport>> {
         if self.small.load(Ordering::Acquire) {
             self.result
                 .recv_timeout(std::time::Duration::from_millis(500))
@@ -325,8 +402,8 @@ impl Job {
         }
     }
 
-    pub(crate) fn review_note(early: Option<&Result<Comparison>>) -> Option<serde_json::Value> {
-        early?.as_ref().ok()?.note()
+    pub(crate) fn review_note(early: Option<&Result<RunReport>>) -> Option<serde_json::Value> {
+        early?.as_ref().ok()?.review_note()
     }
 
     pub(crate) fn skipped(
@@ -342,7 +419,7 @@ impl Job {
 
     pub(crate) fn finish(
         &self,
-        early: Option<Result<Comparison>>,
+        early: Option<Result<RunReport>>,
         base: &str,
         tested: &str,
     ) -> (Option<Comparison>, Option<serde_json::Value>) {
@@ -357,10 +434,11 @@ impl Job {
             }
         });
         match report {
-            Ok(report) => {
+            Ok(RunReport::Full(report)) => {
                 let note = report.note();
-                (Some(report), note)
+                (Some(*report), note)
             }
+            Ok(RunReport::Changed(report)) => (None, Some(report.note())),
             Err(error) => (None, Some(Self::skipped(base, tested, error))),
         }
     }

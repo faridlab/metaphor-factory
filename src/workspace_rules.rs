@@ -52,6 +52,14 @@ pub struct Bound {
     pub digest: String,
 }
 
+pub(crate) fn valid_path(text: &str) -> bool {
+    !text.chars().any(char::is_control) && text.split('/').all(|s| !matches!(s, "" | "." | ".."))
+}
+
+pub(crate) fn under(path: &str, prefix: &str) -> bool {
+    Path::new(&path.to_lowercase()).starts_with(prefix.to_lowercase())
+}
+
 /// Validate settings without reading any guidance.
 ///
 /// # Errors
@@ -78,8 +86,7 @@ pub fn validate(settings: &Settings, config: &Path) -> Result<()> {
         for path in &entry.protected_paths {
             let text = path.to_string_lossy();
             ensure!(
-                !text.chars().any(char::is_control)
-                    && text.split('/').all(|s| !matches!(s, "" | "." | "..")),
+                valid_path(&text),
                 "workspace_rules.{name}.protected_paths requires normal repository-relative paths"
             );
         }
@@ -197,11 +204,11 @@ impl Bound {
         if self.safety.protected_paths.is_empty() {
             return false;
         }
-        let folded = path.to_string_lossy().to_lowercase();
+        let text = path.to_string_lossy();
         self.safety
             .protected_paths
             .iter()
-            .any(|prefix| Path::new(&folded).starts_with(prefix.to_string_lossy().to_lowercase()))
+            .any(|prefix| under(&text, &prefix.to_string_lossy()))
     }
 }
 

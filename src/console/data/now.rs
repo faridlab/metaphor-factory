@@ -4,6 +4,7 @@ use crate::console::{
 };
 use metaphor_factory::{estimate::rest::Remaining, overlap::Mode};
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use super::{
     Agent, Clock, Config, Cost, Identity, List, Path, Serialize, Store, Words, command,
@@ -25,6 +26,7 @@ pub(super) struct Overview {
     new_work: Option<status::Pause>,
     failed: List<status::Failure>,
     overlaps: List<Overlap>,
+    contract_warnings: List<Value>,
     providers: Vec<status::Provider>,
 }
 
@@ -252,6 +254,45 @@ fn overlaps(rows: &[floor::Overlap]) -> List<Overlap> {
         .collect()
 }
 
+fn clean(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = super::name(text),
+        Value::Array(items) => {
+            for item in items {
+                clean(item);
+            }
+        }
+        Value::Object(fields) => {
+            for field in fields.values_mut() {
+                clean(field);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn contract_warnings(
+    config: &Config,
+    path: &Path,
+    store: Option<&Store>,
+    clock: &Clock,
+) -> anyhow::Result<List<Value>> {
+    let mut items = Vec::new();
+    for warning in metaphor_factory::spaces::warnings(store, false)? {
+        if warning.registered
+            && config.includes_project(warning.dependent.as_ref())
+            && config.includes_project(warning.changed.as_ref())
+        {
+            let mut item = serde_json::to_value(&warning)?;
+            clean(&mut item);
+            item["warned_at"] = json!(clock.unix(warning.warned_at));
+            item["command"] = json!(command(path, &format!("space acknowledge {}", warning.id)));
+            items.push(item);
+        }
+    }
+    Ok(List::bounded(items))
+}
+
 pub(super) fn overview(
     config: &Config,
     path: &Path,
@@ -328,6 +369,7 @@ pub(super) fn overview(
             super::production::waiting(config, path, store, clock)?.len(),
         ),
         failed,
+        contract_warnings: contract_warnings(config, path, store, clock)?,
         providers: status::providers(config, store, clock)?,
         overlaps: overlaps(&floor.overlaps),
         new_work,
@@ -338,4 +380,52 @@ pub(super) fn overview(
         held,
         shared_work,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnings_require_both_current_projects_for_scoped_readers() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("factory.json");
+        std::fs::write(&path, r#"{"version":1,"state_dir":"state"}"#)?;
+        let mut config = Config::load(&path)?;
+        let store = Store::open_for_write(&config.database_path())?;
+        let db = rusqlite::Connection::open(config.database_path())?;
+        db.execute_batch("INSERT INTO client_workspaces VALUES('group',NULL,0);
+            INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+            VALUES('group','shop','apps','web','/web','first',0),('group','api','apps','service','/api','second',0);
+            INSERT INTO runs VALUES(1,'fixture',1,'approved');
+            INSERT INTO attempts(id,run_id,status) VALUES(1,1,'completed');
+            INSERT INTO contract_checks VALUES(1,1,1);
+            INSERT INTO contract_warnings(run_id,attempt_id,workspace,user_space,user_identity,used_space,used_identity,
+                revision,delivery,reason,contracts,files,files_total,highest_attempt_id,warned_at)
+            VALUES(1,1,'group','shop','first','api','second','revision','branch','calls API','[\"api\"]',
+                '[{\"path\":\"api/data\",\"old_path\":null,\"change\":\"added\"}]',1,1,1);")?;
+        let clock = Clock::new()?;
+        let count = |config: &Config| -> anyhow::Result<usize> {
+            let view = overview(config, &path, Some(&store), &clock)?;
+            assert_eq!(
+                view.contract_warnings.total,
+                view.contract_warnings.items.len()
+            );
+            Ok(view.contract_warnings.total)
+        };
+        let web = ("apps".to_owned(), "web".to_owned());
+        let service = ("apps".to_owned(), "service".to_owned());
+        assert_eq!(count(&config)?, 1);
+        for project in [&web, &service] {
+            config.read_projects = Some(vec![project.clone()]);
+            assert_eq!(count(&config)?, 0);
+        }
+        config.read_projects = Some(vec![web, service]);
+        assert_eq!(count(&config)?, 1);
+        db.execute("DELETE FROM spaces WHERE name='api'", [])?;
+        assert_eq!(count(&config)?, 0);
+        config.read_projects = None;
+        assert_eq!(count(&config)?, 1);
+        Ok(())
+    }
 }

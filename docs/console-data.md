@@ -290,6 +290,21 @@ Queued items follow dispatch order.
   without prices and the effective attempt or wall time limits. It is null for other metrics, complete
   prices or a hold whose accounting scope cannot be identified.
 
+### Contract warnings in Now
+
+`contract_warnings.total` counts open warnings for registered dependent spaces.
+`items` lists up to 100, newest first. Warnings leave the summary and its counts unchanged.
+A reader limited to projects must have access to the current targets of both spaces.
+If the changed space is gone, only a reader with access to all projects sees the warning.
+
+Each item has an `id`, `workspace`, dependent `space`, `changed_space`, `run_id`, `tracker`,
+`issue`, approved `revision`, `delivery`, connection `reason` and `contracts`.
+`files_total` counts matching changes. The first 100 appear in `files` with `path`,
+`old_path` and `change` (`added`, `changed`, `deleted` or `renamed`).
+`warned_at` is in UTC. `registered` is true. `acknowledged_at` and `acknowledged_by` are null.
+`later_run_id` can point to a [later reviewed run](workspaces.md#contract-warnings).
+`command` gives the terminal command to acknowledge the warning.
+
 ## Board and run details
 
 `filter.project` and `filter.only` are null when omitted. Each stage includes the filtered total and at most

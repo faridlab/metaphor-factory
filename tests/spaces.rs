@@ -98,6 +98,7 @@ impl Registry {
 #[test]
 fn detection_and_listing_are_read_only_even_before_migration() -> Result<()> {
     let f = Registry::new()?;
+    assert_eq!(f.run(&["space", "warnings"])?, json!([]));
     let empty = f.run(&["workspace", "list"])?;
     assert_eq!(empty["workspaces"], json!([]));
     assert_eq!(empty["unassigned"]["spend_today"]["cost_usd"], json!(0.0));
@@ -120,6 +121,7 @@ fn detection_and_listing_are_read_only_even_before_migration() -> Result<()> {
     let db = f.db()?;
     db.execute_batch("DROP TABLE space_connections; DROP TABLE spaces; DROP TABLE client_workspaces; PRAGMA user_version=56;")?;
     let previous = db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
+    assert_eq!(f.run(&["space", "warnings", "--all"])?, json!([]));
     assert_eq!(f.run(&["workspace", "list"])?["workspaces"], json!([]));
     assert_eq!(
         db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,

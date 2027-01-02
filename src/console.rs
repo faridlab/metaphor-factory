@@ -376,15 +376,38 @@ fn show_limits(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) 
 }
 
 fn show_health(health: &serde_json::Value, out: &mut impl Write) -> io::Result<()> {
-    if let Some(reason) = health["reason"].as_str() {
-        writeln!(out, "Health comparison skipped  {}", printable(reason))
-    } else {
+    if health["status"] == "partial" {
         writeln!(
             out,
-            "Advisory health additions  {}",
-            printable(&health["added"].to_string())
-        )
+            "Health comparison partial  only changed files were compared"
+        )?;
+        writeln!(
+            out,
+            "Reason  {}",
+            printable(health["reason"].as_str().unwrap_or_default())
+        )?;
+        writeln!(
+            out,
+            "{}",
+            printable(health["not_compared"].as_str().unwrap_or_default())
+        )?;
+        if health["added"]
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
+        {
+            return writeln!(
+                out,
+                "Advisory health additions  none found in changed files"
+            );
+        }
+    } else if let Some(reason) = health["reason"].as_str() {
+        return writeln!(out, "Health comparison skipped  {}", printable(reason));
     }
+    writeln!(
+        out,
+        "Advisory health additions  {}",
+        printable(&health["added"].to_string())
+    )
 }
 
 fn show_planning(
@@ -1131,5 +1154,45 @@ impl<W: Write> Write for Terminal<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use serde_json::{Value, json};
+
+    fn render(note: &Value) -> String {
+        let mut bytes = Vec::new();
+        super::show_health(note, &mut bytes).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn partial_health_explains_scope_even_without_additions() {
+        let mut note = json!({
+            "status": "partial", "reason": "file limit", "not_compared": "No totals.",
+            "added": {}
+        });
+        let text = render(&note);
+        assert_eq!(
+            text,
+            "Health comparison partial  only changed files were compared\nReason  file limit\nNo totals.\nAdvisory health additions  none found in changed files\n"
+        );
+        note["added"] = json!({"cycles":[{"value":2}]});
+        assert!(
+            render(&note).ends_with("Advisory health additions  {\"cycles\":[{\"value\":2}]}\n")
+        );
+    }
+
+    #[test]
+    fn skipped_and_full_health_keep_their_original_output() {
+        assert_eq!(
+            render(&json!({"status":"skipped","reason":"time limit"})),
+            "Health comparison skipped  time limit\n"
+        );
+        assert_eq!(
+            render(&json!({"added":{"copies":[{"value":1}]}})),
+            "Advisory health additions  {\"copies\":[{\"value\":1}]}\n"
+        );
     }
 }

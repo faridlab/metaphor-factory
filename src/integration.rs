@@ -14,6 +14,7 @@ use crate::{
     handoff::{Handoff, Revision},
     run::RunId,
     secret_scan::{ScanError, Scanner},
+    spaces::contracts,
     store::{Store, StoreError},
 };
 
@@ -149,6 +150,7 @@ struct MergeCommit {
 
 #[derive(Clone)]
 struct ApprovedRun {
+    contracts: Option<contracts::Prepared>,
     account: crate::spaces::Account,
     explain: bool,
     attempt: i64,
@@ -230,17 +232,24 @@ impl Store {
             return Err(IntegrationError::Unpublished);
         }
         verify_checkout(&worktree, &revision)?;
+        let account = crate::spaces::Account::for_run(self, run).map_err(moved::retry)?;
+        let revision = revision
+            .try_into()
+            .map_err(|_| IntegrationError::Evidence)?;
         Ok(ApprovedRun {
-            account: crate::spaces::Account::for_run(self, run).map_err(moved::retry)?,
+            account,
             explain: self.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run_explanations WHERE attempt_id=?1)",
                 [attempt],
                 |row| row.get(0),
             )?,
             attempt,
-            revision: revision
-                .try_into()
-                .map_err(|_| IntegrationError::Evidence)?,
+            contracts: contracts::prepare(self, run, attempt, &worktree, &revision).map_err(|error| {
+                moved::retry(error.context(
+                    "Cannot check contracts. Check the approved base and revision, then repeat run integrate or changeset integrate for a change set",
+                ))
+            })?,
+            revision,
             worktree,
             issue,
         })
@@ -331,13 +340,7 @@ impl Store {
                 digest,
                 &self.review_criteria(run)?,
             )?;
-            if let Some(notice) =
-                crate::audit::same_adapter_review(&self.connection, approved.attempt)?
-            {
-                body.push_str("\n\n");
-                body.push_str(&safe_markdown(&notice));
-            }
-            self.disclose_switches(run, &mut body)?;
+            self.disclose_review(run, approved.attempt, &mut body)?;
             if let Some(record) = &proof {
                 record.append(&mut body);
             }
@@ -405,7 +408,13 @@ impl Store {
             pull_request,
             recheck: proof,
         };
-        receipt.save(artifacts)
+        receipt.save(
+            artifacts,
+            self,
+            approved.contracts.as_ref(),
+            policy.mode,
+            step,
+        )
     }
 
     fn scan_revisions(
@@ -430,7 +439,16 @@ impl Store {
         Ok(())
     }
 
-    fn disclose_switches(&self, run: RunId, body: &mut String) -> Result<(), IntegrationError> {
+    fn disclose_review(
+        &self,
+        run: RunId,
+        attempt: i64,
+        body: &mut String,
+    ) -> Result<(), IntegrationError> {
+        if let Some(notice) = crate::audit::same_adapter_review(&self.connection, attempt)? {
+            body.push_str("\n\n");
+            body.push_str(&safe_markdown(&notice));
+        }
         for change in crate::workflow::fallback::switches(&self.connection, run)? {
             body.push_str("\n\n");
             body.push_str(&safe_markdown(&format!(
@@ -466,7 +484,43 @@ impl Store {
 }
 
 impl IntegrationReceipt {
-    fn save(self, artifacts: &Path) -> Result<Self, IntegrationError> {
+    fn delivery(&self, mode: Mode) -> Option<&'static str> {
+        if let Some(pr) = &self.pull_request {
+            return (!matches!(pr.state, PullRequestState::Closed)).then_some("pull_request");
+        }
+        Some(
+            if self.branch.is_empty() || self.recheck.as_ref().is_some_and(|proof| proof.merged) {
+                "target"
+            } else if mode == Mode::LocalBranch {
+                "local_branch"
+            } else {
+                "branch"
+            },
+        )
+    }
+
+    fn save(
+        self,
+        artifacts: &Path,
+        store: &Store,
+        check: Option<&contracts::Prepared>,
+        mode: Mode,
+        step: Option<&crate::change_set::Delivery<'_>>,
+    ) -> Result<Self, IntegrationError> {
+        if let Some(check) = check
+            && let Some(kind) = self.delivery(mode)
+        {
+            check.record(store, kind).map_err(|error| {
+                let retry = step.map_or_else(
+                    || "repeat run integrate".to_owned(),
+                    |part| format!("repeat changeset integrate {}", part.name),
+                );
+                let message = format!(
+                    "Delivery succeeded but Factory could not record contract checks. Resolve the database error and {retry}: {error:#}"
+                );
+                IntegrationError::Retry { message, error }
+            })?;
+        }
         let mut file = tempfile::NamedTempFile::new_in(artifacts)?;
         serde_json::to_writer_pretty(file.as_file_mut(), &self)?;
         file.as_file().sync_all()?;
