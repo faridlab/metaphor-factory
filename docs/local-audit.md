@@ -109,6 +109,8 @@ Keep `review.mode` unset or use `patch_only` for sensitive projects. Set it to `
 
 The plan and the saved `plan.json` list the provider and access for each reviewer under `review_access`. When an agent is assigned, the entry also names its ID and version. `reads_files` means the reviewer can read the filtered copy of the tested commit. `patch_only` means the reviewer receives the patch with file tools disabled. If the assigned agent disables file access requested by `review.mode`, Factory emits a `review_access_warning` JSON event on stderr during planning, queueing, and run start. It names each place that assigns the agent, including policy `agents.review`, a workflow review step's `agent`, or `routing.<tier>.agents.review` for the selected tier.
 
+When an assigned agent disables file tools, its prompt includes committed repository guidance, as in policy `patch_only` mode. An agent with `context: "patch_only"` omits that guidance.
+
 In context mode Factory starts Claude Code in that directory with no additional working directories. It checks the CLI help before implementation and before each review call. Missing options or missing documentation of file confinement hold the run.
 
 - `--restricted` confines file tools to the working directories and ignores user, project and local settings. `--tools Read,Grep,Glob` omits shell, write and web tools. `--permission-mode dontAsk` denies operations that would prompt.

@@ -93,6 +93,8 @@ pub use resume::{
 };
 pub(crate) mod review_access;
 mod review_copy;
+#[cfg(test)]
+mod review_guidance_tests;
 mod review_passes;
 mod review_repair;
 mod review_team;
@@ -284,6 +286,7 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Return the policy's ceiling for reviewer file access before agent restrictions.
     pub(crate) fn allows_review_files(&self) -> bool {
         self.document.review.mode == ReviewMode::Context
     }

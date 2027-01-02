@@ -93,7 +93,7 @@ impl Round<'_> {
         let combined = losses.as_ref().map(|extra| format!("{extra}{body}"));
         let body = combined.as_deref().unwrap_or(body);
         let (mut review, offset) =
-            context::review_prompt(&source, body, input.policy.allows_review_files()).map_err(
+            context::review_prompt(&source, body, input.policy.review_with_files()).map_err(
                 |error| match error {
                     ContextError::ContextLimit => WorkflowError::ReviewHeld(
                         "review instructions and handoff exceed the 256 KiB prompt limit".into(),
