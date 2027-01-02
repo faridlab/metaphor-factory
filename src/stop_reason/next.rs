@@ -1,11 +1,10 @@
 //! Actions depend on what can still be resumed or released for this run.
 use super::{RunAudit, RunId, RunStatus, Store, StoreError, factory};
-use crate::{commands::quote, run::TaskRef, store::CHECKPOINT_VERSION};
+use crate::{commands::quote, limits::LimitAction, run::TaskRef, store::CHECKPOINT_VERSION};
 use rusqlite::OptionalExtension;
 
-#[derive(Clone, Copy)]
 pub enum NextCommand {
-    ReleaseLimit(i64),
+    Limit(i64, LimitAction),
     Resume(i64),
     Questions(i64),
     Findings(i64),
@@ -15,29 +14,11 @@ impl NextCommand {
     #[must_use]
     pub fn args(self) -> String {
         match self {
-            Self::ReleaseLimit(id) => format!("run release-limit {id}"),
+            Self::Limit(id, action) => action.primary_args(id),
             Self::Resume(id) => format!("queue resume {id}"),
             Self::Questions(id) => format!("run questions {id}"),
             Self::Findings(id) => format!("console show {id} --findings"),
         }
-    }
-}
-
-fn release_limit(command: &str, factory: fn(&str) -> String) -> String {
-    let command = factory(command);
-    format!("When the budget permits, run `{command}` in a terminal and confirm the run ID.")
-}
-
-// Publication precedes the final status update. A limit error already has a
-// hold and will become gate_held once the tracker accepts the result.
-pub(crate) fn failure_action(code: &str, task: &TaskRef, run: RunId) -> String {
-    if code == "provider_limit" {
-        release_limit(
-            &NextCommand::ReleaseLimit(run.get()).args(),
-            crate::commands::tracker,
-        )
-    } else {
-        register(code, task, crate::commands::tracker)
     }
 }
 
@@ -102,10 +83,15 @@ impl Store {
         task: &TaskRef,
         run: RunId,
     ) -> Result<String, StoreError> {
-        if code == "provider_limit" && self.automatic_hold(run)? {
-            return Ok(automatic(crate::commands::tracker));
+        let command = crate::commands::tracker;
+        if code == "provider_limit" {
+            if self.automatic_hold(run)? {
+                return Ok(automatic(command));
+            }
+            // Publication can precede the final status update.
+            return Ok(self.lift_limit(run)?.sentence(run.get(), command));
         }
-        Ok(failure_action(code, task, run))
+        Ok(register(code, task, command))
     }
 
     /// A complete command for this run, without the executable or config.
@@ -117,7 +103,7 @@ impl Store {
         let command = self.next_action(audit)?;
         if matches!(
             command,
-            Some(NextCommand::ReleaseLimit(_) | NextCommand::Resume(_))
+            Some(NextCommand::Limit(..) | NextCommand::Resume(_))
         ) {
             match self.ensure_current(audit.run.id) {
                 Err(StoreError::Superseded(_)) => return Ok(None),
@@ -143,7 +129,7 @@ impl Store {
                     self.queue_item_paused(run.id)?
                         .then_some(NextCommand::Resume(id))
                 } else {
-                    Some(NextCommand::ReleaseLimit(id))
+                    Some(NextCommand::Limit(id, self.lift_limit(run.id)?))
                 }
             }
             RunStatus::GateHeld
@@ -178,10 +164,9 @@ impl Store {
         let run = &audit.run;
         let id = run.id.get();
         if let Some(action) = self.next_action(audit)? {
-            let args = action.args();
             return Ok(match action {
-                NextCommand::ReleaseLimit(_) => release_limit(&args, factory),
-                _ => factory(&args),
+                NextCommand::Limit(id, guidance) => guidance.sentence(id, factory),
+                _ => factory(&action.args()),
             });
         }
         Ok(match run.status {

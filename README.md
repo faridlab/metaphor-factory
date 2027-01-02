@@ -662,7 +662,7 @@ Each capability needs a matching entry in `tool_permissions`. Implementation req
 
 The JSON from `plan --policy` lists each reviewer's effective access under `review_access`. When a bound agent disables file access requested by the policy, Factory warns on stderr during planning, queueing, and run start. The warning identifies each assignment in effect, whether it comes from policy `agents.review`, the workflow review step's `agent`, or `routing.<tier>.agents.review` for the selected tier. It says how to let the reviewer read files, or how to keep a patch-only review.
 
-Without a path, `agent check` validates the catalogue. With a path it checks a candidate JSON file. Supply `--policy` to check against that policy's profiles and assignments. The default uses the built-in provider IDs and patch-only review.
+Without a path, `agent check` validates the catalogue. With a path it checks a candidate JSON file. Supply `--policy` to check against that policy's profiles and assignments. The default uses the built-in provider IDs and `review.mode = patch_only`. A reviewer with `tool_permissions.review = filtered_read` needs a policy with `review.mode = context` and a reviewer profile that supports file tools. The Codex reviewer profile has no file tools.
 
 To import a definition by reference, add an entry to the operator's `factory.json`. Replace each sample hash with the lowercase SHA-256 of the exact file bytes. For existing UTF-8 instructions, also supply an ID and one capability. Factory treats the whole text as operator instructions and uses workspace write for implementation or disabled tools for review.
 

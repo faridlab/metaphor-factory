@@ -595,6 +595,10 @@ pub struct Store {
     pub(crate) rule_names: Vec<String>,
     #[cfg(unix)]
     pub(crate) workspace_limits: crate::limits::WorkspaceLimits,
+    #[cfg(unix)]
+    pub(crate) limits_configured: bool,
+    #[cfg(unix)]
+    pub(crate) entry_limits: std::collections::BTreeMap<String, crate::limits::Limits>,
     pub(crate) connection: Connection,
     #[cfg(unix)]
     pub(crate) path: PathBuf,
@@ -1244,6 +1248,10 @@ impl Store {
             rule_names: Vec::new(),
             #[cfg(unix)]
             workspace_limits: crate::limits::WorkspaceLimits::default(),
+            #[cfg(unix)]
+            limits_configured: false,
+            #[cfg(unix)]
+            entry_limits: std::collections::BTreeMap::new(),
         }
     }
 

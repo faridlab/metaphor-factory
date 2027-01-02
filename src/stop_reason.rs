@@ -10,8 +10,6 @@ mod next;
 pub use next::NextCommand;
 mod provider;
 #[cfg(test)]
-pub(crate) use next::failure_action;
-#[cfg(test)]
 mod tests;
 
 use crate::{

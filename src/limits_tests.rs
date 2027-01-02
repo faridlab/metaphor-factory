@@ -224,7 +224,7 @@ fn releasing_a_queue_hold_preserves_the_request_and_rechecks_the_budget() -> any
             .stop
             .unwrap()
             .next_step
-            .contains("run release-limit 1")
+            .contains("run raise-limit 1 --scope day --metric attempts --value 1")
     );
     store.release_limit(id)?;
     assert_eq!(store.queued_requests()?[0].request, "{}");
@@ -235,6 +235,280 @@ fn releasing_a_queue_hold_preserves_the_request_and_rechecks_the_budget() -> any
         Err(StoreError::Limit(_))
     ));
     assert!(store.attempts(id)?.is_empty());
+    Ok(())
+}
+
+fn hold_step(store: &Store, id: RunId) -> anyhow::Result<String> {
+    Ok(store.audit(id)?.stop.unwrap().next_step)
+}
+
+#[test]
+fn a_limit_release_tracks_the_day_and_operator_settings() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state");
+    let store = Store::open_for_write(&path)?
+        .with_limits(serde_json::from_str(r#"{"day":{"attempts":1}}"#)?);
+    let id = store
+        .register(TaskRef::new("sample".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute_batch(
+        "INSERT INTO attempts(run_id,status,started_at,finished_at)
+         VALUES(1,'completed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);",
+    )?;
+    assert!(matches!(
+        store.admission(id, "app", &Codex::default()),
+        Err(StoreError::Limit(_))
+    ));
+    assert!(!hold_step(&store, id)?.contains("release-limit"));
+    let unconfigured = Store::open_for_read(&path)?;
+    let fallback = hold_step(&unconfigured, id)?;
+    assert!(
+        fallback.contains("run raise-limit 1 --scope day --metric attempts --value 2"),
+        "{fallback}"
+    );
+    assert!(!fallback.contains("release-limit"), "{fallback}");
+    let reopened = Store::open_for_read(&path)?
+        .with_limits(serde_json::from_str(r#"{"day":{"attempts":2}}"#)?);
+    let raised = hold_step(&reopened, id)?;
+    assert!(
+        raised.contains("run release-limit 1") && raised.contains("higher"),
+        "{raised}"
+    );
+    store.connection.execute_batch(
+        "UPDATE attempts SET started_at=datetime('now','-2 days'),finished_at=datetime('now','-2 days');
+         UPDATE run_controls SET waiting_since=datetime('now','-2 days');",
+    )?;
+    let reset = hold_step(&store, id)?;
+    assert!(
+        reset.contains("run release-limit 1") && reset.contains("local day"),
+        "{reset}"
+    );
+    store.release_limit(id)?;
+    store.admission(id, "app", &Codex::default())?.rollback()?;
+    Ok(())
+}
+
+#[test]
+fn every_spent_global_limit_is_raised() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?.with_limits(
+        serde_json::from_str(r#"{"run":{"attempts":1,"tokens":5},"issue":{"attempts":1}}"#)?,
+    );
+    let id = store
+        .register(TaskRef::new("sample".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute_batch(
+        "INSERT INTO attempts(run_id,status,finished_at) VALUES(1,'completed',CURRENT_TIMESTAMP);
+         INSERT INTO attempt_usage(attempt_id,project,input_tokens,output_tokens) VALUES(1,'app',11,1);",
+    )?;
+    assert!(matches!(
+        store.admission(id, "app", &Codex::default()),
+        Err(StoreError::Limit(_))
+    ));
+    let step = hold_step(&store, id)?;
+    assert!(!step.contains("release-limit"), "{step}");
+    for (scope, metric, value) in [
+        (Scope::Run, "attempts", "2"),
+        (Scope::Run, "tokens", "17"),
+        (Scope::Issue, "attempts", "2"),
+    ] {
+        assert!(
+            step.contains(&format!(
+                "run raise-limit 1 --scope {scope} --metric {metric} --value {value} "
+            )),
+            "{step}"
+        );
+        store.raise_limit(id, scope, metric, value, "owner", "continue review")?;
+    }
+    store.admission(id, "app", &Codex::default())?.rollback()?;
+    Ok(())
+}
+
+#[test]
+fn a_review_reservation_still_binds_when_recorded_usage_is_lower() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?
+        .with_limits(serde_json::from_str(r#"{"run":{"tokens":5}}"#)?);
+    let id = store
+        .register(TaskRef::new("sample".into(), 1.try_into()?)?)?
+        .id;
+    let projection = Reservation {
+        tokens: 20,
+        cost_usd: 0.5,
+    };
+    let Err(StoreError::Limit(reason)) =
+        store.reserve_admission(id, "app", &Codex::default(), Some(projection))
+    else {
+        anyhow::bail!("expected reservation hold");
+    };
+    let saved: String = store.connection.query_row(
+        "SELECT reason FROM limit_holds WHERE run_id=?1",
+        [id.get()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(saved, reason.to_string());
+    let step = hold_step(&store, id)?;
+    assert!(step.contains("run raise-limit 1 --scope run --metric tokens --value 25"));
+    assert!(!step.contains("release-limit"));
+    store.raise_limit(id, Scope::Run, "tokens", "25", "owner", "reserve review")?;
+    store
+        .reserve_admission(id, "app", &Codex::default(), Some(projection))?
+        .rollback()?;
+    Ok(())
+}
+
+#[test]
+fn an_equal_provider_limit_does_not_change_a_global_hold() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = zero_attempt_provider()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?
+        .with_limits(serde_json::from_str(r#"{"run":{"attempts":0}}"#)?)
+        .with_provider_budgets(&registry);
+    let id = store
+        .register(TaskRef::new("sample".into(), 1.try_into()?)?)?
+        .id;
+    let adapter = registry.entries()[0].install(&crate::spaces::Account::default());
+    assert!(matches!(
+        store.admission(id, "app", &adapter),
+        Err(StoreError::Limit(_))
+    ));
+    let step = hold_step(&store, id)?;
+    assert!(
+        step.contains("run raise-limit 1 --scope run --metric attempts --value 1"),
+        "{step}"
+    );
+    assert!(
+        !step.contains("operator settings") && !step.contains("release-limit"),
+        "{step}"
+    );
+    Ok(())
+}
+
+fn zero_attempt_provider() -> serde_json::Result<crate::registry::Registry> {
+    serde_json::from_str(
+        r#"[{"id":"writer","adapter":"codex","roles":["implement"],"limits":{"run":{"attempts":0}}}]"#,
+    )
+}
+
+#[test]
+fn a_provider_hold_calls_for_a_settings_change() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = zero_attempt_provider()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?
+        .with_limits(Limits::new())
+        .with_provider_budgets(&registry);
+    let id = store
+        .register(TaskRef::new("sample".into(), 1.try_into()?)?)?
+        .id;
+    let adapter = registry.entries()[0].install(&crate::spaces::Account::default());
+    assert!(matches!(
+        store.admission(id, "app", &adapter),
+        Err(StoreError::Limit(_))
+    ));
+    let step = hold_step(&store, id)?;
+    assert!(
+        step.contains("operator settings") && step.contains("then run"),
+        "{step}"
+    );
+    assert!(
+        step.contains("run release-limit 1") && !step.contains("raise-limit"),
+        "{step}"
+    );
+    let tracker = store.failure_action("provider_limit", &store.run(id)?.task, id)?;
+    assert!(
+        tracker.contains("operator settings") && !tracker.contains("raise-limit"),
+        "{tracker}"
+    );
+    let store = store.with_provider_budgets(&crate::registry::Registry::default());
+    let cleared = hold_step(&store, id)?;
+    assert!(
+        cleared.contains("run release-limit 1") && cleared.contains("removed"),
+        "{cleared}"
+    );
+    Ok(())
+}
+
+#[test]
+fn finishing_a_session_allows_release_but_other_spent_limits_take_precedence() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state");
+    let store = Store::open_for_write(&path)?
+        .with_limits(serde_json::from_str(r#"{"run":{"sessions":1}}"#)?);
+    let id = store
+        .register(TaskRef::new("sample".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("INSERT INTO attempts(run_id,status) VALUES(1,'running');")?;
+    assert!(matches!(
+        store.admission(id, "app", &Codex::default()),
+        Err(StoreError::Limit(_))
+    ));
+    let hold = hold_step(&store, id)?;
+    assert!(
+        hold.contains("run raise-limit 1 --scope run --metric sessions --value 2"),
+        "{hold}"
+    );
+    store
+        .connection
+        .execute_batch("UPDATE attempts SET status='completed',finished_at=CURRENT_TIMESTAMP;")?;
+    let available = hold_step(&store, id)?;
+    assert!(
+        available.contains("run release-limit 1") && available.contains("session is free"),
+        "{available}"
+    );
+    let other = Store::open_for_read(&path)?.with_limits(serde_json::from_str(
+        r#"{"run":{"sessions":1},"issue":{"attempts":1}}"#,
+    )?);
+    let blocked = hold_step(&other, id)?;
+    assert!(
+        blocked.contains("run raise-limit 1 --scope issue --metric attempts --value 2"),
+        "{blocked}"
+    );
+    assert!(!blocked.contains("release-limit"), "{blocked}");
+    store.release_limit(id)?;
+    store.admission(id, "app", &Codex::default())?.rollback()?;
+    Ok(())
+}
+
+#[test]
+fn a_workspace_day_hold_can_clear_at_midnight_or_when_the_run_leaves() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?
+        .with_limits(Limits::new())
+        .with_workspace_limits(serde_json::from_str(
+            r#"{"studio":{"day":{"attempts":1}}}"#,
+        )?);
+    let id = store
+        .register(TaskRef::new("sample".into(), 1.try_into()?)?)?
+        .id;
+    let db = &store.connection;
+    db.execute_batch(
+        "INSERT INTO client_workspaces VALUES('studio',NULL,0);
+         INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('studio','sample','target','app','/example/checkout','app',0);
+         INSERT INTO attempts(run_id,status,finished_at) VALUES(1,'completed',CURRENT_TIMESTAMP);
+         INSERT INTO attempt_usage(attempt_id,project) VALUES(1,'app');",
+    )?;
+    assert!(matches!(
+        store.admission(id, "app", &Codex::default()),
+        Err(StoreError::Limit(_))
+    ));
+    assert!(!hold_step(&store, id)?.contains("release-limit"));
+    db.execute_batch(
+        "UPDATE attempts SET started_at=datetime('now','-2 days'),finished_at=datetime('now','-2 days');
+         UPDATE run_controls SET waiting_since=datetime('now','-2 days');",
+    )?;
+    assert!(hold_step(&store, id)?.contains("A new local day"));
+    db.execute_batch("DELETE FROM spaces")?;
+    let moved = hold_step(&store, id)?;
+    assert!(
+        moved.contains("run release-limit 1") && moved.contains("left the workspace"),
+        "{moved}"
+    );
+    store.release_limit(id)?;
+    store.admission(id, "app", &Codex::default())?.rollback()?;
     Ok(())
 }
 
@@ -513,13 +787,12 @@ fn workspace_prices_include_both_spaces_and_split_at_local_midnight() -> anyhow:
         text,
         "provider limit reached for workspace-day a_b-c cost_usd (used 1, limit 1). workspace a_b-c cost_usd total incomplete, exact usage cannot be measured (1 of 4 calls reported no cost). workspace-day a_b-c cost_usd total incomplete, exact usage cannot be measured (1 of 3 calls reported no cost)"
     );
-    assert!(store.higher_limit(id, &text).is_some());
     assert!(
-        store
-            .higher_limit(id, &text.replace("1 of 3", "4 of 3"))
-            .is_none()
+        hold_step(&store, id)?
+            .contains("run raise-limit 2 --scope workspace-day --metric cost_usd --value 2")
     );
-    assert!(store.higher_limit(id, &format!("{text} changed")).is_none());
+    assert!(Reached::parse(&text.replace("1 of 3", "4 of 3")).is_none());
+    assert!(Reached::parse(&format!("{text} changed")).is_none());
     let providers = crate::registry::Registry::default();
     assert!(
         store

@@ -28,6 +28,7 @@ impl Monitor {
         let mut view = View::new(store, id, after).ok();
         let path = config.database_path();
         let approval = config.approval.clone();
+        let limits = store.limit_settings();
         // A stalled observer must not hold the process-wide stderr lock.
         let mut output = std::fs::File::from(io::stderr().as_fd().try_clone_to_owned().ok()?);
         let (stop, done) = mpsc::channel();
@@ -39,7 +40,9 @@ impl Monitor {
                 let mut retries = 0;
                 loop {
                     if reader.is_none() {
-                        reader = Store::open_for_read(&path).ok();
+                        reader = Store::open_for_read(&path)
+                            .ok()
+                            .map(|db| db.with_limit_settings(limits.clone()));
                     }
                     if view.is_none()
                         && let Some(db) = &reader
@@ -92,7 +95,7 @@ pub(super) fn follow(
     after: i64,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    let store = Store::open_for_read(&config.database_path())?;
+    let store = config.configure_limits(Store::open_for_read(&config.database_path())?);
     let mut view = View::new(&store, id, Some(after))?;
     loop {
         match view.page(&store, config.approval.as_ref(), out)? {

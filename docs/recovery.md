@@ -31,6 +31,8 @@ Use [`run raise-limit` or `run release-limit`](local-audit.md#provider-limits), 
 
 Factory reopens a clean checkout. It archives dirty work or an unfinished correction and continues from the saved commit. Missing work or changed inputs can require a fresh start. The queue holds changed requests. If the source moved or the workflow, route or templates changed, restore them and retry. Factory keeps the saved work while the start is refused.
 
+The stop text in `run show` lists a raise for each global limit blocking the retry. It explains when to release the hold and when the owner needs to adjust a provider's own limit first. Enter the commands in your own terminal and confirm the run ID each time. Apply every named raise before restarting.
+
 ## Clear a hold without continuing
 
 Use `run recover` if you want to close the interruption or the run predates checkpoints. This clears the hold and leaves the run in its history. It cannot be resumed afterward.

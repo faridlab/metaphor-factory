@@ -1123,7 +1123,16 @@ fn register(
 
 fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
+    #[cfg(unix)]
+    let store = config.configure_limits(store);
     write_json(stdout, &remaining_cli::show(config, &store, id)?)
+}
+
+fn audit_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
+    let store = Store::open_for_read(&config.database_path())?;
+    #[cfg(unix)]
+    let store = config.configure_limits(store);
+    config.write_run_audit(&store, id, stdout)
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -1156,10 +1165,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             let store = Store::open_for_read(&config.database_path())?;
             write_json(stdout, &store.attempts(id)?)
         }
-        RunCommand::Audit { id } => {
-            let store = Store::open_for_read(&config.database_path())?;
-            config.write_run_audit(&store, id, stdout)
-        }
+        RunCommand::Audit { id } => audit_run(config, id, stdout),
         #[cfg(unix)]
         RunCommand::Messages { id, json } => instruction_cli::messages(id, json, config, stdout),
         #[cfg(unix)]

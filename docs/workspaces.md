@@ -187,7 +187,7 @@ Factory checks these limits alongside the other limits before each call. A runni
 - Removing a space keeps calls started through the recorded removal time. New calls from the unregistered folder have no workspace limit. For older removals recorded against `registry`, Factory can count those calls only while the private removal details are available.
 - If the same checkout joins another workspace, the earlier calls count in both. Adding it back to the original workspace counts each call once.
 
-Use `run raise-limit` with `--scope workspace` or `--scope workspace-day` for a single run. The increase applies only in the named workspace. Use `run release-limit` to try again under the current limits, for example after midnight.
+The stop text names `run raise-limit --scope workspace` or `--scope workspace-day` when a shared workspace limit blocks the retry. The increase applies to one run in that workspace. If the current budget permits another call, for example after midnight or after the run leaves the workspace, the stop text names `run release-limit`. Enter the command in your own terminal and confirm the run ID.
 
 An unknown name blocks dispatch in every project. Check `unknown_limits` in `workspace list`, then correct the name or add the workspace. Restart watching queue workers after changing the operator file.
 

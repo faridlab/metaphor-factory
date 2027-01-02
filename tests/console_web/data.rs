@@ -1345,9 +1345,9 @@ fn held_commands_follow_the_current_pause_limit_and_cancel_state() -> Result<()>
         commands(&root, card)?;
         let run = terminal(&root, &["run", "5"], true)?;
         let list = run["data"]["commands"].to_string();
-        assert_eq!(
-            list.contains("release-limit"),
-            expected.contains("release-limit")
+        assert!(
+            !list.contains("run release-limit 5") && !list.contains("run raise-limit 5"),
+            "{list}"
         );
         assert_eq!(
             list.contains("queue resume"),
@@ -1355,9 +1355,9 @@ fn held_commands_follow_the_current_pause_limit_and_cancel_state() -> Result<()>
         );
         commands(&root, &run)
     };
-    check("run release-limit 5")?;
+    check("console show 5")?;
     db.execute_batch("UPDATE queue_entries SET hold_reason='operator_paused' WHERE run_id=5")?;
-    check("run release-limit 5")?;
+    check("console show 5")?;
     db.execute_batch(
         "UPDATE queue_entries SET hold_reason=NULL WHERE run_id=5;
         INSERT INTO limit_waits(run_id,provider,reason) VALUES(5,'sample','budget')",
