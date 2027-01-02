@@ -51,6 +51,7 @@ describe("the menu", () => {
     );
     expect(read).toEqual([
       "Needs you",
+      "Intake",
       "Factory now",
       "Work",
       "Ship",
@@ -95,8 +96,9 @@ describe("the menu", () => {
     );
     await waitFor(() => expect(ask.mock.calls.length).toBeGreaterThanOrEqual(4));
     await new Promise((done) => setTimeout(done, 20));
-    expect((await entries()).slice(0, 3).map((one) => one.textContent)).toEqual([
+    expect((await entries()).slice(0, 4).map((one) => one.textContent)).toEqual([
       "Needs you",
+      "Intake",
       "Factory now",
       "Work",
     ]);

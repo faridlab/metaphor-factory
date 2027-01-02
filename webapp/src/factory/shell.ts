@@ -6,6 +6,7 @@ import {
   IconCoin,
   IconInbox,
   IconLayoutKanban,
+  IconMailbox,
   IconRocket,
   IconServer,
   IconUsers,
@@ -38,6 +39,7 @@ export const MENU: MenuDefinition = {
           label: "Factory",
           items: [
             { key: "needs-you", label: "Needs you", to: "/", icon: IconInbox },
+            { key: "intake", label: "Intake", to: "/intake", icon: IconMailbox },
             { key: "now", label: "Factory now", to: "/now", icon: IconActivity },
             { key: "work", label: "Work", to: "/work", icon: IconLayoutKanban },
           ],
