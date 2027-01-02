@@ -142,6 +142,7 @@ impl TechnicalPlan {
             }
         }
         let mut seen = BTreeSet::new();
+        input.policy.check_workspace_paths(&plan.files)?;
         for file in &plan.files {
             scanner.check("planned path", &file.to_string_lossy())?;
             if !normalized(file) || !seen.insert(file) {
@@ -230,7 +231,7 @@ impl Round<'_> {
             );
         }
         if prompt.len() > MAX_INPUT_BYTES {
-            return Err(WorkflowError::Input);
+            return Err(input.policy.prompt_limit());
         }
         input.scanner().check("planning prompt", &prompt)?;
         Ok(prompt)

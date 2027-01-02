@@ -592,6 +592,8 @@ pub struct Store {
     #[cfg(unix)]
     pub(crate) limits: crate::limits::Limits,
     #[cfg(unix)]
+    pub(crate) rule_names: Vec<String>,
+    #[cfg(unix)]
     pub(crate) workspace_limits: crate::limits::WorkspaceLimits,
     pub(crate) connection: Connection,
     #[cfg(unix)]
@@ -1238,6 +1240,8 @@ impl Store {
             path: path.to_path_buf(),
             #[cfg(unix)]
             limits: crate::limits::Limits::default(),
+            #[cfg(unix)]
+            rule_names: Vec::new(),
             #[cfg(unix)]
             workspace_limits: crate::limits::WorkspaceLimits::default(),
         }

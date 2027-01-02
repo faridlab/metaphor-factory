@@ -96,7 +96,8 @@ The answer has no field for calls before this month.
 ## Team
 
 `configuration` names the file. `looks` lists problems and active substitutions. `roles` shows
-the settings for each policy. Factory checks up to 100 policy files, most recent first.
+the policy file settings before workspace rules apply. Use `plan` for effective settings.
+Factory checks up to 100 policy files, most recent first.
 It uses queue requests and direct execution checkpoints with activity in the last 30 days.
 Activity includes attempts, recorded status changes and provider switches. The queue has no
 entry time. Entries without dated activity cannot establish recent use.
@@ -285,6 +286,13 @@ ten cards, stopped work first. The first stage is Queued, the approval stage is 
 stage is Approved. `not_shown` counts replaced runs and other closed runs (`cancelled`) for the selected
 project. A card can carry an owner `decision` or a Factory stop in `held`. Its `state` is null except for
 `failed` and `report_ready`. A failed card has a stop explanation and no hold.
+
+- The queue hold `workspace_rules` means Factory could not read the workspace guidance
+  or the workspace protects every allowed write path. Check the guidance, task and
+  policy. The worker retries on its next pass.
+- The stop code `workspace_protected` means a plan or change named a protected path.
+  Revise the task or ask the operator to change the workspace rules, then register
+  a new run. Widening `write_paths` cannot lift the protection.
 
 A run includes ordered steps, findings, evidence, messages and terminal commands with explanations.
 Its decision repeats the inbox choices. A finding has its own `options` and `decider` when it can be decided.

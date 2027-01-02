@@ -12,10 +12,12 @@ use crate::{
 
 pub type WorkspaceLimits = BTreeMap<String, WorkspaceBudget>;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceBudget {
+    #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<Budget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     day: Option<Budget>,
 }
 
@@ -75,14 +77,26 @@ impl Store {
     }
 
     pub(crate) fn unknown_limits(&self) -> rusqlite::Result<Vec<String>> {
+        self.unknown_names(self.workspace_limits.keys())
+    }
+
+    pub(crate) fn unknown_rules(&self) -> rusqlite::Result<Vec<String>> {
+        self.unknown_names(self.rule_names.iter())
+    }
+
+    fn unknown_names<'a>(
+        &self,
+        names: impl Iterator<Item = &'a String>,
+    ) -> rusqlite::Result<Vec<String>> {
         let mut unknown = Vec::new();
-        if !self.workspace_limits.is_empty() {
+        let mut names = names.peekable();
+        if names.peek().is_some() {
             let db = &self.connection;
             if schema_version(db)? < SPACES_VERSION {
-                return Ok(self.workspace_limits.keys().cloned().collect());
+                return Ok(names.cloned().collect());
             }
             let mut query = db.prepare("SELECT 1 FROM client_workspaces WHERE name=?1")?;
-            for name in self.workspace_limits.keys() {
+            for name in names {
                 if !query.exists([name])? {
                     unknown.push(name.clone());
                 }
@@ -98,6 +112,12 @@ impl Store {
         anyhow::ensure!(
             unknown.is_empty(),
             "workspace_limits names the unknown workspace {}. Correct the name or add the workspace.",
+            unknown.join(", ")
+        );
+        let unknown = self.unknown_rules()?;
+        anyhow::ensure!(
+            unknown.is_empty(),
+            "workspace_rules names the unknown workspace {}. Correct the name or add the workspace.",
             unknown.join(", ")
         );
         Ok(())

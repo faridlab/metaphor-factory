@@ -278,6 +278,7 @@ fn invalid_messages_do_not_desynchronize_the_stream() -> Result<()> {
 fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = records(dir.path())?;
+    private_rules(dir.path(), &db)?;
     db.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(4) UNION ALL SELECT n+1 FROM ids WHERE n<18)
         INSERT INTO runs SELECT n,'hidden',n,'registered' FROM ids;
         INSERT INTO run_controls(run_id,workspace,project) SELECT id,'studio','app' FROM runs WHERE id>3;")?;
@@ -294,6 +295,9 @@ fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
         let result = server.tool(name, &args, false)?;
         for hidden in [
             "studio",
+            "private-folder",
+            "private guidance",
+            "workspace_rules",
             "hidden",
             "other_work",
             "not_shown",
@@ -1037,4 +1041,20 @@ fn nested_projects_can_narrow_a_multi_project_scope_before_the_card_limit() -> R
     let none = server.tool("list_decisions", &json!({"project":"shop/apps/api"}), false)?;
     assert_eq!(none["groups"]["blocking"]["total"], 0);
     server.finish()
+}
+
+fn private_rules(root: &Path, db: &Connection) -> Result<()> {
+    let file = root.join("factory.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    config["workspace_rules"] =
+        json!({"studio":{"guidance":"private-rules.md","protected_paths":["private-folder"]}});
+    fs::write(&file, serde_json::to_vec(&config)?)?;
+    fs::write(root.join("private-rules.md"), "private guidance")?;
+    db.execute_batch("INSERT INTO client_workspaces VALUES('studio',NULL,0);")?;
+    db.execute(
+        "INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('studio','app','studio','app',?1,'hidden-project',0)",
+        [root.join("studio/app").canonicalize()?.to_str()],
+    )?;
+    Ok(())
 }

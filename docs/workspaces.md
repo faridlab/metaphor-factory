@@ -16,6 +16,7 @@ metaphor-factory space add ./notes --workspace own --tracker personal
 metaphor-factory workspace list
 metaphor-factory space list --workspace studio
 metaphor-factory space show studio/shop
+metaphor-factory space rules studio/shop
 ```
 
 Detection reads the canonical Git root, existing targets, nearby `metaphor.yaml` files and the DIT workspace list. It proposes the folder name and, when neighboring spaces point to just one workspace, that workspace. A tracker at the checkout wins. Otherwise a single tracker in the same Metaphor folder is selected. Check `missing`, `problems` and the choices before adding. Detection and listing leave an absent state directory or an older database alone.
@@ -53,7 +54,7 @@ A new enqueue must pass the same checks. An existing queue entry held as `isolat
 - **Memory.** Cross-project solution suggestions require both the existing operator permissions and an explicit memory connection if either checkout is registered. Disconnecting revokes that connection for future dispatches. A connection grants no filesystem access.
 - **Sign-ins.** Factory selects a provider home by checkout. The sandbox test also checks markers in private sign-in directories, including the current one, and existing machine provider homes.
 - **Trackers.** A bound tracker must match both its name and canonical folder. An unbound space cannot use another workspace's tracker. The selected issue text can enter the prompt. Keep unrelated clients out of the tracker.
-- **Rules.** A space does not inherit rules from its workspace yet. Each space uses the rules of its own checkout and policy.
+- **Rules.** A registered space inherits the optional rules of its workspace. With any entries configured, `separation.rules` reads `inherited_from_workspace`. Otherwise it reads `not_inherited_from_workspace`.
 - **Cost.** Factory counts spending by space and adds it up for each workspace. Spaces using the same provider home share its pauses and waits.
 
 ## Choose sign-ins
@@ -131,6 +132,45 @@ With no calls, cost is zero. If no call reported a price, cost is `null`. Otherw
 
 The workspace field `limits` adds up the project caps and usage of its current spaces. One space can reach its cap while a sibling still has room. Check `reached` on the space before starting work.
 
+## Set workspace rules
+
+Use the registered workspace name from `workspace list`. Factory matches the run's project root to the registered checkout. Every space in that workspace inherits its entry, even when the configured target has another name. Unregistered folders get no workspace rules.
+
+```json
+{
+  "workspace_rules": {
+    "studio": {
+      "guidance": "rules/studio.md",
+      "protected_paths": ["deploy"],
+      "blocking_severity": "major",
+      "dependency_review": true
+    }
+  }
+}
+```
+
+Each field is optional. An entry must have an effect. Keep both the operator's `factory.json` and the guidance file outside Git checkouts as regular files with one link. The guidance path is relative to the settings file. Use nonempty UTF-8 text up to 64 KiB without NUL characters or secrets. Project secret exceptions do not apply.
+
+Guidance is an instruction to a model. It gives no guarantee. For example, `rules/studio.md` might say “Give a short example for each new public command.” Factory places it before repository and folder guidance. More local guidance wins for style and process only. It cannot lift a prohibition.
+
+Factory enforces only three safety rules in this setting.
+
+- `protected_paths` blocks creation, edits, deletions and renames at or below the listed repository-relative paths. Use normal components without control characters. Matching ignores case. A wider `write_paths` cannot grant access. Change the task or ask the operator to change the rules, then register a new run.
+- `blocking_severity` uses the stricter threshold. From strictest to least strict the levels are `nit`, `minor`, `major` and `critical`.
+- `dependency_review: true` enables dependency checks and ignores the project's allow list.
+
+This setting does not supply approval presence (already global, with an administrator requirement), shared `workspace_limits`, gates, timeouts, sensitive variables, secret exceptions, integration mode or provider choice.
+
+Use `space rules studio/shop` to inspect the sources, precedence, shared limits and root instructions at HEAD. The output can include private guidance. `workspace show studio` and `workspace list` summarize rules without the text. `plan`, `prompt preview` and `context explain` use the checkout at `--root`. The console's Team page reads the policy file alone. Its values exclude workspace rules. Use `plan` to see the effective settings.
+
+An unknown name in `unknown_rules` blocks new work everywhere and blocks `run resume`. Correct the name or register the workspace. Remove its entry before removing a workspace. A damaged guidance file blocks new work only in its workspace.
+
+A queued entry gets a `workspace_rules` hold before the claim if Factory cannot read the guidance or every allowed write path is now protected. Other entries can run in the same pass. Check the event's `problem` field. Repair the file or check the task and policy against the protected paths. The worker retries on its next pass. Restart watching workers after changing `factory.json`. Repairing the guidance file alone needs no restart.
+
+A started run that proposes a change to a protected path stops with code `workspace_protected`. Its saved rules still apply. Revise the task or ask the operator to change the protection, then register a new run.
+
+Queued work takes the rules in force at dispatch. A started run keeps its saved rules through retries and integration. Reports start over with current inputs after a hold and record the full rules in the finished private report. Write restrictions do not apply to reports.
+
 ## Set a shared workspace limit
 
 Add `workspace_limits` to the operator's `factory.json`. Use the registered name from `workspace list`. The `workspaces` setting describes target folders and can use different names.
@@ -171,6 +211,7 @@ Rename the checkout on disk. Update its configured target if it has one. Update 
 mv ./shop ./storefront
 metaphor-factory space move studio/shop ./storefront
 metaphor-factory space show studio/shop
+metaphor-factory space rules studio/shop
 metaphor-factory space disconnect studio/shop studio/api
 metaphor-factory space remove own/notes
 metaphor-factory workspace remove own

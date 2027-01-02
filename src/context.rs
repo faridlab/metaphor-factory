@@ -50,6 +50,8 @@ pub enum ContextError {
     DocumentLimit(PathBuf),
     #[error("combined context exceeds the size limit")]
     ContextLimit,
+    #[error("combined context including workspace rules exceeds the 256 KiB size limit")]
+    WorkspaceLimit,
     #[error("expected a regular Git blob for instruction {}", .0.display())]
     InstructionType(PathBuf),
     #[error(transparent)]
@@ -100,6 +102,8 @@ pub struct Snapshot {
     pub agent: Option<AgentIdentity>,
     pub scope: PathBuf,
     pub instructions: Vec<InstructionSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_rules: Option<String>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instruction_conflicts: Option<rules::Report>,
@@ -263,6 +267,38 @@ pub(crate) fn implementation_with_feedback(
         false,
     )
     .map(|(context, _)| context)
+    .map_err(|error| source.limit(error))
+}
+
+impl Source<'_> {
+    fn limit(&self, error: ContextError) -> ContextError {
+        #[cfg(unix)]
+        if self
+            .workspace
+            .is_some_and(crate::workspace_rules::Bound::has_prompt)
+            && matches!(error, ContextError::ContextLimit)
+        {
+            return ContextError::WorkspaceLimit;
+        }
+        error
+    }
+}
+
+/// Build a local context preview without a project policy.
+///
+/// # Errors
+/// Returns the same errors as an implementation prompt.
+#[cfg(unix)]
+pub fn workspace_context(
+    root: &Path,
+    scope: &Path,
+    base: &str,
+    task: &str,
+    rules: Option<&crate::workspace_rules::Bound>,
+) -> Result<Context, ContextError> {
+    let mut source = Source::new(root, scope, base);
+    source.workspace = rules;
+    implementation_with_feedback(&source, task, None, None, DEFAULT_BUDGET)
 }
 
 // Keep the patch between the handoff and scoped guidance for existing policies.
@@ -273,6 +309,7 @@ pub(crate) fn review_prompt(
     with_files: bool,
 ) -> Result<(Context, usize), ContextError> {
     build(source, Role::Review, body, Some(body), None, 0, with_files)
+        .map_err(|error| source.limit(error))
 }
 
 pub(crate) struct Source<'a> {
@@ -284,6 +321,8 @@ pub(crate) struct Source<'a> {
     pub(crate) prompts: &'a prompts::Catalogue,
     #[cfg(unix)]
     pub(crate) agent: Option<&'a crate::agent::Agent>,
+    #[cfg(unix)]
+    pub(crate) workspace: Option<&'a crate::workspace_rules::Bound>,
     #[cfg(unix)]
     pub(crate) limits: Option<rules::Limits<'a>>,
 }
@@ -299,6 +338,8 @@ impl<'a> Source<'a> {
             prompts: &prompts::DEFAULT,
             #[cfg(unix)]
             agent: None,
+            #[cfg(unix)]
+            workspace: None,
             #[cfg(unix)]
             limits: None,
         }
@@ -407,12 +448,12 @@ fn build(
     }
     let task_end = prompt.len();
     layer_bytes.insert("brief", task_end - before_brief);
-    let section = if guidance {
-        source.append_guidance(&mut prompt, role, revision)?
-    } else {
-        guidance::Section::default()
-    };
-    layer_bytes.insert("guidance", prompt.len() - task_end);
+    let section = source.append_guidance(&mut prompt, role, revision, guidance)?;
+    let size = prompt.len() - task_end;
+    layer_bytes.insert("guidance", size - section.workspace_bytes);
+    if section.workspace_bytes > 0 {
+        layer_bytes.insert("workspace", section.workspace_bytes);
+    }
     let mut result = Context {
         snapshot: Snapshot {
             version: 2,
@@ -438,6 +479,7 @@ fn build(
             role,
             agent,
             scope: scope.to_path_buf(),
+            workspace_rules: section.digest,
             instructions: section.instructions,
             #[cfg(unix)]
             instruction_conflicts: section.conflicts,
@@ -497,7 +539,15 @@ impl Context {
     pub(crate) fn repair(&self, suffix: &str) -> Result<Self, ContextError> {
         let mut next = self.clone();
         if next.prompt.len() + suffix.len() > CONTEXT_LIMIT {
-            selection::make_room(&mut next, suffix.len())?;
+            selection::make_room(&mut next, suffix.len()).map_err(|error| {
+                if self.snapshot.layer_bytes.contains_key("workspace")
+                    && matches!(error, ContextError::ContextLimit)
+                {
+                    ContextError::WorkspaceLimit
+                } else {
+                    error
+                }
+            })?;
         }
         append(&mut next.prompt, suffix)?;
         next.snapshot.layer_bytes.insert("repair", suffix.len());
@@ -528,7 +578,7 @@ fn instruction_paths(scope: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn load_instructions(
+pub(crate) fn load_instructions(
     root: &Path,
     revision: &str,
     scope: &Path,

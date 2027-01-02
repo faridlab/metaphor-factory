@@ -9,7 +9,8 @@ impl Config {
     pub(crate) fn limited_store(&self, store: Store) -> anyhow::Result<Store> {
         let store = store
             .with_limits(self.provider_limits.clone())
-            .with_workspace_limits(self.workspace_limits.clone());
+            .with_workspace_limits(self.workspace_limits.clone())
+            .with_workspace_rules(&self.workspace_rules);
         store.check_workspace_limits()?;
         Ok(store)
     }
@@ -27,6 +28,16 @@ impl Config {
                 "workspace_limits names the unknown workspace {names}. Correct the name or add the workspace."
             );
         }
+        if !self.workspace_rules.is_empty() && !path.try_exists()? {
+            anyhow::bail!(
+                "workspace_rules names the unknown workspace {}. Correct the name or add the workspace.",
+                self.workspace_rules
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         self.limited_store(Store::open_for_read(&path)?)
     }
 
@@ -34,7 +45,7 @@ impl Config {
         &self,
         root: &std::path::Path,
     ) -> anyhow::Result<metaphor_factory::limits::Limits> {
-        if self.workspace_limits.is_empty() {
+        if self.workspace_limits.is_empty() && self.workspace_rules.is_empty() {
             return Ok(self.provider_limits.clone());
         }
         let store = self.read_limit_store()?;

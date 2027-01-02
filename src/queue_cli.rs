@@ -575,9 +575,10 @@ pub(crate) fn resume(
 fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     args.spec.policy = args.spec.policy.canonicalize()?;
     args.spec.task = args.spec.task.canonicalize()?;
-    let prepared = Prepared::read(&args.spec, config)?;
+    let mut prepared = Prepared::read(&args.spec, config)?;
+    let store = config.limited_store(Store::open_for_write(&config.database_path())?)?;
+    prepared.bind_rules(&store, Some(args.id), false)?;
     let fingerprint = prepared.fingerprint()?;
-    let store = Store::open_for_write(&config.database_path())?;
     let _intake = store.lock_intake()?;
     let record = store.run(args.id)?;
     prepared.guard(&store, record.task.tracker())?;
@@ -1157,6 +1158,14 @@ fn execution_result(
             ) =>
         {
             Ok(json!({"run_id": id, "status": "queue_stopped"}))
+        }
+        Err(error)
+            if error.is::<metaphor_factory::workspace_rules::Unavailable>()
+                || error.is::<crate::execution::WorkspaceRefusal>() =>
+        {
+            let mut event = hold(store, entry, QueueHold::WorkspaceRules)?;
+            event["problem"] = error.to_string().into();
+            Ok(event)
         }
         Err(error) if error.downcast_ref::<IsolationError>().is_some() => {
             hold(store, entry, QueueHold::IsolationRequired)?;

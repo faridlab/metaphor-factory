@@ -129,14 +129,18 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         }
         None => None,
     };
-    let (mut plan, target) = definition::preview_with_target(
+    let (mut plan, target) = definition::preview_with_rules(
         &read_input(&args.policy)?,
         candidate,
         imports,
         registry,
         agents,
         (worker, args.check_environment),
-        (&args.root, &args.base),
+        (
+            &args.root,
+            &args.base,
+            Config::preview_rules(config.as_ref(), &args.root)?,
+        ),
     )?;
     if let Some(warning) = plan["review_access"]["warnings"][0].as_str() {
         review_access_warning(warning, None);

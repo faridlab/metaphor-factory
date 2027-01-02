@@ -89,6 +89,7 @@ impl Store {
             .map_err(StoreError::from)?;
         if let Some(saved) = saved {
             let inputs: serde_json::Value = serde_json::from_str(&saved)?;
+            policy.verify_workspace(&inputs)?;
             let set = check_templates(&inputs, policy, stored_only)?;
             if (inputs.get("route").is_some() || policy.route().is_some())
                 && (inputs["policy digest"] != policy.digest
@@ -221,6 +222,9 @@ fn bindings(
     }
     if let Some(route) = policy.route() {
         inputs["route"] = route.clone();
+    }
+    if let Some(rules) = &policy.workspace_rules {
+        inputs[crate::workspace_rules::KEY] = serde_json::to_value(rules)?;
     }
     Ok(inputs)
 }
@@ -492,6 +496,7 @@ fn check_bindings(
     worker: Option<&WorkerConfig>,
 ) -> Result<(), WorkflowError> {
     let saved: serde_json::Value = serde_json::from_str(inputs)?;
+    input.policy.verify_workspace(&saved)?;
     check_templates(&saved, input.policy, stored_only)?;
     if saved["policy digest"] != input.policy.digest {
         return Err(WorkflowError::Resume("policy digest changed".into()));

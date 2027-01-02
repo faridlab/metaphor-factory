@@ -658,6 +658,28 @@ pub fn preview_with_target(
     (worker, check_environment): (Option<crate::isolation::GateLimits>, bool),
     (root, base): (&Path, &str),
 ) -> Result<(Value, Option<crate::estimate::Target>), WorkflowError> {
+    preview_with_rules(
+        bytes,
+        candidate,
+        imports,
+        registry,
+        agents,
+        (worker, check_environment),
+        (root, base, None),
+    )
+}
+
+/// # Errors
+/// Returns policy and workspace validation errors before estimating the run.
+pub fn preview_with_rules(
+    bytes: &[u8],
+    candidate: Option<&File>,
+    imports: &[Import],
+    registry: &crate::registry::Registry,
+    agents: &[crate::agent::Import],
+    (worker, check_environment): (Option<crate::isolation::GateLimits>, bool),
+    (root, base, rules): (&Path, &str, Option<crate::workspace_rules::Bound>),
+) -> Result<(Value, Option<crate::estimate::Target>), WorkflowError> {
     let resolved = if let Some(file) = candidate {
         file.with_scope(bytes, registry, agents, (root, base))
     } else {
@@ -666,7 +688,7 @@ pub fn preview_with_target(
             Ok(policy)
         })
     };
-    let policy = match resolved {
+    let mut policy = match resolved {
         Err(WorkflowError::Routing(route)) => {
             return Ok((
                 json!({"route":route,"errors":["no eligible routing profile"]}),
@@ -676,6 +698,7 @@ pub fn preview_with_target(
         Err(WorkflowError::Definition(_, report)) => return Ok((*report, None)),
         result => result?,
     };
+    policy.bind_workspace(rules)?;
     let mut plan = policy.plan_with_environment(check_environment);
     if let Some(limits) = worker {
         if policy.uses_slot()

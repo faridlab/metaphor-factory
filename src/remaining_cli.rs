@@ -74,14 +74,24 @@ fn stored_target(config: &Config, store: &Store, id: RunId) -> Option<Target> {
         .unattended_worker
         .as_ref()
         .map(metaphor_factory::isolation::WorkerConfig::limits);
-    definition::preview_with_target(
+    let rules = match store.checkpoint_rules(id).ok()? {
+        metaphor_factory::workspace_rules::Checkpoint::Started(saved) => saved,
+        metaphor_factory::workspace_rules::Checkpoint::New => store
+            .project_rules(
+                &selection.project_root,
+                &config.workspace_rules,
+                &config.source_path,
+            )
+            .ok()?,
+    };
+    definition::preview_with_rules(
         &bytes,
         None,
         &config.workflows,
         &config.providers,
         &config.agents,
         (worker, false),
-        (&selection.project_root, &spec.base),
+        (&selection.project_root, &spec.base, rules),
     )
     .ok()?
     .1

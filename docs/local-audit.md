@@ -13,6 +13,8 @@ The allowlist excludes prompts, provider output, findings text, local checkout a
 
 With [`planning.topics`](planning.md#ask-only-for-the-agreed-topics), a plan waits for a topic, an open question or an extra policy rule. A new topic in the actual change stops the run with code `plan_topic`. The implementation event `plan_topic_held` records just the topic names for the next plan on that issue.
 
+A `workspace_rules` hold happens before the claim. Check the queue event for unreadable guidance or a fully protected write scope. A `workspace_protected` stop during a run identifies a protected path in a plan or change. See [workspace rules](workspaces.md#set-workspace-rules) for recovery.
+
 ## Progress and usage
 
 See [spending and time estimates](spending.md) for local daily totals, budgets and ranges based on earlier runs.
@@ -212,7 +214,11 @@ Only the explicit `context explain` preview gives `dit code users` two seconds f
 
 Set `"instruction_conflicts": {}` inside the policy's `context` object to check instructions, even with a zero file selection budget. Omitting it keeps the original prompts, audit format and execution path. Policy proposals leave it unset.
 
-Security policy comes first, followed by the owner's task, workspace, repository, folder and finally untrusted content. More local guidance wins for style and process only. The runner reads committed `CLAUDE.md` then `AGENTS.md` at the repository root and each directory down to the scope. It does not search the host for workspace or personal instructions. Guidance cannot change the command list, mandatory checks, commit subject set by policy or writable paths.
+Security policy comes first, followed by the owner's task, workspace, repository, folder and finally untrusted content. More local guidance wins for style and process only. The runner reads committed `CLAUDE.md` then `AGENTS.md` at the repository root and each directory down to the scope. It reads only explicitly configured [workspace guidance](workspaces.md#set-workspace-rules) outside the checkout. Guidance cannot change the command list, mandatory checks, commit subject set by policy or writable paths.
+
+Workspace guidance comes after the task and brief and before project guidance, including in review. Even a patch-only agent gets the workspace section when it includes guidance or protected paths. Review thresholds and dependency review alone add no prompt text. With conflict checks enabled, `workspace rules` is the broadest source. Otherwise the precedence is stated in the prompt. Local style or process instructions cannot lift a workspace prohibition. Guidance is a model instruction without a guarantee. Factory enforces only protected paths, the review threshold and dependency review from this setting. Prompts for settling findings, suggesting instruction conflicts, explanations and incidents get no workspace section.
+
+The combined prompt limit is 256 KiB. Snapshots record the digest in `workspace_rules`, separate from Git instruction blobs. Only a rendered section adds `layer_bytes.workspace`. The optional `run audit` summary shows the workspace, digest, safety settings and guidance byte count. Its `current` field compares the saved rules to today's settings and reads `same`, `changed`, `removed` or `unreadable`. The digest covers the workspace name, text and safety settings. Moving the file alone leaves it unchanged.
 
 Preview with `metaphor-factory context explain --policy policy.json --scope app --task task.md`. The `instruction_conflicts` report lists the base revision, scope, both sources, one-based lines, screened excerpts of at most 192 bytes and hashes of the complete lines. The `applies` field names the source that wins each comparison, either `first` or `second`. A security policy source represents one normalized policy constraint. Use `run audit ID` or the run form of `context` for the saved report, which identifies its own revision even if HEAD moves.
 
