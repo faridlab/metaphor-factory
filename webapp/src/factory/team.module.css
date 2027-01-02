@@ -1,0 +1,147 @@
+.heading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.quiet {
+  margin: 0;
+  color: var(--bb-muted);
+}
+
+.name {
+  margin: 0;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.rows,
+.order {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.order {
+  padding-left: 20px;
+  list-style: decimal;
+}
+
+.rows > li {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.rows > li + li {
+  border-top: 1px solid var(--bb-rule);
+}
+
+.rows p,
+.table p {
+  margin: 2px 0 0;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.facts {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: 0 12px;
+  padding: 2px 0;
+}
+
+.facts dt {
+  color: var(--bb-muted);
+}
+
+.facts dd {
+  margin: 0;
+  color: var(--bb-text);
+}
+
+.fold {
+  margin-top: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fold summary {
+  cursor: pointer;
+  color: var(--bb-muted);
+}
+
+.fold p {
+  margin: 2px 0 0;
+}
+
+.locked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-weight: 600;
+  color: var(--bb-warn);
+}
+
+/* The table answers to its own width, which the sidebar narrows as much as a small window does. */
+.table {
+  container-type: inline-size;
+  display: block;
+  width: 100%;
+  border-collapse: collapse;
+  overflow-wrap: anywhere;
+}
+
+.caption,
+.table thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.table tbody {
+  display: block;
+}
+
+.table tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.7fr);
+  gap: 4px 16px;
+  padding: 8px 0;
+}
+
+.table tr + tr {
+  border-top: 1px solid var(--bb-rule);
+}
+
+.table th,
+.table td {
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.table th {
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+@container (max-width: 640px) {
+  .table tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

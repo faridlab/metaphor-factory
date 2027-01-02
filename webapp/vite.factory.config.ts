@@ -58,6 +58,7 @@ const fixtureData = (): Plugin => ({
       // One run is at `runs/<id>` and answers from `run.json`, whatever the number.
       const found = /^\/api\/v1\/(?:(decisions|now|work|spend)|(run)s\/\d+)(\?.*)?$/.exec(
       const found = /^\/api\/v1\/(?:(decisions|now|work|releases)|(run)s\/\d+)(\?.*)?$/.exec(
+      const found = /^\/api\/v1\/(?:(decisions|now|team|work)|(run)s\/\d+)(\?.*)?$/.exec(
         request.url ?? "",
       );
       const name = found?.[1] ?? found?.[2];

@@ -5,6 +5,7 @@ import {
   IconInbox,
   IconLayoutKanban,
   IconRocket,
+  IconUsers,
 } from "@tabler/icons-react";
 import { setSuppliedSession } from "@/auth/suppliedSession";
 import { type MenuDefinition, setMenu } from "@/menu";
@@ -40,6 +41,7 @@ export const MENU: MenuDefinition = {
           items: [{ key: "cost", label: "Cost", to: "/cost", icon: IconCoin }],
           label: "Run it",
           items: [{ key: "releases", label: "Releases", to: "/releases", icon: IconRocket }],
+          items: [{ key: "team", label: "Team and rules", to: "/team", icon: IconUsers }],
         },
       ],
     },

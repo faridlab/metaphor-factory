@@ -11,6 +11,7 @@ import { FactoryNow } from "./FactoryNow";
 import { NeedsYou } from "./NeedsYou";
 import { OneRun } from "./OneRun";
 import { Releases } from "./Releases";
+import { Team } from "./Team";
 import { Work } from "./Work";
 
 /** Where the program serves the page; the development server uses the same. */
@@ -27,6 +28,7 @@ export function buildRouter(history?: RouterHistory) {
     page("/run", OneRun),
     page("/cost", Cost),
     page("/releases", Releases),
+    page("/team", Team),
     // The rail's button for the app leads here.
     createRoute({
       getParentRoute: () => root,
