@@ -1,0 +1,641 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "periods": {
+      "today": {
+        "kind": "day",
+        "value": "2027-01-02",
+        "from": "2027-01-02T00:00:00Z",
+        "until": "2027-01-03T00:00:00Z",
+        "total": {
+          "cost": {
+            "usd": 11.04,
+            "calls_with_cost": 48,
+            "calls_without_cost": 6
+          },
+          "running": 0,
+          "tokens": 2940000,
+          "calls_without_tokens": 3
+        },
+        "account_checks": {
+          "cost": {
+            "usd": null,
+            "calls_with_cost": 0,
+            "calls_without_cost": 2
+          },
+          "running": 0,
+          "tokens": 1800,
+          "calls_without_tokens": 0
+        },
+        "by_role": {
+          "items": [
+            {
+              "role": "implementer",
+              "agent": "claude",
+              "cost": {
+                "usd": 6.1,
+                "calls_with_cost": 21,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 1420000,
+              "calls_without_tokens": 0
+            },
+            {
+              "role": "reviewer",
+              "agent": "claude",
+              "cost": {
+                "usd": 3.92,
+                "calls_with_cost": 19,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 860000,
+              "calls_without_tokens": 0
+            },
+            {
+              "role": "planner",
+              "agent": "claude",
+              "cost": {
+                "usd": 1.02,
+                "calls_with_cost": 8,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 250000,
+              "calls_without_tokens": 0
+            },
+            {
+              "role": "implementer",
+              "agent": "codex",
+              "cost": {
+                "usd": null,
+                "calls_with_cost": 0,
+                "calls_without_cost": 6
+              },
+              "running": 0,
+              "tokens": 410000,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 4
+        },
+        "by_model": {
+          "items": [
+            {
+              "provider": "claude",
+              "model": "opus",
+              "model_source": "requested",
+              "cost": {
+                "usd": 7.92,
+                "calls_with_cost": 31,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 2050000,
+              "calls_without_tokens": 0
+            },
+            {
+              "provider": "claude",
+              "model": "sonnet",
+              "model_source": "requested",
+              "cost": {
+                "usd": 3.12,
+                "calls_with_cost": 17,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 480000,
+              "calls_without_tokens": 0
+            },
+            {
+              "provider": "codex",
+              "model": null,
+              "model_source": null,
+              "cost": {
+                "usd": null,
+                "calls_with_cost": 0,
+                "calls_without_cost": 6
+              },
+              "running": 0,
+              "tokens": 410000,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 3
+        },
+        "by_project": {
+          "items": [
+            {
+              "workspace": "harbour",
+              "project": "invoices",
+              "cost": {
+                "usd": 10.08,
+                "calls_with_cost": 43,
+                "calls_without_cost": 3
+              },
+              "running": 0,
+              "tokens": 2600000,
+              "calls_without_tokens": 0
+            },
+            {
+              "workspace": null,
+              "project": null,
+              "cost": {
+                "usd": 0.64,
+                "calls_with_cost": 3,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 160000,
+              "calls_without_tokens": 0
+            },
+            {
+              "workspace": "harbour",
+              "project": "rate-quotes",
+              "cost": {
+                "usd": 0.32,
+                "calls_with_cost": 2,
+                "calls_without_cost": 3
+              },
+              "running": 0,
+              "tokens": 180000,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 3
+        },
+        "by_issue": {
+          "items": [
+            {
+              "tracker": "billing",
+              "issue": 215,
+              "title": "Export invoices as a file",
+              "runs": 1,
+              "cost": {
+                "usd": 4.02,
+                "calls_with_cost": 12,
+                "calls_without_cost": 1
+              },
+              "running": 0,
+              "tokens": 850000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 212,
+              "title": "Refund a partly paid invoice",
+              "runs": 1,
+              "cost": {
+                "usd": 3.71,
+                "calls_with_cost": 19,
+                "calls_without_cost": 2
+              },
+              "running": 0,
+              "tokens": 900000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 219,
+              "title": "Round invoice totals per line",
+              "runs": 1,
+              "cost": {
+                "usd": 1.18,
+                "calls_with_cost": 6,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 420000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 217,
+              "title": "Void an unpaid invoice",
+              "runs": 1,
+              "cost": {
+                "usd": 0.86,
+                "calls_with_cost": 5,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 330000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "shipping",
+              "issue": 9,
+              "title": null,
+              "runs": 1,
+              "cost": {
+                "usd": 0.64,
+                "calls_with_cost": 3,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 160000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "booking",
+              "issue": 57,
+              "title": "Quote for mixed container sizes",
+              "runs": 1,
+              "cost": {
+                "usd": 0.32,
+                "calls_with_cost": 2,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 180000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 208,
+              "title": "Send the invoice as a file by mail",
+              "runs": 1,
+              "cost": {
+                "usd": 0.31,
+                "calls_with_cost": 1,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 100000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "booking",
+              "issue": 61,
+              "title": null,
+              "runs": 1,
+              "cost": {
+                "usd": null,
+                "calls_with_cost": 0,
+                "calls_without_cost": 3
+              },
+              "running": 0,
+              "tokens": null,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 8
+        }
+      },
+      "month": {
+        "kind": "month",
+        "value": "2027-01",
+        "from": "2027-01-01T00:00:00Z",
+        "until": "2027-02-01T00:00:00Z",
+        "total": {
+          "cost": {
+            "usd": 17.24,
+            "calls_with_cost": 78,
+            "calls_without_cost": 8
+          },
+          "running": 0,
+          "tokens": 4600000,
+          "calls_without_tokens": 3
+        },
+        "account_checks": {
+          "cost": {
+            "usd": null,
+            "calls_with_cost": 0,
+            "calls_without_cost": 2
+          },
+          "running": 0,
+          "tokens": 1800,
+          "calls_without_tokens": 0
+        },
+        "by_role": {
+          "items": [
+            {
+              "role": "implementer",
+              "agent": "claude",
+              "cost": {
+                "usd": 9.7,
+                "calls_with_cost": 35,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 2300000,
+              "calls_without_tokens": 0
+            },
+            {
+              "role": "reviewer",
+              "agent": "claude",
+              "cost": {
+                "usd": 5.92,
+                "calls_with_cost": 30,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 1350000,
+              "calls_without_tokens": 0
+            },
+            {
+              "role": "planner",
+              "agent": "claude",
+              "cost": {
+                "usd": 1.62,
+                "calls_with_cost": 13,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 420000,
+              "calls_without_tokens": 0
+            },
+            {
+              "role": "implementer",
+              "agent": "codex",
+              "cost": {
+                "usd": null,
+                "calls_with_cost": 0,
+                "calls_without_cost": 8
+              },
+              "running": 0,
+              "tokens": 530000,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 4
+        },
+        "by_model": {
+          "items": [
+            {
+              "provider": "claude",
+              "model": "opus",
+              "model_source": "requested",
+              "cost": {
+                "usd": 12.32,
+                "calls_with_cost": 51,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 3230000,
+              "calls_without_tokens": 0
+            },
+            {
+              "provider": "claude",
+              "model": "sonnet",
+              "model_source": "requested",
+              "cost": {
+                "usd": 4.92,
+                "calls_with_cost": 27,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 840000,
+              "calls_without_tokens": 0
+            },
+            {
+              "provider": "codex",
+              "model": null,
+              "model_source": null,
+              "cost": {
+                "usd": null,
+                "calls_with_cost": 0,
+                "calls_without_cost": 8
+              },
+              "running": 0,
+              "tokens": 530000,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 3
+        },
+        "by_project": {
+          "items": [
+            {
+              "workspace": "harbour",
+              "project": "invoices",
+              "cost": {
+                "usd": 12.48,
+                "calls_with_cost": 55,
+                "calls_without_cost": 3
+              },
+              "running": 0,
+              "tokens": 3200000,
+              "calls_without_tokens": 0
+            },
+            {
+              "workspace": null,
+              "project": null,
+              "cost": {
+                "usd": 3.54,
+                "calls_with_cost": 17,
+                "calls_without_cost": 2
+              },
+              "running": 0,
+              "tokens": 920000,
+              "calls_without_tokens": 0
+            },
+            {
+              "workspace": "harbour",
+              "project": "rate-quotes",
+              "cost": {
+                "usd": 1.22,
+                "calls_with_cost": 6,
+                "calls_without_cost": 3
+              },
+              "running": 0,
+              "tokens": 480000,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 3
+        },
+        "by_issue": {
+          "items": [
+            {
+              "tracker": "billing",
+              "issue": 215,
+              "title": "Export invoices as a file",
+              "runs": 1,
+              "cost": {
+                "usd": 4.02,
+                "calls_with_cost": 12,
+                "calls_without_cost": 1
+              },
+              "running": 0,
+              "tokens": 850000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 212,
+              "title": "Refund a partly paid invoice",
+              "runs": 1,
+              "cost": {
+                "usd": 3.71,
+                "calls_with_cost": 19,
+                "calls_without_cost": 2
+              },
+              "running": 0,
+              "tokens": 900000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "shipping",
+              "issue": 7,
+              "title": null,
+              "runs": 2,
+              "cost": {
+                "usd": 2.9,
+                "calls_with_cost": 14,
+                "calls_without_cost": 2
+              },
+              "running": 0,
+              "tokens": 760000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 208,
+              "title": "Send the invoice as a file by mail",
+              "runs": 1,
+              "cost": {
+                "usd": 2.71,
+                "calls_with_cost": 13,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 700000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "booking",
+              "issue": 57,
+              "title": "Quote for mixed container sizes",
+              "runs": 1,
+              "cost": {
+                "usd": 1.22,
+                "calls_with_cost": 6,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 480000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 219,
+              "title": "Round invoice totals per line",
+              "runs": 1,
+              "cost": {
+                "usd": 1.18,
+                "calls_with_cost": 6,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 420000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "billing",
+              "issue": 217,
+              "title": "Void an unpaid invoice",
+              "runs": 1,
+              "cost": {
+                "usd": 0.86,
+                "calls_with_cost": 5,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 330000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "shipping",
+              "issue": 9,
+              "title": null,
+              "runs": 1,
+              "cost": {
+                "usd": 0.64,
+                "calls_with_cost": 3,
+                "calls_without_cost": 0
+              },
+              "running": 0,
+              "tokens": 160000,
+              "calls_without_tokens": 0
+            },
+            {
+              "tracker": "booking",
+              "issue": 61,
+              "title": null,
+              "runs": 1,
+              "cost": {
+                "usd": null,
+                "calls_with_cost": 0,
+                "calls_without_cost": 3
+              },
+              "running": 0,
+              "tokens": null,
+              "calls_without_tokens": 3
+            }
+          ],
+          "total": 9
+        }
+      }
+    },
+    "limits": {
+      "items": [
+        {
+          "scope": "day",
+          "provider": null,
+          "metric": "cost_usd",
+          "limit": 25,
+          "used": 11.04,
+          "complete": false,
+          "reached": false,
+          "run": null
+        },
+        {
+          "scope": "day",
+          "provider": null,
+          "metric": "attempts",
+          "limit": 80,
+          "used": 54,
+          "complete": true,
+          "reached": false,
+          "run": null
+        },
+        {
+          "scope": "run",
+          "provider": null,
+          "metric": "cost_usd",
+          "limit": 4,
+          "used": 4.02,
+          "complete": false,
+          "reached": true,
+          "run": {
+            "run_id": 40,
+            "tracker": "billing",
+            "issue": 215
+          }
+        },
+        {
+          "scope": "run",
+          "provider": null,
+          "metric": "wall_seconds",
+          "limit": 14400,
+          "used": null,
+          "complete": true,
+          "reached": null,
+          "run": null
+        }
+      ],
+      "total": 4
+    },
+    "when_reached": {
+      "code": "gate_held",
+      "sentence": "Factory refuses the next call. Calls already running may finish. The run stays held until a person acts."
+    }
+  }
+}
