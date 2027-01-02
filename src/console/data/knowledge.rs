@@ -1,7 +1,7 @@
 //! What the records state about what agents were given: the files in each saved
 //! context, the operator's solution records and the hand-over notes of runs.
 //! Each entry names its project, so one client's text is never shown as another's.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fs;
 use std::time::UNIX_EPOCH;
 
@@ -9,13 +9,16 @@ use metaphor_factory::{
     commands::console_text,
     run::RunId,
     spaces::{self, Registration},
+    store::StoreError,
 };
 
-use super::{Agent, Clock, Config, List, Serialize, Store, Value, Words, name, project};
+use super::{Agent, Clock, Config, List, Serialize, Store, Value, Words, locked, name, project};
 
 /// Older runs are left out, so that one read stays bounded.
 const RUNS: u8 = 200;
-const SNAPSHOT_BYTES: u64 = 4 * 1024 * 1024;
+const SNAPSHOT_BYTES: u64 = 1024 * 1024;
+/// Newer runs are read first. Parsing this much stays under a second in a debug build.
+const READ_BYTES: u64 = 32 * 1024 * 1024;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 
 /// A workspace and project as recorded, before screening.
@@ -171,7 +174,7 @@ type Files = BTreeMap<(Option<Place>, String), Read>;
 
 /// The saved contexts of a run, in its folder and in each repair round.
 /// A link is not followed, and an unreadable record is left out.
-fn snapshots(config: &Config, id: RunId) -> Vec<(Value, u64)> {
+fn snapshots(config: &Config, id: RunId, left: &mut u64) -> Vec<(Value, u64)> {
     let base = config
         .state_dir()
         .join(format!("artifacts/run-{}", id.get()));
@@ -204,6 +207,11 @@ fn snapshots(config: &Config, id: RunId) -> Vec<(Value, u64)> {
             if !meta.is_file() || meta.len() > SNAPSHOT_BYTES {
                 continue;
             }
+            let Some(rest) = left.checked_sub(meta.len()) else {
+                *left = 0;
+                return found;
+            };
+            *left = rest;
             let Some(value) = fs::read(entry.path())
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -223,8 +231,9 @@ fn snapshots(config: &Config, id: RunId) -> Vec<(Value, u64)> {
 
 fn files(config: &Config, runs: &[Run]) -> Files {
     let mut files = Files::new();
+    let mut left = READ_BYTES;
     for run in runs {
-        for (snapshot, at) in snapshots(config, run.id) {
+        for (snapshot, at) in snapshots(config, run.id, &mut left) {
             let role = Agent::label(snapshot["role"].as_str());
             for (kind, key) in Kind::ALL {
                 let paths = snapshot[key]
@@ -298,14 +307,19 @@ fn memories(
 ) -> anyhow::Result<Vec<(Option<Place>, Memory, bool)>> {
     let mut rows = Vec::new();
     for record in store.recorded_solutions()? {
-        let run_id = record.run.map(RunId::get);
-        let run = record.run.map(|id| store.run(id)).transpose()?;
+        let run = match record.run {
+            Some(id) => source_run(store, id)?,
+            None => None,
+        };
+        let lost = record.run.is_some() && run.is_none();
+        let run_id = run.as_ref().map(|run| run.id.get());
         let place = spaces
             .iter()
             .find(|s| s.identity == record.project)
             .map(|s| (s.workspace.clone(), s.name.clone()))
             .or_else(|| {
-                run_id
+                record
+                    .run
                     .and_then(|id| targets.get(&id))
                     .map(|target| place(spaces, target.clone()))
             });
@@ -314,7 +328,10 @@ fn memories(
         let mut came_from = vec![CameFrom {
             relation: "recorded at",
             label: format!("Commit {}", record.revision.get(..8).unwrap_or_default()),
-            detail: line(&record.problem),
+            detail: record
+                .text
+                .as_ref()
+                .map_or_else(String::new, |(problem, _)| line(problem)),
         }];
         if let (Some(run), Some(tracker), Some(issue)) = (&run, &tracker, issue) {
             came_from.push(CameFrom {
@@ -327,21 +344,36 @@ fn memories(
         for role in &record.uses {
             *used.entry(who(role.as_deref())).or_default() += 1;
         }
-        let note = record
-            .faulted
-            .then_some("A production error points to the run it came from.");
+        // A damaged record keeps its own row, so that the others stay listed.
+        let (status, note) = if record.text.is_none() {
+            (
+                Words::new("unreadable", "Cannot be read"),
+                Some("The saved text of this record is damaged."),
+            )
+        } else if lost {
+            (
+                Words::new("in_doubt", "In doubt"),
+                Some("The run it came from cannot be read."),
+            )
+        } else if record.faulted {
+            (
+                Words::new("in_doubt", "In doubt"),
+                Some("A production error points to the run it came from."),
+            )
+        } else {
+            (Words::new("confirmed", "Written by the operator"), None)
+        };
         let recent = clock
             .elapsed(&record.created, None)
             .is_some_and(|age| age < WEEK);
         let memory = Memory {
             code: format!("solution-{}", record.id),
-            text: line(&record.solution),
+            text: record.text.as_ref().map_or_else(
+                || "This record cannot be read.".into(),
+                |(_, solution)| line(solution),
+            ),
             project: place.as_ref().map(label),
-            status: if record.faulted {
-                Words::new("in_doubt", "In doubt")
-            } else {
-                Words::new("confirmed", "Written by the operator")
-            },
+            status,
             learned_by: "person",
             agent: None,
             learned_at: clock.time(&record.created),
@@ -369,36 +401,49 @@ fn handovers(
     runs: &[Run],
     clock: &Clock,
 ) -> anyhow::Result<Vec<(Option<Place>, Handover)>> {
+    let Some(oldest) = runs.last() else {
+        return Ok(Vec::new());
+    };
     let mut rows = Vec::new();
-    for entry in runs {
-        let messages = store.messages(entry.id)?;
-        let mut notes = messages
-            .iter()
-            .filter(|row| row["kind"] == "handover")
-            .peekable();
-        if notes.peek().is_none() {
+    let mut found = BTreeMap::new();
+    for note in store.handover_notes(oldest.id)? {
+        let Some(entry) = runs.iter().find(|run| run.id.get() == note.run) else {
             continue;
-        }
-        let run = store.run(entry.id)?;
-        for row in notes {
-            let field = |key: &str| line(row[key].as_str().unwrap_or_default());
-            rows.push((
-                entry.place.clone(),
-                Handover {
-                    run_id: run.id.get(),
-                    tracker: name(run.task.tracker()),
-                    issue: run.task.issue().get(),
-                    project: entry.place.as_ref().map(label),
-                    from: field("sender"),
-                    to: field("receiver"),
-                    at: row["created_at"].as_str().and_then(|at| clock.time(at)),
-                    summary: field("reason"),
-                },
-            ));
-        }
+        };
+        let run = match found.entry(note.run) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => new.insert(source_run(store, note.run)?),
+        };
+        // A note of a run that cannot be read names no tracker issue, so it is left out.
+        let Some(run) = run else { continue };
+        rows.push((
+            entry.place.clone(),
+            Handover {
+                run_id: note.run,
+                tracker: name(run.task.tracker()),
+                issue: run.task.issue().get(),
+                project: entry.place.as_ref().map(label),
+                from: line(&note.sender),
+                to: line(&note.receiver),
+                at: clock.time(&note.created_at),
+                summary: line(&note.reason),
+            },
+        ));
     }
     rows.sort_by(|a, b| b.1.at.cmp(&a.1.at));
     Ok(rows)
+}
+
+/// The run a record names, or `None` when it is missing or damaged.
+fn source_run(store: &Store, id: i64) -> anyhow::Result<Option<metaphor_factory::run::Run>> {
+    let Ok(id) = id.to_string().parse::<RunId>() else {
+        return Ok(None);
+    };
+    match store.run(id) {
+        Ok(run) => Ok(Some(run)),
+        Err(StoreError::Database(error)) if locked(&error) => Err(error.into()),
+        Err(_) => Ok(None),
+    }
 }
 
 fn scope<'a>(places: impl Iterator<Item = &'a Option<Place>>) -> Option<Scope> {

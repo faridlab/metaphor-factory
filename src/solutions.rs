@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::handoff::Revision;
 use crate::prompts::digest;
-use crate::run::RunId;
 use crate::spaces::{self, identity};
 use crate::store::Store;
 
@@ -304,10 +303,10 @@ pub struct Recorded {
     /// The checkout's identity, as registrations record it.
     pub project: String,
     pub revision: String,
-    pub run: Option<RunId>,
+    pub run: Option<i64>,
     pub created: String,
-    pub problem: String,
-    pub solution: String,
+    /// The problem and its solution, or `None` when the saved text cannot be read.
+    pub text: Option<(String, String)>,
     /// A production error or the operator points to the run it came from.
     pub faulted: bool,
     /// The recorded role of each attempt that was given the record.
@@ -315,8 +314,9 @@ pub struct Recorded {
 }
 
 impl Store {
-    /// Every active record of this machine's operator, newest first. Reading
-    /// runs no Git, so whether a commit can still be reached is not checked.
+    /// Every active record of this machine's operator, newest first. A damaged
+    /// record is returned without its text. Reading runs no Git, so whether a
+    /// commit can still be reached is not checked.
     ///
     /// # Errors
     /// Returns an error if the records cannot be read.
@@ -328,27 +328,33 @@ impl Store {
         // An unusable operator file adds no run to the list.
         let mut faults = Group::read(&self.path).map_or_else(|_| BTreeSet::new(), |g| g.fault_runs);
         faults.extend(fault_originals(db)?);
-        let mut given =
-            db.prepare("SELECT a.role FROM solution_uses u JOIN attempts a ON a.id=u.attempt_id WHERE u.solution_id=?1")?;
+        let mut given = BTreeMap::<i64, Vec<Option<String>>>::new();
+        let mut uses = db.prepare(
+            "SELECT u.solution_id,a.role FROM solution_uses u
+             JOIN attempts a ON a.id=u.attempt_id
+             JOIN solutions s ON s.id=u.solution_id WHERE s.withdrawn=0",
+        )?;
+        for row in uses.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (id, role) = row?;
+            given.entry(id).or_default().push(role);
+        }
         let mut query = db.prepare("SELECT * FROM solutions WHERE withdrawn=0 ORDER BY id DESC")?;
         let rows = query.query_map([], Record::read)?;
         let mut result = Vec::new();
         for row in rows {
             let row = row?;
-            let draft: Draft = serde_json::from_str(&row.draft)?;
-            let uses = given
-                .query_map([row.id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+            let text = serde_json::from_str::<Draft>(&row.draft)
+                .ok()
+                .map(|draft| (draft.problem, draft.solution));
             result.push(Recorded {
                 id: row.id,
                 project: row.project,
                 revision: row.revision,
-                run: row.run.map(RunId::new).transpose()?,
+                run: row.run,
                 created: row.date,
-                problem: draft.problem,
-                solution: draft.solution,
+                text,
                 faulted: row.run.is_some_and(|id| faults.contains(&id)),
-                uses,
+                uses: given.remove(&row.id).unwrap_or_default(),
             });
         }
         Ok(result)

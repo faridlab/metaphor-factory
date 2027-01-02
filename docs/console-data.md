@@ -283,14 +283,18 @@ the address answers 404 `not_found` and the page says it is not available.
 - Every entry names its `project` as a registered space or a workspace and project, or null when no
   record says. `scope` names one project only if every entry belongs to it.
 - `sources` lists the instruction files, decision records and project files listed in the saved contexts
-  of the newest 200 runs. Only paths are read, never file contents. `read_at` is when the latest such
+  of the newest 200 runs. Only paths are taken, never file contents. A saved context over 1 MiB is
+  skipped. One read takes at most 32 MiB of contexts, newest runs first, so older runs can be left out. `read_at` is when the latest such
   context was saved. Factory does not check whether a file changed since, and nothing switches a file
   off, so `stale`, `changes_since_read` and `on` are null. There is no recorded code index.
 - `memories` lists [solution records](solutions.md) that were not withdrawn, including ones private to
   their checkout. An operator writes them, and no acceptance step is recorded. A record is `in_doubt`
   when a production error or the operator's fault list names its run. Factory runs no Git here, so it
   does not check whether the recorded commit can still be reached.
-- `handovers` lists the hand-over messages of the newest 200 runs. Their evidence is not sent.
+- `handovers` lists the hand-over messages of the newest 200 runs. Their evidence is not read.
+- A damaged record does not hide the others. A solution whose text cannot be read has the status
+  `unreadable`. A record whose source run cannot be read is `in_doubt`, without its run number. A
+  damaged context file, and a hand-over note of a run that cannot be read, are left out.
 - `waiting`, `lookup`, `report`, `gaps` and `start` are null. Factory does not record them.
 
 ## Decisions and the live view

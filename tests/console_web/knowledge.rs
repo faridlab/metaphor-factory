@@ -275,3 +275,111 @@ fn one_project_is_named_and_nothing_recorded_is_not_a_page() -> Result<()> {
     assert_eq!(reply["data"]["handovers"], json!({"items":[],"total":0}));
     Ok(())
 }
+
+#[test]
+fn a_damaged_record_leaves_the_others_listed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    db.execute_batch("PRAGMA foreign_keys=OFF")?;
+    solution(&db, "id-api", Some(1), "A problem", "A good remedy")?;
+    solution(
+        &db,
+        "id-api",
+        Some(999),
+        "A problem",
+        "A remedy of a lost run",
+    )?;
+    db.execute(
+        "INSERT INTO solutions(project,revision,draft) VALUES('id-api',?1,'{broken')",
+        ["a".repeat(40)],
+    )?;
+    db.execute_batch(
+        "INSERT INTO team_messages(id,run_id,kind,sender,receiver,topic,reason,evidence)
+            VALUES(50,1,'handover','implementer','tester','handover','A good note','{}')",
+    )?;
+    context(
+        &root,
+        "run-1/implementation-context.json",
+        "implement",
+        &["CLAUDE.md"],
+        &[],
+    )?;
+    fs::write(
+        root.join("state/artifacts/run-1/broken-context.json"),
+        "{broken",
+    )?;
+    // A context over the size limit is not read.
+    let large = "x".repeat(1024 * 1024);
+    context(
+        &root,
+        "run-1/large-context.json",
+        "implement",
+        &[&large],
+        &[],
+    )?;
+    let server = Server::configured(&root.join("factory.json"), &[])?;
+    let cookie = server.cookie()?;
+    let reply = compare(&root, &server, &cookie, "knowledge", &["knowledge"])?;
+    let data = &reply["data"];
+    assert_eq!(data["sources"]["total"], 1);
+    assert_eq!(data["memories"]["total"], 3);
+    let good = row(data, "memories", "code", "solution-1");
+    assert_eq!(good["text"], "A good remedy");
+    assert_eq!(good["status"]["code"], "confirmed");
+    let lost = row(data, "memories", "code", "solution-2");
+    assert_eq!(lost["text"], "A remedy of a lost run");
+    assert_eq!(lost["status"]["code"], "in_doubt");
+    assert_eq!(lost["note"], "The run it came from cannot be read.");
+    assert!(lost["run_id"].is_null() && lost["issue"].is_null());
+    let broken = row(data, "memories", "code", "solution-3");
+    assert_eq!(broken["text"], "This record cannot be read.");
+    assert_eq!(broken["status"]["code"], "unreadable");
+    assert!(!reply.to_string().contains("{broken"));
+    assert_eq!(data["handovers"]["items"][0]["summary"], "A good note");
+    Ok(())
+}
+
+/// Run with `--ignored --nocapture` to see how long one read of a large history takes.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_one_read_of_many_saved_contexts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    db.execute_batch(
+        "WITH RECURSIVE ids(n) AS (VALUES(9) UNION ALL SELECT n+1 FROM ids WHERE n<200)
+            INSERT INTO runs SELECT n,'demo',n+10,'registered' FROM ids",
+    )?;
+    // Four rounds of two contexts, each naming 20 files and listing 600 more.
+    let list: Vec<_> = (0..600)
+        .map(|n| json!({"path":format!("src/module/file_{n}.rs"),"reason":"budget"}))
+        .collect();
+    let mut bytes = 0;
+    for run in 1..=200 {
+        for round in ["", "round-1/", "round-2/", "round-3/"] {
+            let folder = root.join(format!("state/artifacts/run-{run}/{round}"));
+            fs::create_dir_all(&folder)?;
+            for role in ["implement", "review"] {
+                let text = json!({"role":role,"instructions":[{"path":"CLAUDE.md"}],
+                    "selected":&list[..20],"listed":list,"decisions":[]})
+                .to_string();
+                bytes += text.len();
+                fs::write(folder.join(format!("{role}-context.json")), text)?;
+            }
+        }
+    }
+    let server = Server::configured(&root.join("factory.json"), &[])?;
+    let cookie = server.cookie()?;
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let reply = read(&server.request("GET", "/api/v1/knowledge", &cookie)?, 200)?;
+        eprintln!(
+            "{} ms, {} bytes of contexts written, {} sources",
+            start.elapsed().as_millis(),
+            bytes,
+            reply["data"]["sources"]["total"]
+        );
+    }
+    Ok(())
+}

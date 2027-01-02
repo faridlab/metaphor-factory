@@ -326,7 +326,42 @@ pub(crate) fn counts(
     Ok((!counts.by_kind.is_empty()).then_some(counts))
 }
 
+/// A hand-over message without its evidence.
+pub struct HandoverNote {
+    pub run: i64,
+    pub sender: String,
+    pub receiver: String,
+    pub reason: String,
+    pub created_at: String,
+}
+
 impl Store {
+    /// Hand-over messages of the given run and newer ones, newest first. Their
+    /// evidence is not read, so a damaged one hides nothing.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn handover_notes(&self, oldest: RunId) -> anyhow::Result<Vec<HandoverNote>> {
+        let db = &self.connection;
+        if schema_version(db)? < TEAM_VERSION {
+            return Ok(Vec::new());
+        }
+        let mut query = db.prepare(
+            "SELECT run_id,sender,receiver,reason,created_at FROM team_messages
+             WHERE kind='handover' AND run_id>=?1 ORDER BY id DESC",
+        )?;
+        let rows = query.query_map([oldest.get()], |row| {
+            Ok(HandoverNote {
+                run: row.get(0)?,
+                sender: row.get(1)?,
+                receiver: row.get(2)?,
+                reason: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Read local messages, including the original owner records.
     ///
     /// # Errors
