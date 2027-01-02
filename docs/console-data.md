@@ -174,13 +174,19 @@ step shows `invalid`. No owner or approval time is shown for that step.
   version, start, duration, backup finish and approving role need the corresponding record.
   A test deployment can have no production approval. Each damaged snapshot gives
   one `unreadable` row. Other attempts and intact snapshots remain visible.
+- Deployment phase `staged` means a decision or more evidence is needed.
+  A deployment has `rollout: null` without stages. Otherwise `rollout` gives
+  the last stage's confirmed `share` in percent, `verdict`, a short
+  `sentence` and a `stages` array. Each entry has `share`, `requests`,
+  `errors` and `verdict` (`healthy`, `unknown` or `harm`). Missing readings
+  are null. These are saved results. Check live routing with `deploy show`.
 - In `prepared`, `database` reports whether migration files `changed` or were
   `unchanged` since the previous release. An `unknown` result explains why,
   including for older or damaged records. Deployment rows use the comparison
   in the deployment receipt. A missing comparison means unknown. Only the newest attempt can
   have a `way_back`. An open rollback proposal must match that receipt and both versions
   for `offered` to be true. A return stops the changes in the deployed version.
-  An unchanged comparison means the database is kept. Otherwise the effect on
+  Staged returns keep the database, as do returns with an unchanged comparison. Otherwise the effect on
   the database is unknown. The lost fixes are unknown, so `removes_fixes` is null.
 - `weekly` uses the latest saved weekly report and its gate proofs. The week starts
   on Monday. A missing report or configuration gives null. A check with no matching
@@ -320,7 +326,7 @@ command holds the run. A stop for a possible secret offers no commands.
 | Agent question | Read with `run questions ID`. Use `run answer` with the digest, revision and one `--option` per question in order. Scope changes require an interactive terminal. An over-limit batch cannot be answered. |
 | Instruction conflict | Use `run decide-instruction` with the conflict hash to ignore the instruction. This grants no permissions. |
 | Manual question or exception | `queue resume ID` removes the pause on an undispatched entry. |
-| Limit | `run raise-limit` raises a matching global limit and releases the hold. `run release-limit` keeps the limit. Both explain what can continue and estimate the remaining work before interactive run ID confirmation. If a Metaphor brief is needed, the command checks it. Earlier calls still count. See [provider limits](local-audit.md#provider-limits). |
+| Limit | The decision and the run's commands list use the same raises as `run show` for global limits that block the retry. Use every listed raise before restarting. When the current budget permits another call, the decision offers `run release-limit`. For a provider's own limit, the decision tells the owner to adjust the operator settings first. The commands explain what can continue and estimate the remaining work before interactive run ID confirmation. If a Metaphor brief is needed, the command checks it. Earlier calls still count. See [provider limits](local-audit.md#provider-limits). |
 | Permanent check failure | Fix the cause and use `run register` for a new run. |
 | Integration conflict | Resolve the conflict and repeat `run integrate` with the original policy file. |
 | Publication | `queue work` can retry a resumable entry when the queue is running and no worker is active. It can start other work. Otherwise repeat the original approval or direct execution as indicated. |

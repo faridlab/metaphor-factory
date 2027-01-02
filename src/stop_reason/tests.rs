@@ -89,10 +89,18 @@ fn scan_location_excludes_the_fingerprint_and_is_checked_again() {
 }
 
 #[test]
-fn held_limit_comment_uses_the_release_command() -> anyhow::Result<()> {
+fn unreadable_limit_comment_points_to_the_console() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = crate::store::Store::open_for_write(&dir.path().join("state"))?;
     let task = crate::run::TaskRef::new("fixture".into(), 1.try_into()?)?;
-    let action = super::failure_action("provider_limit", &task, "2".parse()?);
-    assert!(action.contains("run release-limit 2"));
+    let run = store.register(task)?.id;
+    store.record_limit_hold(run, "/example/local")?;
+    let action = store.failure_action("provider_limit", &store.run(run)?.task, run)?;
+    assert!(action.contains("Factory cannot tell which command lifts this limit"));
+    assert!(action.contains("console show 1"));
+    assert!(action.contains("keeps the current limits"));
+    assert!(!action.contains("confirm"));
+    assert!(!action.contains("release-limit") && !action.contains("/example/local"));
     Ok(())
 }
 
@@ -160,6 +168,8 @@ fn provider_summaries_keep_the_kind_without_the_diagnostic() {
 
 #[test]
 fn role_and_confirmation_failures_offer_specific_actions() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = crate::store::Store::open_for_write(&dir.path().join("state"))?;
     let task = crate::run::TaskRef::new("fixture".into(), 1.try_into()?)?;
     let run = "1".parse()?;
     for (error, code, detail, action) in [
@@ -190,7 +200,7 @@ fn role_and_confirmation_failures_offer_specific_actions() -> anyhow::Result<()>
         assert_eq!(summary.code, code);
         assert!(summary.sentence.contains(detail));
         assert!(!summary.sentence.contains("private-marker"));
-        let next = super::failure_action(code, &task, run);
+        let next = store.failure_action(code, &task, run)?;
         assert!(next.contains(action));
         assert_eq!(next.contains("run register"), code == "fallback_profile");
     }

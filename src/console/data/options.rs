@@ -134,6 +134,7 @@ pub(super) struct Context<'a> {
     pub item: &'a Decision,
     pub audit: &'a RunAudit,
     pub action: &'a Result<Option<String>, String>,
+    pub next: Option<&'a NextCommand>,
     pub passed: Option<bool>,
 }
 
@@ -297,52 +298,27 @@ impl Context<'_> {
         );
         let run = self.audit.run.id;
         let id = run.get();
-        if let Some(NextCommand::ReleaseLimit(_)) = self.store.next_command(self.audit)? {
-            let restart = format!(
-                "Use an interactive terminal and confirm the run number. {}",
-                crate::limit_cli::preview::console(
+        if let Some(NextCommand::Limit(_, guidance)) = self.next {
+            result.note(guidance.sentence(id, |args| command(self.path, args)));
+            let actions = guidance.options(id);
+            if !actions.is_empty() {
+                let estimate = crate::limit_cli::preview::console(
                     self.config,
                     self.store,
                     run,
                     self.history
-                        .ok_or_else(|| anyhow::anyhow!("missing history for limit estimate"))?
-                )?
-            );
-            if let Some((limit, value)) = self
-                .audit
-                .limit_hold
-                .as_deref()
-                .and_then(|text| self.store.higher_limit(run, text))
-            {
-                let scope = limit.scope;
-                let label = limit.label();
-                let metric = limit.metric;
-                let currency = if metric == "cost_usd" { "$" } else { "" };
-                let args = format!(
-                    "run raise-limit {id} --scope {scope} --metric {metric} --value {value} {SIGNED}"
-                );
-                result.options.push(self.action(
-                    format!("Raise the limit to {currency}{value}"),
-                    format!("Raises the {label} {metric} limit for this run and releases the hold. {restart}"),
-                    &args,
-                ));
-                if !matches!(
-                    scope,
-                    metaphor_factory::limits::Scope::Day
-                        | metaphor_factory::limits::Scope::WorkspaceDay
-                ) && metric != "sessions"
-                {
-                    result.recommend_last(format!(
-                        "The recorded {label} total for {metric} was {} against a limit of {}. This total does not reset.",
-                        limit.used, limit.limit
-                    ));
+                        .ok_or_else(|| anyhow::anyhow!("missing history for limit estimate"))?,
+                )?;
+                let restart = format!("Use your own terminal and confirm the run ID. {estimate}");
+                for action in actions {
+                    result
+                        .options
+                        .push(self.action(action.label, restart.clone(), &action.args));
+                    if let Some(reason) = action.recommendation {
+                        result.recommend_last(reason);
+                    }
                 }
             }
-            result.options.push(self.action(
-                "Release the hold",
-                format!("The same limit may stop work again. {restart}"),
-                &format!("run release-limit {id}"),
-            ));
         }
         result.options.push(Choice::explain(
             "Leave it held",

@@ -13,6 +13,7 @@ use crate::secret_scan::fingerprint;
 #[serde(rename_all = "snake_case")]
 pub(super) enum Phase {
     Started,
+    Staged,
     Proposed,
     Returning,
     Drilling,
@@ -28,13 +29,19 @@ impl Phase {
     pub fn pending(self) -> bool {
         matches!(
             self,
-            Self::Started | Self::Proposed | Self::Returning | Self::Drilling | Self::Blocked
+            Self::Started
+                | Self::Staged
+                | Self::Proposed
+                | Self::Returning
+                | Self::Drilling
+                | Self::Blocked
         )
     }
 
     fn state(self) -> &'static str {
         match self {
             Self::Verified => "verified",
+            Self::Staged => "staged",
             Self::Settled => "settled",
             Self::Restored => "restored",
             Self::Practised => "practised",
@@ -88,6 +95,8 @@ pub(super) struct Record {
     pub incident: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollout: Option<super::stages::Rollout>,
 }
 
 impl Record {
@@ -97,6 +106,16 @@ impl Record {
         let mut view = json!({"record":record,"digest":id,"state":self.phase.state()});
         if self.phase == Phase::Proposed {
             view["command"] = json!(format!("deploy back {} --digest {id}", self.target));
+        }
+        if self.phase == Phase::Staged
+            && self
+                .rollout
+                .as_ref()
+                .filter(|r| !r.stages.is_empty())
+                .and_then(super::stages::Rollout::next)
+                .is_some()
+        {
+            view["command"] = json!(format!("deploy widen {} --digest {id}", self.target));
         }
         Scanner::default().check("deployment receipt", &view.to_string())?;
         Ok(view)
@@ -236,6 +255,9 @@ impl<'a> Session<'a> {
         Scanner::default().check("settlement reason", reason)?;
         self.host.supported()?;
         let version = self.host.version()?;
+        if record.rollout.is_some() {
+            self.host.undivided(&version)?;
+        }
         if self.authority.is_some() {
             self.confirm_recovery(&mut record, id, Choice::Settle(&version, reason))?;
             confirm(id)?;
@@ -251,16 +273,21 @@ impl<'a> Session<'a> {
                 "running version changed during confirmation"
             );
         }
+        if record.rollout.is_some() {
+            self.host.undivided(&version)?;
+        }
         let at_ms = now()?;
         record.phase = Phase::Settled;
-        record.duration_ms = at_ms.saturating_sub(record.started_ms);
+        if record.rollout.is_none() {
+            record.duration_ms = at_ms.saturating_sub(record.started_ms);
+        }
         record.settlement = Some(Settlement {
             digest: id.into(),
             reason: reason.into(),
             version,
             at_ms,
         });
-        self.save(&record)
+        self.persist(&mut record)
     }
 
     pub(super) fn binding(&self, release: &Release, previous: &str) -> Value {
@@ -303,6 +330,9 @@ impl<'a> Session<'a> {
         let previous = self.host.version()?;
         release.require_upgrade(&previous)?;
         let mut receipt = self.binding(release, &previous);
+        if let Some(share) = self.host.config.first_share() {
+            receipt["first_share"] = json!(share);
+        }
         receipt["operator_hash"] =
             json!(fingerprint(Some(&self.root), &format!("operator {owner}"))?);
         let at = now()?;
@@ -339,8 +369,11 @@ impl<'a> Session<'a> {
             super::safety::check()?;
         } else {
             eprintln!(
-                "Approve production {} from {previous} to {} for release {}",
-                self.name, release.version, release.digest
+                "Approve production {} from {previous} to {} for release {}{}",
+                self.name,
+                release.version,
+                release.digest,
+                self.first_prompt()
             );
         }
         confirm(&id)?;
@@ -395,8 +428,10 @@ impl<'a> Session<'a> {
             self.root.join(format!("used-{id}.json"))
         };
         eprintln!(
-            "Start production {} from {previous} to {}",
-            self.name, release.version
+            "Start production {} from {previous} to {}{}",
+            self.name,
+            release.version,
+            self.first_prompt()
         );
         confirm(&release.digest)?;
         if let Some((file, before)) = operator_config {

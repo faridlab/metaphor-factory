@@ -358,7 +358,7 @@ fn review_repair_continues_from_the_reviewed_revision() -> Result<()> {
 }
 
 #[test]
-fn unfinished_named_review_repeats_the_paid_pass() -> Result<()> {
+fn unfinished_named_review_reuses_the_paid_pass() -> Result<()> {
     let f = setup(false, |p| {
         p["parallel"] = json!({"max":2,"reviewers":["logic","edges"]});
     })?;
@@ -384,13 +384,103 @@ fn unfinished_named_review_repeats_the_paid_pass() -> Result<()> {
     assert_eq!(before["attempts"].as_array().unwrap().len(), 2);
     assert_eq!(passes()?, ["logic"]);
     let saved = checkpoint(&f)?;
-    raise(&f, "4")?;
+    raise(&f, "3")?;
     f.cli(&execute(&f), None)?;
     let after = f.cli(&["run", "audit", "1"], None)?;
     assert_eq!(after["run"]["status"], "awaiting_approval");
-    assert_eq!(after["attempts"].as_array().unwrap().len(), 4);
+    assert_eq!(after["attempts"].as_array().unwrap().len(), 3);
     assert_eq!(after["attempts"][1]["id"], before["attempts"][1]["id"]);
-    assert_eq!(passes()?, ["logic", "logic", "edges"]);
+    assert_eq!(passes()?, ["logic", "edges"]);
     assert_eq!(checkpoint(&f)?["implementation"], saved["implementation"]);
+    Ok(())
+}
+
+#[test]
+fn interrupted_groups_keep_paid_calls_until_synthesis_or_a_new_revision() -> Result<()> {
+    for restart in [false, true] {
+        let f = setup(false, |_| {})?;
+        let root = f.root.path();
+        let path = root.join("factory.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        config["limits"]["run"]["attempts"] = json!(2);
+        fs::write(path, serde_json::to_vec(&config)?)?;
+        install(
+            root,
+            "codex",
+            &CODEX.replace(
+                "cat >/dev/null",
+                r#"cat >/dev/null
+for i in 1 2 3 4 5 6; do
+    awk 'BEGIN {for (i=0;i<102400;i++) printf "x"}' > "tests/$i.txt"
+done"#,
+            ),
+        )?;
+        let record = format!(
+            r"cat > '{0}/last-prompt'
+echo call >> '{0}/reviews'
+n=$(wc -l < '{0}/reviews' | tr -d ' ')",
+            root.display()
+        );
+        install(
+            root,
+            "claude",
+            &super::CLAUDE
+                .replace("cat >/dev/null", &record)
+                .replace("checked", r#"report-'"$n"'"#)
+                .replace(
+                    r#""structured_output""#,
+                    r#""usage":{"output_tokens":7},"structured_output""#,
+                ),
+        )?;
+        f.cli(&execute(&f), Some("provider limit"))?;
+        assert_eq!(fs::read_to_string(root.join("reviews"))?, "call\n");
+        if restart {
+            fs::write(root.join("task.md"), "Change both tests.")?;
+            install(root, "codex", CODEX)?;
+            raise(&f, "4")?;
+        } else {
+            let cli = fs::read_to_string(root.join("claude"))?;
+            install(root, "claude", &cli.replace("0.0.1", "0.0.2"))?;
+            for cap in ["3", "4"] {
+                raise(&f, cap)?;
+                f.cli(&execute(&f), Some("provider limit"))?;
+            }
+            raise(&f, "5")?;
+        }
+        f.cli(&execute(&f), None)?;
+        let audit = f.cli(&["run", "audit", "1"], None)?;
+        let history = audit.to_string();
+        assert!(history.contains("review_pass_stored"));
+        if restart {
+            assert_eq!(archives(&f)?.len(), 1);
+            assert!(
+                history.contains("review_pass_discarded") && history.contains("revision changed")
+            );
+            assert!(!history.contains("review_pass_reused"));
+            assert_eq!(fs::read_to_string(root.join("reviews"))?.lines().count(), 2);
+        } else {
+            assert_eq!(history.matches("review_pass_reused").count(), 6);
+            assert_eq!(audit["attempts"].as_array().unwrap().len(), 5);
+            let tokens: i64 = rusqlite::Connection::open(db(&f))?.query_row(
+                "SELECT sum(output_tokens) FROM attempt_usage",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(tokens, 28);
+            let prompt = fs::read_to_string(root.join("last-prompt"))?;
+            for n in 1..=3 {
+                assert!(prompt.contains(&format!("report-{n}")));
+            }
+            assert!(history.contains("review_passes_closed"));
+        }
+        assert!(
+            !fs::read_dir(root.join("state/artifacts/run-1"))?
+                .flatten()
+                .any(|file| file
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("review-pass-"))
+        );
+    }
     Ok(())
 }

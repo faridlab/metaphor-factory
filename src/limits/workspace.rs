@@ -71,6 +71,7 @@ impl Store {
     #[must_use]
     pub fn with_workspace_limits(mut self, limits: WorkspaceLimits) -> Self {
         self.workspace_limits = limits;
+        self.limits_configured = true;
         self
     }
 

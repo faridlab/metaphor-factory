@@ -149,6 +149,13 @@ holds, completed history and versions, and keeps the leases through the
 effect. A stopped service can still report its version. A failed last
 Orcargo attempt requires a person, however old it is.
 
+An incident opened during a [staged deployment](deployments.md#release-in-stages)
+requires a person. Recovery stops with `rollout-stage`. It cannot widen
+a stage or run an automatic step. For an eligible rollback after rollout,
+Factory requests zero traffic on the new side before rollback and verifies
+that all requests reach the old version. The same migration, predecessor
+and approval checks apply.
+
 A busy target lease stops planning immediately. If only the shared Orcargo
 lease is busy, Factory releases the target lease and tries again each pass
 until `confirm_seconds` after the incident opened. See `waiting` in
@@ -197,6 +204,7 @@ waits for the final recovery event. Open proposals and stops raise
 | `started` | Factory recorded the start of the step. | Wait for the bounded program. Avoid concurrent changes. |
 | `awaiting-measurements` | The command succeeded. Factory is waiting for healthy readings. | Watch the readings until the confirmation deadline. |
 | `confirmed` | The watcher measured recovery and Factory verified the stack. | Monitor the settling period for another failure. |
+| `rollout-stage` | A staged deployment needs a person to review the traffic and decide. | Run `deploy show TARGET`. Choose `deploy widen` or `deploy back`. |
 | `deployment-active` | The target lease is busy or an Orcargo attempt is unfinished. | Coordinate with the other operator and resolve unfinished attempts. |
 | `orcargo-busy` | The shared Orcargo lease was still busy at the deadline. | Check for other Factory work using Orcargo and coordinate manual recovery. |
 | `emergency-stop` | The emergency stop ended recovery for this incident. | Inspect the stack and stop reason. Clear the stop only after resolving the cause. |

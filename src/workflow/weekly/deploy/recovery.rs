@@ -25,6 +25,10 @@ impl Target {
         name: &str,
         settings: Option<&watch::Settings>,
     ) -> Result<()> {
+        if let Some(rules) = &self.stages {
+            rules.validate()?;
+            self.stage_source = Some((path.to_owned(), super::digest(contents)));
+        }
         self.recovery_source = settings
             .and_then(|s| s.recovery(name))
             .map(|_| (path.to_owned(), super::digest(contents)));
@@ -52,6 +56,7 @@ impl Target {
     pub(crate) fn current_config(&self) -> bool {
         self.recovery_source
             .as_ref()
+            .or(self.stage_source.as_ref())
             .is_none_or(|(path, expected)| {
                 crate::extensions::operator_file(path)
                     && std::fs::read(path).is_ok_and(|data| super::digest(&data) == *expected)
@@ -104,17 +109,17 @@ fn verified(session: &Session<'_>, record: &Record, history: &History) -> Result
 
 impl<'a> Locked<'a> {
     pub(crate) fn open(store: &Store, name: &'a str, config: &'a Target) -> Decision<Self> {
-        let session = Session::open(
-            name,
-            config,
-            store.state_dir().map_err(|_| "state-unknown")?,
-        )
-        .map_err(|e| {
+        let state = store.state_dir().map_err(|_| "state-unknown")?;
+        let session = Session::open(name, config, state).map_err(|e| {
             if matches!(
                 e.downcast_ref::<StoreError>(),
                 Some(StoreError::Lock(std::fs::TryLockError::WouldBlock))
             ) {
-                "deployment-active"
+                if super::probe::last(state, name).is_ok_and(|v| v["state"] == "staged") {
+                    "rollout-stage"
+                } else {
+                    "deployment-active"
+                }
             } else {
                 "state-unknown"
             }
@@ -139,6 +144,10 @@ impl<'a> Locked<'a> {
     ) -> Decision<(Plan, String)> {
         let session = &self.session;
         let host = &session.host;
+        let receipt = session.current().map_err(|_| "state-unknown")?;
+        if receipt.as_ref().is_some_and(|r| r.phase == Phase::Staged) {
+            return Err("rollout-stage");
+        }
         host.supported().map_err(|_| "state-unknown")?;
         host.unheld().map_err(|_| "held")?;
         let history = host.history().map_err(|_| "state-unknown")?;
@@ -166,7 +175,6 @@ impl<'a> Locked<'a> {
             return Err("changed-outside");
         }
         let version = host.outage_version().map_err(|_| "state-unknown")?;
-        let receipt = session.current().map_err(|_| "state-unknown")?;
         let incident = u64::try_from(started).map_err(|_| "state-unknown")?;
         let window = u64::from(window);
         let change = receipt

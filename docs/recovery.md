@@ -25,9 +25,11 @@ A run in `needs_input` waits across restarts. Use [`run questions` and `run answ
 
 ## After a provider limit
 
-Use [`run raise-limit` or `run release-limit`](local-audit.md#provider-limits), then repeat the same `run execute` command or let the queue work. An automatic queue release follows the same rules. Factory takes a new claim, keeps a matching implementation or proof and continues any pending repair. It reuses gates as described above. A partial review runs again from the beginning. Earlier calls and repair charges still count.
+Use [`run raise-limit` or `run release-limit`](local-audit.md#provider-limits), then repeat the same `run execute` command or let the queue work. An automatic queue release follows the same rules. Factory takes a new claim, keeps a matching implementation or proof and continues any pending repair. It reuses gates as described above. Factory can reuse finished review passes if the commit, prompt, policy and provider are unchanged. A provider CLI update alone does not invalidate a pass. The final synthesis always runs again. The prompt comparison ignores the optional health note, which may arrive at a different time after a restart. Earlier calls and repair charges still count.
 
 Factory reopens a clean checkout. It archives dirty work or an unfinished correction and continues from the saved commit. Missing work or changed inputs can require a fresh start. The queue holds changed requests. If the source moved or the workflow, route or templates changed, restore them and retry. Factory keeps the saved work while the start is refused.
+
+The stop text in `run show` lists a raise for each global limit blocking the retry. It explains when to release the hold and when the owner needs to adjust a provider's own limit first. Enter the commands in your own terminal and confirm the run ID each time. Apply every named raise before restarting.
 
 ## Clear a hold without continuing
 

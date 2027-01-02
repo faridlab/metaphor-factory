@@ -593,6 +593,10 @@ pub struct Store {
     pub(crate) limits: crate::limits::Limits,
     #[cfg(unix)]
     pub(crate) workspace_limits: crate::limits::WorkspaceLimits,
+    #[cfg(unix)]
+    pub(crate) limits_configured: bool,
+    #[cfg(unix)]
+    pub(crate) entry_limits: std::collections::BTreeMap<String, crate::limits::Limits>,
     pub(crate) connection: Connection,
     #[cfg(unix)]
     pub(crate) path: PathBuf,
@@ -679,6 +683,17 @@ pub struct RecordedAttempt {
 
 #[cfg(unix)]
 impl RecordedAttempt {
+    pub(crate) fn saved_review(id: i64, output: String) -> Self {
+        Self {
+            id,
+            completion: Completion {
+                session: String::new(),
+                output,
+                usage: None,
+            },
+        }
+    }
+
     #[must_use]
     pub fn output(&self) -> &str {
         &self.completion.output
@@ -795,7 +810,7 @@ pub(crate) fn append_event(
 }
 
 #[cfg(unix)]
-fn insert_event(
+pub(crate) fn insert_event(
     db: &Connection,
     attempt: i64,
     name: &'static str,
@@ -1229,6 +1244,10 @@ impl Store {
             limits: crate::limits::Limits::default(),
             #[cfg(unix)]
             workspace_limits: crate::limits::WorkspaceLimits::default(),
+            #[cfg(unix)]
+            limits_configured: false,
+            #[cfg(unix)]
+            entry_limits: std::collections::BTreeMap::new(),
         }
     }
 

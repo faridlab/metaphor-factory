@@ -876,7 +876,8 @@ pub(super) fn prepare_artifacts(root: &Path, progress: &Progress) -> Result<(), 
             let entry = entry?;
             let name = entry.file_name();
             let text = name.to_string_lossy();
-            if text.starts_with("interrupted-")
+            if (folder == root && super::review_saved::is_record(&text))
+                || text.starts_with("interrupted-")
                 || text.starts_with("round-")
                 || text == "baseline"
                 || (text.starts_with("gate-")

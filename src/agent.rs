@@ -59,6 +59,8 @@ pub enum AgentError {
     Capability(Role),
     #[error("agent permissions exceed the policy or provider profile")]
     Permission,
+    #[error("agent permissions exceed the policy or provider profile. {0}")]
+    CheckReviewPermission(String),
     #[error("extension registrations and policies must be operator files outside Git")]
     Registration,
     #[error("extension not authorized for this agent and project: {0}")]
@@ -386,6 +388,37 @@ impl Agent {
         self.tool_permissions.review == Some(Permission::FilteredRead)
     }
 
+    fn review_refusal(
+        &self,
+        path: Option<&Path>,
+        policy: Option<&Policy>,
+        adapter: Provider,
+    ) -> AgentError {
+        let mode = match policy {
+            Some(policy) if policy.allows_review_files() => "the policy sets review.mode = context",
+            Some(_) => "the policy sets review.mode = patch_only",
+            None => "no policy was supplied, so review.mode = patch_only was assumed",
+        };
+        let cause = if adapter == Provider::Claude {
+            let file = path.map_or_else(String::new, |path| {
+                format!(" {}", crate::commands::quote(&path.to_string_lossy()))
+            });
+            let command = crate::commands::factory(&format!("agent check{file} --policy POLICY"));
+            format!("Use `{command}` with a policy that sets review.mode = context.")
+        } else {
+            let name = if adapter == Provider::Codex {
+                "Codex"
+            } else {
+                adapter.as_str()
+            };
+            format!("The {name} reviewer profile has no file tools.")
+        };
+        AgentError::CheckReviewPermission(format!(
+            "Agent {} requests tool_permissions.review = filtered_read and {mode}. {cause}",
+            self.id
+        ))
+    }
+
     pub(crate) fn authorize(
         &self,
         role: Role,
@@ -480,7 +513,18 @@ impl Catalogue {
                     Role::Implement => providers[0],
                     Role::Review => providers[1],
                 };
-                agent.authorize(role, policy.as_ref(), entry, registry)?;
+                agent
+                    .authorize(role, policy.as_ref(), entry, registry)
+                    .map_err(|error| {
+                        if role == Role::Review
+                            && agent.reads_files()
+                            && matches!(error, AgentError::Permission)
+                        {
+                            agent.review_refusal(path, policy.as_ref(), entry.adapter)
+                        } else {
+                            error
+                        }
+                    })?;
             }
             Ok(agent.identity())
         };

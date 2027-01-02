@@ -28,7 +28,10 @@ pub(super) fn measurement(
 }
 
 fn pending(receipt: &Value) -> bool {
-    receipt["state"] == "needs a decision"
+    matches!(
+        receipt["state"].as_str(),
+        Some("needs a decision" | "staged")
+    )
 }
 
 impl Fix {
@@ -195,6 +198,14 @@ impl Fix {
             return Ok((
                 "rolled-back",
                 "The previous version was restored.".into(),
+                show,
+            ));
+        }
+        if record["phase"] == "staged" {
+            return Ok((
+                "deploying",
+                "The fix reaches only part of the requests. Run deploy show for the next step."
+                    .into(),
                 show,
             ));
         }
@@ -630,6 +641,21 @@ mod tests {
     use super::*;
     use crate::{hotfix::tests::seed, store::LocalLease};
 
+    #[test]
+    fn partial_release_is_still_deploying() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
+        seed(&store, &root, "base")?;
+        let fix = Fix::load(&store.connection, 2)?;
+        let (phase, reason, command) =
+            fix.outcome(&store, &json!({"record":{"phase":"staged"}}))?;
+        assert!(pending(&json!({"state":"staged"})));
+        assert_eq!(phase, "deploying");
+        assert!(reason.contains("part"));
+        assert!(command.starts_with("deploy show "));
+        Ok(())
+    }
     #[test]
     fn recovery_during_rollout_counts_and_earlier_recovery_needs_live_evidence() -> Result<()> {
         let dir = tempfile::tempdir()?;

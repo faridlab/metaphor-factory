@@ -96,6 +96,11 @@ fn row(
     } else {
         None
     };
+    let next = if item.reason == "limit" {
+        store.next_command(&audit)?
+    } else {
+        None
+    };
     let context = Context {
         history,
         config,
@@ -104,6 +109,7 @@ fn row(
         item,
         audit: &audit,
         action: &action,
+        next: next.as_ref(),
         passed,
     };
     let owner = OwnerDecision::new(&context, clock)?;

@@ -140,7 +140,8 @@ pub(crate) fn read(config: &Config) -> anyhow::Result<Option<Store>> {
     Ok(db
         .try_exists()?
         .then(|| Store::open_for_read(&db))
-        .transpose()?)
+        .transpose()?
+        .map(|store| config.configure_limits(store)))
 }
 
 pub(crate) fn answer(
@@ -153,10 +154,7 @@ pub(crate) fn answer(
 
 fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<Value> {
     let clock = Clock::new()?;
-    let store = read(config)?.map(|s| {
-        s.with_limits(config.provider_limits.clone())
-            .with_workspace_limits(config.workspace_limits.clone())
-    });
+    let store = read(config)?;
     let store = store.as_ref();
     let data = match question {
         Question::Decisions => serde_json::to_value(decisions::list(config, path, store, &clock)?)?,

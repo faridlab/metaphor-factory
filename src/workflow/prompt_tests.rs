@@ -160,6 +160,7 @@ fn audit_records_only_pinned_identities_and_resume_checks_them() -> Result<()> {
                 .snapshot,
         )?;
         assert_eq!(snapshot["prompt_version"], "3");
+        assert!(snapshot.get("guidance_revision").is_none());
         if version.is_empty() {
             assert!(attempt.get("templates").is_none());
             assert!(snapshot.get("templates").is_none());

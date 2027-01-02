@@ -108,7 +108,7 @@ fn describe(plan: &LimitPlan) -> String {
             archive,
         } => {
             let next = match step {
-                LimitStep::Review => "The implementation is kept. Checks that cannot be reused and the review run again.".into(),
+                LimitStep::Review => "The implementation is kept. Checks that cannot be reused run again. Factory can reuse finished review passes if the commit, prompt, policy and provider are unchanged. A provider CLI update alone does not invalidate a pass. The final synthesis always runs again.".into(),
                 LimitStep::Repair => format!("The next step is the repair of round {round}."),
                 LimitStep::AfterProof | LimitStep::Implementation => "The next step is implementation.".into(),
             };

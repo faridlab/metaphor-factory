@@ -6,10 +6,15 @@ use std::{
 };
 
 impl Config {
-    pub(crate) fn limited_store(&self, store: Store) -> anyhow::Result<Store> {
-        let store = store
+    pub(crate) fn configure_limits(&self, store: Store) -> Store {
+        store
             .with_limits(self.provider_limits.clone())
-            .with_workspace_limits(self.workspace_limits.clone());
+            .with_workspace_limits(self.workspace_limits.clone())
+            .with_provider_budgets(&self.providers)
+    }
+
+    pub(crate) fn limited_store(&self, store: Store) -> anyhow::Result<Store> {
+        let store = self.configure_limits(store);
         store.check_workspace_limits()?;
         Ok(store)
     }

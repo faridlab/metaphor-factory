@@ -78,38 +78,54 @@ impl Reached {
         })
     }
 
-    fn doubled(&self) -> Option<String> {
-        if self.metric != "cost_usd" {
-            return Some(self.limit.parse::<u128>().ok()?.checked_mul(2)?.to_string());
+    pub(super) fn higher_value(&self) -> Option<String> {
+        if self.metric == "cost_usd" {
+            return self.higher_cost();
         }
-        let double = self.limit.parse::<f64>().ok()? * 2.0;
-        if !double.is_finite() {
+        let cap = self.limit.parse::<u128>().ok()?;
+        let used = self.used.parse::<u128>().ok()?;
+        let maximum = if self.metric == "tokens" {
+            u128::MAX
+        } else {
+            u128::from(u64::MAX)
+        };
+        let double = cap.checked_mul(2)?;
+        let above = if double > used {
+            double
+        } else {
+            used.checked_add(cap.max(1))?
+        };
+        (above <= maximum).then(|| above.to_string())
+    }
+
+    fn higher_cost(&self) -> Option<String> {
+        let cap = self.limit.parse::<f64>().ok()?;
+        let used = self.used.parse::<f64>().ok()?;
+        let double = cap * 2.0;
+        let above = if double > used {
+            double
+        } else if used == 0.0 {
+            0.01
+        } else {
+            used + cap.max(1.0)
+        };
+        if !above.is_finite() {
             return None;
         }
-        let rounded = format!("{double:.2}");
-        if rounded.parse::<f64>().ok()? < double {
-            Some(format!("{:.2}", double + 0.01))
-        } else {
-            Some(rounded)
+        let mut rounded = format!("{above:.2}");
+        let cents = rounded.parse::<f64>().ok()?;
+        if cents < above {
+            rounded = format!("{:.2}", cents + 0.01);
         }
+        (rounded.len() <= 64
+            && rounded
+                .parse::<f64>()
+                .is_ok_and(|value| value >= above && value > used))
+        .then_some(rounded)
     }
 }
 
 impl Store {
-    /// Suggest a higher value only for a matching effective global threshold.
-    #[must_use]
-    pub fn higher_limit(&self, id: RunId, reason: &str) -> Option<(Reached, String)> {
-        let reached = Reached::parse(reason)?;
-        let value = reached.doubled()?;
-        if value.len() > 64 {
-            return None;
-        }
-        let (_, previous, label) = self
-            .check_raise(id, reached.scope, reached.metric, &value)
-            .ok()?;
-        (previous == reached.limit && label == reached.label()).then_some((reached, value))
-    }
-
     /// Explain incomplete price coverage using the same scope and calls as admission.
     ///
     /// # Errors
@@ -229,9 +245,27 @@ mod tests {
         let text = hold.to_string();
         let parsed = Reached::parse(&text).unwrap();
         assert_eq!(parsed.to_string(), text);
-        assert_eq!(parsed.doubled().as_deref(), Some("2.03"));
+        assert_eq!(parsed.higher_value().as_deref(), Some("2.03"));
         assert!(Reached::parse(&format!("{text} changed")).is_none());
         assert!(Reached::parse("budget").is_none());
+    }
+
+    #[test]
+    fn suggested_ceilings_allow_more_than_the_recorded_use() {
+        for (metric, used, limit, expected) in [
+            ("wall_seconds", "30", "10", Some("40")),
+            ("attempts", "0", "0", Some("1")),
+            ("attempts", "18446744073709551615", "1", None),
+            ("cost_usd", "2.5", "1.125", Some("3.63")),
+            ("cost_usd", "0", "0", Some("0.01")),
+        ] {
+            let text =
+                format!("provider limit reached for run {metric} (used {used}, limit {limit})");
+            assert_eq!(
+                Reached::parse(&text).unwrap().higher_value().as_deref(),
+                expected
+            );
+        }
     }
 
     #[test]

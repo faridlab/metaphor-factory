@@ -98,7 +98,7 @@ impl Round<'_> {
         &self,
         reviewer: &mut impl Adapter,
         plan: &super::review_passes::Plan<'_>,
-        snapshot: &crate::context::Snapshot,
+        (context, offset): (&crate::context::Context, usize),
         (mut checks, factory_count, mut outcomes): (Assessment, usize, Ledger),
         reports: super::review_passes::Reports,
         reading: Option<&crate::explanation::Reading>,
@@ -114,7 +114,7 @@ impl Round<'_> {
             gates: plan.gates,
             result: &reports.attempt,
             blocking_severity: input.policy.document.review.blocking_severity,
-            reviewed_context: &snapshot.instructions,
+            reviewed_context: &context.snapshot.instructions,
         };
         if let Some(record) = reading {
             record.check_paths(&receipt, &mut checks.findings)?;
@@ -143,10 +143,13 @@ impl Round<'_> {
         }
         let (findings, unique) = self.attribute(evaluated?, reports.sources)?;
         let mut discussion = reports.discussion;
+        // Reuse the filtered base rules, without carrying over the handoff,
+        // decisions or the list of omitted files.
+        let guidance = &context.prompt[offset..][..context.snapshot.layer_bytes["guidance"]];
         let (findings, judge) = self.settle(
             reviewer,
             &receipt,
-            plan.patch,
+            (plan.patch, guidance),
             (findings, reports.open, providers),
             &mut outcomes,
             &mut discussion,
@@ -270,7 +273,7 @@ impl Round<'_> {
         &self,
         reviewer: &mut impl Adapter,
         receipt: &ReviewInput<'_>,
-        patch: &str,
+        (patch, guidance): (&str, &str),
         (mut review, open, providers): (Findings, BTreeSet<String>, BTreeSet<String>),
         ledger: &mut Ledger,
         discussion: &mut super::team::Discussion,
@@ -308,23 +311,10 @@ impl Round<'_> {
         if eligible.is_empty() {
             return Ok((review, None));
         }
-        let agent = self
-            .input
-            .policy
-            .bound_agent(super::Role::Review)?
-            .map(crate::agent::Agent::prompt)
-            .unwrap_or_default();
-        let prompt = policy.prompts.render(
-            prompts::SETTLE,
-            &[
-                ("agent", &agent),
-                ("task", &prompts::data(self.input.task)),
-                (
-                    "findings",
-                    &prompts::data(&serde_json::to_string(&eligible)?),
-                ),
-                ("patch", &prompts::data(patch)),
-            ],
+        let prompt = self.judge_prompt(
+            patch,
+            guidance,
+            &prompts::data(&serde_json::to_string(&eligible)?),
         )?;
         if prompt.len() > MAX_INPUT_BYTES {
             return Ok((review, None));
@@ -349,12 +339,46 @@ impl Round<'_> {
         discussion.critic(self, &review, attempt.id, &verdicts);
         apply(&mut review, verdicts, &input, patch, &mut code, ledger);
         let owner = if used + 1 < u32::from(limit) && policy.team.is_some() {
-            self.topic_review(reviewer, receipt, patch, &mut review, ledger, discussion)?
+            self.topic_review(
+                reviewer,
+                receipt,
+                (patch, guidance),
+                &mut review,
+                ledger,
+                discussion,
+            )?
         } else {
             None
         };
         review.count_blocking(threshold)?;
         Ok((review, Some(owner.unwrap_or(attempt))))
+    }
+
+    fn judge_prompt(
+        &self,
+        patch: &str,
+        guidance: &str,
+        findings: &str,
+    ) -> Result<String, WorkflowError> {
+        let policy = self.input.policy;
+        let mut agent = policy
+            .bound_agent(super::Role::Review)?
+            .map(crate::agent::Agent::prompt)
+            .unwrap_or_default();
+        if policy.review_with_files() {
+            agent.push_str(prompts::REVIEW_FILE_ACCESS);
+        }
+        let mut prompt = policy.document.prompts.render(
+            prompts::SETTLE,
+            &[
+                ("agent", &agent),
+                ("task", &prompts::data(self.input.task)),
+                ("findings", findings),
+                ("patch", &prompts::data(patch)),
+            ],
+        )?;
+        prompt.push_str(guidance);
+        Ok(prompt)
     }
 
     fn judge_reply(&self, input: &ReviewInput<'_>) -> Result<Option<ReviewOutput>, WorkflowError> {

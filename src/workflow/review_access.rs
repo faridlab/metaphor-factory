@@ -74,7 +74,7 @@ impl<'a> ReviewAccess<'a> {
         let (access, detail) = if self.policy.review_with_files() {
             (
                 "reads_files",
-                "The reviewer can read a filtered, read-only copy of the tested commit.",
+                "The prompt includes guidance from the base commit. The reviewer can read a filtered, read-only copy of the tested commit.",
             )
         } else {
             (
@@ -195,10 +195,15 @@ impl<'a> ReviewAccess<'a> {
         } else {
             ""
         };
+        let guidance = if agent.patch_only() {
+            "The agent omits repository guidance."
+        } else {
+            "The prompt includes guidance from the base commit."
+        };
         Some(format!(
             "The policy sets review.mode to \"context\". The agent {} (version {}), selected by \
              {sources}, has tool_permissions.review \"disabled\". The reviewer receives \
-             the patch with no file tools. {advice}{repin} {drop_advice} Set review.mode to \"patch_only\" if \
+             the patch with no file tools. {guidance} {advice}{repin} {drop_advice} Set review.mode to \"patch_only\" if \
              patch-only review was intended.",
             agent.id(),
             agent.version(),

@@ -23,6 +23,7 @@ pub(crate) mod receipts;
 mod recorded;
 pub(crate) mod recovery;
 mod rollout;
+mod stages;
 pub use recorded::recorded;
 pub(crate) mod signing;
 #[cfg(test)]
@@ -49,7 +50,15 @@ pub enum Action {
         #[arg(long)]
         operator: String,
     },
-    /// Confirm the proposed rollback including database restore.
+    /// Confirm one wider share of requests at an operator terminal.
+    Widen {
+        target: String,
+        #[arg(long)]
+        digest: String,
+        #[arg(long)]
+        operator: Option<String>,
+    },
+    /// Confirm the return to the previous version.
     Back {
         target: String,
         #[arg(long)]
@@ -110,6 +119,10 @@ pub struct Target {
     restart: Option<Vec<String>>,
     #[serde(skip)]
     recovery_source: Option<(PathBuf, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stages: Option<stages::Settings>,
+    #[serde(skip)]
+    stage_source: Option<(PathBuf, String)>,
     way_back: Way,
     practice_days: u32,
     seconds: u32,
@@ -173,7 +186,7 @@ impl Target {
             &self.repository,
             expected,
             operator,
-            self.recovery_source.is_some(),
+            self.recovery_source.is_some() || self.stages.is_some(),
         )?;
         ensure!(
             view["verified"] == true && view["approval"].is_object(),
@@ -232,6 +245,7 @@ impl Action {
             Self::Start { target, .. }
             | Self::Show { target }
             | Self::Approve { target, .. }
+            | Self::Widen { target, .. }
             | Self::Back { target, .. }
             | Self::Settle { target, .. }
             | Self::Practise { target } => target,
@@ -242,7 +256,7 @@ impl Action {
         self.require_name(operator)?;
         if matches!(
             self,
-            Self::Approve { .. } | Self::Back { .. } | Self::Settle { .. }
+            Self::Approve { .. } | Self::Widen { .. } | Self::Back { .. } | Self::Settle { .. }
         ) || (config.kind == Kind::Production && matches!(self, Self::Start { .. }))
         {
             safety::require_operator()?;
@@ -263,10 +277,10 @@ impl Action {
         let _lease = store.lock_orcargo().context("busy Orcargo environment")?;
         session.authority = self.authority(operator, &store)?;
         if let Some(view) = self.inspect(&session, &store)? {
-            return Ok(view);
+            return Ok(self.answer(config, view));
         }
 
-        history::deploy(&store, self, name, |start| {
+        let view = history::deploy(&store, self, name, |start| {
             // Interactive operations check their receipts before asking for confirmation.
             let confirmed = |expected: &str| {
                 if operator.approval.is_none() {
@@ -275,6 +289,7 @@ impl Action {
                 start()
             };
             match self {
+                Self::Widen { digest, .. } => return session.widen(digest, confirmed),
                 Self::Back { digest, .. } => return session.back(digest, confirmed),
                 Self::Settle { digest, reason, .. } => {
                     return session.settle(digest, reason, confirmed);
@@ -299,8 +314,25 @@ impl Action {
                             "check release approval, tag and published files with release verify",
                         )
                     })?;
+            if !matches!(self, Self::Practise { .. }) {
+                eprintln!("{}", config.plan(proof.migrations.as_deref()));
+            }
             self.install(&mut session, &store, &proof, (&source, &commit), start)
-        })
+        })?;
+        Ok(self.answer(config, view))
+    }
+
+    fn answer(&self, config: &Target, mut view: Value) -> Value {
+        if matches!(
+            self,
+            Self::Approve { .. } | Self::Start { .. } | Self::Show { .. }
+        ) {
+            let comparison = view["record"]["release"]["migrations"]
+                .as_str()
+                .or_else(|| view["approval"]["release"]["migrations"].as_str());
+            view["plan"] = json!(config.plan(comparison));
+        }
+        view
     }
 
     fn install<'a>(
@@ -341,7 +373,7 @@ impl Action {
             Self::Back { .. } => current
                 .as_ref()
                 .is_some_and(|r| matches!(r.phase, Phase::Returning | Phase::Drilling)),
-            Self::Settle { .. } => false,
+            Self::Widen { .. } | Self::Settle { .. } => false,
             _ => current.as_ref().is_some_and(|r| r.phase.pending()),
         };
         if inspect {

@@ -134,6 +134,14 @@ fn agent_advice_matches_the_import_format_and_a_pinned_builtin_copy_works() -> R
         let imported = plan(&resolve(&doc, &[serde_json::from_value(entry)?])?)?;
         assert_modes(&imported, &[("main reviewer", "claude", "patch_only")]);
         let advice = warning(&imported);
+        assert_eq!(
+            advice.contains("guidance from the base commit"),
+            context == "policy"
+        );
+        assert_eq!(
+            advice.contains("omits repository guidance"),
+            context == "patch_only"
+        );
         for part in ["local-reviewer", "version 1", "filtered_read", "pin"] {
             assert!(advice.contains(part), "{advice}");
         }
