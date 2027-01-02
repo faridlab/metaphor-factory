@@ -336,7 +336,7 @@ fn check_unmetered(
                 limited = true;
                 let db = &db.connection;
                 crate::limits::clock(db)
-                    .and_then(|now| crate::limits::backoff(db, provider, now))
+                    .and_then(|now| crate::limits::backoff(db, provider, now, event.at_least))
                     .map_err(|error| ExecutionError::Record(Box::new(error)))?;
             }
             Ok(())

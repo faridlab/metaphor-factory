@@ -363,6 +363,7 @@ pub enum Event {
     RateLimited {
         usage: Option<Usage>,
         terminal: bool,
+        at_least: u32,
     },
     Failed {
         #[serde(default)]
@@ -722,6 +723,7 @@ impl Stream {
                 | Event::RateLimited {
                     usage,
                     terminal: true,
+                    ..
                 },
             ) => {
                 *self = Self::Failed {

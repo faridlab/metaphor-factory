@@ -324,20 +324,16 @@ impl Adapter for Codex {
                 };
                 usage(&event).complete(output)?
             }
-            "turn.failed" | "error"
-                if event["error"]["code"] == "rate_limit_exceeded"
-                    || event["code"] == "rate_limit_exceeded"
-                    || event["error"]["status_code"] == 429
-                    || event["error"]["status"] == 429
-                    || event["status_code"] == 429 =>
-            {
-                Event::RateLimited {
-                    usage: usage(&event).reported(),
-                    terminal: true,
-                }
-            }
             "turn.failed" | "error" => {
-                if let Some(detail) = reconnect::notice(&event) {
+                if let (crate::outage::Outage::RateLimited { .. }, at_least) =
+                    crate::outage::codex(&event)
+                {
+                    Event::RateLimited {
+                        usage: usage(&event).reported(),
+                        terminal: true,
+                        at_least,
+                    }
+                } else if let Some(detail) = reconnect::notice(&event) {
                     self.reconnect_detail = Some(detail.to_owned());
                     Event::Reconnecting
                 } else {

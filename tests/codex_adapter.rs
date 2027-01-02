@@ -9,6 +9,10 @@ use metaphor_factory::provider::{
 };
 
 #[cfg(unix)]
+#[path = "codex_adapter/limits.rs"]
+mod limits;
+
+#[cfg(unix)]
 #[path = "codex_adapter/reconnect.rs"]
 mod reconnect;
 

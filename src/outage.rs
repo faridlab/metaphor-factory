@@ -37,37 +37,114 @@ fn claude(event: &Value, reset: Option<i64>) -> Outage {
     }
 }
 
-fn reconnect(text: &str) -> Option<&str> {
-    let (count, detail) = text.strip_prefix("Reconnecting... ")?.split_once(" (")?;
-    let (current, total) = count.split_once('/')?;
-    if [current, total]
-        .iter()
-        .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    detail.strip_suffix(')')
+/// Check the counter of a reconnect notice, such as `2/5`.
+pub(crate) fn retry_count(count: &str) -> bool {
+    let number = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse::<u32>().ok())?
+    };
+    count.split_once('/').is_some_and(|(current, total)| {
+        matches!((number(current), number(total)), (Some(n), Some(limit)) if (1..=limit).contains(&n))
+    })
 }
 
-fn codex(message: &str) -> Outage {
-    let text = reconnect(message).unwrap_or(message);
+fn reconnect(text: &str) -> Option<&str> {
+    let (count, detail) = text.strip_prefix("Reconnecting... ")?.split_once(" (")?;
+    detail.strip_suffix(')').filter(|_| retry_count(count))
+}
+
+pub(crate) const MAX_PAUSE: u32 = 300;
+const MAX_RESET: u32 = 366 * 86_400;
+
+fn unix_seconds() -> Option<i64> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    i64::try_from(elapsed.as_secs()).ok()
+}
+
+fn retry_seconds(text: &str) -> Option<u32> {
+    let (_, value) = text
+        .strip_suffix("s.")?
+        .rsplit_once(" Please try again in ")?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let (whole, round_up) = match value.split_once('.') {
+        Some((whole, fraction)) if digits(fraction) => (whole, fraction.bytes().any(|b| b != b'0')),
+        Some(_) => return None,
+        None => (value, false),
+    };
+    if !digits(whole) {
+        return None;
+    }
+    let seconds = whole
+        .parse::<u32>()
+        .ok()?
+        .checked_add(u32::from(round_up))?;
+    (seconds <= MAX_RESET).then_some(seconds)
+}
+
+fn exhausted(text: &str) -> bool {
+    text.starts_with("You’ve hit your usage limit.")
+        || text
+            .strip_prefix("You’ve hit your usage limit for ")
+            .is_some_and(|rest| rest.contains(". Switch to another model now"))
+        || matches!(
+            text,
+            "Your workspace is out of credits. Add credits to continue."
+                | "Your workspace is out of credits. Ask your workspace owner to refill in order to continue."
+                | "You hit your spend cap set in your workspace. Increase your spend cap to continue."
+                | "You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue."
+                | "Quota exceeded. Check your plan and billing details."
+        )
+}
+
+/// The outage controls substitution. The minimum pause applies to the shared account.
+pub(crate) fn codex(event: &Value) -> (Outage, u32) {
+    let message = match event["type"].as_str() {
+        Some("error") => &event["message"],
+        Some("turn.failed") => &event["error"]["message"],
+        _ => return (Outage::Other, 0),
+    };
+    if event["error"]["code"] == "rate_limit_exceeded"
+        || event["code"] == "rate_limit_exceeded"
+        || event["error"]["status_code"] == 429
+        || event["error"]["status"] == 429
+        || event["status_code"] == 429
+    {
+        return (Outage::RateLimited { resets_at: None }, 0);
+    }
+    let Some(message) = message.as_str() else {
+        return (Outage::Other, 0);
+    };
+    codex_text(reconnect(message).unwrap_or(message))
+}
+
+fn codex_text(text: &str) -> (Outage, u32) {
     if let Some((code, _)) = text
         .strip_prefix("unexpected status ")
         .and_then(|s| s.split_once(' '))
         && code.len() == 3
         && code.bytes().all(|b| b.is_ascii_digit())
     {
-        return status(code.parse().unwrap_or_default(), None);
+        return (status(code.parse().unwrap_or_default(), None), 0);
     }
-    if text.starts_with("exceeded retry limit, last status: 429 ")
-        || text.starts_with("You’ve hit your usage limit.")
-        || text.starts_with("rate limit exceeded: ")
-    {
-        Outage::RateLimited { resets_at: None }
+    let limited = Outage::RateLimited { resets_at: None };
+    if exhausted(text) {
+        (limited, MAX_PAUSE)
+    } else if text.starts_with("exceeded retry limit, last status: 429 ") {
+        (limited, 0)
+    } else if text.starts_with("rate limit exceeded: ") {
+        let delay = retry_seconds(text);
+        let resets_at = delay.and_then(|s| unix_seconds()?.checked_add(i64::from(s)));
+        (
+            Outage::RateLimited { resets_at },
+            delay.unwrap_or_default().min(MAX_PAUSE),
+        )
     } else if text == "Selected model is at capacity. Please try a different model." {
-        Outage::Unavailable
+        (Outage::Unavailable, 0)
     } else {
-        Outage::Other
+        (Outage::Other, 0)
     }
 }
 
@@ -142,24 +219,15 @@ impl Observation {
             return;
         }
         let reason = if kind == Provider::Claude {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|d| i64::try_from(d.as_secs()).ok())
-                .unwrap_or_default();
+            let now = unix_seconds().unwrap_or_default();
             claude(
                 &raw,
                 self.reset
                     .get()
-                    .filter(|&t| t > now && t - now <= 366 * 86_400),
+                    .filter(|&t| t > now && t - now <= i64::from(MAX_RESET)),
             )
         } else {
-            let message = match raw["type"].as_str() {
-                Some("error") => raw["message"].as_str(),
-                Some("turn.failed") => raw["error"]["message"].as_str(),
-                _ => None,
-            };
-            message.map_or(Outage::Other, codex)
+            codex(&raw).0
         };
         self.reason.set(Some(reason));
     }

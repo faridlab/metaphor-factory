@@ -20,7 +20,7 @@ fn codex_reconnects_follow_the_stream_until_success_or_failure() -> Result<()> {
         ("network-wait-recovered", None),
         ("websocket-fallback", None),
         ("sign-in-hidden", Some(SignedOut)),
-        ("rate-limit-hidden", Some(RateLimited { resets_at: None })),
+        ("rate-limit-hidden", None),
     ] {
         let mut adapter = writer.install();
         let path = format!("tests/fixtures/provider-events/codex-reconnect/{name}.jsonl");
@@ -30,11 +30,22 @@ fn codex_reconnects_follow_the_stream_until_success_or_failure() -> Result<()> {
                 Some(Event::Progress | Event::Activity { .. }) => {
                     assert_eq!(adapter.outage(), None);
                 }
-                Some(Event::Failed { .. } | Event::Disconnected { .. }) => break,
+                Some(
+                    Event::Failed { .. }
+                    | Event::Disconnected { .. }
+                    | Event::RateLimited { terminal: true, .. },
+                ) => break,
                 _ => {}
             }
         }
-        assert_eq!(adapter.outage(), expected, "{name}");
+        if name == "rate-limit-hidden" {
+            assert!(matches!(
+                adapter.outage(),
+                Some(RateLimited { resets_at: Some(_) })
+            ));
+        } else {
+            assert_eq!(adapter.outage(), expected, "{name}");
+        }
     }
     Ok(())
 }

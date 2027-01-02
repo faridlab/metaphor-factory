@@ -1,0 +1,9 @@
+{"type": "thread.started", "thread_id": "00000000-0000-0000-0000-000000000001"}
+{"type": "turn.started"}
+{"type": "error", "message": "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)"}
+{"type": "error", "message": "Reconnecting... 2/5 (exceeded retry limit, last status: 429 Too Many Requests)"}
+{"type": "error", "message": "Reconnecting... 3/5 (exceeded retry limit, last status: 429 Too Many Requests)"}
+{"type": "error", "message": "Reconnecting... 4/5 (exceeded retry limit, last status: 429 Too Many Requests)"}
+{"type": "error", "message": "Reconnecting... 5/5 (exceeded retry limit, last status: 429 Too Many Requests)"}
+{"type": "error", "message": "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2027-01-02 07:23:29 UTC."}
+{"type": "turn.failed", "error": {"message": "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2027-01-02 07:23:29 UTC."}}
