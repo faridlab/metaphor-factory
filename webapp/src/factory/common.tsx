@@ -99,6 +99,20 @@ export function RunLink({ id, children }: { id: number; children: ReactNode }) {
   );
 }
 
+/** Where the one list of what needs the owner is, linked from wherever a page states such a rule. */
+export function MayDoAloneLink() {
+  return (
+    <Anchor
+      component={Link}
+      to={"/team" as never}
+      search={{ section: "actions" } as never}
+      fz="inherit"
+    >
+      What agents may do alone
+    </Anchor>
+  );
+}
+
 export function NewWorkNotice({ newWork }: { newWork: NewWork | null | undefined }) {
   if (!newWork?.paused) return null;
   return <Callout tone="warn" title={`New work is paused: ${newWork.sentence}`} role="status" />;

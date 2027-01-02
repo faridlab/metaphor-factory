@@ -14,6 +14,7 @@ import {
   costNote,
   dollars,
   EVERY,
+  MayDoAloneLink,
   NOT_KNOWN,
   RunLink,
   runLabel,
@@ -364,7 +365,7 @@ function Limits({ spend }: { spend: Spend }) {
           <p className={s.text}>
             Raising a limit or releasing the hold starts the run again from the approved base; the
             unfinished work is archived. What was spent stays counted. The cost of the fresh start
-            is {NOT_KNOWN}.
+            is {NOT_KNOWN}. Only you can raise a limit. <MayDoAloneLink />
           </p>
         </>
       )}

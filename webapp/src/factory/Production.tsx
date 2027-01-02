@@ -15,6 +15,7 @@ import {
   durationText,
   EVERY,
   FoldedCommand,
+  MayDoAloneLink,
   NOT_KNOWN,
   RunLink,
   runNumbers,
@@ -464,10 +465,7 @@ function Body({ data, watch }: { data: ProductionData; watch: Watch }) {
         <More list={targets} />
         <p className={s.quiet}>
           In production every step waits for a signed approval. Nothing is automatic there, and
-          nothing switches a feature off.{" "}
-          <Anchor component={Link} to={"/team" as never} fz="inherit">
-            What agents may do alone
-          </Anchor>
+          nothing switches a feature off. <MayDoAloneLink />
         </p>
       </section>
       {open.total === 0 ? (

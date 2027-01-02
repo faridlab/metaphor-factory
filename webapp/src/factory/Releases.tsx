@@ -9,7 +9,15 @@ import { CardSkeleton } from "@/components/page/Skeletons";
 import { EmptyState, StatusPill } from "@/components/primitives";
 import { formatDate } from "@/lib/format";
 import { readFactory } from "./api";
-import { CommandBox, durationText, EVERY, NOT_KNOWN, RunLink, timeText } from "./common";
+import {
+  CommandBox,
+  durationText,
+  EVERY,
+  MayDoAloneLink,
+  NOT_KNOWN,
+  RunLink,
+  timeText,
+} from "./common";
 import type { List } from "./now.types";
 import s from "./releases.module.css";
 import type {
@@ -131,11 +139,17 @@ function looks(data: Answer, readAt: string): Look[] {
     }
   }
   for (const deployment of data.deployments.items) {
-    if (STOPPED.has(deployment.phase.code) || deployment.phase.code === "practice_failed") {
+    const stopped =
+      STOPPED.has(deployment.phase.code) || deployment.phase.code === "practice_failed";
+    // A deployment that passed its checks can still be the one a way back is proposed for, when it fails later.
+    const offered = deployment.way_back?.offered ?? false;
+    if (stopped || offered) {
       bad.push({
         key: `${deployment.target} ${deployment.digest}`,
-        sentence: `${deployment.version} on ${deployment.target}: ${deployment.phase.sentence}`,
-        decide: deployment.way_back?.offered ?? false,
+        sentence: `${deployment.version} on ${deployment.target}: ${
+          stopped ? deployment.phase.sentence : deployment.way_back?.sentence
+        }`,
+        decide: offered,
       });
     }
   }
@@ -378,7 +392,11 @@ function DeploymentRow({ item }: { item: Deployment }) {
         <span className={s.strong}>
           {item.repository} {item.version} on {item.target} ({item.kind})
         </span>
-        <StatusPill status={PHASES[item.phase.code] ?? NOT_KNOWN} tone={tone(item.phase.code)} />
+        {item.way_back?.offered ? (
+          <StatusPill status="Waiting on you" tone="bad" />
+        ) : (
+          <StatusPill status={PHASES[item.phase.code] ?? NOT_KNOWN} tone={tone(item.phase.code)} />
+        )}
       </p>
       <p className={s.line}>{item.phase.sentence}</p>
       <p className={s.quiet}>
@@ -398,7 +416,12 @@ function Deployments({ list }: { list: List<Deployment> }) {
     <Card
       title="Deployments"
       aria-label="Deployments"
-      description="In production nothing happens by itself: each step needs a signed approval."
+      description={
+        <>
+          In production nothing happens by itself: each step needs a signed approval.{" "}
+          <MayDoAloneLink />
+        </>
+      }
     >
       {list.total === 0 ? <p className={s.quiet}>Nothing has been deployed.</p> : null}
       <ul className={s.list}>
