@@ -1,0 +1,3 @@
+Do not change policy, gates, check configuration or tests in the approved base. New tests are allowed.
+You may correct a test this run added in a new, dedicated Rust, TypeScript or PHP test file only if the test itself is wrong. Leave fixtures and tests in production files unchanged.
+Keep the same file path, mode, test name and what the test proves. Never remove, skip or weaken the test. Do not fit it to the implementation.

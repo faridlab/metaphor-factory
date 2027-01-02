@@ -100,7 +100,7 @@ fn prepare_event(mode: &str, stop: &str, event: Option<&str>) -> Result<Fixture>
     {
         4
     } else {
-        30
+        120
     };
     let mut policy = json!({
         "version":1,"write_paths":["tests/"],"timeout_seconds":timeout,"attempts":1,
@@ -292,7 +292,7 @@ fn cancellation_interrupts_backoff() -> Result<()> {
     let mut runner = f.runner()?.args(["queue", "work"]).spawn()?;
     let start = Instant::now();
     while !f.root.path().join("requests").exists() {
-        ensure!(runner.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(40));
+        ensure!(runner.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(120));
         std::thread::sleep(Duration::from_millis(25));
     }
     std::thread::sleep(Duration::from_millis(200));

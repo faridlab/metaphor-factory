@@ -203,9 +203,17 @@ impl Book<'_> {
             screen("source", &record.source, &self.words)?;
             record.draft.check(&self.words)?;
         }
+        if matches!(level, Level::Own) {
+            for key in self.members.keys() {
+                crate::spaces::memory(self.store, &self.project, key)?;
+            }
+        }
         let mut targets = Vec::new();
         for root in to {
-            let key = identity(&root.canonicalize()?);
+            let folder = root.canonicalize()?;
+            crate::spaces::check_root(&crate::spaces::registrations(Some(self.store))?, &folder)?;
+            let key = identity(self.db, &folder)?;
+            crate::spaces::memory(self.store, &self.project, &key)?;
             ensure!(
                 key != self.project && self.members.contains_key(&key),
                 "recipient outside sharing group"

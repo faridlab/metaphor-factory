@@ -51,6 +51,8 @@ mod report_cli;
 #[cfg(unix)]
 mod service_cli;
 #[cfg(unix)]
+mod spaces_cli;
+#[cfg(unix)]
 mod spend_cli;
 #[cfg(unix)]
 mod watch_cli;
@@ -79,6 +81,7 @@ use metaphor_factory::{
 };
 #[cfg(unix)]
 use weekly_cli::{deploy, release};
+#[cfg(not(unix))]
 use workspace::WorkspaceError;
 
 #[derive(Parser)]
@@ -92,6 +95,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[cfg(unix)]
+    #[command(flatten)]
+    Spaces(spaces_cli::Command),
     /// Test, approve and integrate related runs in dependency order.
     #[cfg(unix)]
     Changeset {
@@ -201,21 +207,7 @@ enum Command {
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
     #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
-    Context {
-        #[cfg(unix)]
-        #[command(subcommand)]
-        action: Option<ContextCommand>,
-        #[command(flatten)]
-        target: Option<Target>,
-        #[arg(long, required = true)]
-        run: Option<RunId>,
-        #[arg(long, value_enum, required = true)]
-        role: Option<Role>,
-        #[arg(long, default_value = ".")]
-        scope: PathBuf,
-        #[arg(long)]
-        with_metaphor_brief: bool,
-    },
+    Context(ContextArgs),
     /// Run the synthetic provider checks in an isolated directory.
     #[cfg(unix)]
     CheckProviders {
@@ -337,6 +329,23 @@ enum ContextCommand {
     },
 }
 
+#[derive(clap::Args)]
+struct ContextArgs {
+    #[cfg(unix)]
+    #[command(subcommand)]
+    action: Option<ContextCommand>,
+    #[command(flatten)]
+    target: Option<Target>,
+    #[arg(long, required = true)]
+    run: Option<RunId>,
+    #[arg(long, value_enum, required = true)]
+    role: Option<Role>,
+    #[arg(long, default_value = ".")]
+    scope: PathBuf,
+    #[arg(long)]
+    with_metaphor_brief: bool,
+}
+
 #[derive(clap::Args, Deserialize, Serialize)]
 struct Target {
     #[arg(long)]
@@ -348,15 +357,19 @@ struct Target {
 }
 
 impl Target {
-    fn resolve<'a>(
-        &'a self,
-        config: &'a Config,
-    ) -> Result<workspace::Selection<'a>, WorkspaceError> {
-        let workspace = config
-            .workspaces
-            .get(&self.workspace)
-            .ok_or_else(|| WorkspaceError::UnknownWorkspace(self.workspace.clone()))?;
-        workspace.select(&self.project, &self.environment)
+    fn resolve(&self, config: &Config) -> anyhow::Result<workspace::Selection> {
+        #[cfg(unix)]
+        {
+            spaces_cli::resolve(config, self)
+        }
+        #[cfg(not(unix))]
+        {
+            let workspace = config
+                .workspaces
+                .get(&self.workspace)
+                .ok_or_else(|| WorkspaceError::UnknownWorkspace(self.workspace.clone()))?;
+            Ok(workspace.select(&self.project, &self.environment)?)
+        }
     }
 }
 
@@ -642,6 +655,8 @@ fn dispatch(
     let stdout = io::stdout().lock();
     match cli.command {
         #[cfg(unix)]
+        Command::Spaces(command) => spaces_cli::run(command, &config()?, stdout),
+        #[cfg(unix)]
         Command::Changeset { action } => change_set_cli::run(&action, &config()?, stdout),
         #[cfg(unix)]
         Command::Audit { action } => history_cli::audit(&action, &config()?, stdout),
@@ -696,28 +711,7 @@ fn dispatch(
         Command::Health { view } => health_cli::run(view, config, stdout),
         #[cfg(unix)]
         Command::Findings { view } => findings(view, config(), stdout),
-        #[cfg(unix)]
-        Command::Context {
-            action: Some(action),
-            ..
-        } => action.run(&cli.config, stdout),
-        Command::Context {
-            target: Some(target),
-            run: Some(run),
-            role: Some(role),
-            scope,
-            with_metaphor_brief,
-            ..
-        } => describe_context(
-            &config()?,
-            &target,
-            run,
-            role,
-            &scope,
-            with_metaphor_brief,
-            stdout,
-        ),
-        Command::Context { .. } => anyhow::bail!("context requires a target, run and role"),
+        Command::Context(args) => args.run(&cli.config, config, stdout),
         #[cfg(unix)]
         Command::Notify { action } => notify_cli::run(action, &config()?, stdout),
         #[cfg(unix)]
@@ -884,11 +878,37 @@ fn explain_context(
     Ok(prepared.snapshot)
 }
 
+impl ContextArgs {
+    fn run(
+        &self,
+        path: &std::path::Path,
+        config: impl Fn() -> Result<Config, config::ConfigError>,
+        stdout: impl Write,
+    ) -> anyhow::Result<()> {
+        #[cfg(unix)]
+        if let Some(action) = &self.action {
+            return action.run(path, stdout);
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        let (Some(target), Some(run), Some(role)) = (&self.target, self.run, self.role) else {
+            anyhow::bail!("context requires a target, run and role")
+        };
+        describe_context(
+            &config()?,
+            target,
+            (run, role),
+            &self.scope,
+            self.with_metaphor_brief,
+            stdout,
+        )
+    }
+}
+
 fn describe_context(
     config: &Config,
     target: &Target,
-    run: RunId,
-    role: Role,
+    (run, role): (RunId, Role),
     scope: &std::path::Path,
     with_metaphor_brief: bool,
     stdout: impl Write,

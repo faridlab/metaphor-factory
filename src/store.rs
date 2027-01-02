@@ -10,8 +10,6 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
-#[cfg(unix)]
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::run::{Run, RunError, RunId, RunStatus, TaskRef};
@@ -62,7 +60,8 @@ pub(crate) const RECOVERY_VERSION: u32 = 53;
 pub(crate) const CHANGE_SET_VERSION: u32 = 54;
 pub(crate) const TEAM_VERSION: u32 = 55;
 pub(crate) const HOTFIX_VERSION: u32 = 56;
-pub(crate) const SCHEMA_VERSION: u32 = HOTFIX_VERSION;
+pub(crate) const SPACES_VERSION: u32 = 57;
+pub(crate) const SCHEMA_VERSION: u32 = SPACES_VERSION;
 pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
@@ -507,6 +506,7 @@ const ADDED_TABLES: &[(u32, &str)] = &[
     (CHANGE_SET_VERSION, include_str!("change_set/schema.sql")),
     (TEAM_VERSION, include_str!("team.sql")),
     (HOTFIX_VERSION, include_str!("hotfix/schema.sql")),
+    (SPACES_VERSION, include_str!("spaces/schema.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -1458,10 +1458,7 @@ impl Store {
             .filter(|value| safe_label(value, redactor))
             .unwrap_or("unknown");
         let provider = adapter.provider_id();
-        let hash = Sha256::digest(project.as_os_str().as_encoded_bytes());
-        let project_id: String =
-            self.connection
-                .query_row("SELECT lower(hex(?1))", [hash.as_slice()], |row| row.get(0))?;
+        let project_id = crate::spaces::identity(&self.connection, project)?;
         let compatibility = matches!(kind, AttemptKind::Compatibility);
         let role = match kind {
             AttemptKind::Compatibility => "compatibility",

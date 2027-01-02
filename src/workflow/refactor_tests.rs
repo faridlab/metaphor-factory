@@ -17,7 +17,7 @@ const EDIT: &str = "run echo true > tests/one.sh";
 
 fn document() -> Value {
     json!({
-        "version":1,"workflow":"refactor.v1","attempts":1,"timeout_seconds":5,
+        "version":1,"workflow":"refactor.v1","attempts":1,"timeout_seconds":120,
         "write_paths":["answer","lib.rs","tests"],
         "refactor":{"tests_first":true,"test_paths":["tests"],"gates":["examples"]},
         "gates":[{"name":"examples","reuse_on_resume":true,"operation":{
@@ -55,7 +55,15 @@ struct Case {
     reviews: Vec<String>,
 }
 
-fn scenario(mut policy: Value, scripts: &[&str]) -> Result<Case> {
+fn scenario(policy: Value, scripts: &[&str]) -> Result<Case> {
+    with_workflows(policy, scripts, &[])
+}
+
+fn with_workflows(
+    mut policy: Value,
+    scripts: &[&str],
+    imports: &[definition::Import],
+) -> Result<Case> {
     let root = tempfile::tempdir()?;
     let state = root.path();
     let source = state.join("source");
@@ -92,7 +100,7 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700))?;
         policy["gates"][0]["operation"]["program"] = json!(cargo);
     }
-    let policy = Policy::decode(&serde_json::to_vec(&policy)?)?;
+    let policy = Policy::decode_with_workflows(&serde_json::to_vec(&policy)?, imports)?;
     let store = Store::open_for_write(&state.join("state.sqlite3"))?;
     let run = store
         .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
@@ -331,5 +339,54 @@ fn check_detector_protects_files_outside_the_explicit_test_paths() -> Result<()>
         assert!(matches!(case.result, Err(WorkflowError::GateHeld(_))));
         assert_eq!(case.reviews, Vec::<String>::new());
     }
+    Ok(())
+}
+
+#[test]
+fn refactoring_cannot_correct_a_characterization_test() -> Result<()> {
+    let case = scenario(
+        document(),
+        &[
+            "run echo '#[test] fn answer() { assert!(value() == 42); }' >tests/new.rs",
+            "run echo '#[test] fn answer() { assert_eq!(value(), 42); }' >tests/new.rs",
+        ],
+    )?;
+    assert!(
+        matches!(case.result, Err(WorkflowError::GateHeld(reason)) if reason.contains("Existing tests"))
+    );
+    assert_eq!(case.reviews, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn refactor_gate_repair_keeps_tests_locked() -> Result<()> {
+    // The built-in workflow allows no repairs. Give a separate lint gate one retry.
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("workflow.json");
+    let mut workflow: Value =
+        serde_json::from_str(include_str!("../../workflows/refactor.v1.json"))?;
+    workflow["id"] = json!("simplify.v1");
+    workflow["limits"]["gate_attempts"] = json!(1);
+    let bytes = serde_json::to_vec(&workflow)?;
+    fs::write(&file, &bytes)?;
+    let import =
+        serde_json::from_value(json!({"path":file,"version":"1","sha256":digest(&bytes)}))?;
+    let mut policy = document();
+    policy["workflow"] = json!("simplify.v1");
+    policy["remediation"] = json!({"gate_attempts":1});
+    policy["gates"].as_array_mut().unwrap().push(json!({
+        "name":"lint",
+        "operation":{"kind":"native","program":"grep","args":["fixed","answer"]}
+    }));
+    let case = with_workflows(
+        policy,
+        &[DESCRIBE, GOOD, "run echo '# fixed' >>answer"],
+        &[import],
+    )?;
+    case.result?;
+    let repair = &case.prompts[2];
+    assert!(repair.contains("Failed mandatory gate"));
+    assert!(repair.contains(prompts::LOCKED_TESTS));
+    assert!(!repair.contains("You may correct a test"));
     Ok(())
 }

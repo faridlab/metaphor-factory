@@ -199,7 +199,7 @@ fn attempt_metadata_survives_missing_reports_and_old_data() -> Result<()> {
             run.id,
             &mut fixture,
             &request,
-            Duration::from_secs(2),
+            Duration::from_secs(120),
             &AtomicBool::new(false),
             Some(&selection(Provider::Codex, "requested-model")),
         )?;

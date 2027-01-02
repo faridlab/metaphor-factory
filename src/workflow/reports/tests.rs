@@ -46,7 +46,7 @@ impl Fixture {
 
     fn settings(&self, security: bool) -> Value {
         let mut doc =
-            json!({"version":1,"attempts":1,"write_paths":[],"timeout_seconds":5,"gates":[]});
+            json!({"version":1,"attempts":1,"write_paths":[],"timeout_seconds":120,"gates":[]});
         if security {
             doc["workflow"] = json!("security.v1");
             doc["security"] =

@@ -108,7 +108,7 @@ pub(crate) fn archive_held_work(
     id: RunId,
     source: &Path,
     state: &Path,
-) -> Result<()> {
+) -> Result<Option<PathBuf>> {
     held_work(store, id, source, state, HeldWork::ArchiveAll)
 }
 
@@ -126,7 +126,7 @@ pub(crate) fn held_work(
     source: &Path,
     state: &Path,
     action: HeldWork,
-) -> Result<()> {
+) -> Result<Option<PathBuf>> {
     let root = state.canonicalize()?;
     let name = format!("run-{}", id.get());
     let paths = Cleanup {
@@ -145,7 +145,7 @@ pub(crate) fn held_work(
         ensure!(artifacts.is_some(), "checkpoint artifacts missing");
     }
     if !tree && artifacts.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let owner = paths.ownership()?;
     if tree {
@@ -162,7 +162,7 @@ pub(crate) fn held_work(
         "held artifacts no longer match their record"
     );
     if action == HeldWork::Verify {
-        return Ok(());
+        return Ok(None);
     }
     let archive = tempfile::Builder::new()
         .prefix(&format!("{name}-held-"))
@@ -184,7 +184,7 @@ pub(crate) fn held_work(
     if action == HeldWork::ArchiveAll && artifacts.is_some() {
         fs::rename(paths.artifacts, archive.join("artifacts"))?;
     }
-    Ok(())
+    Ok(Some(archive.strip_prefix(&root)?.to_owned()))
 }
 
 /// Preview or apply the configured retention policy to local run data.

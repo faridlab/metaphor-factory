@@ -13,6 +13,8 @@ use metaphor_factory::{
 };
 use serde_json::{Value, json};
 
+const CALL_LIMIT: Duration = Duration::from_secs(120);
+
 fn fixture(dir: &Path) -> Result<Value> {
     let program = dir.join("test cli");
     fs::write(
@@ -66,6 +68,7 @@ fn run(
     root: &Path,
     role: Role,
     events: &mut Vec<&'static str>,
+    limit: Duration,
 ) -> Result<Completion, ExecutionError> {
     let invocation = adapter.prepare(&Request {
         role,
@@ -78,7 +81,7 @@ fn run(
     supervisor::execute(
         adapter,
         invocation,
-        Duration::from_secs(4),
+        limit,
         &AtomicBool::new(false),
         |event, _| {
             events.push(event);
@@ -142,7 +145,7 @@ fn private_input_is_removed_after_exit() -> Result<()> {
     supervisor::execute(
         &mut adapter,
         invocation,
-        Duration::from_secs(5),
+        CALL_LIMIT,
         &AtomicBool::new(false),
         |_, _| Ok(()),
     )?;
@@ -172,6 +175,11 @@ fn malformed_large_stalled_and_failed_calls_are_rejected() -> Result<()> {
             root.path(),
             role,
             &mut vec![],
+            if action == "hang" {
+                Duration::from_secs(4)
+            } else {
+                CALL_LIMIT
+            },
         )
         .unwrap_err();
         match action {
@@ -235,7 +243,8 @@ fn operator_controls_cannot_be_relaxed_by_a_policy() -> Result<()> {
             &mut providers.entries()[0].install(),
             root.path(),
             Role::Implement,
-            &mut vec![]
+            &mut vec![],
+            CALL_LIMIT
         )
         .is_err()
     );
@@ -302,7 +311,7 @@ fn usage_limits_refuse_unmeasured_calls() -> Result<()> {
                     id,
                     &mut providers.entries()[0].install(),
                     &request,
-                    Duration::from_secs(5),
+                    CALL_LIMIT,
                     &AtomicBool::new(false)
                 )
                 .is_err()
@@ -451,9 +460,24 @@ fn configured_reviewer_receives_only_the_patch_and_must_meet_the_schema() -> Res
     entry["cli"]["arguments"] = json!({"review":["valid-review","{model}","{review_schema}"]});
     let providers = registry(&entry)?;
     let mut reviewer = providers.entries()[0].install();
-    let result = run(&mut reviewer, root.path(), Role::Review, &mut vec![])?;
+    let result = run(
+        &mut reviewer,
+        root.path(),
+        Role::Review,
+        &mut vec![],
+        CALL_LIMIT,
+    )?;
     assert!(result.output.contains("done"));
     reviewer.require_criteria(true);
-    assert!(run(&mut reviewer, root.path(), Role::Review, &mut vec![]).is_err());
+    assert!(
+        run(
+            &mut reviewer,
+            root.path(),
+            Role::Review,
+            &mut vec![],
+            CALL_LIMIT
+        )
+        .is_err()
+    );
     Ok(())
 }

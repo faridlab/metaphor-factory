@@ -42,6 +42,7 @@ Database decisions and their entries commit or roll back together. Identical ret
 | Action codes | What Factory records |
 | --- | --- |
 | `hotfix-start`, `hotfix-deployment`, `hotfix-result` | Factory records registration, spending a production signature before backup and observed outcomes. |
+| `workspace-add`, `workspace-remove`, `space-add`, `space-remove`, `space-move`, `space-connect`, `space-disconnect` | Each [registry change](workspaces.md) commits with one entry. The operator, names, target, folders, connection reason, sharing choice and move confirmations stay in private details as applicable. |
 | `hotfix-approval`, `hotfix-cancel` | Each covered run links to the same deployment signature. Cancellation records the operator’s reason. |
 | `hotfix-main` | Factory records target evidence. An operator records a manual resolution and reason. |
 | `history-started` | Start of coverage |

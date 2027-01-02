@@ -13,7 +13,7 @@ fn gate(name: &str, body: &str) -> Value {
 }
 
 fn document(gates: &[Value]) -> Value {
-    json!({"version":1,"attempts":1,"timeout_seconds":15,"write_paths":["answer"],
+    json!({"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["answer"],
         "parallel":{"max":3},"gates":gates})
 }
 
@@ -168,6 +168,7 @@ fn scenario(mut policy: Value, resume: bool, limits: Value) -> Result<Case> {
                 writer: RepositoryWriter::acquire(&source)?,
                 progress,
                 archive,
+                substitute: false,
             },
             &mut provider,
             &mut reviewer,

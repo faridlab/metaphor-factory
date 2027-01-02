@@ -90,6 +90,8 @@ pub mod service;
 #[cfg(unix)]
 pub mod solutions;
 #[cfg(unix)]
+pub mod spaces;
+#[cfg(unix)]
 pub mod spend;
 #[cfg(unix)]
 pub mod stop_reason;
