@@ -11,7 +11,7 @@ use crate::registry::Registry;
 use crate::secret_scan::Scanner;
 
 mod month;
-mod scope;
+pub(crate) mod scope;
 
 #[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]

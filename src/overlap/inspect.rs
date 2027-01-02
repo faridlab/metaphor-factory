@@ -410,7 +410,9 @@ impl<'a> Inspector<'a> {
                 }
             }
         }
-        let hold = report.blocked && self.settings.mode == Mode::Hold;
+        let hold = report.blocked
+            && self.settings.mode == Mode::Hold
+            && !store.hotfix_queue()?.contains(&work.id.get());
         let output = report.json(work, self.settings.mode);
         store.save_estimate(work.id, &output, hold)?;
         Ok((hold, output))

@@ -59,28 +59,31 @@ impl Facts<'_> {
 
 impl Settings {
     pub(super) fn sensitive(&self, path: &Path) -> bool {
-        sensitive_path(path)
-            || self
-                .sensitive_paths
-                .iter()
-                .any(|prefix| path.starts_with(prefix))
-            || path.iter().any(|part| {
-                let name = part.to_string_lossy().to_ascii_lowercase();
-                [
-                    "auth",
-                    "permission",
-                    "security",
-                    "credential",
-                    "password",
-                    "secret",
-                    "token",
-                    "migration",
-                ]
-                .iter()
-                .any(|word| name.contains(word))
-            })
+        sensitive(path, &self.sensitive_paths)
     }
+}
 
+pub(crate) fn sensitive(path: &Path, prefixes: &[PathBuf]) -> bool {
+    sensitive_path(path)
+        || prefixes.iter().any(|prefix| path.starts_with(prefix))
+        || path.iter().any(|part| {
+            let name = part.to_string_lossy().to_ascii_lowercase();
+            [
+                "auth",
+                "permission",
+                "security",
+                "credential",
+                "password",
+                "secret",
+                "token",
+                "migration",
+            ]
+            .iter()
+            .any(|word| name.contains(word))
+        })
+}
+
+impl Settings {
     pub(super) fn measure<'a>(
         &mut self,
         doc: &'a PolicyDocument,

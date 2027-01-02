@@ -35,10 +35,15 @@ Before appending, Factory checks the first and last entries. An empty chain, mis
 
 ## Coverage
 
+For production hotfixes, a single Touch ID signature covers `hotfixes` (incident, run, base and revision in run order) and `expires_at` (signing time plus the shortest approval lifetime). At start the operator types the release digest. Factory spends all grants together before moving the approval file and starting backup.
+
 Database decisions and their entries commit or roll back together. Identical retries of a finding or an approval without a new proof add no decision. External operations commit `started` first. If that write fails, the operation cannot proceed. Each attempt then records `succeeded` or `failed`. A retry has its own pair. A start without a matching result appears as **result unknown**. Check the external system and its receipts before retrying. An unknown result alone leaves the chain intact.
 
 | Action codes | What Factory records |
 | --- | --- |
+| `hotfix-start`, `hotfix-deployment`, `hotfix-result` | Factory records registration, spending a production signature before backup and observed outcomes. |
+| `hotfix-approval`, `hotfix-cancel` | Each covered run links to the same deployment signature. Cancellation records the operator’s reason. |
+| `hotfix-main` | Factory records target evidence. An operator records a manual resolution and reason. |
 | `history-started` | Start of coverage |
 | `policy-change`, `configuration-change`, `enrolment-change` | First observed digest and subsequent changes at direct, queued and resumed execution. Policy comparison uses the workspace and project. Configuration and approval enrolment are compared per file using a short SHA-256 identifier for the path. An unavailable configured enrolment file has a distinct marker. The policy digest covers the whole file, including sensitive variables allowed for a gate. |
 | `finding-dismissed` | Factory removed a blocker after checking citations. The entry records the revision and policy. The reason and evidence stay private. |

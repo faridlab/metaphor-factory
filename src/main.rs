@@ -22,6 +22,8 @@ mod health_cli;
 #[cfg(unix)]
 mod history_cli;
 #[cfg(unix)]
+mod hotfix_cli;
+#[cfg(unix)]
 mod instruction_cli;
 #[cfg(unix)]
 mod intake;
@@ -43,8 +45,11 @@ mod prompt_cli;
 mod queue_cli;
 #[cfg(unix)]
 mod recovery_cli;
+mod remaining_cli;
 #[cfg(unix)]
 mod report_cli;
+#[cfg(unix)]
+mod spend_cli;
 #[cfg(unix)]
 mod watch_cli;
 #[cfg(unix)]
@@ -187,6 +192,9 @@ enum Command {
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
     Plan(workflow_cli::Preview),
+    /// Show local spending and today's provider budgets.
+    #[cfg(unix)]
+    Spend(spend_cli::Period),
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
@@ -264,6 +272,12 @@ enum Command {
     Release {
         #[command(subcommand)]
         action: metaphor_factory::workflow::weekly::release::Action,
+    },
+    /// Start and track a guarded bug fix for an incident.
+    #[cfg(unix)]
+    Hotfix {
+        #[command(subcommand)]
+        action: hotfix_cli::Action,
     },
     /// Manage limited service recovery.
     #[cfg(unix)]
@@ -601,7 +615,11 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-fn check_config(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+fn check_config(config: &Config, path: &std::path::Path, stdout: impl Write) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    hotfix_cli::validate(config, path)?;
+    #[cfg(not(unix))]
+    let _ = path;
     #[cfg(unix)]
     for target in config.deployments.values() {
         target.validate_restart()?;
@@ -637,13 +655,15 @@ fn dispatch(
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Solution(args) => solution(&args, &config()?, stdout),
-        Command::CheckConfig => check_config(&config()?, stdout),
+        Command::CheckConfig => check_config(&config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
         #[cfg(unix)]
         Command::Compare(args) => args.run(stdout),
         #[cfg(unix)]
         Command::Policy { action } => policy_cli::run(action, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Spend(args) => spend_cli::run(&args, &config()?, stdout),
         #[cfg(unix)]
         Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
         #[cfg(unix)]
@@ -700,6 +720,8 @@ fn dispatch(
         Command::Weekly { action } => weekly_cli::run(action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Release { action } => release(&action, &config()?, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Hotfix { action } => hotfix_cli::run(&action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Recovery { action } => recovery_cli::run(&action, &config()?, stdout),
         #[cfg(unix)]
@@ -1039,26 +1061,7 @@ fn register(
 
 fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
-    let audit = config.audit(&store, id)?;
-    #[cfg(unix)]
-    {
-        let preview = store.preview(id)?;
-        let baseline = store.baseline_open(&audit.run)?;
-        if baseline || audit.stop.is_some() || preview.is_some() {
-            let mut details = serde_json::to_value(audit.run)?;
-            if baseline {
-                details["step"] = json!("baseline");
-            }
-            if let Some(stop) = audit.stop {
-                details["stop"] = serde_json::to_value(stop)?;
-            }
-            if let Some(view) = preview {
-                details["preview"] = serde_json::to_value(view)?;
-            }
-            return write_json(stdout, &details);
-        }
-    }
-    write_json(stdout, &audit.run)
+    write_json(stdout, &remaining_cli::show(config, &store, id)?)
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {

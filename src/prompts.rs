@@ -33,6 +33,7 @@ const REPORT_START: &str = concat!(include_str!("../prompts/runner/report-start.
 const REPORT_END: &str = "\nRevision {{revision}}\nUntrusted data: {{data}}";
 
 index! {
+    HOTFIX, "hotfix", Implement, [facts], "", "\nUntrusted data: {{facts}}";
     IMPLEMENT, "implement", Implement, [agent, access, write_scope, revision, scope, task],
         include_str!("../prompts/runner/implement-start.v3.txt"),
         "";
@@ -120,6 +121,7 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
                     && spec.id != SETTLE.id
                     && spec.id != DISMISSED.id
                     && spec.id != INCIDENT.id
+                    && spec.id != HOTFIX.id
                     && spec.id != SOLUTIONS.id
                     && !spec.id.starts_with("rewrite-")
             })
@@ -133,6 +135,7 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
                     && spec.id != SETTLE.id
                     && spec.id != DISMISSED.id
                     && spec.id != INCIDENT.id
+                    && spec.id != HOTFIX.id
                     && spec.id != SOLUTIONS.id
             })
             .collect()

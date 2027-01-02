@@ -113,12 +113,12 @@ fn run(root: &Path, action: &Action) -> Result<Value> {
     let path = root.join("factory.json");
     let settings: Settings = serde_json::from_slice(&fs::read(&path)?)?;
     let operator = Operator {
+        approval: None,
         config: &path,
         state: &root.join("state"),
         limits: &ResourceLimits::default(),
         worker: None,
         workflows: &[],
-        approval: None,
         notifications: None,
         retention_days: None,
     };
@@ -129,6 +129,7 @@ fn prepare(root: &Path) -> Result<Value> {
     run(
         root,
         &Action::Prepare {
+            hotfix: None,
             repository: "demo".into(),
             version: None,
             reason: None,
@@ -348,6 +349,7 @@ fn an_approved_merge_head_links_the_explanation_and_override() -> Result<()> {
     let plan = prepare(root)?;
     assert_eq!(plan["changes"]["proposed"], "2.0.0");
     let action = Action::Prepare {
+        hotfix: None,
         repository: "demo".into(),
         version: Some("1.1.0".into()),
         reason: Some("Experimental interface".into()),
@@ -418,12 +420,12 @@ fn deployment_requires_the_approved_digest_tag_and_published_bytes() -> Result<(
     let prepared = prepare(root)?;
     let id = prepared["digest"].as_str().unwrap();
     let operator = Operator {
+        approval: None,
         config: &path,
         state: &root.join("state"),
         limits: &ResourceLimits::default(),
         worker: None,
         workflows: &[],
-        approval: None,
         notifications: None,
         retention_days: None,
     };

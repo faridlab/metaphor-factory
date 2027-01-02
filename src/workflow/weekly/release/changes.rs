@@ -50,7 +50,7 @@ pub(super) fn blob(job: &Job<'_>, path: &str) -> Result<Option<Vec<u8>>> {
     )?))
 }
 
-pub(in crate::workflow::weekly) fn semver(raw: &str) -> Result<[u32; 3]> {
+pub(crate) fn semver(raw: &str) -> Result<[u32; 3]> {
     let mut parts = raw.split('.');
     let mut version = [0; 3];
     for part in &mut version {
@@ -172,6 +172,8 @@ impl Settings {
                 .map_err(|_| anyhow::anyhow!("invalid local issue export"))?;
         let (base, commits) = self.history(job, tag)?;
         ensure!(!commits.is_empty(), "no changes since last release");
+        let related =
+            crate::hotfix::containment::links(store, job.name, &job.source, job.revision.as_str())?;
         let mut level = 2;
         let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut entries = Vec::new();
@@ -179,6 +181,9 @@ impl Settings {
         for id in commits.iter().rev() {
             let message = git::text(&job.source, &["log", "-1", "--format=%B", id])?;
             let mut links = linked(store, job, id)?;
+            if let Some(issue) = related.get(id) {
+                links.entry(*issue).or_default();
+            }
             let mut malformed = false;
             for line in message.lines() {
                 if let Some(number) = line.strip_prefix("Factory-Issue: #") {

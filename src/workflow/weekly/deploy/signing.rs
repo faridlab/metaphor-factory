@@ -3,6 +3,7 @@ use super::{
     Action, Context, Deserialize, Kind, Operator, Path, Record, Refused, Release, Result,
     Serialize, Session, Store, Value, digest, ensure, fs, hash, json, now, receipts, safety,
 };
+use crate::hotfix::approval::{Coverage, Fact};
 use crate::{
     presence::{self, Proof},
     secret_scan::fingerprint,
@@ -82,6 +83,10 @@ struct Statement<'a> {
     database: Option<&'static str>,
     observed: Option<&'a str>,
     reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hotfixes: Option<&'a [Fact]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<i64>,
     operator: &'a str,
     method: &'a str,
     key: Option<&'a str>,
@@ -105,15 +110,27 @@ pub(super) struct Subject<'a> {
     pub choice: Choice<'a>,
 }
 
-impl Subject<'_> {
-    pub(super) fn bytes(
+struct Fields<'a> {
+    target: &'a str,
+    kind: &'a Kind,
+    environment: &'a str,
+    configuration: &'a str,
+    release: &'a str,
+    version: &'a str,
+    previous: &'a str,
+    id: &'a str,
+    choice: Choice<'a>,
+    coverage: Option<&'a Coverage>,
+}
+
+impl Fields<'_> {
+    fn bytes(
         &self,
         operator: &str,
         method: &str,
         key: Option<&str>,
         signed_at: i64,
     ) -> Result<String> {
-        let host = &self.session.host;
         let (observed, reason) = match self.choice {
             Choice::Settle(version, text) => (Some(version), Some(text)),
             _ => (None, None),
@@ -122,25 +139,116 @@ impl Subject<'_> {
             purpose: "metaphor-factory approval",
             version: 1,
             operation: self.choice.operation(),
-            target: self.session.name,
-            kind: &host.config.kind,
-            environment: &host.config.environment,
-            configuration: &host.binding,
-            release: &self.release.digest,
-            release_version: &self.release.version,
+            target: self.target,
+            kind: self.kind,
+            environment: self.environment,
+            configuration: self.configuration,
+            release: self.release,
+            release_version: self.version,
             previous: self.previous,
             digest: self.id,
             database: matches!(self.choice, Choice::Back).then_some("restore"),
             observed,
             reason,
+            hotfixes: self.coverage.map(|c| c.hotfixes.as_slice()),
+            expires_at: self.coverage.map(|c| c.expires_at),
             operator,
             method,
             key,
             signed_at,
         })?)
     }
+}
 
-    fn line(&self) -> String {
+// Rebuild a spent decision from the immutable approval, even if the target
+// has been reconfigured or removed since deployment.
+pub(crate) fn archived_bytes(
+    approval: &Value,
+    environment: &str,
+    operator: &str,
+    method: &str,
+    key: Option<&str>,
+    time: i64,
+) -> Result<String> {
+    let coverage = Coverage::read(approval)?.context("missing hotfix facts")?;
+    let id = hash(approval)?;
+    Fields {
+        target: approval["target"].as_str().context("missing target")?,
+        kind: &Kind::Production,
+        environment,
+        configuration: approval["configuration"]
+            .as_str()
+            .context("missing configuration")?,
+        release: approval["release"]["digest"]
+            .as_str()
+            .context("missing release")?,
+        version: approval["release"]["version"]
+            .as_str()
+            .context("missing version")?,
+        previous: approval["previous"]
+            .as_str()
+            .context("missing previous version")?,
+        id: &id,
+        choice: Choice::Approve,
+        coverage: Some(&coverage),
+    }
+    .bytes(operator, method, key, time)
+}
+
+pub(crate) fn deployment_line(
+    target: &str,
+    kind: &str,
+    previous: &str,
+    version: &str,
+    id: &str,
+    coverage: Option<&Coverage>,
+) -> String {
+    let mut line = format!(
+        "Approve deployment to {target} ({kind}) {previous} to {version} at {}",
+        &id[..12]
+    );
+    if let Some(extra) = coverage {
+        let incidents = extra
+            .hotfixes
+            .iter()
+            .map(|fix| format!("incident {}", fix.incident))
+            .collect::<Vec<_>>()
+            .join(", ");
+        line.push_str(" for ");
+        line.push_str(&incidents);
+    }
+    line
+}
+
+impl Subject<'_> {
+    fn fields<'a>(&'a self, coverage: Option<&'a Coverage>) -> Fields<'a> {
+        let host = &self.session.host;
+        Fields {
+            target: self.session.name,
+            kind: &host.config.kind,
+            environment: &host.config.environment,
+            configuration: &host.binding,
+            release: &self.release.digest,
+            version: &self.release.version,
+            previous: self.previous,
+            id: self.id,
+            choice: self.choice,
+            coverage,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn bytes(
+        &self,
+        operator: &str,
+        method: &str,
+        key: Option<&str>,
+        signed_at: i64,
+    ) -> Result<String> {
+        self.fields(None).bytes(operator, method, key, signed_at)
+    }
+
+    fn line(&self, coverage: Option<&Coverage>) -> String {
         let kind = match self.session.host.config.kind {
             Kind::Production => "production",
             Kind::Test => "test",
@@ -150,9 +258,7 @@ impl Subject<'_> {
         let previous = self.previous;
         let short = &self.id[..12];
         match self.choice {
-            Choice::Approve => format!(
-                "Approve deployment to {target} ({kind}) {previous} to {version} at {short}"
-            ),
+            Choice::Approve => deployment_line(target, kind, previous, version, self.id, coverage),
             Choice::Back => format!(
                 "Return {target} ({kind}) from {version} to {previous} and restore the database at {short}"
             ),
@@ -176,26 +282,28 @@ impl Subject<'_> {
         &self,
         authority: &Authority<'_>,
         owner: &str,
+        coverage: Option<&Coverage>,
     ) -> Result<(Proof, Confirmation)> {
         let host = &self.session.host;
         let config = digest(&fs::read(authority.config)?);
         let settings = Some(authority.settings);
         super::release::semver(self.previous)?;
         super::release::semver(&self.release.version)?;
-        let line = self.line();
+        let line = self.line(coverage);
+        let at = if let Some(extra) = coverage {
+            ensure!(authority.settings.touch(), "hotfix requires Touch ID");
+            extra.signed_at
+        } else {
+            i64::try_from(now()? / 1000)?
+        };
         if let Choice::Settle(_, reason) = self.choice {
             eprintln!("Reason: {reason}");
         }
         eprintln!("{line}");
-        let build = |method: &str, key: Option<&str>, time| self.bytes(owner, method, key, time);
-        let proof = Proof::confirm_digest(
-            settings,
-            i64::try_from(now()? / 1000)?,
-            &line,
-            "the deployment digest",
-            self.id,
-            build,
-        )?;
+        let fields = self.fields(coverage);
+        let build = |method: &str, key: Option<&str>, time| fields.bytes(owner, method, key, time);
+        let proof =
+            Proof::confirm_digest(settings, at, &line, "the deployment digest", self.id, build)?;
         ensure!(
             config == digest(&fs::read(authority.config)?)
                 && host.config.binding()? == host.binding,
@@ -207,9 +315,23 @@ impl Subject<'_> {
         Ok((proof, summary))
     }
 
-    fn check(&self, saved: &Value) -> Result<Option<Confirmation>> {
+    fn check(
+        &self,
+        saved: &Value,
+        archived_environment: Option<&str>,
+    ) -> Result<Option<Confirmation>> {
         let proof: Option<Proof> = serde_json::from_value(saved["proof"].clone())?;
         let settings = self.session.authority.as_ref().map(|a| a.settings);
+        let coverage = Coverage::read(&saved["approval"])?;
+        if coverage.is_some() {
+            ensure!(
+                settings.is_some_and(presence::Settings::touch)
+                    && proof
+                        .as_ref()
+                        .is_some_and(|p| p.details.method == "touch-id"),
+                "hotfix requires Touch ID"
+            );
+        }
         Proof::check_digest(proof.as_ref(), settings, |method, key, time| {
             let owner = saved["operator"]
                 .as_str()
@@ -221,14 +343,41 @@ impl Subject<'_> {
                     "production approval operator changed"
                 );
             }
-            self.bytes(owner, method, key, time)
+            if let Some(extra) = &coverage {
+                ensure!(time == extra.signed_at, "wrong hotfix approval time");
+                if let Some(environment) = archived_environment {
+                    return archived_bytes(
+                        &saved["approval"],
+                        environment,
+                        owner,
+                        method,
+                        key,
+                        time,
+                    );
+                }
+            }
+            self.fields(coverage.as_ref())
+                .bytes(owner, method, key, time)
         })?;
         proof.as_ref().map(|p| self.summary(p)).transpose()
     }
 
     pub(super) fn approval(&self, saved: &Value) -> Result<Option<Confirmation>> {
+        self.bound_approval(saved, &self.session.host.binding, None)
+    }
+
+    fn bound_approval(
+        &self,
+        saved: &Value,
+        configuration: &str,
+        archived_environment: Option<&str>,
+    ) -> Result<Option<Confirmation>> {
         let mut expected = self.session.binding(self.release, self.previous);
+        expected["configuration"] = json!(configuration);
         let approval = &saved["approval"];
+        if let Some(extra) = Coverage::read(approval)? {
+            extra.insert(&mut expected);
+        }
         expected["operator_hash"] = approval["operator_hash"].clone();
         expected["at_ms"] = approval["at_ms"].clone();
         ensure!(
@@ -238,7 +387,7 @@ impl Subject<'_> {
                     == fingerprint(Some(&self.session.root), &format!("approval {}", self.id))?,
             Refused::Evidence("wrong or used production approval")
         );
-        self.check(saved)
+        self.check(saved, archived_environment)
     }
 }
 
@@ -269,7 +418,7 @@ impl Session<'_> {
             id,
             choice,
         };
-        let (proof, summary) = subject.confirm(authority, owner)?;
+        let (proof, summary) = subject.confirm(authority, owner, None)?;
         ensure!(
             self.current()?.context("missing deployment")?.view()?["digest"] == id,
             "deployment changed during confirmation"
@@ -337,17 +486,27 @@ impl Session<'_> {
             .join(format!("{prefix}{}-{id}.json", choice.operation()));
         ensure!(file.try_exists()?, "missing confirmation file");
         let saved = receipts::read(&file)?;
-        // Settlement can use settings different from the original deployment.
-        if let Some(text) = saved["proof"]["statement"].as_str() {
-            let statement: Value = serde_json::from_str(text)?;
-            ensure!(
-                statement["configuration"]
+        // A spent hotfix binds the configuration recorded at deployment.
+        // Never use that historical configuration when authorizing a start.
+        let statement = saved["proof"]["statement"]
+            .as_str()
+            .map(serde_json::from_str::<Value>)
+            .transpose()?
+            .unwrap_or_default();
+        let archived = approval && saved["approval"].get("hotfixes").is_some();
+        ensure!(
+            archived
+                || statement["configuration"]
                     .as_str()
                     .is_none_or(|binding| binding == self.host.binding),
-                "deployment settings changed after this confirmation. It cannot be checked with the current settings"
-            );
-        }
-        let actual = if approval {
+            "deployment settings changed after this confirmation. It cannot be checked with the current settings"
+        );
+        let actual = if archived {
+            let environment = statement["environment"]
+                .as_str()
+                .context("missing environment")?;
+            subject.bound_approval(&saved, &record.configuration, Some(environment))?
+        } else if approval {
             subject.approval(&saved)?
         } else {
             let prior = receipts::load(&self.root.join(format!("{id}.json")), self.name)?
@@ -359,7 +518,7 @@ impl Session<'_> {
                     && prior.configuration == record.configuration,
                 "confirmed deployment changed"
             );
-            subject.check(&saved)?
+            subject.check(&saved, None)?
         };
         ensure!(
             actual.as_ref() == Some(entry),
@@ -389,7 +548,12 @@ impl Session<'_> {
             .and_then(|p| p.signed_at().ok());
         let summary = json!({"operation":Choice::Approve.operation(),"digest":id,
             "method":proof["details"]["method"].as_str().unwrap_or("unsigned"),"key":proof["details"]["key"],"signed_at":time});
-        let checked = subject.approval(&saved).and_then(|_| self.unspent(&id));
+        let checked = subject.approval(&saved).and_then(|_| {
+            if let Some(extra) = Coverage::read(approval)? {
+                extra.valid_at(i64::try_from(now()? / 1000)?)?;
+            }
+            self.unspent(&id)
+        });
         Ok(status(summary, checked))
     }
 

@@ -24,6 +24,7 @@ pub mod coordination;
 #[cfg(unix)]
 mod dependency_changes;
 pub mod dit;
+pub mod estimate;
 #[cfg(unix)]
 pub mod explanation;
 #[cfg(unix)]
@@ -45,6 +46,8 @@ pub mod handoff;
 #[cfg(unix)]
 pub mod health;
 pub mod history;
+#[cfg(unix)]
+pub mod hotfix;
 #[cfg(unix)]
 pub mod integration;
 #[cfg(unix)]
@@ -84,6 +87,8 @@ mod scoped_prompt;
 mod secret_scan;
 #[cfg(unix)]
 pub mod solutions;
+#[cfg(unix)]
+pub mod spend;
 #[cfg(unix)]
 pub mod stop_reason;
 pub mod store;

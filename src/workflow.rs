@@ -76,7 +76,7 @@ mod repair;
 mod reports;
 mod resume;
 mod roles;
-mod routing;
+pub(crate) mod routing;
 #[cfg(test)]
 mod routing_tests;
 mod scope;
@@ -1166,11 +1166,12 @@ fn execute_with_dispatch(
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
     let resuming = matches!(dispatch, Dispatch::Resume(_) | Dispatch::Substitute);
     let item = input.dispatch_run(store, resuming)?;
+    let pinned = crate::hotfix::pin(store, input, &input.policy.digest)?;
     if input.policy.is_report() {
         let adapters = (implementation, reviewer);
         return reports::dispatch(store, tracker, input, adapters, cancel, dispatch);
     }
-    let writer = RepositoryWriter::acquire(input.source)?;
+    let writer = RepositoryWriter::acquire_at(input.source, pinned)?;
     let (claim, progress, archive) = match dispatch {
         Dispatch::Resume(_) | Dispatch::Substitute => {
             let mut restart = resume::check_dispatch(store, input, item.status, dispatch)?;
@@ -1199,11 +1200,7 @@ fn execute_with_dispatch(
         Some(claim) => claim,
         None => claim_for_dispatch(store, tracker, &item, dispatch, providers)?,
     };
-    let start = StageStart {
-        writer,
-        progress,
-        archive,
-    };
+
     let repairs = input.policy.document.remediation.enabled();
     let mut pending = None;
     let run = (|| {
@@ -1236,7 +1233,11 @@ fn execute_with_dispatch(
             stages(
                 store,
                 &revision_input,
-                start,
+                StageStart {
+                    writer,
+                    progress,
+                    archive,
+                },
                 implementation,
                 reviewer,
                 cancel,
@@ -2234,6 +2235,7 @@ impl Candidate {
             .as_ref()
             .ok_or(WorkflowError::ReviewMismatch)?;
         // Fresh and restored implementations both pass through this point.
+        crate::hotfix::guard_change(round.store, input.run, checkout.path(), &changes.tested)?;
         input.policy.check_route_paths(&changes.files)?;
         round.store.record_size(input, checkout.path(), &changes)?;
         let health = crate::health::Job::start(checkout.path(), &changes);

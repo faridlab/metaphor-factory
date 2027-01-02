@@ -29,6 +29,8 @@ cargo run -- run show 1
 
 Registration stores a run linked to the supplied DIT reference in SQLite. It prints the assigned ID and emits a JSON event on stderr. Use the returned ID to reopen the record. Provider execution and DIT state updates are separate workflow steps.
 
+Use [spending and time estimates](docs/spending.md) to check today’s balance, preview a run or see how much work remains.
+
 Set optional [provider limits](docs/local-audit.md#provider-limits) in the operator configuration to share attempt, time, token and reported cost budgets across direct and scheduled work.
 
 `run attempts <id>` reads persisted execution outcomes and event names. The store retains neither prompts nor raw provider output. After a runner crash, use `run resume <id>` to continue from the last checkpoint. If Factory cannot verify that the old processes stopped, inspect them before adding `--confirmed-stopped`. Use `run recover <id> --confirmed-stopped` to clear the hold without continuing.
@@ -192,6 +194,8 @@ Run `metaphor-factory weekly` to preview checks for the repositories in the oper
 Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. The [health guide](docs/health.md) covers versioned measurements, weekly trends, repair proposals and optional per-project queue limits.
 
 ### Service monitoring
+
+[Start a hotfix](docs/hotfix.md) from a monitored incident, verify the deployed base and require Touch ID for production.
 
 [Watch a deployment target](docs/watching.md) to detect sustained failures, open a backlog bug and notify the owner. Optional model estimates use redacted evidence. Monitoring is read-only by default. Optional [service recovery](docs/service-recovery.md) lets a test target use a time-limited rule. Production always requires a signed Touch ID approval for each step.
 

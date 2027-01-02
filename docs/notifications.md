@@ -71,3 +71,7 @@ Omit `quiet_hours` for delivery at any hour. Otherwise give two different local 
 Each handoff has a three-second deadline. After a failure, the first two retries are each at least 60 seconds apart. Incident, recovery, blind-target and stopped-watcher notices then stay in `retry` and retry every 600 seconds while the condition remains open. Other notices stay `failed` after three unsuccessful attempts.
 
 Factory reserves the notice before launching the channel. If the process stops during delivery, `unknown` means the channel may have received the message. Factory leaves that handoff alone after restart to prevent duplicates.
+
+## Hotfixes
+
+[Hotfix notices](hotfix.md) cover production approval, a required owner decision or ineffective recovery, and a production fix still missing from main. Each stage event has its own key and uses the recovery retry rules. An expired approval can therefore prompt again. Run approval and holds use the ordinary run notice even without a watcher. A hold sends only one notice. Inspect the current evidence with `metaphor-factory hotfix show "$INCIDENT"`.

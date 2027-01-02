@@ -102,3 +102,27 @@ impl Settings {
         crate::workflow::migrations::comparison(&job.source, &job.policy, &base, &job.revision)
     }
 }
+
+pub(crate) fn evidence(root: &Path, expected: &str) -> Result<(Value, Value)> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path().join("approval.json");
+        if !path.try_exists()? {
+            continue;
+        }
+        let approval = read(&path)?;
+        if approval["digest"] == expected {
+            let file = entry.path().join("record.json");
+            let record = read(&file)?;
+            ensure!(
+                super::digest(&fs::read(file)?) == expected,
+                "release digest differs"
+            );
+            return Ok((record, approval));
+        }
+    }
+    anyhow::bail!("missing release approval")
+}

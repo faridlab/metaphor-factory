@@ -12,7 +12,7 @@ pub(super) fn choice(
     entry: &QueueRequest,
     dispatch: bool,
 ) -> Result<Option<Value>> {
-    if entry.resume_publication || config.health_limits.is_empty() {
+    if entry.hotfix || entry.resume_publication || config.health_limits.is_empty() {
         return Ok(None);
     }
     let Ok(request) = serde_json::from_str::<Request>(&entry.request) else {
