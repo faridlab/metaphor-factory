@@ -212,16 +212,31 @@ pub(super) fn review_tests(
     Ok(())
 }
 
+fn may_correct_tests(step: &Progress) -> bool {
+    matches!(step.repair, Some((Repair::Gate(_), _)))
+        && step.bugfix.is_none()
+        && step.refactor.is_none()
+}
+
+pub(super) fn test_rule(round: &Round<'_>, step: &Progress) -> Result<&'static str, WorkflowError> {
+    let input = round.input;
+    if may_correct_tests(step)
+        && round.store.check_workflow(input.run, input.policy)?
+            == crate::prompts::TemplateSet::Current
+    {
+        Ok(crate::prompts::ADDED_TESTS)
+    } else {
+        Ok(crate::prompts::LOCKED_TESTS)
+    }
+}
+
 fn assess_repair(
     root: &Path,
     changes: &Changes,
     step: &Progress,
     total: &check_changes::Assessment,
 ) -> Result<(check_changes::Assessment, BTreeSet<PathBuf>), ApprovalError> {
-    if matches!(step.repair, Some((Repair::Gate(_), _)))
-        && step.bugfix.is_none()
-        && step.refactor.is_none()
-    {
+    if may_correct_tests(step) {
         return Ok(check_changes::assess_gate_repair(
             root,
             &changes.base,
@@ -330,6 +345,7 @@ pub(super) fn prompt_suffix(
     patch: &str,
     revision: &Revision,
     feedback: &str,
+    test_rule: &str,
 ) -> Result<String, WorkflowError> {
     let policy = &input.policy.document;
     let prompt = policy.prompts.render(
@@ -347,6 +363,7 @@ pub(super) fn prompt_suffix(
             ("attempts", &policy.attempts.to_string()),
             ("patch", &crate::prompts::data(patch)),
             ("feedback", feedback),
+            ("test_rule", test_rule),
         ],
     )?;
     if prompt.len() > MAX_INPUT_BYTES {

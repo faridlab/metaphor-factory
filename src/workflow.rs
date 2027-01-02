@@ -2176,6 +2176,7 @@ fn implement_round(
                     &round.checkout.patch(&step.parent)?,
                     &step.parent,
                     feedback,
+                    repair::test_rule(round, step)?,
                 )?,
                 resume::Repair::Review => round
                     .history

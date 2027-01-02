@@ -102,7 +102,10 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
     if scripts.len() == 3 && scripts[1].ends_with("touch outside") {
         assert!(provider.prompts.borrow()[2].contains(r#"["outside"]"#));
     } else if scripts.len() == 3 && scripts[0].starts_with("run ") {
-        assert!(provider.prompts.borrow()[2].contains("Failed mandatory gate"));
+        let repair = &provider.prompts.borrow()[2];
+        assert!(repair.contains("Failed mandatory gate"));
+        assert!(repair.contains(prompts::LOCKED_TESTS));
+        assert!(!repair.contains("You may correct a test"));
     } else if matches!(scripts, ["outside"]) {
         assert_eq!(provider.prompts.borrow().len(), 1);
     } else if repairs > 0 {

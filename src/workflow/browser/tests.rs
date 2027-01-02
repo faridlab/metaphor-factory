@@ -303,9 +303,8 @@ fn workflow_skips_or_repairs_from_text_receipts() -> Result<()> {
         ],
     )?;
     let store = Store::open_for_write(&root.join("factory.sqlite3"))?;
-    let run = store
-        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
-        .id;
+    let task = TaskRef::new("fixture".into(), 1.try_into()?)?;
+    let run = store.register(task)?.id;
     store.set_status(run, RunStatus::Checking)?;
     let checkout = Worktree::allocate(&source, &root.join("trees"), run)?;
     let settings = fake(root, "/broken")?;
@@ -363,6 +362,7 @@ fn workflow_skips_or_repairs_from_text_receipts() -> Result<()> {
             "patch",
             &failure.revision,
             &repair::feedback(&failure)?,
+            crate::prompts::ADDED_TESTS,
         )?;
         assert!(prompt.contains("untrusted") && prompt.contains("console error"));
         assert!(!prompt.contains(".png") && !prompt.contains("private=1"));

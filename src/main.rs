@@ -627,6 +627,17 @@ fn check_config(config: &Config, path: &std::path::Path, stdout: impl Write) -> 
     write_json(stdout, &json!({ "version": config.version }))
 }
 
+#[cfg(unix)]
+fn open_console(
+    view: Option<console::View>,
+    config: Result<Config, config::ConfigError>,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    console::safely(config, stdout, |config, out| {
+        console::run(view, config, out)
+    })
+}
+
 fn dispatch(
     cli: Cli,
     config: impl Fn() -> Result<Config, config::ConfigError>,
@@ -679,9 +690,7 @@ fn dispatch(
         Command::CheckHandoff { file } => check_handoff(config().map(|_| &file)?, stdout),
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
-        Command::Console { view } => console::safely(config(), stdout, |config, out| {
-            console::run(view, config, out)
-        }),
+        Command::Console { view } => open_console(view, config(), stdout),
         #[cfg(unix)]
         Command::Faults(args) => args.run(&config()?, stdout),
         #[cfg(unix)]

@@ -1000,7 +1000,7 @@ else
     renew|container) echo 'int main(void) { return 0; }' > src/main.c ;;
     container-dependency) echo '{"dependencies":{"lib":"1"}}' > src/package.json ;;
     fixed)
-        for text in 'Return zero' 'untrusted' 'broken' '[redacted]' 'src/main.c' 'existing tests'; do
+        for text in 'Return zero' 'untrusted' 'broken' '[redacted]' 'src/main.c' 'tests in the approved base'; do
             printf '%s' "$prompt" | grep -Fq "$text"
         done
         if printf '%s' "$prompt" | grep -q 'fixture-value'; then exit 1; fi
