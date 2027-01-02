@@ -61,9 +61,9 @@ describe("Needs you", () => {
     expect(screen.queryByText("Log out")).toBeNull();
   });
 
-  it("lists the four pages in the menu and says which are not built", async () => {
-    open(fixture, "/app/work");
-    expect(await screen.findByText("Not built yet")).toBeTruthy();
+  it("lists the four pages in the menu", async () => {
+    open(fixture);
+    expect(await screen.findByText("3 decisions are waiting.")).toBeTruthy();
     for (const name of ["Needs you", "Factory now", "Work", "One run"]) {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
     }
