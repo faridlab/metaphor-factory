@@ -10,10 +10,7 @@
       "project": null
     },
     "projects": {
-      "items": [
-        "invoices",
-        "rate-quotes"
-      ],
+      "items": ["invoices", "rate-quotes"],
       "total": 2
     },
     "stages": [
