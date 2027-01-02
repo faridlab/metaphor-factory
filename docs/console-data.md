@@ -316,7 +316,7 @@ command holds the run. A stop for a possible secret offers no commands.
 | Agent question | Read with `run questions ID`. Use `run answer` with the digest, revision and one `--option` per question in order. Scope changes require an interactive terminal. An over-limit batch cannot be answered. |
 | Instruction conflict | Use `run decide-instruction` with the conflict hash to ignore the instruction. This grants no permissions. |
 | Manual question or exception | `queue resume ID` removes the pause on an undispatched entry. |
-| Limit | `run raise-limit` raises a matching global limit and releases the hold. `run release-limit` keeps the limit. Both require interactive run ID confirmation, archive unfinished work and restart from the approved base. |
+| Limit | `run raise-limit` raises a matching global limit and releases the hold. `run release-limit` keeps the limit. Both explain what can continue and estimate the remaining work before interactive run ID confirmation. If a Metaphor brief is needed, the command checks it. Earlier calls still count. See [provider limits](local-audit.md#provider-limits). |
 | Permanent check failure | Fix the cause and use `run register` for a new run. |
 | Integration conflict | Resolve the conflict and repeat `run integrate` with the original policy file. |
 | Publication | `queue work` can retry a resumable entry when the queue is running and no worker is active. It can start other work. Otherwise repeat the original approval or direct execution as indicated. |

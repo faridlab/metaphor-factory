@@ -367,3 +367,54 @@ fn one_snapshot_spans_audits_while_another_connection_writes() -> Result<()> {
     assert_eq!(reader.audit(id)?.run.status.as_str(), "failed");
     Ok(())
 }
+
+#[test]
+fn lifted_estimate_uses_only_complete_tails() -> Result<()> {
+    use crate::workflow::LimitStep;
+    let (_dir, store) = fixture(6)?;
+    let db = &store.connection;
+    db.execute("UPDATE runs SET status='gate_held' WHERE id=6", [])?;
+    let bad = rest::Remaining::load(&store).after_limit(6, &target(), Some((LimitStep::Review, 1)));
+    assert!(bad.contains("recorded calls"));
+    db.execute("INSERT INTO runs VALUES(7,'tasks',7,'gate_held')", [])?;
+    db.execute(
+        "INSERT INTO attempts(run_id,status,role) VALUES(7,'completed','implement')",
+        [],
+    )?;
+    let estimate =
+        || rest::Remaining::load(&store).after_limit(7, &target(), Some((LimitStep::Review, 1)));
+    assert!(estimate().contains("remaining cost is unknown"));
+    db.execute(
+        "UPDATE attempt_usage SET cost_usd=0.2+0.1*(attempt_id/4) WHERE attempt_id%4=0",
+        [],
+    )?;
+    let full = rest::Remaining::load(&store).after_limit(7, &target(), None);
+    assert!(
+        full.contains("typically 31 seconds, from 29 seconds to 33 seconds")
+            && full.contains("12 tokens")
+            && full.contains("remaining cost is unknown"),
+        "{full}"
+    );
+    let text = estimate();
+    for part in [
+        "23 seconds",
+        "9 tokens",
+        "typically $0.80, from $0.60 to $1.00, in 5 earlier runs",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    db.execute("UPDATE attempt_usage SET cost_usd=0.001", [])?;
+    db.execute(
+        "UPDATE attempts SET finished_at=datetime(started_at,'+165 seconds') WHERE id%4=0",
+        [],
+    )?;
+    let small = estimate();
+    assert!(small.contains("typically less than $0.01"), "{small}");
+    assert!(small.contains("typically 3 minutes"), "{small}");
+    db.execute(
+        "UPDATE attempt_usage SET cost_usd=NULL WHERE attempt_id=2",
+        [],
+    )?;
+    assert!(estimate().contains("remaining cost is unknown"));
+    Ok(())
+}

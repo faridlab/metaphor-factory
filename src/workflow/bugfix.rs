@@ -41,8 +41,16 @@ impl Settings {
         )?)
     }
 
-    pub(super) fn check_staged(&self, root: &Path, reproducing: bool) -> Result<(), WorkflowError> {
-        if !proof::allowed_staging(root, &self.test_paths, reproducing)? {
+    pub(super) fn check_staged(
+        &self,
+        round: &Round<'_>,
+        reproducing: bool,
+        repair: Option<&Progress>,
+    ) -> Result<(), WorkflowError> {
+        if let Some(path) = proof::allowed_staging(round, &self.test_paths, reproducing)? {
+            if let Some(step) = repair {
+                return super::repair::hold(round, step, &path);
+            }
             return Err(unproven(if reproducing {
                 "the reproduction may only add new regular test files"
             } else {

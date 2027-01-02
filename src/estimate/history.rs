@@ -32,7 +32,8 @@ pub(super) struct Call {
     running: bool,
     timeout: Option<i64>,
     #[cfg(unix)]
-    tokens: Option<u128>,
+    pub tokens: Option<u128>,
+    pub round: Option<u8>,
     #[cfg(unix)]
     pub cost: Option<f64>,
 }
@@ -66,6 +67,7 @@ impl Call {
         });
         Ok(Self {
             role,
+            round: row.get(13)?,
             profile,
             model,
             start: row.get(4)?,
@@ -280,7 +282,10 @@ impl History {
                ELSE json_extract(d.summary,'$.role') END FROM attempt_events e JOIN event_details d ON e.id=d.event_id
                WHERE e.attempt_id=a.id AND e.name IN ('agent','prompt_template') AND json_valid(d.summary)
                ORDER BY e.name DESC,e.id LIMIT 1) END,
-            u.project,a.status='running' FROM attempts a LEFT JOIN attempt_models m ON m.attempt_id=a.id
+            u.project,a.status='running',
+            (SELECT CAST(substr(e.name,7) AS INTEGER) FROM attempt_events e
+             WHERE e.attempt_id=a.id AND e.name GLOB 'round_[0-9]*' LIMIT 1)
+            FROM attempts a LEFT JOIN attempt_models m ON m.attempt_id=a.id
             LEFT JOIN attempt_usage u ON u.attempt_id=a.id LEFT JOIN attempt_timeouts t ON t.attempt_id=a.id
             WHERE a.status!='not_started' ORDER BY a.id")?;
         let mut rows = query.query([])?;

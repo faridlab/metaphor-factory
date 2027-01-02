@@ -95,3 +95,36 @@ fn rejects_new_ways_to_bypass_checks() {
         &php.replace("$ok", "$this->ok()")
     ));
 }
+
+#[test]
+fn exact_comparisons_cannot_be_replaced_with_partial_checks() {
+    for operator in ["assert_eq", "assert_ne"] {
+        let before = format!(r#"#[test] fn text() {{ {operator}!(value(), "a b"); }}"#);
+        assert!(!preserves(
+            Kind::Rust,
+            &before,
+            r#"#[test] fn text() { assert!(value().contains("a")); }"#
+        ));
+        assert!(preserves(
+            Kind::Rust,
+            &before,
+            &before.replace("a b", "b c")
+        ));
+    }
+    for method in ["toBe", "toEqual", "toStrictEqual"] {
+        let before = format!("it('text', () => expect(text).{method}('a b'));");
+        assert!(!preserves(
+            Kind::TypeScript,
+            &before,
+            &before.replace(method, "toContain")
+        ));
+    }
+    for method in ["assertSame", "assertEquals"] {
+        let before = format!("function testText() {{ self::{method}('a b', $text); }}");
+        assert!(!preserves(
+            Kind::Php,
+            &before,
+            &before.replace(method, "assertStringContainsString")
+        ));
+    }
+}

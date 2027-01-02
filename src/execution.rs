@@ -181,6 +181,39 @@ impl<'a> Prepared<'a> {
         )
     }
 
+    pub(crate) fn preview_limit(
+        mut self,
+        store: &Store,
+        id: RunId,
+        fingerprint: [u8; 32],
+    ) -> anyhow::Result<(workflow::LimitPlan, metaphor_factory::estimate::Target)> {
+        self.policy.bind_execution(String::new(), fingerprint);
+        self.policy
+            .select_providers(store, id, &self.config.providers)?;
+        let brief = self.brief(&store.run(id)?)?;
+        let inputs = self.inputs(id, brief.as_deref(), None);
+        Ok((
+            inputs.limit_plan(store, self.config.unattended_worker.as_ref())?,
+            inputs.limit_target(),
+        ))
+    }
+
+    fn brief(&self, record: &metaphor_factory::run::Run) -> anyhow::Result<Option<String>> {
+        if !self.spec.with_metaphor_brief {
+            return Ok(None);
+        }
+        Ok(Some(context::metaphor_brief(
+            &self.selected.workspace_root,
+            &self.spec.target.project,
+            record.task.tracker(),
+            record.task.issue(),
+        )?))
+    }
+
+    pub(crate) fn review_access_warning(&self) -> Option<String> {
+        self.policy.review_access_warning()
+    }
+
     fn bind_execution(&mut self, store: &Store, direct: bool) -> anyhow::Result<()> {
         let checksum = digest_hex(&self.policy_digest);
         crate::history_cli::observe(store, self.config, &self.spec.target, &checksum)?;
@@ -230,6 +263,9 @@ impl<'a> Prepared<'a> {
         }
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
+        }
+        if let Some(warning) = self.review_access_warning() {
+            crate::workflow_cli::review_access_warning(&warning, Some(id));
         }
         let account = Account::for_root(store, &self.selected.project_root)?;
         self.policy.bind_account(&account)?;
@@ -324,16 +360,7 @@ impl<'a> Prepared<'a> {
             .transpose()?;
         let registered = Tracker::Registered(record.task.tracker());
         let tracker = queued_tracker.unwrap_or(&registered);
-        let brief = if self.spec.with_metaphor_brief {
-            Some(context::metaphor_brief(
-                &self.selected.workspace_root,
-                &self.spec.target.project,
-                record.task.tracker(),
-                record.task.issue(),
-            )?)
-        } else {
-            None
-        };
+        let brief = self.brief(record)?;
         let inputs = self.inputs(id, brief.as_deref(), worker.as_ref());
         let execute = if queued_tracker.is_some() {
             workflow::execute_queued

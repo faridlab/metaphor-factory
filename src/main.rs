@@ -1086,27 +1086,6 @@ fn access_check(
     )
 }
 
-#[cfg(unix)]
-fn confirm_limit(id: RunId, action: &str) -> anyhow::Result<()> {
-    use std::io::BufRead;
-    metaphor_factory::safety::require_operator()?;
-    anyhow::ensure!(
-        !action.chars().any(char::is_control),
-        "invalid provider limit"
-    );
-    eprintln!(
-        "{action} for run {}. Held work will restart from the base on the next dispatch. Type the run ID to confirm.",
-        id.get()
-    );
-    let mut answer = String::new();
-    io::BufReader::new(io::stdin().lock().take(64)).read_line(&mut answer)?;
-    anyhow::ensure!(
-        answer.trim_end() == id.get().to_string(),
-        metaphor_factory::history::Refused::Confirmation("provider limit change was not confirmed")
-    );
-    Ok(())
-}
-
 fn registered(run: &Run, stdout: impl Write) -> anyhow::Result<()> {
     write_json(
         io::stderr().lock(),
@@ -1180,29 +1159,8 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         #[cfg(unix)]
         RunCommand::Finding { decision } => decide_finding(decision, config, stdout),
         #[cfg(unix)]
-        RunCommand::RaiseLimit {
-            id,
-            scope,
-            metric,
-            value,
-            operator,
-            reason,
-        } => {
-            confirm_limit(
-                id,
-                &format!("Raise provider limit for {scope} {metric} to {value}"),
-            )?;
-            let store = Store::open_for_write(&config.database_path())?
-                .with_limits(config.provider_limits.clone());
-            store.raise_limit(id, scope, &metric, &value, &operator, &reason)?;
-            write_json(stdout, &config.audit(&store, id)?.limit_raises)
-        }
-        #[cfg(unix)]
-        RunCommand::ReleaseLimit { id } => {
-            confirm_limit(id, "Release provider limit hold")?;
-            let store = Store::open_for_write(&config.database_path())?;
-            store.release_limit(id)?;
-            write_json(stdout, &store.run(id)?)
+        RunCommand::RaiseLimit { .. } | RunCommand::ReleaseLimit { .. } => {
+            limit_cli::preview::apply(config, &command, stdout)
         }
         #[cfg(unix)]
         RunCommand::Cancel { id, operator } => {

@@ -138,6 +138,9 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         (worker, args.check_environment),
         (&args.root, &args.base),
     )?;
+    if let Some(warning) = plan["review_access"]["warnings"][0].as_str() {
+        review_access_warning(warning, None);
+    }
     let Some(target) = target else {
         return write_json(stdout, &plan);
     };
@@ -166,6 +169,14 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         }
     }
     write_json(stdout, &plan)
+}
+
+pub(crate) fn review_access_warning(warning: &str, run: Option<metaphor_factory::run::RunId>) {
+    let mut event = serde_json::json!({"event":"review_access_warning","warning":warning});
+    if let Some(run) = run {
+        event["run_id"] = serde_json::json!(run);
+    }
+    metaphor_factory::commands::diagnostic(event.to_string());
 }
 
 fn history(config: Option<&Config>) -> Result<Store, &'static str> {

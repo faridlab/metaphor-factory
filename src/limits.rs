@@ -702,6 +702,40 @@ fn apply_raise(limits: &mut Limits, scope: &str, metric: &str, value: &str) {
     }
 }
 
+/// The operator action to apply under the workflow lease.
+#[derive(Clone, Copy)]
+pub enum Change<'a> {
+    Raise {
+        scope: Scope,
+        metric: &'a str,
+        value: &'a str,
+        operator: &'a str,
+        reason: &'a str,
+    },
+    Release,
+}
+
+pub const LIMIT_CHANGED: &str = "The run changed while you were deciding. Repeat the command.";
+
+/// Facts identifying the hold shown at confirmation, including repeated holds
+/// that happen to have the same wording.
+#[derive(PartialEq, Eq)]
+pub struct LimitState {
+    status: RunStatus,
+    reason: Option<String>,
+    last_change: i64,
+    checkpoint: bool,
+    pub request: Option<String>,
+    pub queue: Option<String>,
+}
+
+impl LimitState {
+    #[must_use]
+    pub fn unstarted(&self) -> bool {
+        self.status == RunStatus::Registered && !self.checkpoint
+    }
+}
+
 impl Store {
     fn effective_limits(&self, id: RunId) -> rusqlite::Result<Limits> {
         let mut limits = self.limits.clone();
@@ -766,7 +800,106 @@ impl Store {
         operator: &str,
         reason: &str,
     ) -> anyhow::Result<()> {
+        self.change_limit(
+            id,
+            Change::Raise {
+                scope,
+                metric,
+                value,
+                operator,
+                reason,
+            },
+            || Ok(self.limit_state(id)?),
+        )
+    }
+
+    /// Read the hold and the original direct request without changing the run.
+    ///
+    /// # Errors
+    /// Returns an error when the run or checkpoint cannot be read.
+    pub fn limit_state(&self, id: RunId) -> Result<LimitState, StoreError> {
+        use crate::store::{CHECKPOINT_VERSION, HISTORY_VERSION, LIMITS_VERSION, schema_version};
+        use rusqlite::OptionalExtension;
+
+        // Confirmation can be the first command after a Factory upgrade.
+        let version = schema_version(&self.connection)?;
+        let status = self.run(id)?.status;
+        let reason = if version >= LIMITS_VERSION {
+            self.connection
+                .query_row(
+                    "SELECT reason FROM limit_holds WHERE run_id=?1 AND released=0",
+                    [id.get()],
+                    |row| row.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        let last_change = if version >= HISTORY_VERSION {
+            self.connection.query_row(
+                "SELECT coalesce(max(seq),0) FROM history_entries WHERE target='run:'||?1
+                 AND action IN ('limit-release','limit-raise') AND decision='recorded'",
+                [id.get()],
+                |row| row.get(0),
+            )?
+        } else {
+            0
+        };
+        let saved = if version >= CHECKPOINT_VERSION {
+            self.connection
+                .query_row(
+                    "SELECT request FROM run_checkpoints WHERE run_id=?1",
+                    [id.get()],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        Ok(LimitState {
+            status,
+            reason,
+            last_change,
+            checkpoint: saved.is_some(),
+            request: saved.flatten(),
+            queue: if version >= 6 {
+                self.queue_request(id)?
+            } else {
+                None
+            },
+        })
+    }
+
+    /// Recheck the operator's preview under the same lease as the change.
+    /// Return the state used for that preview so it can be compared before writing.
+    ///
+    /// # Errors
+    /// A failed recheck or an invalid change leaves the hold and limits intact.
+    pub fn change_limit(
+        &self,
+        id: RunId,
+        change: Change<'_>,
+        verify: impl FnOnce() -> anyhow::Result<LimitState>,
+    ) -> anyhow::Result<()> {
         let _lease = self.lock_workflow(id)?;
+        // Git and the brief can take time. Only hold the database writer for
+        // the final state comparison and the change itself.
+        let verified = verify()?;
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        anyhow::ensure!(self.limit_state(id)? == verified, LIMIT_CHANGED);
+        let Change::Raise {
+            scope,
+            metric,
+            value,
+            operator,
+            reason,
+        } = change
+        else {
+            self.ensure_current(id)?;
+            self.release_hold(id)?;
+            tx.commit()?;
+            return Ok(());
+        };
         anyhow::ensure!(value.len() <= 64, "invalid provider limit value");
         let scanner = crate::secret_scan::Scanner::new(self.state_dir()?, &[]);
         for (name, text) in [("operator", operator), ("reason", reason)] {
@@ -776,7 +909,6 @@ impl Store {
             );
             scanner.check(name, text)?;
         }
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let (status, previous) = self.check_raise(id, scope, metric, value)?;
         tx.execute(
             "INSERT INTO limit_raises(run_id,scope,metric,previous,value,operator,reason)
@@ -812,12 +944,7 @@ impl Store {
     /// # Errors
     /// Only an idle run held for a provider limit can be released.
     pub fn release_limit(&self, id: RunId) -> anyhow::Result<()> {
-        let _lease = self.lock_workflow(id)?;
-        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        self.ensure_current(id)?;
-        self.release_hold(id)?;
-        tx.commit()?;
-        Ok(())
+        self.change_limit(id, Change::Release, || Ok(self.limit_state(id)?))
     }
 
     fn release_hold(&self, id: RunId) -> anyhow::Result<()> {

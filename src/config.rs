@@ -15,6 +15,9 @@ pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
     #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) source_path: PathBuf,
+    #[cfg(unix)]
     pub(crate) approval: Option<metaphor_factory::presence::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -161,6 +164,7 @@ impl Config {
             })?;
         #[cfg(unix)]
         {
+            config.source_path.clone_from(&path);
             config.history_input = metaphor_factory::history::Configuration::new(&path, &contents);
         }
         if config.version != VERSION {

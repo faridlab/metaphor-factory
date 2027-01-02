@@ -1,5 +1,8 @@
 //! Check committed rounds, held edits and receipts before restarting.
 
+pub(super) mod lifted;
+
+use crate::isolation::WorkerConfig;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -165,7 +168,11 @@ pub(super) fn bind_plan(store: &Store, id: RunId) -> Result<(), WorkflowError> {
     Ok(())
 }
 
-fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, WorkflowError> {
+fn bindings(
+    store: &Store,
+    input: &Inputs<'_>,
+    worker: Option<&WorkerConfig>,
+) -> Result<serde_json::Value, WorkflowError> {
     let (position, plan) = plan_binding(store, input.run)?;
     let policy = input.policy;
     let env: Vec<_> = policy
@@ -197,8 +204,8 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         "environment": input.environment,
         "gate environment": digest(&serde_json::to_vec(&env)?),
         "completion environment": policy.document.completion_environment_variables.fingerprint(&[]),
-        "worker image": input.worker.map(Worker::image_digest),
-        "worker limits": input.worker.map(Worker::limits),
+        "worker image": input.worker.map(Worker::image_digest).or_else(||worker.map(WorkerConfig::image_digest)),
+        "worker limits": input.worker.map(Worker::limits).or_else(||worker.map(WorkerConfig::limits)),
         "scenario digest": policy.scenario_digest(),
         "orcargo target": orcargo,
         "resolved environment or providers": policy.execution.as_ref().map(|(_,hash)|hash),
@@ -223,11 +230,15 @@ pub(super) fn start(
     input: &Inputs<'_>,
     claim: &Claim,
     keep_progress: bool,
+    event: Option<&crate::history::Entry>,
 ) -> Result<(), WorkflowError> {
-    let mut inputs = bindings(store, input)?;
+    let mut inputs = bindings(store, input, None)?;
     // A released limit can restart the same run with a fresh checkpoint.
-    if !keep_progress && store.check_workflow(input.run, input.policy)? == TemplateSet::V3 {
-        inputs["prompt templates"] = input.policy.v3_fingerprint().into();
+    if !keep_progress {
+        let set = store.check_workflow(input.run, input.policy)?;
+        if set != TemplateSet::Current {
+            inputs["prompt templates"] = input.policy.set_fingerprint(set).into();
+        }
     }
     let request = input
         .policy
@@ -239,6 +250,9 @@ pub(super) fn start(
         .connection
         .unchecked_transaction()
         .map_err(StoreError::from)?;
+    if let Some(entry) = event {
+        crate::history::append(&tx, entry).map_err(StoreError::from)?;
+    }
     if keep_progress {
         tx.execute(
             "UPDATE run_checkpoints SET actor=?2,runner=?3 WHERE run_id=?1",
@@ -374,8 +388,8 @@ fn check_tree(
     store: &Store,
     input: &Inputs<'_>,
     step: &Progress,
-    provider: bool,
-) -> Result<(), WorkflowError> {
+    archive: bool,
+) -> Result<bool, WorkflowError> {
     let id = input.run;
     crate::clean::held_work(
         store,
@@ -384,7 +398,20 @@ fn check_tree(
         input.state_dir,
         crate::clean::HeldWork::Verify,
     )
-    .map_err(|e| WorkflowError::Resume(e.to_string()))?;
+    .map_err(|e| match e.downcast::<rusqlite::Error>() {
+        Ok(error) => WorkflowError::Store(error.into()),
+        Err(error) => match error.downcast::<StoreError>() {
+            Ok(error) => WorkflowError::Store(error),
+            Err(error) => WorkflowError::Resume(
+                match error.to_string().as_str() {
+                    "checkpoint worktree missing" => "checkpoint worktree missing",
+                    "checkpoint artifacts missing" => "checkpoint artifacts missing",
+                    _ => "worktree or artifacts changed or unreadable",
+                }
+                .into(),
+            ),
+        },
+    })?;
     if let Some(done) = &step.implementation {
         let valid: bool = store
             .connection
@@ -420,15 +447,9 @@ fn check_tree(
     {
         return Err(WorkflowError::Resume("worktree repository changed".into()));
     }
-    if !provider
-        && !crate::git::is_clean(&path, &[step.revision().as_str()])
-            .map_err(super::WorktreeError::from)?
-    {
-        return Err(WorkflowError::Resume(
-            "worktree contains uncommitted changes".into(),
-        ));
-    }
-    Ok(())
+    Ok(archive
+        || !crate::git::is_clean(&path, &[step.revision().as_str()])
+            .map_err(super::WorktreeError::from)?)
 }
 
 // Before pins existed, checkpoints used the built-in version 2 wording.
@@ -447,8 +468,10 @@ fn check_templates(
     if expected == Some(current.as_str()) {
         return Ok(TemplateSet::Current);
     }
-    if expected == Some(policy.v3_fingerprint().as_str()) {
-        return Ok(TemplateSet::V3);
+    for set in [TemplateSet::GateOnly, TemplateSet::V3] {
+        if expected == Some(policy.set_fingerprint(set).as_str()) {
+            return Ok(set);
+        }
     }
     if expected != Some(policy.previous_fingerprint().as_str()) {
         return Err(WorkflowError::Resume(
@@ -466,13 +489,14 @@ fn check_bindings(
     input: &Inputs<'_>,
     inputs: &str,
     stored_only: bool,
+    worker: Option<&WorkerConfig>,
 ) -> Result<(), WorkflowError> {
     let saved: serde_json::Value = serde_json::from_str(inputs)?;
     check_templates(&saved, input.policy, stored_only)?;
     if saved["policy digest"] != input.policy.digest {
         return Err(WorkflowError::Resume("policy digest changed".into()));
     }
-    let now = bindings(store, input)?;
+    let now = bindings(store, input, worker)?;
     for (field, value) in now.as_object().ok_or(WorkflowError::Policy)? {
         if field != "resolved environment or providers"
             && field != "prompt templates"
@@ -486,6 +510,10 @@ fn check_bindings(
             "resolved environment or providers changed".into(),
         ));
     }
+    Ok(())
+}
+
+fn check_source(store: &Store, input: &Inputs<'_>) -> Result<(), WorkflowError> {
     let head = crate::git::text(input.source, &["rev-parse", "HEAD"])
         .map_err(super::WorktreeError::from)?;
     if head.trim() != input.expected_base.as_str() && store.hotfix_root(input.run)?.is_none() {
@@ -516,26 +544,11 @@ pub(super) fn after_answer(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(StoreError::from)?;
-    check_bindings(store, input, &inputs, false)?;
+    check_bindings(store, input, &inputs, false, None)?;
+    check_source(store, input)?;
     let saved: Saved = serde_json::from_str(&progress)?;
     let step = &saved.0;
-    // A later provider limit can release this run again after the answer
-    // has already produced a committed round.
-    if step.held_tree.is_some() {
-        record.check_checkpoint(step, input.policy)?;
-    } else if store
-        .connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM limit_holds WHERE run_id=?1 AND released=1)",
-            [id.get()],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(StoreError::from)?
-    {
-        return Ok(None);
-    } else {
-        return Err(WorkflowError::Resume("missing held edits".into()));
-    }
+    record.check_checkpoint(step, input.policy)?;
     check_tree(store, input, step, true)?;
     if let Some(tree) = &step.held_tree {
         let path = input.state_dir.join(format!("worktrees/run-{}", id.get()));
@@ -607,22 +620,13 @@ pub(super) fn check_dispatch(
         .map_err(|e| WorkflowError::Resume(e.to_string()))?;
     // A complete review may only need publication. If verification would
     // reopen it, take_over checks the current prompts before changing state.
-    check_bindings(store, input, &inputs, reviewed)?;
+    check_bindings(store, input, &inputs, reviewed, None)?;
+    check_source(store, input)?;
     let mut progress: Option<Saved> = progress.as_deref().map(serde_json::from_str).transpose()?;
     let claim = Claim {
         actor,
         issue_id: store.issue_binding(id)?.ok_or(StoreError::IssueBinding)?,
     };
-    let (pending, writer_pending) = if input.policy.has_fallback() {
-        store.pending_switches(id)?
-    } else {
-        (false, false)
-    };
-    let archive = progress
-        .as_ref()
-        .is_none_or(|(step, _)| step.held_tree.is_some() || step.scope_repair)
-        || provider
-        || pending;
     if (reviewed || matches!(status, RunStatus::Checking | RunStatus::Reviewing))
         && progress
             .as_ref()
@@ -632,28 +636,50 @@ pub(super) fn check_dispatch(
             "missing implementation revision".into(),
         ));
     }
-    if let Some((step, _)) = &mut progress {
-        // The archived checkout held the partial edit. Restart from the
-        // parent (and any earlier answered question), keeping the debit.
-        if writer_pending {
-            step.named_paths.clear();
-        }
-        step.scope_repair = false;
-        if step.held_tree.is_some() {
-            store
-                .questions(id)?
-                .last()
-                .ok_or(WorkflowError::InvalidQuestion)?
-                .check_checkpoint(step, input.policy)?;
-        }
-        check_tree(store, input, step, archive)?;
-    }
+    let archive = match &mut progress {
+        Some((step, _)) => restore_progress(store, input, step, provider, false)?,
+        None => true,
+    };
     Ok(Restart {
         claim,
         progress,
         reviewed,
         archive,
     })
+}
+
+// Restore only committed state. A partial writer's files stay in the archive.
+fn restore_progress(
+    store: &Store,
+    input: &Inputs<'_>,
+    step: &mut Progress,
+    provider: bool,
+    lifted: bool,
+) -> Result<bool, WorkflowError> {
+    let (pending, writer_pending) = if input.policy.has_fallback() {
+        store.pending_switches(input.run)?
+    } else {
+        (false, false)
+    };
+    let archive = step.held_tree.is_some() || step.scope_repair || provider || pending;
+    if writer_pending {
+        step.named_paths.clear();
+    }
+    step.scope_repair = false;
+    if step.held_tree.is_some() {
+        store
+            .questions(input.run)?
+            .last()
+            .ok_or(WorkflowError::InvalidQuestion)?
+            .check_checkpoint(step, input.policy)?;
+    }
+    let move_tree = check_tree(store, input, step, archive)?;
+    if move_tree && !archive && !lifted {
+        return Err(WorkflowError::Resume(
+            "worktree contains uncommitted changes".into(),
+        ));
+    }
+    Ok(move_tree)
 }
 
 impl Restart {

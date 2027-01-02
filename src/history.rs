@@ -169,9 +169,7 @@ pub(crate) struct Entry {
 
 #[cfg(unix)]
 pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
-    let mut entry = Entry::run("limit-release", id);
-    entry.actor = "factory";
-    append(db, &entry)
+    append(db, &Entry::factory_run("limit-release", id))
 }
 
 impl Entry {
@@ -206,8 +204,14 @@ impl Entry {
 
     #[cfg(unix)]
     pub(crate) fn run(action: &'static str, id: RunId) -> Self {
-        let mut entry = Self::factory(action, "factory");
+        let mut entry = Self::factory_run(action, id);
         entry.actor = "operator";
+        entry
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn factory_run(action: &'static str, id: RunId) -> Self {
+        let mut entry = Self::factory(action, "factory");
         entry.target = format!("run:{}", id.get());
         entry
     }

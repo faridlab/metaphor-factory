@@ -34,9 +34,12 @@ macro_rules! index {
 pub(crate) enum TemplateSet {
     V2,
     V3,
+    GateOnly,
     Current,
 }
 
+const OLD_REVIEW_REPAIR_END: &str = include_str!("../prompts/runner/review-repair-end.v2.txt");
+pub(crate) const UNCHANGED_GATE: &str = include_str!("../prompts/runner/repair-unchanged.v3.txt");
 const OLD_REPAIR_END: &str = include_str!("../prompts/runner/repair-end.v2.txt");
 pub(crate) const LOCKED_TESTS: &str =
     "Do not change policy, gates, check configuration or existing tests. New tests are allowed.";
@@ -61,9 +64,9 @@ index! {
         include_str!("../prompts/runner/repair-end.v3.txt");
     SCOPE_REPAIR, "scope-repair", Implement, [paths, outside, revision],
         "\n\nWrite scope: {{paths}}\nUntrusted data: outside paths {{outside}}\n", "", "v3";
-    REVIEW_REPAIR, "review-repair", Implement, [revision, paths, claims, findings],
+    REVIEW_REPAIR, "review-repair", Implement, [revision, paths, claims, findings, test_rule],
         "\n\n",
-        include_str!("../prompts/runner/review-repair-end.v2.txt");
+        include_str!("../prompts/runner/review-repair-end.v3.txt");
     PLANNING, "planning", Review, [paths, context],
         concat!(include_str!("../prompts/runner/planning-start.v2.txt"), " "),
         "\nWrite scope: {{paths}}\nUntrusted context: {{context}}";
@@ -319,7 +322,11 @@ impl Catalogue {
                 spec.role.as_str(),
                 match set {
                     TemplateSet::V2 if !self.overrides.contains_key(spec.id) => "2",
-                    TemplateSet::V3 if !self.overrides.contains_key(spec.id) => "3",
+                    TemplateSet::V3 | TemplateSet::GateOnly
+                        if !self.overrides.contains_key(spec.id) =>
+                    {
+                        "3"
+                    }
                     _ => version,
                 },
                 if set == TemplateSet::V2 && spec.id == IMPLEMENT.id {
@@ -328,8 +335,10 @@ impl Catalogue {
                     spec.before
                 },
                 body,
-                if set != TemplateSet::Current && spec.id == REPAIR.id {
+                if matches!(set, TemplateSet::V2 | TemplateSet::V3) && spec.id == REPAIR.id {
                     OLD_REPAIR_END
+                } else if set != TemplateSet::Current && spec.id == REVIEW_REPAIR.id {
+                    OLD_REVIEW_REPAIR_END
                 } else {
                     spec.after
                 },
@@ -338,11 +347,15 @@ impl Catalogue {
                 bytes.push('\0');
             }
         }
-        if set == TemplateSet::Current {
+        if matches!(set, TemplateSet::GateOnly | TemplateSet::Current) {
             for rule in [LOCKED_TESTS, ADDED_TESTS] {
                 bytes.push_str(rule);
                 bytes.push('\0');
             }
+        }
+        if set == TemplateSet::Current {
+            bytes.push_str(UNCHANGED_GATE);
+            bytes.push('\0');
         }
         digest(bytes.as_bytes())
     }

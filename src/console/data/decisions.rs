@@ -83,6 +83,7 @@ fn row(
     store: &Store,
     clock: &Clock,
     item: &Decision,
+    history: Option<&metaphor_factory::estimate::rest::Remaining>,
 ) -> anyhow::Result<Row> {
     let run = &item.item.run;
     let audit = config.audit(store, run.id)?;
@@ -96,6 +97,7 @@ fn row(
         None
     };
     let context = Context {
+        history,
         config,
         store,
         path,
@@ -156,10 +158,15 @@ pub(super) fn list(
     let mut rows = super::production::waiting(config, path, store, clock)?;
     let services = !rows.is_empty();
     if let Some(db) = store {
+        let history = floor
+            .decisions
+            .iter()
+            .any(|d| d.reason == "limit")
+            .then(|| metaphor_factory::estimate::rest::Remaining::load(db));
         for item in &floor.decisions {
             rows.push((
                 false,
-                serde_json::to_value(row(config, path, db, clock, item)?)?,
+                serde_json::to_value(row(config, path, db, clock, item, history.as_ref())?)?,
             ));
         }
     }

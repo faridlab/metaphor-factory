@@ -85,7 +85,18 @@ fn locked_repair_is_byte_exact_and_the_rule_is_runner_owned() -> anyhow::Result<
     let snapshots: BTreeMap<String, Snapshot> =
         serde_json::from_str(include_str!("../../tests/fixtures/prompts.json"))?;
     let values = &snapshots["repair"].values;
-    assert_eq!(values["test_rule"], super::ADDED_TESTS);
+    let review = &snapshots["review-repair"].values;
+    assert_eq!(review["test_rule"], super::ADDED_TESTS);
+    assert_eq!(
+        values["test_rule"],
+        format!("{}\n{}", super::ADDED_TESTS, super::UNCHANGED_GATE)
+    );
+    assert_eq!(
+        super::REVIEW_REPAIR
+            .after
+            .replace("{{test_rule}}", super::LOCKED_TESTS),
+        super::OLD_REVIEW_REPAIR_END
+    );
     assert_eq!(
         super::REPAIR
             .after

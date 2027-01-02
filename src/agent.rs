@@ -139,6 +139,14 @@ enum ContextRule {
     PatchOnly,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Origin {
+    #[default]
+    BuiltIn,
+    JsonImport,
+    TextImport,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Limits {
@@ -152,6 +160,8 @@ pub struct Agent {
     version: String,
     #[serde(skip_deserializing)]
     sha256: String,
+    #[serde(skip)]
+    pub(crate) origin: Origin,
     group: Group,
     role: String,
     responsibilities: String,
@@ -220,10 +230,11 @@ impl Import {
         }
         match (&self.id, self.capability) {
             (None, None) => {
-                let agent = Agent::parse(&bytes)?;
+                let mut agent = Agent::parse(&bytes)?;
                 if agent.version != self.version {
                     return Err(AgentError::Pin);
                 }
+                agent.origin = Origin::JsonImport;
                 Ok(agent)
             }
             (Some(id), Some(role)) => Agent {
@@ -231,6 +242,7 @@ impl Import {
                 role: id.clone(),
                 version: self.version.clone(),
                 sha256: self.sha256.clone(),
+                origin: Origin::TextImport,
                 group: Group::Imported,
                 responsibilities: format!("Follow the operator's {id} instructions."),
                 instructions: scanned(&bytes)?.to_owned(),
@@ -345,6 +357,10 @@ impl Agent {
 
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn version(&self) -> &str {
+        &self.version
     }
 
     pub(crate) fn prompt(&self) -> String {

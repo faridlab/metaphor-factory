@@ -426,7 +426,10 @@ impl Program {
             if let Some(agent) = step.agent {
                 match step.kind {
                     Kind::Implement => policy.agents.implement = Some(agent),
-                    Kind::Review => policy.agents.review = Some(agent),
+                    Kind::Review => {
+                        policy.agents.review = Some(agent);
+                        policy.agents.review_step = Some(step.id.clone());
+                    }
                     _ => return Err(WorkflowError::Policy),
                 }
             }
@@ -614,7 +617,7 @@ pub fn preview_at(
     .map(|(plan, _)| plan)
 }
 
-fn estimate_target(policy: &Policy, root: &Path) -> crate::estimate::Target {
+pub(super) fn estimate_target(policy: &Policy, root: &Path) -> crate::estimate::Target {
     let models = [Role::Implement, Role::Review]
         .into_iter()
         .map(|role| {

@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{Inputs, Policy, WorkflowError};
-use crate::review::{Finding, Findings, Resolution, ResolutionStatus, ReviewOutput, Severity};
+use crate::review::{
+    Finding, Findings, RecordedFinding, Resolution, ResolutionStatus, ReviewOutput, Severity,
+};
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct History {
@@ -58,12 +60,13 @@ impl History {
         &self,
         input: &Inputs<'_>,
         revision: &str,
+        test_rule: &str,
     ) -> Result<String, WorkflowError> {
         let review = self
             .previous
             .as_ref()
             .ok_or(WorkflowError::ReviewMismatch)?;
-        prompt_suffix(input, review, revision)
+        prompt_suffix(input, review, revision, test_rule)
     }
 
     pub(super) fn following_up(&self) -> bool {
@@ -72,23 +75,15 @@ impl History {
 
     pub(super) fn should_repair(&self, review: &Findings, policy: &Policy) -> bool {
         let limit = policy.document.remediation.review_rounds;
-        let repairable = |items: &Findings| {
-            items
-                .structured()
-                .filter(|f| {
-                    f.blocks(policy.document.review.blocking_severity)
-                        && !items.owner_choices.contains_key(&f.id)
-                })
-                .count()
-        };
-        let count = repairable(review);
+        let threshold = policy.document.review.blocking_severity;
+        let count = repairable(review, threshold).count();
         if self.repairs >= limit || count == 0 {
             return false;
         }
         let Some(previous) = &self.previous else {
             return true;
         };
-        count < repairable(previous)
+        count < repairable(previous, threshold).count()
             && !review.structured().any(|row| {
                 !review.owner_choices.contains_key(&row.id) && self.survived.contains(&row.id)
             })
@@ -245,14 +240,25 @@ impl History {
     }
 }
 
+fn needs_repair(review: &Findings, threshold: Severity, row: &RecordedFinding) -> bool {
+    row.blocks(threshold) && !review.owner_choices.contains_key(&row.id)
+}
+
+pub(super) fn repairable(
+    review: &Findings,
+    threshold: Severity,
+) -> impl Iterator<Item = &RecordedFinding> {
+    review
+        .structured()
+        .filter(move |f| needs_repair(review, threshold, f))
+}
+
 pub(super) fn blockers(review: &Findings, threshold: Severity) -> Result<String, WorkflowError> {
     let blockers: Vec<_> = review
         .findings
         .iter()
         .filter(|row| match row {
-            Finding::Structured(f) => {
-                f.blocks(threshold) && !review.owner_choices.contains_key(&f.id)
-            }
+            Finding::Structured(f) => needs_repair(review, threshold, f),
             Finding::Legacy(_) => true,
         })
         .collect();
@@ -263,6 +269,7 @@ pub(super) fn prompt_suffix(
     input: &Inputs<'_>,
     review: &Findings,
     revision: &str,
+    test_rule: &str,
 ) -> Result<String, WorkflowError> {
     let policy = &input.policy.document;
     let claims = if policy.review.require_criteria {
@@ -276,6 +283,7 @@ pub(super) fn prompt_suffix(
             ("revision", revision),
             ("paths", &serde_json::to_string(&policy.write_paths)?),
             ("claims", claims),
+            ("test_rule", test_rule),
             (
                 "findings",
                 &crate::prompts::data(&blockers(review, policy.review.blocking_severity)?),
