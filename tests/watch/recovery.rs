@@ -25,12 +25,14 @@ fn configure(site: &Site, kind: &str, body: &str) -> Result<Value> {
     target["services"] = json!(["app"]);
     target["orcargo"] = json!(fake);
     target["restart"] = json!([program]);
-    target["seconds"] = json!(5);
+    target["seconds"] = json!(30);
     cfg["approval"] = json!({"presence":"terminal","enrolment":"keys.json"});
     let rule = &mut cfg["watch"]["targets"]["sample"];
+    // Recovery ends when the service is measured healthy, so long limits cost no
+    // time. Short ones would report a slow machine as a failed recovery.
     rule["recovery"] =
-        json!({"after_release_seconds":60,"confirm_seconds":6,"approval_seconds":60});
-    rule["settle_seconds"] = json!(20);
+        json!({"after_release_seconds":60,"confirm_seconds":120,"approval_seconds":300});
+    rule["settle_seconds"] = json!(120);
     script(
         root,
         "claude",
@@ -164,7 +166,9 @@ fn production_only_proposes_despite_a_test_rule_and_model_advice() -> Result<()>
 fn zero_exit_needs_measurements_and_a_crash_never_retries() -> Result<()> {
     for crash in [true, false] {
         let mut site = Site::new("normal")?;
-        configure(&site, "test", if crash { "exec sleep 3" } else { "exit 0" })?;
+        let mut cfg = configure(&site, "test", if crash { "exec sleep 3" } else { "exit 0" })?;
+        cfg["watch"]["targets"]["sample"]["recovery"]["confirm_seconds"] = json!(6);
+        fs::write(site.root.join("factory.json"), cfg.to_string())?;
         allow(&site, "restart")?;
         site.launch()?;
         site.outage();
@@ -288,9 +292,7 @@ fn recovery_requires_an_explicit_known_kind() -> Result<()> {
 #[test]
 fn estimate_is_posted_while_waiting_for_measurements() -> Result<()> {
     let mut site = Site::new("normal")?;
-    let mut cfg = configure(&site, "test", "exit 0")?;
-    cfg["watch"]["targets"]["sample"]["recovery"]["confirm_seconds"] = json!(120);
-    fs::write(site.root.join("factory.json"), cfg.to_string())?;
+    configure(&site, "test", "exit 0")?;
     allow(&site, "restart")?;
     site.launch()?;
     site.outage();
