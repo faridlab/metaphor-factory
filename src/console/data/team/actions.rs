@@ -6,6 +6,7 @@ type Policies = [(String, Value)];
 const OWNER: Words = Words::new("always_owner", "Always asks you");
 const ASK: Words = Words::new("asks_when", "Asks when:");
 const AUTO: Words = Words::new("no_ask", "Does not ask");
+const OPEN: Words = Words::new("by_policy", "The policy decides");
 const OFF: Words = Words::new("not_done", "The Factory does not do this");
 
 fn row(
@@ -125,12 +126,8 @@ fn policy_rows(policies: &Policies) -> Vec<Value> {
     ];
     for item in &mut rows {
         if policies.iter().all(|(_, facts)| facts["routing"] == true) {
-            item["answer"] = json!(OFF);
-            item["action"] = json!(format!(
-                "{} without a resolved policy",
-                item["action"].as_str().unwrap_or_default()
-            ));
-            item["condition"] = json!("The setting is not known without a resolved policy.");
+            item["answer"] = json!(OPEN);
+            item["condition"] = json!("No recorded run shows which policy applies.");
         }
         if !policies.is_empty() {
             let code = item["code"].as_str().unwrap_or_default();

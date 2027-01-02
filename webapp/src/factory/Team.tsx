@@ -205,15 +205,22 @@ function Limits({ limits }: { limits: List<Limit> }) {
   );
 }
 
-/** "Agents ask you before 9 of 13 actions", of the actions the Factory does; null when not all were sent. */
+/** "Agents ask you before 9 of 13 actions", of the actions with a known answer; null when not all were sent. */
 function asksText(actions: List<Action>): string | null {
   if (actions.total === 0 || actions.total !== actions.items.length) return null;
-  const done = actions.items.filter((action) => action.answer.code !== "not_done");
+  const done = actions.items.filter(
+    (action) => !["not_done", "by_policy"].includes(action.answer.code),
+  );
   const asks = done.filter((action) => action.answer.code !== "no_ask");
   return `Agents ask you before ${asks.length} of ${done.length} actions`;
 }
 
-const TONES: Record<string, string> = { asks_when: "warn", no_ask: "good", not_done: "none" };
+const TONES: Record<string, string> = {
+  asks_when: "warn",
+  no_ask: "good",
+  by_policy: "none",
+  not_done: "none",
+};
 
 function Answer({ action }: { action: Action }) {
   return (
@@ -244,7 +251,13 @@ function Actions({ actions }: { actions: List<Action> }) {
               {action.why} {action.decided_by.kind.sentence}
               {action.decided_by.key ? (
                 <>
-                  : <code>{action.decided_by.key}</code> in <code>{action.decided_by.file}</code>
+                  : <code>{action.decided_by.key}</code>
+                  {action.decided_by.file ? (
+                    <>
+                      {" "}
+                      in <code>{action.decided_by.file}</code>
+                    </>
+                  ) : null}
                 </>
               ) : null}
             </p>
