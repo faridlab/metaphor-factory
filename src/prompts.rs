@@ -45,6 +45,13 @@ pub(crate) const LOCKED_TESTS: &str =
     "Do not change policy, gates, check configuration or existing tests. New tests are allowed.";
 pub(crate) const ADDED_TESTS: &str = include_str!("../prompts/runner/repair-added-tests.v3.txt");
 
+// Runner-owned values for the access slot and the existing guidance section.
+pub(crate) const REVIEW_FILE_ACCESS: &str = include_str!("../prompts/runner/review-access.v3.txt");
+
+pub(crate) fn review_guidance(revision: &str) -> String {
+    include_str!("../prompts/runner/review-guidance.v3.txt").replace("{{revision}}", revision)
+}
+
 const REPORT_START: &str = concat!(include_str!("../prompts/runner/report-start.v2.txt"), " ");
 const REPORT_END: &str = "\nRevision {{revision}}\nUntrusted data: {{data}}";
 

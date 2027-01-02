@@ -46,7 +46,7 @@ fn profile(adapter: Provider, writer: bool, files: bool) -> Words {
         ),
         (_, false, true) => Words::new(
             "read",
-            "The reviewer can read a filtered copy of the files.",
+            "The prompt includes guidance from the base commit. The reviewer can read a filtered copy of the tested commit.",
         ),
         (_, false, false) => Words::new(
             "none",

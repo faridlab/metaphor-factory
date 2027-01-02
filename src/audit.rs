@@ -75,6 +75,8 @@ pub struct RunAudit {
     pub limit_raises: Vec<crate::limits::Raise>,
     pub attempts: Vec<AttemptAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review_pass_events: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rounds: Vec<RoundAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub baseline: Vec<BaselineAudit>,
@@ -569,6 +571,30 @@ pub(crate) fn attempt_usage(
     .map(Option::flatten)
 }
 
+fn review_pass_events(
+    db: &Connection,
+    version: u32,
+    run: RunId,
+) -> rusqlite::Result<Vec<serde_json::Value>> {
+    if version < TELEMETRY_VERSION {
+        return Ok(Vec::new());
+    }
+    db.prepare(
+        "SELECT e.attempt_id,e.name,label.summary,
+             CASE WHEN e.name='review_pass_discarded' THEN d.summary END
+         FROM attempts a JOIN attempt_events e ON e.attempt_id=a.id
+         LEFT JOIN event_details d ON d.event_id=e.id
+         LEFT JOIN attempt_events p ON p.attempt_id=a.id AND p.name='review_pass'
+         LEFT JOIN event_details label ON label.event_id=p.id
+         WHERE a.run_id=?1 AND e.name IN
+             ('review_pass_stored','review_pass_reused','review_pass_discarded','review_passes_closed')
+         ORDER BY e.id",
+    )?.query_map([run.get()], |row| {
+        Ok(serde_json::json!({"attempt":row.get::<_,i64>(0)?, "name":row.get::<_,String>(1)?,
+            "label":row.get::<_,Option<String>>(2)?, "reason":row.get::<_,Option<String>>(3)?}))
+    })?.collect()
+}
+
 impl RunAudit {
     fn read_usage(&mut self, db: &Connection, version: u32) -> Result<(), StoreError> {
         self.attempts = read_attempts(db, self.run.id, version)?;
@@ -1044,6 +1070,7 @@ impl Store {
             faults: crate::faults::run_links(&db, version, id.get())?,
             version: 1,
             run: self.run(id)?,
+            review_pass_events: review_pass_events(&db, version, id)?,
             p0_override_at: None,
             cancel_requested_at: None,
             #[cfg(unix)]

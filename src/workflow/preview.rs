@@ -58,8 +58,10 @@ impl Policy {
         root: &'a Path,
         scope: &'a Path,
         revision: &'a str,
+        guidance_revision: &'a str,
     ) -> Result<context::Source<'a>, context::ContextError> {
         let mut source = context::Source::new(root, scope, revision);
+        source.guidance_revision = Some(guidance_revision);
         source.agent = self.bound_agent(Role::Review)?;
         source.prompts = &self.document.prompts;
         source.limits = self.instruction_limits();
@@ -150,7 +152,7 @@ impl Policy {
                     }
                 }
                 Role::Review => {
-                    let source = self.review_source(root, scope, revision)?;
+                    let source = self.review_source(root, scope, revision, revision)?;
                     let body = self.document.prompts.render(
                         prompts::REVIEW_EVIDENCE,
                         &[

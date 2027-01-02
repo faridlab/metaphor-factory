@@ -71,7 +71,7 @@ The value is an absolute ceiling. Usage still counts toward everyone else's tota
 
 Before confirmation, Factory explains what the next queue pass or repeat of the same `run execute` command can keep. It estimates the remaining work from the next call, or the whole run for a fresh start. Time, tokens and cost each need complete records from at least five comparable finished runs. Missing prices can make cost unknown. If the hold or decision changes during confirmation, repeat the command.
 
-With unchanged inputs, Factory keeps the committed implementation, proof or pending repair. Checks follow the [same reuse rules as `run resume`](recovery.md#continue-the-same-run). An unfinished review starts at its first pass. Paid calls still count toward every limit, even when repeated. A clean checkout stays in place. Factory archives partial edits and restores the saved revision without refunding repairs or handover returns.
+With unchanged inputs, Factory keeps the committed implementation, proof or pending repair. Checks follow the [same reuse rules as `run resume`](recovery.md#continue-the-same-run). Factory can reuse finished review passes if the commit, prompt, policy and provider are unchanged. A provider CLI update alone does not invalidate a pass. The final synthesis always runs again. Paid calls still count toward every limit, even when repeated. A clean checkout stays in place. Factory archives partial edits and restores the saved revision without refunding repairs or handover returns.
 
 Without saved work, or if the task, policy, providers, environment or saved revision changed, a direct run starts again from the approved base. Reports start again too. The queue holds changed inputs. Restore a moved source checkout or changed workflow, route or prompt set before retrying. Review private `run-<id>-held-*` archives under the state directory for retention.
 
@@ -111,12 +111,12 @@ Keep `review.mode` unset or use `patch_only` for sensitive projects. Set it to `
 
 The plan and the saved `plan.json` list the provider and access for each reviewer under `review_access`. When an agent is assigned, the entry also names its ID and version. `reads_files` means the reviewer can read the filtered copy of the tested commit. `patch_only` means the reviewer receives the patch with file tools disabled. If the assigned agent disables file access requested by `review.mode`, Factory emits a `review_access_warning` JSON event on stderr during planning, queueing, and run start. It names each place that assigns the agent, including policy `agents.review`, a workflow review step's `agent`, or `routing.<tier>.agents.review` for the selected tier.
 
-When an assigned agent disables file tools, its prompt includes committed repository guidance, as in policy `patch_only` mode. An agent with `context: "patch_only"` omits that guidance.
+In both modes Factory puts scoped `CLAUDE.md` and `AGENTS.md` guidance from the base commit in the prompt. Only an agent with `context: "patch_only"` omits it. Factory checks instruction conflicts against that same commit. A change to the rules appears in the patch as untrusted data and cannot change how the reviewer judges the patch.
 
 In context mode Factory starts Claude Code in that directory with no additional working directories. It checks the CLI help before implementation and before each review call. Missing options or missing documentation of file confinement hold the run.
 
 - `--restricted` confines file tools to the working directories and ignores user, project and local settings. `--tools Read,Grep,Glob` omits shell, write and web tools. `--permission-mode dontAsk` denies operations that would prompt.
-- `--safe-mode` disables customizations including automatic instructions, installed plugins and user and project hooks. `--disable-slash-commands` disables skills and commands. Factory omits repository guidance from the context prompt and treats repository content as untrusted.
+- `--safe-mode` disables customizations including automatic instructions, installed plugins and user and project hooks. `--disable-slash-commands` disables skills and commands. The copy excludes `CLAUDE.md`, `AGENTS.md` and `.claude`. The reviewer treats repository content as untrusted except for the base guidance section supplied by Factory.
 - `--strict-mcp-config` excludes configured MCP servers. Factory supplies no MCP configuration, uses `--no-chrome` and `--no-session-persistence`, and rejects unexpected tools or MCP servers reported at startup.
 
 The trusted CLI runs on the host with provider authentication and network access. Admin-managed settings and managed plugin hooks can still apply. File confinement depends on the CLI. Read-only file and directory permissions add write protection. They do not sandbox the host process or stop its owner from changing permissions. Factory removes the copy after success, failure or cancellation.
@@ -125,7 +125,11 @@ Each context prompt and the `omitted` field in `review-files.json` give the tota
 
 The `attempts` field in `review-files.json` lists paths relative to the copy for successful `Read` calls by attempt. Factory matches tool calls to results. Search matches alone do not count as opened files. A reported edit or command attempt is recorded and fails the review.
 
+For acceptance criteria, each pass can cite the guidance it received and files it opened itself. A read by another group or named reviewer does not count. A whole document qualifies only if its Git blob matches the tested commit. If the run edited a guidance file, only the new and surrounding lines shown in the supplied patch qualify. Deleted files provide no lines. The final synthesis of an unnamed review can repeat proof from any group.
+
 Both modes budget 256 KiB for the complete prompt. If the patch needs multiple calls, `review_pass` events identify each file group and the final synthesis. All group findings count toward approval. The final pass combines the summaries and can add cross-file findings. An oversized file or synthesis holds the run. A failed call stops review without an approval receipt.
+
+During an unfinished review, Factory saves checked file group and named reviewer replies in private `review-pass-<attempt>.json` files. The `review_pass_events` list in `run audit` shows which attempts were saved, reused or discarded and why. Reuse requires an intact file and its matching event. Factory checks opened files against the new copy and validates the reply again. It removes saved passes when it records the review, including an intermediate repair round. Single unnamed reviews, final synthesis and settling calls always run afresh.
 
 ## Verification
 
@@ -180,7 +184,7 @@ The runner itself reports the same single match over those 30 merges. On 4,000 s
 
 ## Context snapshots
 
-`implementation-context.json` and `review-context.json` use version 2. The SHA-256 `context_hash` covers the exact prompt bytes of an implementation. For a review it covers the assembled text before Factory adds the patch and the list of omitted files. The snapshot records the Git revision, instruction blobs, selected files in prompt order, layer sizes including headings, and exclusion reasons. It contains no file bodies. A repair has its own snapshot under `round-N`.
+`implementation-context.json` and `review-context.json` use version 2. The SHA-256 `context_hash` covers the exact prompt bytes of an implementation. For a review it covers the assembled text before Factory adds the patch and the list of omitted files. In a review snapshot, `revision` identifies the tested commit and `guidance_revision` identifies the base commit. Older snapshots, implementation snapshots and reviews without guidance omit `guidance_revision`. The snapshot records the Git revision, instruction blobs, selected files in prompt order, layer sizes including headings, and exclusion reasons. It contains no file bodies. A repair has its own snapshot under `round-N`.
 
 Set `context.budget_bytes` in the policy to an integer from 0 to 262144. An empty `context` object enables 65536 bytes. An absent object or zero disables selection. Factory still hashes the original policy bytes. Required text takes priority over optional files within the 256 KiB prompt limit. The task layer includes previous findings and baseline results when supplied. Repairs drop whole files from the end to make room for the patch and gate output. If required text alone exceeds the limit, the run stops.
 
@@ -358,7 +362,7 @@ Factory runs at most one final check per round with the configured review adapte
 
 Only blocking minor or nit findings raised by a reviewer and anchored to a file in the tested revision qualify. Factory excludes its own checks, criteria, size exceptions and reviews using the implementation adapter.
 
-The agent receives the task, eligible findings and patch as untrusted data. It gets no implementation report or explanation. In context mode it can also read the filtered copy. Factory skips the call if the prompt is too large.
+The agent receives the task, eligible findings and patch as untrusted data. It gets the same base guidance as the main review and no implementation report or explanation. In context mode it can also read the filtered copy. Factory skips the call if the prompt is too large.
 
 - **Defect.** Uncertain cases stay open. The implementer can repair them within the round limit.
 - **Owner choice.** A business decision that code cannot answer stays open and blocks approval. The owner sees the consequence and reason. Factory leaves it out of repair prompts and stopping counts for this run. A successor task includes the finding and reason.

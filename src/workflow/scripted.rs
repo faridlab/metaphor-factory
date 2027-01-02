@@ -136,7 +136,7 @@ pub(super) fn exercise(
     store: &Store,
     input: &Inputs<'_>,
     provider: &mut Script<'_>,
-    reviewer: &mut Script<'_>,
+    reviewer: &mut impl Adapter,
 ) -> Result<Result<ReviewReady, WorkflowError>> {
     exercise_with_restart(store, input, provider, reviewer, || Ok(()))
 }
@@ -145,7 +145,7 @@ pub(crate) fn exercise_with_restart(
     store: &Store,
     input: &Inputs<'_>,
     provider: &mut Script<'_>,
-    reviewer: &mut Script<'_>,
+    reviewer: &mut impl Adapter,
     before_restart: impl FnOnce() -> Result<()>,
 ) -> Result<Result<ReviewReady, WorkflowError>> {
     let run = input.run;

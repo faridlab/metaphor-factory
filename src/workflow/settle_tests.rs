@@ -45,6 +45,7 @@ fn follow(items: &[Value]) -> String {
 }
 
 struct Case {
+    pass_events: Value,
     review: Findings,
     totals: Value,
     reasons: Vec<String>,
@@ -128,6 +129,7 @@ fn scenario(policy: &Policy, scripts: &[&str], replies: &[&str]) -> Result<Case>
             .replace(ready.tested.as_str(), "TESTED")
     };
     Ok(Case {
+        pass_events: audit["review_pass_events"].clone(),
         reasons: details
             .open
             .into_iter()
@@ -161,6 +163,43 @@ fn check_successor(store: &Store, input: &Inputs<'_>, review: &Findings) -> Resu
         assert!(task.contains(&format!(r#""id":"{key}""#)));
         assert!(task.contains(reason));
     }
+    Ok(())
+}
+
+#[test]
+fn an_intermediate_review_closes_its_passes_before_repair() -> Result<()> {
+    let mut settings = policy(None, 1)?;
+    settings.document.parallel =
+        serde_json::from_value(json!({"max":2,"reviewers":["logic","edges"]}))?;
+    let case = scenario(
+        &settings,
+        &[FIRST, SECOND],
+        &[
+            &report(&[finding("real")]),
+            "review",
+            &follow(&[]),
+            &follow(&[]),
+        ],
+    )?;
+    assert!(!case.review.blocks_approval());
+    let events: Vec<_> = case
+        .pass_events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "review_pass_stored",
+            "review_pass_stored",
+            "review_passes_closed",
+            "review_pass_stored",
+            "review_pass_stored",
+            "review_passes_closed"
+        ]
+    );
     Ok(())
 }
 
