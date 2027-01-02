@@ -17,7 +17,7 @@ import { usePerson } from "./session";
 /** How often the page asks again while it is in view. */
 const EVERY = 30_000;
 
-/** The program's codes in plain words. A code that is not listed is shown as its own words. */
+/** The program's codes in plain words, for an answer without a sentence. A code that is not listed is shown as its own words. */
 const WORDS: Record<string, string> = {
   approval: "Approve the reviewed change",
   changes_required: "The review asks for changes",
@@ -41,10 +41,11 @@ const RISKS = {
 } as const;
 
 function DecisionCard({ decision }: { decision: Decision }) {
-  const title = WORDS[decision.decision] ?? decision.decision.replaceAll("_", " ");
+  const title =
+    decision.sentence ?? WORDS[decision.decision] ?? decision.decision.replaceAll("_", " ");
   const risk = RISKS[decision.risk ?? "unknown"];
   // Nothing can be decided from this page: it gives the command that shows the run in a terminal.
-  const command = `metaphor-factory console show ${decision.run_id} --findings`;
+  const command = decision.command ?? `metaphor-factory console show ${decision.run_id} --findings`;
   const since = decision.waiting_since
     ? `Waiting since ${formatRelative(decision.waiting_since)}`
     : "Waiting since: not known";

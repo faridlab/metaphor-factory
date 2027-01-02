@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Decisions, type FactoryError, readFactory } from "./api";
+import { type Decisions, dataAddress, type FactoryError, readFactory } from "./api";
 import fixture from "./fixtures/decisions.json";
 
 const answers = (body: unknown, status = 200) =>
@@ -16,7 +16,19 @@ describe("the envelope reader", () => {
     expect(answer.readAt).toBe(fixture.read_at);
     expect(answer.person).toEqual({ name: null, role: null });
     expect(answer.data.decisions[2].waiting_since).toBeNull();
-    expect(fetch).toHaveBeenCalledWith("/api/v1/decisions", expect.anything());
+    expect(fetch).toHaveBeenCalledWith(dataAddress("decisions"), expect.anything());
+  });
+
+  it("finds the data beside the page's folder, wherever the page is served", () => {
+    expect(dataAddress("decisions", "http://127.0.0.1:7420/app/")).toBe(
+      "http://127.0.0.1:7420/api/v1/decisions",
+    );
+    expect(dataAddress("work", "http://127.0.0.1:7420/console-abc/app/now")).toBe(
+      "http://127.0.0.1:7420/console-abc/api/v1/work",
+    );
+    expect(dataAddress("decisions", "http://localhost:5173/")).toBe(
+      "http://localhost:5173/api/v1/decisions",
+    );
   });
 
   it("passes on the program's own error", async () => {

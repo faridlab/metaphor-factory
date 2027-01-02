@@ -21,6 +21,10 @@ export interface Decision {
   decision: string;
   risk: "high" | "medium" | "low" | null;
   waiting_since: string | null;
+  /** The decision as a sentence, when the program sends one. */
+  sentence?: string | null;
+  /** The command that shows the run in a terminal, when the program sends one. */
+  command?: string | null;
 }
 
 export interface Decisions {
@@ -42,10 +46,19 @@ export class FactoryError extends Error {
   }
 }
 
+/**
+ * The address of one kind of data, found from where the page itself is served: the data sits beside the page's
+ * folder. So the page works at the root, under a prefix the program chooses, and behind the development proxy,
+ * without knowing which.
+ */
+export function dataAddress(path: string, page: string = document.baseURI): string {
+  return new URL(`../api/v1/${path}`, page).href;
+}
+
 export async function readFactory<T>(path: string, signal?: AbortSignal): Promise<Answer<T>> {
   let response: Response;
   try {
-    response = await fetch(`/api/v1/${path}`, { signal, headers: { accept: "application/json" } });
+    response = await fetch(dataAddress(path), { signal, headers: { accept: "application/json" } });
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new FactoryError("unreachable", "The Factory did not answer.", 0);
