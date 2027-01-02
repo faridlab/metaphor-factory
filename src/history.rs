@@ -174,6 +174,14 @@ pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
 }
 
 impl Entry {
+    #[cfg(unix)]
+    pub(crate) fn change_set(name: &str) -> Self {
+        let mut entry = Self::factory("change-set-approval", "factory");
+        entry.actor = "operator";
+        entry.target = format!("change-set:{}", identifier(name));
+        entry.decision("approved")
+    }
+
     fn factory(action: &'static str, target: &'static str) -> Self {
         Self {
             actor: "factory",

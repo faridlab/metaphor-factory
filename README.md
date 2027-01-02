@@ -351,6 +351,8 @@ the Git `remote` name and its exact `approved_push_url`. Pull request mode also
 requires the GitHub `repository` as `owner/name`. Set `complete_on_merge` if DIT
 should close the issue after GitHub reports the matching PR merged.
 
+Use [change sets](docs/change-sets.md) to test and approve related revisions across repositories and integrate them in dependency order.
+
 To [recheck an approval against a moving target](docs/moved-target.md), add
 `"target_moved": {}` to `integration` and approve without `--complete-issue`.
 Only push mode with an explicit `"merge": true` can advance the target.

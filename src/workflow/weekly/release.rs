@@ -20,7 +20,7 @@ mod changes;
 mod components;
 mod package;
 pub(super) use changes::semver;
-pub(super) use package::executable;
+pub(crate) use package::{executable, reject_shell};
 mod record;
 #[cfg(test)]
 pub(super) mod tests;

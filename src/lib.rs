@@ -8,6 +8,8 @@ pub mod agent;
 pub mod approval;
 pub mod audit;
 #[cfg(unix)]
+pub mod change_set;
+#[cfg(unix)]
 mod check_changes;
 pub mod claude;
 #[cfg(unix)]

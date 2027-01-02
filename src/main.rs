@@ -2,6 +2,8 @@
 
 #[cfg(unix)]
 mod agent_cli;
+#[cfg(unix)]
+mod change_set_cli;
 mod config;
 #[cfg(unix)]
 mod console;
@@ -81,6 +83,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Test, approve and integrate related runs in dependency order.
+    #[cfg(unix)]
+    Changeset {
+        #[command(subcommand)]
+        action: change_set_cli::Action,
+    },
     /// Verify or export protected history across all runs.
     #[cfg(unix)]
     Audit {
@@ -584,6 +592,8 @@ fn dispatch(
 ) -> anyhow::Result<()> {
     let stdout = io::stdout().lock();
     match cli.command {
+        #[cfg(unix)]
+        Command::Changeset { action } => change_set_cli::run(&action, &config()?, stdout),
         #[cfg(unix)]
         Command::Audit { action } => history_cli::audit(&action, &config()?, stdout),
         #[cfg(unix)]
@@ -1412,6 +1422,7 @@ fn publish_integration(
     document: &metaphor_factory::workflow::Policy,
     policy: &metaphor_factory::integration::IntegrationPolicy,
     operator: Option<&str>,
+    change_set: Option<&metaphor_factory::change_set::Delivery<'_>>,
 ) -> anyhow::Result<metaphor_factory::integration::IntegrationReceipt> {
     use metaphor_factory::{dit::Tracker, integration::PullRequestState};
 
@@ -1431,6 +1442,7 @@ fn publish_integration(
         tracker: tracker.as_ref(),
         worker: config.unattended_worker.as_ref(),
         operator,
+        change_set,
     };
     let result = store.integrate_with_options(
         id,

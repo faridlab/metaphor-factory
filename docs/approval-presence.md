@@ -73,6 +73,8 @@ requirement changes. Tracker approval comments name the method and, for a signat
 The operator name is a label supplied by the caller. Touch ID does not identify which enrolled finger
 was used.
 
+A [change set](change-sets.md) also requires one interactive confirmation of the full set digest or one Touch ID signature with operation `approve-change-set`, in addition to every run approval.
+
 ## When the integration target moves
 
 With [moved-target checks](moved-target.md), the proof stays tied to the **approved revision**.
