@@ -20,6 +20,7 @@ import {
   PageLoadError,
   pageEvery,
   RunLink,
+  sentences,
   timeText,
 } from "./common";
 import s from "./team.module.css";
@@ -247,20 +248,18 @@ function Actions({ actions }: { actions: List<Action> }) {
               <Answer action={action} />
             </div>
             {action.condition ? <p>{action.condition}</p> : null}
-            <p className={s.small}>
-              {action.why} {action.decided_by.kind.sentence}
-              {action.decided_by.key ? (
-                <>
-                  : <code>{action.decided_by.key}</code>
-                  {action.decided_by.file ? (
-                    <>
-                      {" "}
-                      in <code>{action.decided_by.file}</code>
-                    </>
-                  ) : null}
-                </>
-              ) : null}
-            </p>
+            <p className={s.small}>{sentences(action.why, action.decided_by.kind.sentence)}</p>
+            {action.decided_by.key ? (
+              <p className={s.small}>
+                <code>{action.decided_by.key}</code>
+                {action.decided_by.file ? (
+                  <>
+                    {" "}
+                    in <code>{action.decided_by.file}</code>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
             {action.wins ? <p className={s.small}>{action.wins}</p> : null}
           </li>
         ))}
