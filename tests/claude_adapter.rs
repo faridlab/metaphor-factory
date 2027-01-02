@@ -7,6 +7,8 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+mod live;
+
 #[test]
 fn claude_2_1_358_reports_usage_even_without_a_structured_review() -> anyhow::Result<()> {
     let mut adapter = Claude::default();
@@ -137,6 +139,7 @@ fn parses_a_structured_finding_and_rejects_unknown_severity() -> anyhow::Result<
 #[test]
 #[ignore = "requires authenticated Claude Code and network access"]
 fn claude_can_review_a_synthetic_revision_and_handoff() -> anyhow::Result<()> {
+    live::requested("claude_can_review_a_synthetic_revision_and_handoff")?;
     let fixture = tempfile::tempdir()?;
     let source = fixture.path().join("answer.txt");
     fs::write(&source, "three\n")?;
