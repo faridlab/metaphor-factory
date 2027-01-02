@@ -161,6 +161,9 @@ impl Store {
             .as_str()
             .context("missing review base")?;
         let mut policy = load(source, base, inputs.get("route"))?;
+        policy.bind_workspace(crate::workspace_rules::Bound::saved(
+            inputs.get(crate::workspace_rules::KEY),
+        )?)?;
         policy.bind_account(&crate::spaces::Account::for_run(self, run)?)?;
         ensure!(
             inputs["scenario digest"] == json!(policy.scenario_digest())
@@ -196,7 +199,7 @@ pub(crate) struct Proof {
     outcome: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    merged: bool,
+    pub(super) merged: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     target_moved_since: bool,
     #[serde(skip)]
@@ -296,7 +299,13 @@ fn publish(
             issue: approved.issue,
             recheck: Some(proof),
         }
-        .save(artifacts)?
+        .save(
+            artifacts,
+            store,
+            approved.contracts.as_ref(),
+            policy.mode,
+            options.change_set,
+        )?
     } else {
         store.deliver(
             run,
@@ -585,6 +594,25 @@ impl Decision {
         checks: &Path,
         scanner: Scanner<'_>,
     ) -> Result<()> {
+        if turn.document.protects_paths() {
+            let names = git_steps::files(
+                root,
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    self.target_revision.as_str(),
+                    head.as_str(),
+                    "--",
+                ],
+            )?;
+            let paths = names
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>();
+            turn.document.check_workspace_paths(&paths)?;
+        }
         let (count, failed) = weekly::recheck(
             turn.store,
             turn.document,
@@ -759,15 +787,17 @@ fn safe_names(names: &[String], scanner: Scanner<'_>) -> Vec<String> {
     names
         .iter()
         .take(50)
-        .map(|name| {
-            let mut clean: String = name.chars().filter(|c| !c.is_control()).collect();
-            if scanner.check("integration detail", &clean).is_err() {
-                return "[redacted]".into();
-            }
-            clean.truncate(clean.floor_char_boundary(200));
-            clean
-        })
+        .map(|name| safe_name(name, scanner))
         .collect()
+}
+
+pub(crate) fn safe_name(name: &str, scanner: Scanner<'_>) -> String {
+    let mut clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    if scanner.check("integration detail", &clean).is_err() {
+        return "[redacted]".into();
+    }
+    clean.truncate(clean.floor_char_boundary(200));
+    clean
 }
 
 const REBUILT: &str = "The patch is the same outside the rebuilt files. In the rebuilt files the same lock entries or lines changed.";

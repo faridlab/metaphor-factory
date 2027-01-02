@@ -49,6 +49,16 @@ impl Round<'_> {
                 .check("implementation prompt", &current.prompt)?;
             let report = self.invoke(adapter, current, step, None)?;
             self.check_owner()?;
+            if policy.protects_paths() {
+                let status =
+                    crate::git::status(self.checkout.path()).map_err(WorktreeError::from)?;
+                let changed = status
+                    .split_terminator('\0')
+                    .filter_map(|entry| entry.get(3..))
+                    .map(std::path::PathBuf::from)
+                    .collect::<Vec<_>>();
+                policy.check_workspace_paths(&changed)?;
+            }
             if policy.document.remediation.gate_attempts == 0 {
                 return Ok(report);
             }
@@ -61,6 +71,7 @@ impl Round<'_> {
                     Err(WorktreeError::OutOfScope(path))
                         if !permitted(std::slice::from_ref(&path)) =>
                     {
+                        policy.check_workspace_paths(std::slice::from_ref(&path))?;
                         return Err(WorkflowError::GateHeld(format!(
                             "{}{}",
                             crate::stop_reason::gate::SENSITIVE,

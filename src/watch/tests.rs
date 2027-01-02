@@ -198,12 +198,17 @@ fn incident_template_does_not_change_policy_prompts_or_arguments() -> anyhow::Re
     use crate::prompts;
     use crate::provider::{Adapter, Request, Role};
     use std::path::Path;
+    let pinned: prompts::Catalogue = serde_json::from_value(json!({}))?;
     for rewrite in [true, false] {
+        let specs = prompts::templates(rewrite);
+        assert_eq!(json!(prompts::DEFAULT.identities(specs)), json!([]));
         assert!(
-            prompts::templates(rewrite)
+            pinned
+                .identities(specs)
                 .iter()
-                .all(|t| t.id != "incident")
+                .all(|identity| identity.id != "incident")
         );
+        assert!(specs.iter().all(|t| t.id != "incident"));
     }
     let registry = crate::registry::Registry::default();
     for (entry, spec) in registry
@@ -220,7 +225,6 @@ fn incident_template_does_not_change_policy_prompts_or_arguments() -> anyhow::Re
                 Role::Review
             }
         );
-        let pinned: prompts::Catalogue = serde_json::from_value(json!({}))?;
         let render = |catalogue: &prompts::Catalogue| -> anyhow::Result<_> {
             let mut values = vec![
                 ("agent", ""),
@@ -372,5 +376,92 @@ fn estimate_lines_keep_model_markup_literal() -> anyhow::Result<()> {
     assert!(text.contains("Likely cause  a b"));
     assert!(text.contains("Unknown  scope\nUnknown  duration"));
     assert!(text.starts_with(explain::WARNING));
+    Ok(())
+}
+
+#[test]
+fn only_open_failing_readings_count_checks() -> anyhow::Result<()> {
+    let mut state = State::default();
+    let mut reading = Reading::default();
+    reading
+        .passed
+        .extend(["check:api".to_owned(), "network".to_owned()]);
+    assert_eq!(
+        json!(reading),
+        json!({"health":"healthy","failures":{},"unknown":[]})
+    );
+    reading.missing("check:cache");
+    reading.missing("alerts");
+    reading.fail("error_rate", json!(true));
+    for at in [0, 3, 4] {
+        assert!(state.observe(at, &reading, TIMES).is_none());
+    }
+    for (at, health) in [(5, Healthy), (6, Unknown)] {
+        reading.health = health;
+        assert!(state.observe(at, &reading, TIMES).is_none());
+    }
+    let mut saved = json!(state);
+    let checks = &saved["incident"]["checks"];
+    assert_eq!(
+        checks["check:api"],
+        json!({"first":3,"last":4,"passed":2,"unknown":0})
+    );
+    assert_eq!(checks["network"], checks["check:api"]);
+    assert_eq!(
+        checks["check:cache"],
+        json!({"first":3,"last":null,"passed":0,"unknown":2})
+    );
+    assert!(checks.get("alerts").is_none());
+    saved["incident"].as_object_mut().unwrap().remove("checks");
+    let mut old: State = serde_json::from_value(saved.clone())?;
+    assert_eq!(json!(old), saved);
+    sample(&mut old, 7, Failing);
+    assert_eq!(json!(old)["incident"]["checks"], json!({}));
+    Ok(())
+}
+
+#[test]
+fn claims_use_the_same_filter_and_do_not_change_the_comment() -> anyhow::Result<()> {
+    let quote = "λ".repeat(48);
+    let sources = BTreeMap::from([("logs".into(), quote.clone())]);
+    let mut reply = json!({"impact":"Errors","likely_cause":"Timeout","confidence":"low",
+        "unknowns":["scope"],"first_step":{"kind":"keep_watching","text":"Check again"},"evidence":[]});
+    let original = reply.to_string();
+    assert_eq!(
+        explain::validate(&original, &sources)?.to_string(),
+        original
+    );
+    let comment = explain::comment(&reply)?;
+    let claim =
+        json!({"cause":"Timeout","supports":[quote],"contradicts":["see https://example.invalid"]});
+    reply["causes"] = json!([claim]);
+    let safe = explain::validate(&reply.to_string(), &sources)?;
+    assert_eq!(
+        safe["causes"][0]["supports"][0],
+        "[quoted evidence removed]"
+    );
+    assert!(!safe.to_string().contains("https"));
+    assert_eq!(explain::comment(&safe)?, comment);
+    for (key, value) in [
+        ("confirmed", json!(true)),
+        ("cause", json!("")),
+        ("cause", json!("a".repeat(301))),
+        ("supports", json!(vec!["ok"; 5])),
+        ("contradicts", json!(vec!["ok"; 5])),
+        ("contradicts", json!(["λ".repeat(151)])),
+        ("supports", json!(["bad\nline"])),
+        ("cause", json!("Authorization: Bearer abc12345678")),
+    ] {
+        let mut bad = reply.clone();
+        bad["causes"][0][key] = value;
+        assert!(
+            explain::validate(&bad.to_string(), &sources).is_err(),
+            "{key}"
+        );
+    }
+    for bad in [json!([]), json!(vec![claim; 6]), json!(null)] {
+        reply["causes"] = bad;
+        assert!(explain::validate(&reply.to_string(), &sources).is_err());
+    }
     Ok(())
 }

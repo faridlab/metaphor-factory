@@ -108,8 +108,58 @@ impl SignIn {
     }
 }
 
+#[derive(Args)]
+pub(super) struct Connect {
+    from: String,
+    to: String,
+    #[arg(long)]
+    reason: String,
+    /// File or directory in the used repository. Repeat to replace the whole list.
+    #[arg(long, value_name = "PATH")]
+    contract: Vec<String>,
+    #[arg(long)]
+    share_memory: bool,
+    #[arg(long)]
+    share_sign_in: bool,
+    #[arg(long)]
+    operator: Option<String>,
+}
+
+impl Connect {
+    fn apply(self, config: &Config, store: &Store, out: impl Write) -> Result<()> {
+        let terms = spaces::Terms {
+            reason: Some(&self.reason),
+            share_memory: self.share_memory,
+            share_sign_in: self.share_sign_in,
+            contracts: &self.contract,
+        };
+        let missing = spaces::connect(
+            store,
+            &self.from,
+            &self.to,
+            terms,
+            &operator_name(self.operator)?,
+        )?;
+        let (workspace, name) = self
+            .from
+            .split_once('/')
+            .context("expected WORKSPACE/SPACE")?;
+        show_connection(
+            config,
+            workspace,
+            self.share_sign_in.then_some(name),
+            (!self.contract.is_empty()).then_some(missing.as_slice()),
+            out,
+        )
+    }
+}
+
 #[derive(Subcommand)]
 pub(super) enum Space {
+    /// Show the workspace and repository rules for this space.
+    Rules {
+        key: String,
+    },
     Detect {
         path: PathBuf,
     },
@@ -137,15 +187,16 @@ pub(super) enum Space {
         operator: Option<String>,
     },
     SignIn(SignIn),
-    Connect {
-        from: String,
-        to: String,
+    Connect(Connect),
+    /// List open contract warnings across workspaces.
+    Warnings {
+        /// Include acknowledged warnings.
         #[arg(long)]
-        reason: String,
-        #[arg(long)]
-        share_memory: bool,
-        #[arg(long)]
-        share_sign_in: bool,
+        all: bool,
+    },
+    /// Mark one contract warning as seen.
+    Acknowledge {
+        id: i64,
         #[arg(long)]
         operator: Option<String>,
     },
@@ -158,8 +209,10 @@ pub(super) enum Space {
 }
 
 fn overview(config: &Config) -> Result<spaces::Overview> {
-    let store = spaces::read(&config.database_path())?
-        .map(|s| s.with_workspace_limits(config.workspace_limits.clone()));
+    let store = spaces::read(&config.database_path())?.map(|s| {
+        s.with_workspace_limits(config.workspace_limits.clone())
+            .with_workspace_rules(&config.workspace_rules)
+    });
     let mut view = spaces::overview(
         store.as_ref(),
         spaces::Sources {
@@ -170,36 +223,47 @@ fn overview(config: &Config) -> Result<spaces::Overview> {
     )?;
     if store.is_none() {
         view.unknown_limits = config.workspace_limits.keys().cloned().collect();
+        view.unknown_rules = config.workspace_rules.keys().cloned().collect();
+    }
+    if !config.workspace_rules.is_empty() {
+        view.separation.rules = "inherited_from_workspace";
     }
     Ok(view)
 }
 
 fn show_workspace(config: &Config, name: &str, out: impl Write) -> Result<()> {
-    show_connection(config, name, None, out)
+    show_connection(config, name, None, None, out)
 }
 
 fn show_connection(
     config: &Config,
     name: &str,
     shared: Option<&str>,
+    missing: Option<&[String]>,
     out: impl Write,
 ) -> Result<()> {
-    let group = overview(config)?
+    let mut group = overview(config)?
         .workspaces
         .into_iter()
         .find(|w| w.name == name)
         .context("unknown workspace")?;
+    group.rules = config.rules_summary(name);
+    if shared.is_none() && missing.is_none() {
+        return write_json(out, &group);
+    }
+    let mut result = serde_json::to_value(&group)?;
+    if let Some(paths) = missing {
+        result["contracts_not_found"] = json!(paths);
+    }
     if let Some(space) = shared {
         let source = group
             .spaces
             .iter()
             .find(|s| s.name == space)
             .context("unknown space")?;
-        let mut result = serde_json::to_value(&group)?;
         result["sign_in_setup"] = source.sign_in.setup();
-        return write_json(out, &result);
     }
-    write_json(out, &group)
+    write_json(out, &result)
 }
 
 pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<()> {
@@ -210,7 +274,13 @@ pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<
         Command::Space { action } => return space_command(action, config, out),
     };
     match action {
-        Workspace::List => write_json(out, &overview(config)?),
+        Workspace::List => {
+            let mut view = overview(config)?;
+            for group in &mut view.workspaces {
+                group.rules = config.rules_summary(&group.name);
+            }
+            write_json(out, &view)
+        }
         Workspace::Show { name } => show_workspace(config, &name, out),
         Workspace::Add {
             name,
@@ -227,7 +297,9 @@ pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<
             show_workspace(config, &name, out)
         }
         Workspace::Remove { name, operator } => {
-            let store = open()?.with_workspace_limits(config.workspace_limits.clone());
+            let store = open()?
+                .with_workspace_limits(config.workspace_limits.clone())
+                .with_workspace_rules(&config.workspace_rules);
             spaces::remove_workspace(&store, &name, &operator_name(operator)?)?;
             write_json(out, &json!({"action":"workspace-remove"}))
         }
@@ -258,6 +330,7 @@ fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> 
                 .collect::<Vec<_>>();
             return write_json(out, &rows);
         }
+        Space::Rules { key } => return config.show_space_rules(&key, out),
         Space::Show { key } => key,
         Space::Detect { path } => {
             return write_json(out, &detect(config, &registrations()?, &path, None, None)?);
@@ -304,34 +377,21 @@ fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> 
             let result = removal_notice(config, &key, retained);
             return write_json(out, &result);
         }
-        Space::Connect {
-            from,
-            to,
-            reason,
-            share_memory,
-            share_sign_in,
-            operator,
-        } => {
-            spaces::connect(
-                &open()?,
-                &from,
-                &to,
-                Some(&reason),
-                share_memory,
-                share_sign_in,
-                &operator_name(operator)?,
-            )?;
-            let (workspace, name) = from.split_once('/').context("expected WORKSPACE/SPACE")?;
-            return show_connection(config, workspace, share_sign_in.then_some(name), out);
+        Space::Connect(args) => return args.apply(config, &open()?, out),
+        Space::Warnings { all } => {
+            let store = spaces::read(&config.database_path())?;
+            return write_json(out, &spaces::warnings(store.as_ref(), all)?);
+        }
+        Space::Acknowledge { id, operator } => {
+            let warning = spaces::acknowledge(&open()?, id, &operator_name(operator)?)?;
+            return write_json(out, &warning);
         }
         Space::Disconnect { from, to, operator } => {
             spaces::connect(
                 &open()?,
                 &from,
                 &to,
-                None,
-                false,
-                false,
+                spaces::Terms::default(),
                 &operator_name(operator)?,
             )?;
             return write_json(out, &json!({"action":"space-disconnect"}));

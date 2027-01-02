@@ -535,3 +535,6 @@ fn workspace_usage_requirements_apply_before_generic_provider_checks() -> Result
     assert_eq!(case.audit()?["attempts"], json!([]));
     Ok(())
 }
+
+#[path = "workspace_rules.rs"]
+mod workspace_rules;

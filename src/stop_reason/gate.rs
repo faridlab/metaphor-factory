@@ -13,6 +13,7 @@ pub(crate) const REVERTED: &str = "repair reverted the entire task";
 pub(crate) const CHAOS: &str = "required chaos gate missing or skipped: ";
 pub(crate) const PROTECTED: &str = "protected test, check or policy changed: ";
 pub(crate) const CHECK: &str = "protected check or policy changed: ";
+pub(crate) const WORKSPACE: &str = "workspace protected path: ";
 pub(crate) const SENSITIVE: &str = "unexpected sensitive path: ";
 
 const OWN: &str = "repair_own_file: ";
@@ -142,6 +143,12 @@ fn named(name: &str, suffix: &str) -> Reason {
 }
 
 pub(super) fn summary(message: &str, policy: Option<&Policy>) -> Reason {
+    if let Some(path) = message.strip_prefix(WORKSPACE) {
+        return Reason::fixed(
+            "workspace_protected",
+            &format!("The workspace protects this path: {path}."),
+        );
+    }
     if message.starts_with("Hotfix refused at ")
         || message.starts_with("The version was not raised to ")
     {

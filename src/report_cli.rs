@@ -208,6 +208,7 @@ fn create_issues(store: &Store, id: RunId, stdout: impl Write) -> Result<()> {
 
 fn advance(store: &Store, id: RunId, path: &std::path::Path, config: &Config) -> Result<()> {
     let mut policy = Policy::decode_with_workflows(&read_input(path)?, &config.workflows)?;
+    policy.bind_workspace(store.report_rules(id)?)?;
     let [author, critic] = policy.resolve_with_agents(&config.providers, &config.agents)?;
     let task = store.run(id)?.task;
     let target = approval_target(store, id)?;
@@ -297,6 +298,7 @@ fn recheck(
     policy: &std::path::Path,
 ) -> Result<serde_json::Value> {
     let mut policy = Policy::decode_with_workflows(&read_input(policy)?, &config.workflows)?;
+    policy.bind_workspace(store.report_rules(id)?)?;
     let [_, review] = policy.resolve_with_agents(&config.providers, &config.agents)?;
     let cancel = execution::cancellation(true)?;
     let checker = config.checker(&cancel);

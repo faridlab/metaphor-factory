@@ -7,7 +7,7 @@ use crate::{
     workflow::weekly::deploy::receipts::{hotfix_receipt, production_restored},
 };
 
-const EARLY: &str =
+pub(crate) const EARLY: &str =
     "The service had already recovered before the hotfix. Recovery does not prove the fix.";
 
 pub(super) fn measurement(
@@ -688,6 +688,7 @@ mod tests {
         assert_eq!(outcome(now)?.0, "measuring");
         let (stage, reason, _) = outcome(now - 70)?;
         assert_eq!(stage, "restored");
+        assert!(reason.starts_with(EARLY));
         assert!(reason.contains("already recovered") && reason.contains("not prove"));
         db.execute(
             "UPDATE watch_targets SET state=json_set(state,'$.at',?1)",

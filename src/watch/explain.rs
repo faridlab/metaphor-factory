@@ -28,6 +28,16 @@ struct Estimate {
     unknowns: Vec<String>,
     first_step: Step,
     evidence: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    causes: Option<Vec<Claim>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    cause: String,
+    supports: Vec<String>,
+    contradicts: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -123,16 +133,34 @@ pub(super) fn validate(text: &str, sources: &Sources) -> Result<Value> {
             && result.evidence.len() <= sources.len(),
         "invalid estimate"
     );
-    for field in [
+    if let Some(claims) = &result.causes {
+        ensure!(
+            (1..=5).contains(&claims.len())
+                && claims
+                    .iter()
+                    .all(|claim| claim.supports.len() <= 4 && claim.contradicts.len() <= 4),
+            "invalid causes"
+        );
+    }
+    let claims = result.causes.iter_mut().flatten().flat_map(|claim| {
+        std::iter::once(&mut claim.cause)
+            .chain(&mut claim.supports)
+            .chain(&mut claim.contradicts)
+    });
+    for (field, limit) in [
         &mut result.impact,
         &mut result.likely_cause,
         &mut result.first_step.text,
     ]
     .into_iter()
     .chain(&mut result.unknowns)
+    .map(|field| (field, 600))
+    .chain(claims.map(|field| (field, 300)))
     {
         ensure!(
-            !field.trim().is_empty() && field.len() <= 600 && !field.chars().any(char::is_control),
+            !field.trim().is_empty()
+                && field.len() <= limit
+                && !field.chars().any(char::is_control),
             "invalid field"
         );
         scanner.check("estimate field", field)?;
@@ -141,7 +169,7 @@ pub(super) fn validate(text: &str, sources: &Sources) -> Result<Value> {
             "[quoted evidence removed]".clone_into(field);
         } else {
             ensure!(
-                safe.len() <= 600 && !safe.trim().is_empty(),
+                safe.len() <= limit && !safe.trim().is_empty(),
                 "invalid redaction"
             );
             *field = safe;
@@ -285,7 +313,7 @@ impl Call<'_> {
                     id: prompts::INCIDENT.id.into(),
                     role: prompts::INCIDENT.role,
                     version: crate::context::PROMPT_VERSION.into(),
-                    sha256: prompts::digest(include_bytes!("../../prompts/incident.v2.txt")),
+                    sha256: prompts::digest(include_bytes!("../../prompts/incident.v3.txt")),
                 }],
                 round: None,
                 kind: AttemptKind::Report,

@@ -1,5 +1,6 @@
 //! Recorded operational facts. Do not start a worker or read private evidence.
 use super::{Controls, Plan, Store, approval, clock, hash, message, rules};
+use crate::watch::causes::{self, Facts};
 use crate::{
     notify::facts::{self, Kind},
     store::{HOTFIX_VERSION, RECOVERY_VERSION, WATCH_VERSION, schema_version},
@@ -52,26 +53,27 @@ fn notices(db: &Connection) -> Result<Value> {
     Ok(result)
 }
 
-fn fixes(db: &Connection) -> Result<Value> {
+fn fixes(db: &Connection, incident: Option<i64>) -> Result<Value> {
     let mut result = json!({});
     let mut query = db.prepare(
-        "WITH latest AS (SELECT incident,max(run) root FROM hotfixes GROUP BY incident),
+        "WITH latest AS (SELECT incident,max(run) root FROM hotfixes WHERE ?1 IS NULL OR incident=?1 GROUP BY incident),
     runs_now AS (SELECT root,max(id) id FROM hotfix_runs GROUP BY root)
     SELECT h.incident,r.id,r.tracker,r.issue,h.followup,e.stage,e.at,
     CASE WHEN e.stage='deploying' THEN (
-      SELECT CASE WHEN json_valid(g.statement) THEN json_extract(g.statement,'$.proof.details.method') END
+      SELECT CASE WHEN json_valid(g.statement) THEN CAST(json_extract(g.statement,'$.proof.details.method') AS TEXT) END
       FROM hotfix_grants g WHERE g.run=h.run AND g.statement IS NOT NULL
       AND CASE WHEN json_valid(g.statement) THEN json_extract(g.statement,'$.approval.at_ms')/1000<=e.at END
-      ORDER BY g.id DESC LIMIT 1) END
+      ORDER BY g.id DESC LIMIT 1) END,
+    h.cancelled IS NULL AND h.completed IS NULL, instr(e.reason,?2)=1
     FROM hotfixes h JOIN latest l ON h.run=l.root JOIN runs_now x ON x.root=h.run
     JOIN runs r ON r.id=x.id LEFT JOIN hotfix_events e ON e.run=h.run ORDER BY e.id DESC",
     )?;
-    let mut rows = query.query([])?;
+    let mut rows = query.query((incident, crate::hotfix::stage::EARLY))?;
     while let Some(row) = rows.next()? {
         let item = &mut result[row.get::<_, i64>(0)?.to_string()];
         if item.is_null() {
             *item = json!({"run":row.get::<_,i64>(1)?,"tracker":row.get::<_,String>(2)?,"issue":row.get::<_,u32>(3)?,
-        "followup":row.get::<_,Option<String>>(4)?,"events":[]});
+        "followup":row.get::<_,Option<String>>(4)?,"active":row.get::<_,bool>(8)?,"events":[]});
         }
         if let Some(stage) = row.get::<_, Option<String>>(5)?
             && let Some(events) = item["events"].as_array_mut()
@@ -81,19 +83,20 @@ fn fixes(db: &Connection) -> Result<Value> {
                 Some("terminal") => Some("Typed confirmation"),
                 _ => None,
             };
-            events.push(json!({"stage":stage,"at":row.get::<_,i64>(6)?,"method":method}));
+            events.push(json!({"stage":stage,"at":row.get::<_,i64>(6)?,"method":method,"early":row.get::<_,bool>(9)?}));
         }
     }
     Ok(result)
 }
 
-fn steps(db: &Connection) -> Result<Value> {
+fn steps(db: &Connection, incident: Option<i64>) -> Result<Value> {
     let mut result = json!({});
     let mut query=db.prepare("WITH times AS (SELECT incident,max(at) FILTER(WHERE state='proposed') prepared,
-    max(at) FILTER(WHERE state='approved') approved FROM recovery_events GROUP BY incident)
-    SELECT r.incident,r.state,r.reason,r.digest,r.plan,r.rule,r.approval,r.started,r.finished,t.prepared,t.approved,i.target,i.production
-    FROM recoveries r JOIN incidents i ON i.id=r.incident LEFT JOIN times t ON t.incident=r.incident")?;
-    let mut rows = query.query([])?;
+    max(at) FILTER(WHERE state='approved') approved,max(at) outcome_at FROM recovery_events WHERE ?1 IS NULL OR incident=?1 GROUP BY incident)
+    SELECT r.incident,r.state,r.reason,r.digest,r.plan,r.rule,r.approval,r.started,r.finished,t.prepared,t.approved,i.target,i.production,r.deadline,r.returns,t.outcome_at
+    FROM recoveries r JOIN incidents i ON i.id=r.incident LEFT JOIN times t ON t.incident=r.incident
+    WHERE ?1 IS NULL OR r.incident=?1")?;
+    let mut rows = query.query([incident])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
         let reason: String = r.get(2)?;
@@ -133,25 +136,65 @@ fn steps(db: &Connection) -> Result<Value> {
         result[id.to_string()] = json!({"state":r.get::<_,String>(1)?,"reason":if known{reason.as_str()}else{"unknown"},
         "message":message(&reason),"digest":digest,"damaged":raw.is_some() && plan.is_none(),"plan":plan,
         "authority":authority,"started":r.get::<_,Option<i64>>(7)?,"finished":r.get::<_,Option<i64>>(8)?,
+        "deadline":r.get::<_,Option<i64>>(13)?,"returns":r.get::<_,i64>(14)?,"outcome_at":r.get::<_,Option<i64>>(15)?,
         "prepared":r.get::<_,Option<i64>>(9)?,"approved":approved});
     }
     Ok(result)
 }
 
-fn incidents(db: &Connection) -> Result<Vec<Value>> {
+pub(crate) fn action_records(
+    db: &Connection,
+    version: u32,
+    incident: Option<i64>,
+) -> Result<Value> {
+    let mut data = json!({});
+    if version >= RECOVERY_VERSION {
+        data["steps"] = steps(db, incident)?;
+    }
+    if version >= HOTFIX_VERSION {
+        data["fixes"] = fixes(db, incident)?;
+    }
+    Ok(data)
+}
+
+fn incidents(db: &Connection, data: &Value, scope: Option<&str>) -> Result<Vec<Value>> {
     let mut query=db.prepare("WITH recent AS (SELECT *,row_number() OVER(PARTITION BY closed_at IS NULL ORDER BY
     coalesce(closed_at,CASE WHEN json_valid(details) THEN json_extract(details,'$.opened_at') END) DESC,id DESC) pos,
-    count(*) OVER(PARTITION BY closed_at IS NULL) total FROM incidents WHERE closed_at IS NULL OR closed_at>=unixepoch('now','-7 days'))
-    SELECT id,target,production,details,work,closed_at,reason,total FROM recent WHERE pos<=100 ORDER BY pos")?;
-    Ok(query.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"target":r.get::<_,String>(1)?,"production":r.get::<_,bool>(2)?,
-    "details":parse(&r.get::<_,String>(3)?),"work":parse(&r.get::<_,String>(4)?),"closed":r.get::<_,Option<i64>>(5)?,
-    "reason":r.get::<_,Option<String>>(6)?,"total":r.get::<_,u32>(7)?})))?.collect::<rusqlite::Result<_>>()?)
+    count(*) OVER(PARTITION BY closed_at IS NULL) total FROM incidents
+    WHERE (closed_at IS NULL OR closed_at>=unixepoch('now','-7 days'))
+    AND (?1 IS NULL OR target IN (SELECT value FROM json_each(?1))))
+    SELECT id,target,production,details,work,closed_at,reason,total,deployment FROM recent WHERE pos<=100 ORDER BY pos")?;
+    let rows = query.query_map([scope], |r| {
+        let id = r.get::<_, i64>(0)?;
+        let key = id.to_string();
+        let details = parse(&r.get::<_, String>(3)?);
+        let work = parse(&r.get::<_, String>(4)?);
+        let causes = causes::list(&Facts {
+            details: &details,
+            work: &work,
+            deployment: &parse(&r.get::<_, String>(8)?),
+            recovery: &data["steps"][&key],
+            hotfix: &data["fixes"][&key],
+        });
+        Ok(
+            json!({"id":id,"target":r.get::<_,String>(1)?,"production":r.get::<_,bool>(2)?,
+            "details":details,"work":work,"closed":r.get::<_,Option<i64>>(5)?,"causes":causes,
+            "reason":r.get::<_,Option<String>>(6)?,"total":r.get::<_,u32>(7)?}),
+        )
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 impl Store {
+    /// Limit service readings and incident totals to the selected targets.
+    ///
     /// # Errors
     /// Returns an error if the watcher history cannot be read.
-    pub fn production_records(&self, controls: &Controls<'_>) -> Result<Value> {
+    pub fn production_records(
+        &self,
+        controls: &Controls<'_>,
+        targets_in_scope: Option<&[&str]>,
+    ) -> Result<Value> {
         let db = self.connection.unchecked_transaction()?;
         let version = schema_version(&db)?;
         if version < WATCH_VERSION {
@@ -164,20 +207,27 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
+        let scope = targets_in_scope.map(serde_json::to_string).transpose()?;
         let mut targets = json!({});
         let mut query =
-            db.prepare("SELECT name,production,state FROM watch_targets ORDER BY name")?;
-        let mut rows = query.query([])?;
+            db.prepare("SELECT name,production,state FROM watch_targets WHERE ?1 IS NULL OR name IN (SELECT value FROM json_each(?1)) ORDER BY name")?;
+        let mut rows = query.query([scope.as_deref()])?;
         while let Some(r) = rows.next()? {
             let name: String = r.get(0)?;
             targets[&name] = json!({"production":r.get::<_,bool>(1)?,"state":crate::watch::saved_reading(&r.get::<_,String>(2)?)});
         }
         let gaps=db.prepare("SELECT started,ended,count(*) OVER() FROM watch_gaps ORDER BY started DESC LIMIT 100")?
         .query_map([],|r|Ok([r.get::<_,i64>(0)?,r.get(1)?,r.get(2)?]))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut data = json!({"spaces":self.saved_spaces(version)?,"summary":summary,"ready":ready,"now":now,"targets":targets,"gaps":gaps,
-        "notices":notices(&db)?,"incidents":incidents(&db)?});
+        let mut data = action_records(&db, version, None)?;
+        data["incidents"] = json!(incidents(&db, &data, scope.as_deref())?);
+        data["notices"] = notices(&db)?;
+        data["spaces"] = self.saved_spaces(version)?;
+        data["summary"] = json!(summary);
+        data["ready"] = json!(ready);
+        data["now"] = json!(now);
+        data["targets"] = targets;
+        data["gaps"] = json!(gaps);
         if version >= RECOVERY_VERSION {
-            data["steps"] = steps(&db)?;
             for name in controls.deployments.keys() {
                 if let Ok(Some(rule)) = rules::Rule::active(&db, name) {
                     let view = rule.view(controls, now);
@@ -186,9 +236,6 @@ impl Store {
                     }
                 }
             }
-        }
-        if version >= HOTFIX_VERSION {
-            data["fixes"] = fixes(&db)?;
         }
         Ok(data)
     }

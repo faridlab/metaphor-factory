@@ -21,7 +21,14 @@ fn independent_reviews_cover_successive_fast_forwards() -> Result<()> {
     assert_eq!(f.tip()?, f.approved[0]);
     assert_eq!(f.count()?, 0);
     f.no_recheck_refs()?;
+    f.watch_source()?;
     let second = f.integrate("2")?;
+    let warnings = f.cli(&["space", "warnings"])?;
+    assert_eq!(warnings.as_array().unwrap().len(), 1);
+    assert_eq!(warnings[0]["delivery"], "target");
+    assert_eq!(warnings[0]["revision"], f.approved[1]);
+    assert_eq!(warnings[0]["files_total"], 1);
+    assert_eq!(warnings[0]["files"][0]["path"], "src/beta");
     let tip = f.tip()?;
     assert_eq!(second["outcome"], "kept");
     assert_eq!(second["merged"], true);
@@ -57,6 +64,7 @@ fn independent_reviews_cover_successive_fast_forwards() -> Result<()> {
 fn conflict_returns_once_even_if_tracker_was_unavailable() -> Result<()> {
     let f = Fixture::pair("left", "right")?;
     f.integrate("1")?;
+    f.watch_source()?;
     let stop = f.path("stop");
     fs::write(&stop, "")?;
     f.refused("2", "repeat run integrate")?;
@@ -77,6 +85,7 @@ fn conflict_returns_once_even_if_tracker_was_unavailable() -> Result<()> {
             .count(),
         1
     );
+    assert_eq!(f.cli(&["space", "warnings"])?, json!([]));
     f.held("conflict", 0)
 }
 
@@ -268,10 +277,12 @@ fn published_branch_and_pull_request_stay_pinned() -> Result<()> {
 #[test]
 fn missing_local_target_and_already_merged() -> Result<()> {
     let f = Fixture::new("local_branch", Some(json!({})), &["alpha"])?;
+    f.watch_source()?;
     f.refused("1", "local target branch is missing")?;
     let source = f.path("source");
     git(&source, &["branch", "main", &f.approved[0]])?;
     assert_eq!(f.integrate("1")?["outcome"], "already_merged");
+    assert_eq!(f.cli(&["space", "warnings"])?[0]["delivery"], "target");
     assert_eq!(git(&source, &["for-each-ref", "refs/heads/factory/"])?, "");
     assert_eq!(f.count()?, 0);
     assert_eq!(f.tip()?, f.base);
@@ -706,3 +717,31 @@ impl Fixture {
 
 #[path = "moved/shared.rs"]
 mod shared;
+
+impl Fixture {
+    fn watch_source(&self) -> Result<()> {
+        git(self.root.path(), &["clone", "-q", "source", "reader"])?;
+        self.cli(&["workspace", "add", "studio", "--own"])?;
+        for name in ["source", "reader"] {
+            self.cli(&[
+                "space",
+                "add",
+                name,
+                "--workspace",
+                "studio",
+                "--no-tracker",
+            ])?;
+        }
+        self.cli(&[
+            "space",
+            "connect",
+            "studio/reader",
+            "studio/source",
+            "--reason",
+            "reads source",
+            "--contract",
+            "src",
+        ])?;
+        Ok(())
+    }
+}

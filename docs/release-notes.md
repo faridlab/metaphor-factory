@@ -1,5 +1,6 @@
 # Unreleased
 
+- Registered spaces can inherit [workspace rules](workspaces.md#set-workspace-rules). Use `space rules WORKSPACE/SPACE` to see their sources. Factory enforces protected paths, the stricter review threshold and required dependency review. Runs keep their starting rules through resume and integration.
 - `clean` and `clean --apply` now summarize path counts and bytes by action and reason when they list paths.
 - [Review repairs](local-audit.md#review-repairs) can correct tests this run added under the same rules as gate repairs. Bug fix and refactoring runs keep tests locked. Stops identify the repair and file. The full finding stays in `round-N/review-details.json` under the run's artifacts.
 - Factory checks for weaker comparisons and functions moved into tests across rounds. Line and token checks can be fooled, so reviewers see the corrected paths. New files no longer trigger the discarded error hint.

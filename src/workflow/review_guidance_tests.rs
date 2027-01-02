@@ -630,3 +630,120 @@ fn archived_snapshot(dir: &Path, name: &str) -> Result<Value> {
         .expect("incomplete review is archived");
     Ok(serde_json::from_slice(&fs::read(archive.join(name))?)?)
 }
+
+fn workspace_entry(state: &Path, settings: Value) -> Result<crate::workspace_rules::Bound> {
+    let entry: crate::workspace_rules::Entry = serde_json::from_value(settings)?;
+    entry.resolve("studio", &state.join("factory.json"))
+}
+
+#[test]
+fn patch_only_reviewer_gets_only_workspace_guidance() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = state.path();
+    let project = Project::new(root)?;
+    let mut policy = policy(root, None, Some(("disabled", "patch_only")))?;
+    let text = "Keep examples short.";
+    fs::write(root.join("rules.md"), text)?;
+    policy.bind_workspace(Some(workspace_entry(root, json!({"guidance":"rules.md"}))?))?;
+    let prompt = recorded_prompt(&project, root, &policy)?;
+    assert!(prompt.contains(text));
+    assert!(!prompt.contains("Factory refuses changes"));
+    assert!(!prompt.contains(GUIDANCE));
+    assert!(!prompt.contains(CLAUDE_GUIDE));
+    assert!(!prompt.contains(AGENTS_GUIDE));
+    Ok(())
+}
+
+#[test]
+fn review_settings_alone_record_identity_without_prompt_text() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = state.path();
+    let project = Project::new(root)?;
+    let mut effective = policy(root, None, None)?;
+    let build =
+        |p: &Policy| p.implementation_context(&project.source, Path::new("."), "HEAD", TASK, None);
+    let original = build(&effective)?;
+    let rules = workspace_entry(
+        root,
+        json!({"blocking_severity":"nit","dependency_review":true}),
+    )?;
+    let digest = rules.digest.clone();
+    effective.bind_workspace(Some(rules))?;
+    let current = build(&effective)?;
+    assert_eq!(current.snapshot.workspace_rules, Some(digest));
+    assert_eq!(current.snapshot.layer_bytes, original.snapshot.layer_bytes);
+    assert_eq!(
+        current.snapshot.context_hash,
+        original.snapshot.context_hash
+    );
+    assert_eq!(current.prompt, original.prompt);
+    let prompt = recorded_prompt(&project, root, &effective)?;
+    assert!(!prompt.contains("Workspace rules set by the operator"));
+    Ok(())
+}
+
+#[test]
+fn plan_cannot_name_a_workspace_protected_file() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let root = state.path();
+    let project = Project::new(root)?;
+    let mut policy = configured(root, None, None, |doc| {
+        doc["write_paths"] = json!(["answer", "notes"]);
+    })?;
+    policy.bind_workspace(Some(workspace_entry(
+        root,
+        json!({"protected_paths":["ANSWER"]}),
+    )?))?;
+    let input = project.inputs(root, &policy);
+    let context =
+        policy.implementation_context(&project.source, input.scope, "HEAD", TASK, None)?;
+    assert!(context.prompt.contains("Factory refuses changes"));
+    assert!(context.prompt.contains(r#"["ANSWER"]"#));
+    let plan = json!({"approach":"Update answer","files":["answer"],"reused_code":[],
+        "risks":[],"test_plan":["Run checks"],"open_questions":[],"estimated_lines":1});
+    assert!(matches!(
+        TechnicalPlan::checked(&plan.to_string(), &input, &project.source, None, false),
+        Err(WorkflowError::GateHeld(reason)) if reason.starts_with(crate::stop_reason::gate::WORKSPACE)
+    ));
+    Ok(())
+}
+
+#[test]
+fn checkpoint_and_policy_must_agree_on_workspace_rules_in_both_directions() -> Result<()> {
+    for saved in [true, false] {
+        let state = tempfile::tempdir()?;
+        let root = state.path();
+        let project = Project::new(root)?;
+        let store = &project.store;
+        let run = project.run;
+        let plain = policy(root, None, None)?;
+        let mut bound = policy(root, None, None)?;
+        bound.bind_workspace(Some(workspace_entry(
+            root,
+            json!({"blocking_severity":"nit"}),
+        )?))?;
+        let (first, second) = if saved {
+            (&bound, &plain)
+        } else {
+            (&plain, &bound)
+        };
+        let claim = crate::dit::Claim {
+            actor: "fixture".into(),
+            issue_id: "fixture".into(),
+        };
+        store.bind_issue(run, &claim.issue_id)?;
+        resume::start(store, &project.inputs(root, first), &claim, false, None)?;
+        store.set_status(run, RunStatus::Interrupted)?;
+        store.connection.execute(
+            "UPDATE run_checkpoints SET runner=NULL WHERE run_id=?1",
+            [run.get()],
+        )?;
+        assert!(matches!(store.check_workflow(run, second),
+            Err(WorkflowError::Resume(reason)) if reason.contains("workspace rules")));
+        assert!(
+            matches!(resume::check(store, &project.inputs(root, second), RunStatus::Interrupted,true),
+            Err(WorkflowError::Resume(reason)) if reason.contains("workspace rules"))
+        );
+    }
+    Ok(())
+}

@@ -88,6 +88,7 @@ mod steps;
 mod team;
 #[cfg(test)]
 mod team_tests;
+mod workspace;
 pub use resume::{
     lifted::{LimitPlan, LimitStep},
     resume,
@@ -274,6 +275,7 @@ impl PolicyDocument {
 pub(crate) use crate::prompts::digest;
 
 pub struct Policy {
+    workspace_rules: Option<crate::workspace_rules::Bound>,
     choices: Option<fallback::Choices>,
     flow: definition::Program,
     document: PolicyDocument,
@@ -418,6 +420,7 @@ impl Policy {
 
     fn bound(bytes: &[u8], document: PolicyDocument, flow: definition::Program) -> Self {
         let mut policy = Self {
+            workspace_rules: None,
             choices: None,
             flow,
             document,
@@ -810,6 +813,7 @@ impl Policy {
             &self.document.write_paths,
             self.document.timeout_seconds,
             crate::plan::Implementation {
+                workspace_rules: self.workspace_rules.as_ref(),
                 flow: &self.flow,
                 blocking_severity: (!self.is_report())
                     .then_some(self.document.review.blocking_severity),

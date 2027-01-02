@@ -60,6 +60,10 @@ const PROVIDER: Summary = (
     "provider",
     "The provider could not complete the requested operation.",
 );
+const WORKSPACE_LIMIT: Summary = (
+    "input",
+    "The combined prompt including workspace rules exceeds 256 KiB.",
+);
 const GATE: Summary = ("gate", "A mandatory quality gate did not pass.");
 const TRACKER: Summary = ("tracker", "Factory could not complete the tracker update.");
 
@@ -131,7 +135,12 @@ impl Reason {
     }
 
     fn review(message: &str) -> Summary {
-        if message.starts_with(crate::workflow::fallback::NO_REVIEWER) {
+        if message.ends_with(" including workspace rules") {
+            (
+                "review",
+                "The review prompt including workspace rules exceeds 256 KiB.",
+            )
+        } else if message.starts_with(crate::workflow::fallback::NO_REVIEWER) {
             (
                 "review_independence",
                 "No approved reviewer is independent of all implementers.",
@@ -241,6 +250,7 @@ impl Reason {
                 ("plan", "Factory could not validate the technical plan.")
             }
             E::NotReproduced(_) => ("not_reproduced", "Factory could not reproduce the fault."),
+            E::Context(crate::context::ContextError::WorkspaceLimit) => WORKSPACE_LIMIT,
             E::MissingCriteria | E::CriterionLink | E::Context(_) | E::Input => (
                 "input",
                 "Factory could not validate the task, context or acceptance criteria.",

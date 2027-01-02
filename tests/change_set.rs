@@ -15,7 +15,7 @@ const PROJECTS: [&str; 3] = ["library", "service", "website"];
 #[test]
 fn tests_exact_copies_and_resumes_after_rejected_second_push() -> Result<()> {
     let f = Fixture::new()?;
-    let revisions = f.review()?;
+    let revisions = f.review_with_workspace_rules()?;
     let view = f.approve()?;
     let (digest, data): (String, String) =
         f.db()?
@@ -629,6 +629,27 @@ impl Fixture {
         self.cli(&["changeset", "attach", "update", name, "--run", id])?;
         Ok(result["tested_revision"].as_str().unwrap().to_owned())
     }
+    fn review_with_workspace_rules(&self) -> Result<Vec<String>> {
+        self.cli(&["workspace", "add", "studio", "--own"])?;
+        self.cli(&[
+            "space",
+            "add",
+            "workspace/library",
+            "--workspace",
+            "studio",
+            "--no-tracker",
+        ])?;
+        let original = self.json("factory.json")?;
+        let mut config = original.clone();
+        config["workspace_rules"] = json!({"studio":{"protected_paths":["deploy"]}});
+        self.save("factory.json", &config)?;
+        let revisions = self.review()?;
+        self.save("factory.json", &original)?;
+        let audit = self.cli(&["run", "audit", "1"])?;
+        assert_eq!(audit["workspace_rules"]["current"], "removed");
+        Ok(revisions)
+    }
+
     fn review(&self) -> Result<Vec<String>> {
         self.cli(&["changeset", "define", "set.json"])?;
         PROJECTS
@@ -818,3 +839,48 @@ print(json.dumps(dict(type='item.completed',item=dict(type='agent_message',text=
 PY
 echo '{"type":"turn.completed"}'
 "#;
+
+#[test]
+fn merged_step_recovers_warning_after_recording_failed() -> Result<()> {
+    let f = Fixture::new()?;
+    let revisions = f.review_with_workspace_rules()?;
+    f.cli(&[
+        "space",
+        "add",
+        "workspace/service",
+        "--workspace",
+        "studio",
+        "--no-tracker",
+    ])?;
+    f.cli(&[
+        "space",
+        "connect",
+        "studio/service",
+        "studio/library",
+        "--reason",
+        "reads value",
+        "--contract",
+        "src",
+    ])?;
+    f.approve()?;
+    f.db()?.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON contract_warnings BEGIN SELECT RAISE(ABORT,'unavailable'); END;")?;
+    let report = f.failed_integration()?;
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("changeset integrate")
+    );
+    assert_eq!(f.tip("library")?, revisions[0]);
+    assert!(!f.path("state/artifacts/run-1/integration.json").exists());
+    assert_eq!(f.cli(&["space", "warnings"])?, json!([]));
+    f.db()?.execute_batch("DROP TRIGGER interrupt")?;
+    f.integrate()?;
+    assert_eq!(f.tip("library")?, revisions[0]);
+    let rows = f.cli(&["space", "warnings"])?;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["delivery"], "target");
+    assert_eq!(rows[0]["space"], "service");
+    assert_eq!(rows[0]["revision"], revisions[0]);
+    Ok(())
+}

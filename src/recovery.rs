@@ -25,6 +25,7 @@ use anyhow::{Context, Result, ensure};
 pub(crate) use database::retire;
 use database::{Observation, Row};
 pub(crate) use reasons::message;
+pub(crate) use recorded::action_records;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

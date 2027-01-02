@@ -16,6 +16,7 @@ metaphor-factory space add ./notes --workspace own --tracker personal
 metaphor-factory workspace list
 metaphor-factory space list --workspace studio
 metaphor-factory space show studio/shop
+metaphor-factory space rules studio/shop
 ```
 
 Detection reads the canonical Git root, existing targets, nearby `metaphor.yaml` files and the DIT workspace list. It proposes the folder name and, when neighboring spaces point to just one workspace, that workspace. A tracker at the checkout wins. Otherwise a single tracker in the same Metaphor folder is selected. Check `missing`, `problems` and the choices before adding. Detection and listing leave an absent state directory or an older database alone.
@@ -34,7 +35,7 @@ metaphor-factory workspace show studio
 metaphor-factory space connect studio/shop studio/api --reason "Shop calls the catalog API" --share-memory
 ```
 
-The first space uses the second. Repeating the command replaces the reason and both sharing permissions. Repeat each flag you want to keep. A link can only join spaces in one workspace. Review the [solution sharing settings](solutions.md) before allowing memory in either direction.
+The first space uses the second. Repeating the command replaces the reason, both sharing permissions and the entire contract list. Repeat each flag and path you want to keep. A link can only join spaces in one workspace. Review the [solution sharing settings](solutions.md) before allowing memory in either direction.
 
 Select a project for each run using the target shown by Factory. If the spaces belong to different workspaces or use different sign-in folders, first [choose sign-ins](#choose-sign-ins), configure an [isolated worker](continuation.md#isolated-workers) and use a compatible policy. The example assumes the registration returned run ID 1.
 
@@ -46,6 +47,26 @@ metaphor-factory run execute 1 --workspace studio --project shop --environment l
 
 A new enqueue must pass the same checks. An existing queue entry held as `isolation_required` remains eligible for the next worker pass. Correct the worker configuration or sandbox permissions and repeat `metaphor-factory queue work`. A watching worker checks registrations on each selection. Restart it to reload changed configuration. Changed approved inputs still require the usual queue input checks.
 
+## Contract warnings
+
+The shop uses the catalog API. To warn the shop when the API changes, name files or folders in the API repository.
+
+```sh
+metaphor-factory space connect studio/shop studio/api --reason "Shop calls the catalog API" \
+  --contract schema/catalog.json --contract public/types
+metaphor-factory space warnings
+metaphor-factory space acknowledge 1 --operator owner
+metaphor-factory space warnings --all
+```
+
+Use up to 50 repository-relative paths of at most 300 bytes each. Separate components with `/`. Avoid empty components, `.`, `..` and control characters. Factory ignores case and removes duplicates. It lists paths missing at HEAD in `contracts_not_found`. Check the spelling. A future file can still match.
+
+Only changes delivered through Factory count. On the first delivery of an approved change in `studio/api`, Factory warns `studio/shop` once if any file matches. A folder covers all its descendants. Both names of a rename count. A pull request triggers the warning when it opens. Merging it adds no second warning. Changes in the shop do not warn the API. Warnings stay within the workspace and never start, queue, hold or change work.
+
+`workspace show` and `workspace list` show the paths in `connections[].contracts` and open warnings in `contract_warnings`. Empty fields are omitted. `space warnings` lists open warnings across workspaces, even after disconnection or removal. A move keeps the warning. If the original workspace or dependent space is gone, `registered` is false.
+
+Use the warning ID with `space acknowledge`. Only acknowledgement closes it. Use `--all` to see the first operator and time. The optional `later_run_id` identifies the newest run in the dependent space that started after the warning, passed the checks required for approval and is awaiting approval or approved. It does not prove that the run tested the changed contract.
+
 ## What is separated and what is not
 
 - **Code.** Factory rejects nested checkouts and shared Git storage across workspaces. A registered run requires an unattended worker when another space belongs to a different workspace or uses a different sign-in folder, even within one workspace. A broken folder reference still counts. A machine selection and an unset space both count as having no folder. A connection that shares the same folder does not by itself require a worker. Gates run offline with only the worktree mounted. Before dispatch, Factory tests the Codex implementer's permission profile, including a private read probe against Git HEAD in every other existing registered checkout. This checks specific files on this machine. For confined runs, Factory refuses `--with-metaphor-brief`, Codex review, planning and report roles, unverified generic command isolation, host tool servers and decision sources overlapping another workspace. Decision sources must also stay outside registered sign-in folders and cannot contain them. Claude limits file tools through its own `--restricted` option. Factory checks availability of the option and relies on Claude to enforce it.
@@ -53,7 +74,7 @@ A new enqueue must pass the same checks. An existing queue entry held as `isolat
 - **Memory.** Cross-project solution suggestions require both the existing operator permissions and an explicit memory connection if either checkout is registered. Disconnecting revokes that connection for future dispatches. A connection grants no filesystem access.
 - **Sign-ins.** Factory selects a provider home by checkout. The sandbox test also checks markers in private sign-in directories, including the current one, and existing machine provider homes.
 - **Trackers.** A bound tracker must match both its name and canonical folder. An unbound space cannot use another workspace's tracker. The selected issue text can enter the prompt. Keep unrelated clients out of the tracker.
-- **Rules.** A space does not inherit rules from its workspace yet. Each space uses the rules of its own checkout and policy.
+- **Rules.** A registered space inherits the optional rules of its workspace. With any entries configured, `separation.rules` reads `inherited_from_workspace`. Otherwise it reads `not_inherited_from_workspace`.
 - **Cost.** Factory counts spending by space and adds it up for each workspace. Spaces using the same provider home share its pauses and waits.
 
 ## Choose sign-ins
@@ -131,6 +152,45 @@ With no calls, cost is zero. If no call reported a price, cost is `null`. Otherw
 
 The workspace field `limits` adds up the project caps and usage of its current spaces. One space can reach its cap while a sibling still has room. Check `reached` on the space before starting work.
 
+## Set workspace rules
+
+Use the registered workspace name from `workspace list`. Factory matches the run's project root to the registered checkout. Every space in that workspace inherits its entry, even when the configured target has another name. Unregistered folders get no workspace rules.
+
+```json
+{
+  "workspace_rules": {
+    "studio": {
+      "guidance": "rules/studio.md",
+      "protected_paths": ["deploy"],
+      "blocking_severity": "major",
+      "dependency_review": true
+    }
+  }
+}
+```
+
+Each field is optional. An entry must have an effect. Keep both the operator's `factory.json` and the guidance file outside Git checkouts as regular files with one link. The guidance path is relative to the settings file. Use nonempty UTF-8 text up to 64 KiB without NUL characters or secrets. Project secret exceptions do not apply.
+
+Guidance is an instruction to a model. It gives no guarantee. For example, `rules/studio.md` might say “Give a short example for each new public command.” Factory places it before repository and folder guidance. More local guidance wins for style and process only. It cannot lift a prohibition.
+
+Factory enforces only three safety rules in this setting.
+
+- `protected_paths` blocks creation, edits, deletions and renames at or below the listed repository-relative paths. Use normal components without control characters. Matching ignores case. A wider `write_paths` cannot grant access. Change the task or ask the operator to change the rules, then register a new run.
+- `blocking_severity` uses the stricter threshold. From strictest to least strict the levels are `nit`, `minor`, `major` and `critical`.
+- `dependency_review: true` enables dependency checks and ignores the project's allow list.
+
+This setting does not supply approval presence (already global, with an administrator requirement), shared `workspace_limits`, gates, timeouts, sensitive variables, secret exceptions, integration mode or provider choice.
+
+Use `space rules studio/shop` to inspect the sources, precedence, shared limits and root instructions at HEAD. The output can include private guidance. `workspace show studio` and `workspace list` summarize rules without the text. `plan`, `prompt preview` and `context explain` use the checkout at `--root`. The console's Team page reads the policy file alone. Its values exclude workspace rules. Use `plan` to see the effective settings.
+
+An unknown name in `unknown_rules` blocks new work everywhere and blocks `run resume`. Correct the name or register the workspace. Remove its entry before removing a workspace. A damaged guidance file blocks new work only in its workspace.
+
+A queued entry gets a `workspace_rules` hold before the claim if Factory cannot read the guidance or every allowed write path is now protected. Other entries can run in the same pass. Check the event's `problem` field. Repair the file or check the task and policy against the protected paths. The worker retries on its next pass. Restart watching workers after changing `factory.json`. Repairing the guidance file alone needs no restart.
+
+A started run that proposes a change to a protected path stops with code `workspace_protected`. Its saved rules still apply. Revise the task or ask the operator to change the protection, then register a new run.
+
+Queued work takes the rules in force at dispatch. A started run keeps its saved rules through retries and integration. Reports start over with current inputs after a hold and record the full rules in the finished private report. Write restrictions do not apply to reports.
+
 ## Set a shared workspace limit
 
 Add `workspace_limits` to the operator's `factory.json`. Use the registered name from `workspace list`. The `workspaces` setting describes target folders and can use different names.
@@ -171,6 +231,7 @@ Rename the checkout on disk. Update its configured target if it has one. Update 
 mv ./shop ./storefront
 metaphor-factory space move studio/shop ./storefront
 metaphor-factory space show studio/shop
+metaphor-factory space rules studio/shop
 metaphor-factory space disconnect studio/shop studio/api
 metaphor-factory space remove own/notes
 metaphor-factory workspace remove own

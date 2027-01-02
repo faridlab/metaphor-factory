@@ -1,0 +1,1 @@
+Factory refuses changes to the following protected paths, including files beneath them, regardless of case.

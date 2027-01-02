@@ -1,5 +1,6 @@
 //! Operator-owned service measurements. Provider and tracker work is isolated
 //! from the polling loop and never receives a deployment capability.
+pub(crate) mod causes;
 mod database;
 mod explain;
 mod follow;
@@ -218,6 +219,8 @@ impl Monitor {
                         .map_err(|_| anyhow::anyhow!("probe worker failed"))?;
                     if !online {
                         reading.offline();
+                    } else if cfg.network_check.is_some() {
+                        reading.passed.push("network".into());
                     }
                     Ok((name, reading))
                 })

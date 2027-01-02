@@ -7,7 +7,7 @@ use crate::{agent, prompts, provider::Role};
 use std::io::Read;
 
 pub(super) fn compile(
-    catalogue: &prompts::Catalogue,
+    policy: &Policy,
     spec: &'static prompts::Template,
     agent: &agent::Agent,
     revision: &str,
@@ -29,7 +29,11 @@ pub(super) fn compile(
         };
         values.push(("reconsider", reconsider));
     }
-    catalogue.render(spec, &values)
+    let mut prompt = policy.document.prompts.render(spec, &values)?;
+    if let Some(rules) = &policy.workspace_rules {
+        prompt.push_str(&prompts::workspace(rules, rules.guidance.as_deref()));
+    }
+    Ok(prompt)
 }
 
 impl Policy {
@@ -73,7 +77,7 @@ impl Policy {
             };
             let agents = agent::Catalogue::load(&[])?;
             return Ok(compile(
-                &self.document.prompts,
+                self,
                 spec,
                 agents.get(id)?,
                 revision.as_str(),
@@ -97,7 +101,7 @@ impl Policy {
         data["files"] = json!(files);
         let agents = agent::Catalogue::load(&[])?;
         Ok(compile(
-            &self.document.prompts,
+            self,
             spec,
             agents.get(id)?,
             revision.as_str(),

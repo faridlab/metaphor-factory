@@ -3,6 +3,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+use super::causes::{self, Facts};
 use super::{Monitor, Reading, follow::Work, now, probe, safety, state::State};
 use crate::store::{LocalLease, Store, WATCH_VERSION, schema_version};
 
@@ -239,7 +240,8 @@ impl Store {
     /// # Errors
     /// Returns an error for missing incidents or unreadable records.
     pub fn watch_show(&self, id: i64, evidence: bool) -> Result<Value> {
-        let mut item = incident(&self.connection, id, true)?;
+        let db = self.connection.unchecked_transaction()?;
+        let mut item = incident(&db, id, true)?;
         if let Some(fix) = self
             .active_hotfixes()?
             .into_iter()
@@ -248,7 +250,7 @@ impl Store {
             item["hotfix"] = fix;
         }
         if evidence {
-            item["evidence"] = json!(super::follow::excerpts(&self.connection, id)?);
+            item["evidence"] = json!(super::follow::excerpts(&db, id)?);
         }
         Ok(item)
     }
@@ -329,9 +331,29 @@ fn incident(db: &Connection, id: i64, full: bool) -> Result<Value> {
             ))
         },
     )?;
-    let work: Work = serde_json::from_str(&raw)?;
-    let mut item: Value = serde_json::from_str(&details)?;
-    if schema_version(db)? >= crate::store::RECOVERY_VERSION
+    let saved: Value = serde_json::from_str(&raw)?;
+    let mut item = Value::Object(serde_json::from_str(&details)?);
+    let receipt: Value = serde_json::from_str(&deployment)?;
+    let version = schema_version(db)?;
+    if full {
+        let actions = crate::recovery::action_records(db, version, Some(id))?;
+        let key = id.to_string();
+        item["causes"] = causes::list(&Facts {
+            details: &item,
+            deployment: &receipt,
+            work: &saved,
+            recovery: &actions["steps"][&key],
+            hotfix: &actions["fixes"][&key],
+        });
+        item["deployment"] = receipt;
+    }
+    if let Some(fields) = item.as_object_mut() {
+        fields.remove("checks");
+        if !full {
+            fields.remove("causes");
+        }
+    }
+    if version >= crate::store::RECOVERY_VERSION
         && let Some(summary) = db
             .query_row(
                 "SELECT state,reason,digest FROM recoveries WHERE incident=?1",
@@ -358,6 +380,7 @@ fn incident(db: &Connection, id: i64, full: bool) -> Result<Value> {
     } else {
         "open"
     });
+    let work: Work = serde_json::from_value(saved)?;
     item["ticket"] = json!(work.ticket);
     item["explanation_state"] = if work.status.is_empty() {
         json!("pending")
@@ -369,7 +392,6 @@ fn incident(db: &Connection, id: i64, full: bool) -> Result<Value> {
     item["tries"] = json!(work.tries);
     item["run"] = json!(work.run);
     if full {
-        item["deployment"] = serde_json::from_str(&deployment)?;
         item["explanation"] = json!(work.explanation);
         if work.explanation.is_some() {
             item["warning"] = json!(super::explain::WARNING);

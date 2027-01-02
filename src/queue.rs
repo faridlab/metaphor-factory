@@ -42,6 +42,7 @@ pub enum QueueHold {
     RepositoryBusy,
     Overlap,
     IsolationRequired,
+    WorkspaceRules,
     OperatorPaused,
 }
 
@@ -55,6 +56,7 @@ impl QueueHold {
             Self::DitUnavailable => "dit_unavailable",
             Self::RepositoryBusy => "repository_busy",
             Self::Overlap => "overlap",
+            Self::WorkspaceRules => "workspace_rules",
             Self::IsolationRequired => "isolation_required",
             Self::OperatorPaused => "operator_paused",
         }

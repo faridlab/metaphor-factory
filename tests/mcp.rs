@@ -274,13 +274,22 @@ fn invalid_messages_do_not_desynchronize_the_stream() -> Result<()> {
     Ok(())
 }
 
+fn neighbour_incident(db: &Connection) -> Result<()> {
+    db.execute_batch(r#"INSERT INTO incidents(target,production,tracker,marker,details,deployment,work)
+        VALUES('neighbour',1,'demo','other','{"started_at":1,"signals":{"alert:capacity":{"count":1,"last":1}},"checks":{}}','{}',
+            '{"explanation":{"likely_cause":"neighbour timeout"}}');"#)?;
+    Ok(())
+}
+
 #[test]
 fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = records(dir.path())?;
+    private_rules(dir.path(), &db)?;
     db.execute_batch("WITH RECURSIVE ids(n) AS (VALUES(4) UNION ALL SELECT n+1 FROM ids WHERE n<18)
         INSERT INTO runs SELECT n,'hidden',n,'registered' FROM ids;
         INSERT INTO run_controls(run_id,workspace,project) SELECT id,'studio','app' FROM runs WHERE id>3;")?;
+    neighbour_incident(&db)?;
     let mut server = Server::start(&mut command(dir.path()), ONE)?;
     for name in [
         "list_runs",
@@ -294,8 +303,13 @@ fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
         let result = server.tool(name, &args, false)?;
         for hidden in [
             "studio",
+            "private-folder",
+            "private guidance",
+            "workspace_rules",
             "hidden",
             "other_work",
+            "neighbour",
+            "alert:capacity",
             "not_shown",
             "by_model",
             "by_role",
@@ -654,7 +668,11 @@ fn draft_loops_are_counted_but_publication_always_has_a_pair() -> Result<()> {
     };
     assert_eq!(entries("decision='refused'")?, 10);
     assert_eq!(pending()?, 20);
+    neighbour_incident(&db)?;
     let first = server.tool(DRAFT, &args, false)?;
+    for hidden in ["neighbour", "alert:capacity"] {
+        assert!(!first.to_string().contains(hidden));
+    }
     server.finish()?;
     assert_eq!(entries("target='calls:20'")?, 1);
     let mut server = Server::start(&mut tracker(root)?, ONE)?;
@@ -1036,5 +1054,60 @@ fn nested_projects_can_narrow_a_multi_project_scope_before_the_card_limit() -> R
     assert_eq!(only["stages"][0]["items"][0]["run_id"], 4);
     let none = server.tool("list_decisions", &json!({"project":"shop/apps/api"}), false)?;
     assert_eq!(none["groups"]["blocking"]["total"], 0);
+    server.finish()
+}
+
+fn private_rules(root: &Path, db: &Connection) -> Result<()> {
+    let file = root.join("factory.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    config["workspace_rules"] =
+        json!({"studio":{"guidance":"private-rules.md","protected_paths":["private-folder"]}});
+    fs::write(&file, serde_json::to_vec(&config)?)?;
+    fs::write(root.join("private-rules.md"), "private guidance")?;
+    db.execute_batch("INSERT INTO client_workspaces VALUES('studio',NULL,0);")?;
+    db.execute(
+        "INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('studio','app','studio','app',?1,'hidden-project',0)",
+        [root.join("studio/app").canonicalize()?.to_str()],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn scoped_tools_do_not_disclose_contract_warnings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = records(dir.path())?;
+    db.execute_batch(r#"INSERT INTO client_workspaces VALUES('group',NULL,0);
+        INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+        VALUES('group','consumer','shop','app','/consumer','app',0),
+              ('group','catalog','studio','app','/catalog','hidden-project',0);
+        INSERT INTO contract_checks VALUES(2,2,1);
+        INSERT INTO contract_warnings(run_id,attempt_id,workspace,user_space,user_identity,used_space,used_identity,
+            revision,delivery,reason,contracts,files,files_total,highest_attempt_id,warned_at)
+        VALUES(2,2,'group','consumer','app','catalog','hidden-project','revision','branch','uses private endpoint',
+            '["private-api"]','[{"path":"private-api/schema","old_path":null,"change":"changed"}]',1,2,1);"#)?;
+    let mut server = Server::start(&mut command(dir.path()), ONE)?;
+    for tool in [
+        "list_runs",
+        "list_decisions",
+        "show_run",
+        "show_gate_results",
+        "show_budget",
+    ] {
+        let args = if matches!(tool, "show_run" | "show_gate_results") {
+            json!({"run":1})
+        } else {
+            json!({})
+        };
+        let text = server.tool(tool, &args, false)?.to_string();
+        for hidden in [
+            "catalog",
+            "uses private endpoint",
+            "private-api",
+            "contract_warnings",
+        ] {
+            assert!(!text.contains(hidden));
+        }
+    }
     server.finish()
 }

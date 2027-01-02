@@ -3,6 +3,8 @@ use metaphor_factory::{recovery::Controls, workflow::weekly::deploy};
 use std::collections::BTreeSet;
 mod inbox;
 mod incident;
+#[cfg(test)]
+mod tests;
 pub(super) use inbox::waiting;
 
 pub(super) fn time(clock: &Clock, v: &Value) -> Option<String> {
@@ -22,6 +24,15 @@ fn detail(value: &Value) -> Option<String> {
         return Some("[withheld]".into());
     }
     Some(name(text))
+}
+
+// A service belongs to the project that receives its fixes. Unassigned
+// services are visible only to readers who can see every project.
+fn visible(config: &Config, key: Option<&str>) -> bool {
+    let project = key
+        .and_then(|name| config.watch.as_ref()?.hotfix(name))
+        .map(|fix| (fix.workspace.clone(), fix.project.clone()));
+    config.includes_project(project.as_ref())
 }
 
 fn controls(config: &Config) -> Controls<'_> {
@@ -131,14 +142,18 @@ pub(super) fn read(
     store: Option<&Store>,
     clock: &Clock,
 ) -> anyhow::Result<Value> {
-    let data = store
-        .map(|s| s.production_records(&controls(config)))
-        .transpose()?
-        .unwrap_or_default();
     let mut names = BTreeSet::new();
     if let Some(settings) = &config.watch {
-        names.extend(settings.names());
+        names.extend(settings.names().filter(|key| visible(config, Some(key))));
     }
+    let scope = config
+        .read_projects
+        .as_ref()
+        .map(|_| names.iter().copied().collect::<Vec<_>>());
+    let data = store
+        .map(|s| s.production_records(&controls(config), scope.as_deref()))
+        .transpose()?
+        .unwrap_or_default();
     if let Some(map) = data["targets"].as_object() {
         names.extend(map.keys().map(String::as_str));
     }

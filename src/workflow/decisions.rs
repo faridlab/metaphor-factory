@@ -112,6 +112,7 @@ impl Policy {
         source.write_scope = Some(self.write_scope(root)?);
         source.prompts = &self.document.prompts;
         source.limits = self.instruction_limits();
+        source.workspace = self.workspace_rules.as_ref();
         source.agent = self.bound_agent(crate::provider::Role::Implement)?;
         let mut result =
             context::implementation_with_feedback(&source, task, expanded_task, brief, budget)?;

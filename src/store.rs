@@ -62,7 +62,8 @@ pub(crate) const TEAM_VERSION: u32 = 55;
 pub(crate) const HOTFIX_VERSION: u32 = 56;
 pub(crate) const SPACES_VERSION: u32 = 57;
 pub(crate) const SIGN_INS_VERSION: u32 = 58;
-pub(crate) const SCHEMA_VERSION: u32 = SIGN_INS_VERSION;
+pub(crate) const CONTRACTS_VERSION: u32 = 59;
+pub(crate) const SCHEMA_VERSION: u32 = CONTRACTS_VERSION;
 pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
@@ -508,6 +509,7 @@ const ADDED_TABLES: &[(u32, &str)] = &[
     (TEAM_VERSION, include_str!("team.sql")),
     (HOTFIX_VERSION, include_str!("hotfix/schema.sql")),
     (SPACES_VERSION, include_str!("spaces/schema.sql")),
+    (CONTRACTS_VERSION, include_str!("spaces/contracts.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -591,6 +593,8 @@ pub enum StoreError {
 pub struct Store {
     #[cfg(unix)]
     pub(crate) limits: crate::limits::Limits,
+    #[cfg(unix)]
+    pub(crate) rule_names: Vec<String>,
     #[cfg(unix)]
     pub(crate) workspace_limits: crate::limits::WorkspaceLimits,
     #[cfg(unix)]
@@ -1196,13 +1200,7 @@ impl Store {
                 migration.execute_batch(schema)?;
             }
         }
-        if version < SIGN_INS_VERSION
-            && !migration
-                .prepare("SELECT 1 FROM pragma_table_info('spaces') WHERE name='sign_in'")?
-                .exists([])?
-        {
-            migration.execute_batch(include_str!("spaces/sign_in.sql"))?;
-        }
+        migrate_space_columns(&migration, version)?;
         crate::history::initialize(&migration, version, existing)?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
@@ -1223,8 +1221,7 @@ impl Store {
     }
 
     fn open_read_only(path: &Path, options: OpenFlags) -> Result<Self, StoreError> {
-        let connection =
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | options)?;
+        let connection = read_only(path, options)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version = schema_version(&connection)?;
         if !(1..=SCHEMA_VERSION).contains(&version) {
@@ -1242,6 +1239,8 @@ impl Store {
             path: path.to_path_buf(),
             #[cfg(unix)]
             limits: crate::limits::Limits::default(),
+            #[cfg(unix)]
+            rule_names: Vec::new(),
             #[cfg(unix)]
             workspace_limits: crate::limits::WorkspaceLimits::default(),
             #[cfg(unix)]
@@ -1884,6 +1883,47 @@ impl Store {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         LocalLease::open(&path.with_extension("orcargo.lock"))
     }
+}
+
+/// Open for reading, also when the last writer was killed during a commit.
+///
+/// `SQLite` must then roll back the interrupted transaction first, and a
+/// read-only connection cannot. Without this step a stopped run could be
+/// neither shown nor resumed until another command happened to write.
+pub(crate) fn read_only(path: &Path, options: OpenFlags) -> rusqlite::Result<Connection> {
+    let open = |mode| -> rusqlite::Result<Connection> {
+        let connection = Connection::open_with_flags(path, mode | options)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        schema_version(&connection)?;
+        Ok(connection)
+    };
+    match open(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.extended_code.get() == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+        {
+            drop(open(OpenFlags::SQLITE_OPEN_READ_WRITE)?);
+            open(OpenFlags::SQLITE_OPEN_READ_ONLY)
+        }
+        result => result,
+    }
+}
+
+fn migrate_space_columns(migration: &Connection, version: u32) -> rusqlite::Result<()> {
+    if version < SIGN_INS_VERSION
+        && !migration
+            .prepare("SELECT 1 FROM pragma_table_info('spaces') WHERE name='sign_in'")?
+            .exists([])?
+    {
+        migration.execute_batch(include_str!("spaces/sign_in.sql"))?;
+    }
+    if version < CONTRACTS_VERSION
+        && !migration
+            .prepare("SELECT 1 FROM pragma_table_info('space_connections') WHERE name='contracts'")?
+            .exists([])?
+    {
+        migration.execute_batch(include_str!("spaces/contracts_column.sql"))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn schema_version(connection: &Connection) -> rusqlite::Result<u32> {

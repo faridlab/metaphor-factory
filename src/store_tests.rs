@@ -1532,3 +1532,39 @@ fn workspace_sessions_span_spaces_and_failed_spawns_free_the_attempt() -> anyhow
         .rollback()?;
     Ok(())
 }
+
+#[test]
+fn a_killed_writer_does_not_block_read_only_commands() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let live = root.path().join("live.sqlite3");
+    let store = Store::open_for_write(&live)?;
+    store.register(TaskRef::new("fixture".into(), 1.try_into()?)?)?;
+    // A small cache spills changed pages before the commit. A copy made then
+    // looks like the files that a killed process leaves behind.
+    store.connection.execute_batch(
+        "PRAGMA cache_size=1; BEGIN IMMEDIATE;
+         WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+         INSERT INTO runs(tracker,issue,status) SELECT 'interrupted',i,'registered' FROM n;",
+    )?;
+    let killed = root.path().join("killed.sqlite3");
+    std::fs::copy(&live, &killed)?;
+    std::fs::copy(
+        root.path().join("live.sqlite3-journal"),
+        root.path().join("killed.sqlite3-journal"),
+    )?;
+    let plain = Connection::open_with_flags(&killed, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let error = schema_version(&plain).unwrap_err();
+    assert_eq!(
+        error.sqlite_error().map(|error| error.extended_code.get()),
+        Some(rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+    );
+    drop(plain);
+
+    let reader = Store::open_for_read(&killed)?;
+    let runs: i64 = reader
+        .connection
+        .query_row("SELECT count(*) FROM runs", [], |row| row.get(0))?;
+    assert_eq!(runs, 1);
+    assert!(reader.connection.execute("DELETE FROM runs", []).is_err());
+    Ok(())
+}

@@ -12,6 +12,6 @@ case "$1" in
     if grep -q tool "$root/mode"; then
       echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}'
     fi
-    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"impact\":\"Requests fail\",\"likely_cause\":\"Upstream timeout\",\"confidence\":\"medium\",\"unknowns\":[\"duration\"],\"first_step\":{\"kind\":\"wake_a_person\",\"text\":\"Page owner\"},\"evidence\":[\"logs\"]}"}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"{\"impact\":\"Requests fail\",\"likely_cause\":\"Upstream timeout\",\"confidence\":\"medium\",\"unknowns\":[\"duration\"],\"first_step\":{\"kind\":\"wake_a_person\",\"text\":\"Page owner\"},\"evidence\":[\"logs\"],\"causes\":[{\"cause\":\"Upstream timeout\",\"supports\":[\"The API check failed.\"],\"contradicts\":[]}]}"}'
     ;;
 esac

@@ -90,6 +90,22 @@ fn cause(work: &Value) -> Option<Value> {
         json!({"code":"estimate","sentence":sentence,"written_by":"model","confidence":label(&estimate["confidence"]),"unknowns":unknowns}),
     )
 }
+fn causes(saved: &Value, clock: &Clock) -> Value {
+    let mut result = saved.clone();
+    result["acting_on"] = json!(super::detail(&saved["acting_on"]));
+    for item in result["items"].as_array_mut().into_iter().flatten() {
+        item["key"] = json!(super::detail(&item["key"]));
+        item["sentence"] = json!(super::detail(&item["sentence"]));
+        for side in ["for", "against", "unknown"] {
+            for entry in item[side].as_array_mut().into_iter().flatten() {
+                entry["sentence"] = json!(super::detail(&entry["sentence"]));
+                entry["at"] = json!(time(clock, &entry["at"]));
+            }
+        }
+    }
+    result
+}
+
 fn notices(rows: &Value, clock: &Clock) -> List<Value> {
     let items = rows
         .as_array()
@@ -177,6 +193,6 @@ pub(super) fn view(path: &Path, item: &Value, data: &Value, clock: &Clock) -> Va
  "started_at":time(clock,&details["started_at"]),"opened_at":time(clock,&details["opened_at"]),
  "answers_again_at":time(clock,&details["recovered_at"]),"watching_until":null,"closed_at":time(clock,&item["closed"]),
  "close_reason":item["reason"].as_str().map(|_|"Monitoring ended for this incident."),"returns":details["returns"].as_u64(),
- "signals":List::bounded(signals),"cause":cause(work),"step":step(&data["steps"][&key],clock),"fix":fix(hotfix,clock),
+ "signals":List::bounded(signals),"cause":cause(work),"causes":causes(&item["causes"],clock),"step":step(&data["steps"][&key],clock),"fix":fix(hotfix,clock),
  "still_wrong":null,"notices":notices(&data["notices"][&key],clock),"followups":followups(path,item,hotfix)})
 }
