@@ -2170,6 +2170,7 @@ fn implement_round(
         .repair
         .as_ref()
         .map(|(repair, advice)| {
+            let rule = repair::test_rule(round, step, repair)?;
             let suffix = match repair {
                 resume::Repair::Gate(feedback) => repair::prompt_suffix(
                     round.input,
@@ -2177,11 +2178,13 @@ fn implement_round(
                     &round.checkout.patch(&step.parent)?,
                     &step.parent,
                     feedback,
-                    repair::test_rule(round, step)?,
+                    &rule,
                 )?,
-                resume::Repair::Review => round
-                    .history
-                    .repair_prompt(round.input, step.parent.as_str())?,
+                resume::Repair::Review => {
+                    round
+                        .history
+                        .repair_prompt(round.input, step.parent.as_str(), &rule)?
+                }
             };
             let mut context = round
                 .history
@@ -2259,7 +2262,7 @@ impl Candidate {
         let patch = checkout.patch(&changes.tested)?;
         input.scanner().patch(&patch)?;
         if round.number.is_some() {
-            repair::record(input, checkout, &directory, step, &changes, &patch)?;
+            repair::record(round, &directory, step, &changes, &patch)?;
             if input.policy.document.remediation.review_rounds > 0 {
                 repair::check_patch(step, &patch)?;
             }
@@ -2630,7 +2633,12 @@ impl Round<'_> {
                 self.scoped_report(adapter, correction.as_ref().unwrap_or(original), step)?;
             let (question, assumptions) = questions::parse(self.input, report.output())?;
             self.input.scanner().check("commit subject", subject)?;
-            let empty = self.stage_change(&policy.write_paths, &step.parent, question.is_some())?;
+            let empty = self.stage_change(
+                &policy.write_paths,
+                &step.parent,
+                question.is_some(),
+                Some(step),
+            )?;
             if let Some(question) = question {
                 return Err(self
                     .record_question(&report, &step.parent, &question)?
@@ -2655,7 +2663,7 @@ impl Round<'_> {
         subject: &str,
         parent: &Revision,
     ) -> Result<Changes, WorkflowError> {
-        let empty = self.stage_change(paths, parent, false)?;
+        let empty = self.stage_change(paths, parent, false, None)?;
         Ok(self.checkout.commit_staged(paths, subject, parent, empty)?)
     }
 
@@ -2664,6 +2672,7 @@ impl Round<'_> {
         paths: &[PathBuf],
         parent: &Revision,
         allow_empty: bool,
+        step: Option<&resume::Progress>,
     ) -> Result<bool, WorkflowError> {
         let empty = match self.checkout.stage(paths, parent) {
             Err(WorktreeError::NoChanges) if allow_empty => true,
@@ -2676,11 +2685,12 @@ impl Round<'_> {
             result => result?,
         };
         self.input.policy.check_staged_route(self.checkout.path())?;
+        let repair = step.filter(|progress| progress.repair.is_some());
         if let Some(settings) = &self.input.policy.document.bugfix {
-            settings.check_staged(self.checkout.path(), parent == self.checkout.base())?;
+            settings.check_staged(self, parent == self.checkout.base(), repair)?;
         }
         if let Some(settings) = &self.input.policy.document.refactor {
-            settings.check_staged(self.checkout.path(), parent == self.checkout.base())?;
+            settings.check_staged(self, parent == self.checkout.base(), repair)?;
         }
         self.guard_old_files()?;
         // Attributes can hide text from the review diff. Scan the staged change

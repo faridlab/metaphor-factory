@@ -13,7 +13,7 @@ use crate::{
 };
 
 mod added_tests;
-pub(crate) use added_tests::assess_gate_repair;
+pub(crate) use added_tests::{assess_repair_tests, in_revision};
 mod definitions;
 pub(crate) mod reuse;
 pub(crate) use definitions::{changed_signatures, imports};
@@ -28,6 +28,8 @@ pub(crate) struct Assessment {
     pub(crate) touched: BTreeSet<PathBuf>,
     #[serde(skip)]
     protected: BTreeSet<PathBuf>,
+    #[serde(skip)]
+    pub(crate) renamed: BTreeMap<PathBuf, PathBuf>,
     not_checked: BTreeSet<PathBuf>,
     pub(crate) findings: Vec<ReportedFinding>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -216,7 +218,7 @@ fn inspect_changes(
         result.touched.insert(original.to_owned());
         result.touched.insert(path.to_owned());
         if status != "A" && check_path(original) {
-            result.protected.insert(original.to_owned());
+            result.protect(original, path);
         }
         if old != new && test_path(original) && (!test_path(path) || kind(original) != kind(path)) {
             result.changed_existing_tests.insert(path.to_owned());
@@ -234,7 +236,10 @@ fn inspect_changes(
         if status == "A" {
             let after = source(tested, new)?;
             inspect(status, old, new, "", &after);
-            result.compare_signals(path, false, &Signals::new(), &signals(file_kind, &after));
+            // A new file has no earlier error handling to weaken.
+            let mut added = signals(file_kind, &after);
+            added.remove(&Signal::HiddenError);
+            result.compare_signals(path, false, &Signals::new(), &added);
             continue;
         }
         let before = source(base, old)?;
@@ -242,7 +247,7 @@ fn inspect_changes(
             && let Some(previous) = kind(original)
             && before.lines().any(|line| test(previous, line.trim()))
         {
-            result.protected.insert(original.to_owned());
+            result.protect(original, path);
         }
         let after = if status == "D" {
             String::new()
@@ -387,6 +392,13 @@ fn rust_test_split(source: &str) -> Option<(&str, &str)> {
 }
 
 impl Assessment {
+    fn protect(&mut self, original: &Path, current: &Path) {
+        self.protected.insert(original.to_owned());
+        if original != current {
+            self.renamed.insert(current.to_owned(), original.to_owned());
+        }
+    }
+
     pub(crate) fn protected_paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.protected.iter().chain(
             self.findings

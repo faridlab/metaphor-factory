@@ -656,3 +656,36 @@ fn measure_reuse_on_four_thousand_files() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn only_new_files_omit_the_discarded_error_hint() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    git::output(root, &["init", "-q"])?;
+    let original = "fn read() {}\nfn first() {}\nfn second() {}\nfn third() {}\n";
+    fs::write(root.join("lib.rs"), original)?;
+    let base = commit(root)?;
+    let call = "fn text() { lines.next().unwrap_or_default(); }\n";
+    fs::remove_file(root.join("lib.rs"))?;
+    fs::write(root.join("renamed.rs"), format!("{original}{call}"))?;
+    fs::write(
+        root.join("new.rs"),
+        format!("#[allow(dead_code)]\n{call}#[ignore]\n#[test] fn demo() {{}}\n"),
+    )?;
+    let tested = commit(root)?;
+    let result = assess(root, &base, &tested)?;
+    assert_eq!(result.findings.len(), 3);
+    for (path, text) in [
+        ("renamed.rs", "discarded"),
+        ("new.rs", "lint"),
+        ("new.rs", "skipped"),
+    ] {
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|f| f.file.as_deref() == Some(Path::new(path)) && f.summary.contains(text))
+        );
+    }
+    Ok(())
+}

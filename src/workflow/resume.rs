@@ -226,8 +226,11 @@ pub(super) fn start(
 ) -> Result<(), WorkflowError> {
     let mut inputs = bindings(store, input)?;
     // A released limit can restart the same run with a fresh checkpoint.
-    if !keep_progress && store.check_workflow(input.run, input.policy)? == TemplateSet::V3 {
-        inputs["prompt templates"] = input.policy.v3_fingerprint().into();
+    if !keep_progress {
+        let set = store.check_workflow(input.run, input.policy)?;
+        if set != TemplateSet::Current {
+            inputs["prompt templates"] = input.policy.set_fingerprint(set).into();
+        }
     }
     let request = input
         .policy
@@ -447,8 +450,10 @@ fn check_templates(
     if expected == Some(current.as_str()) {
         return Ok(TemplateSet::Current);
     }
-    if expected == Some(policy.v3_fingerprint().as_str()) {
-        return Ok(TemplateSet::V3);
+    for set in [TemplateSet::GateOnly, TemplateSet::V3] {
+        if expected == Some(policy.set_fingerprint(set).as_str()) {
+            return Ok(set);
+        }
     }
     if expected != Some(policy.previous_fingerprint().as_str()) {
         return Err(WorkflowError::Resume(

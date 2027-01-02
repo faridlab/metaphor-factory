@@ -1,5 +1,9 @@
 # Unreleased
 
+- [Review repairs](local-audit.md#review-repairs) can correct tests this run added under the same rules as gate repairs. Bug fix and refactoring runs keep tests locked. Stops identify the repair and file. The full finding stays in `round-N/review-details.json` under the run's artifacts.
+- Factory checks for weaker comparisons and functions moved into tests across rounds. Line and token checks can be fooled, so reviewers see the corrected paths. New files no longer trigger the discarded error hint.
+- Gate repair prompts explain how to rerun checks without edits for an unrelated failure.
+
 - The optional [local service](service.md) keeps the read-only console, app and JSON data available after the terminal closes.
 
 - Optional [team handovers](teamwork.md) return incomplete reports before commit and record how reviewers settle disagreements. Schema 55 stores private messages for `run messages`.

@@ -65,6 +65,7 @@ const PROVIDER: Summary = (
 const GATE: Summary = ("gate", "A mandatory quality gate did not pass.");
 const TRACKER: Summary = ("tracker", "Factory could not complete the tracker update.");
 
+const MAX_SENTENCE: usize = 300;
 const WITHHELD: &str = "Factory stopped the run and withheld the details.";
 
 impl Reason {
@@ -85,7 +86,7 @@ impl Reason {
         } else {
             redactor.text(text) != *text
         };
-        if text.len() > 300
+        if text.len() > MAX_SENTENCE
             || text
                 .chars()
                 .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))

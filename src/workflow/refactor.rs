@@ -101,8 +101,18 @@ impl Settings {
         Ok(())
     }
 
-    pub(super) fn check_staged(&self, root: &Path, on_base: bool) -> Result<(), WorkflowError> {
-        if !proof::allowed_staging(root, &self.test_paths, self.tests_first && on_base)? {
+    pub(super) fn check_staged(
+        &self,
+        round: &Round<'_>,
+        on_base: bool,
+        repair: Option<&Progress>,
+    ) -> Result<(), WorkflowError> {
+        if let Some(path) =
+            proof::allowed_staging(round, &self.test_paths, self.tests_first && on_base)?
+        {
+            if let Some(step) = repair {
+                return super::repair::hold(round, step, &path);
+            }
             return Err(WorkflowError::GateHeld("only the description step may add new regular tests. Existing tests must stay unchanged".into()));
         }
         Ok(())

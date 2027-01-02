@@ -51,6 +51,12 @@ fn register(code: &str, task: &TaskRef, factory: fn(&str) -> String) -> String {
             "Approve another independent reviewer under providers.fallback.review"
         }
         "outside_paths" => "Allow the path in write_paths or name the allowed files in the task",
+        "repair_own_file" => {
+            "The task can stay as written. Compare the repair with the finding or failed gate in the kept worktree. If the finding changes an expected result, state it in the task"
+        }
+        "repair_base_file" => {
+            "If you want this edit, name the file and change in the task so the first implementation makes it and the reviewer checks it"
+        }
         "protected_change" => {
             "Revise the task to preserve protected files and repository boundaries"
         }

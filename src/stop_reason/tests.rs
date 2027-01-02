@@ -197,3 +197,54 @@ fn role_and_confirmation_failures_offer_specific_actions() -> anyhow::Result<()>
     assert!(Reason::error(&WorkflowError::ProviderSwitched, Scanner::default(), None).is_none());
     Ok(())
 }
+
+#[test]
+fn repair_summary_prefers_matching_anchors_and_fits_the_stop() {
+    use crate::review::{RecordedFinding, ReportedFinding, Severity};
+    use std::path::Path;
+    let finding = |path: &str, anchored: bool| {
+        RecordedFinding::from_report(
+            ReportedFinding {
+                file: Some(path.into()),
+                line: Some(35),
+                severity: Severity::Nit,
+                summary: "markerword".into(),
+                category: "logic".into(),
+                failure_scenario: "markerword".into(),
+                suggested_fix: "markerword".into(),
+            },
+            |_| anchored,
+        )
+    };
+    let path = "tests/text.rs";
+    let matching = finding(path, true);
+    let other = finding("src/other.rs", true);
+    let summary = |file: &str, rows: &[&RecordedFinding]| {
+        reason(&WorkflowError::GateHeld(gate::repair(
+            gate::RepairFile::Added,
+            Path::new(file),
+            None,
+            false,
+            rows.iter().copied(),
+        )))
+    };
+    let text = summary(path, &[&other, &matching]);
+    assert!(
+        text.ends_with(&format!(
+            "finding {} (nit, tests/text.rs:35) and 1 more.",
+            &matching.id[..16]
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("markerword"));
+    let text = summary(path, &[&finding("unverified.rs", false)]);
+    assert!(text.contains("(nit)") && !text.contains("unverified.rs"));
+    let long = format!("tests/{}text.rs", "example/".repeat(40));
+    let text = summary(path, &[&finding(&long, true)]);
+    assert!(text.contains(path) && !text.contains("finding"));
+    let text = summary(&long, &[&matching]);
+    assert!(
+        text.contains("after the review") && text.contains("text.rs") && text.len() <= 300,
+        "{text}"
+    );
+}

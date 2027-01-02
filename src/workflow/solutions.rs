@@ -35,19 +35,13 @@ impl Policy {
     }
 
     pub(super) fn previous_fingerprint(&self) -> String {
-        self.document.prompts.set_digest(
-            self.document.uses_rewrite(),
-            &self.extra_templates(),
-            prompts::TemplateSet::V2,
-        )
+        self.set_fingerprint(prompts::TemplateSet::V2)
     }
 
-    pub(super) fn v3_fingerprint(&self) -> String {
-        self.document.prompts.set_digest(
-            self.document.uses_rewrite(),
-            &self.extra_templates(),
-            prompts::TemplateSet::V3,
-        )
+    pub(super) fn set_fingerprint(&self, set: prompts::TemplateSet) -> String {
+        self.document
+            .prompts
+            .set_digest(self.document.uses_rewrite(), &self.extra_templates(), set)
     }
 
     pub(super) fn prompt_fingerprint(&self) -> String {

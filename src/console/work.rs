@@ -356,7 +356,8 @@ pub(super) fn hold(audit: &RunAudit, queued: Option<&str>) -> Option<Words> {
 
 fn stopped_at(audit: &RunAudit, code: &str) -> Stage {
     match code {
-        "gate" | "gate_decision" | "secret" | "outside_paths" | "protected_change" => Stage::Checks,
+        "gate" | "gate_decision" | "secret" | "outside_paths" | "protected_change"
+        | "repair_own_file" | "repair_base_file" => Stage::Checks,
         "review" | "review_independence" | "review_repeat" | "review_findings" => Stage::Review,
         "approval_refused" | "approval_missing" => Stage::Approval,
         _ => match audit.attempts.last() {
@@ -379,6 +380,14 @@ fn stop_words(code: &str) -> Words {
         "outside_paths" => Words::new(
             "outside_paths",
             "The change went outside the allowed files.",
+        ),
+        "repair_own_file" => Words::new(
+            "repair_own_file",
+            "A repair broke the test rules for a file this run added.",
+        ),
+        "repair_base_file" => Words::new(
+            "repair_base_file",
+            "A repair changed a protected file in the approved base.",
         ),
         "protected_change" => Words::new(
             "protected_change",
