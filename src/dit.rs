@@ -121,6 +121,9 @@ pub enum DitError {
     #[cfg(unix)]
     #[error("DIT issue #{0} is already done without this approval receipt")]
     DifferentApproval(NonZeroU32),
+    #[cfg(unix)]
+    #[error(transparent)]
+    Presence(anyhow::Error),
     #[error("could not start claimed issue: {start}. Releasing its claim also failed: {release}")]
     StartAndRelease {
         start: Box<Self>,
@@ -593,9 +596,14 @@ impl Tracker<'_> {
     /// # Errors
     /// Returns an error if the issue is not in review or DIT cannot record the update.
     #[cfg(unix)]
-    pub fn complete(&self, issue: NonZeroU32, approval: &Approval) -> Result<(), DitError> {
+    pub fn complete(
+        &self,
+        issue: NonZeroU32,
+        approval: &Approval,
+        check: crate::presence::Check<'_>,
+    ) -> Result<(), DitError> {
         let identity = self.issue_context(&format!("#{issue}"))?;
-        self.publish_approval(issue, &identity.id, "legacy", approval, true)
+        self.publish_approval(issue, &identity.id, "legacy", approval, true, check)
     }
 
     /// Publish one approval receipt to a stable DIT issue. Resume after a partial write.
@@ -611,9 +619,10 @@ impl Tracker<'_> {
         key: &str,
         approval: &Approval,
         complete: bool,
+        check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
         if let Self::Shared(shared) = self {
-            return shared.publish_approval(issue, reference, key, approval, complete);
+            return shared.publish_approval(issue, reference, key, approval, complete, check);
         }
         let _mutation = self.lock_mutation()?;
         let current = self.issue_context(reference)?;
@@ -632,6 +641,9 @@ impl Tracker<'_> {
             approval.policy,
             key
         );
+        if let Some(details) = &approval.proof {
+            details.comment(&mut evidence);
+        }
         if let Some(reason) = &approval.reason {
             let text = reason.trim();
             let end = text
@@ -667,6 +679,8 @@ impl Tracker<'_> {
         let already_written = String::from_utf8_lossy(&output)
             .lines()
             .any(|line| line.trim() == evidence);
+        let verify = || check.publication(approval.tested.as_str(), Some(approval), reference);
+        verify()?;
         if current.status == "done" {
             return if already_written {
                 Ok(())
@@ -681,6 +695,7 @@ impl Tracker<'_> {
             self.invoke(None, "issue", &["comment", reference, &evidence])?;
         }
         if complete {
+            verify()?;
             self.invoke(None, "issue", &["set", reference, "status=done"])?;
         }
         Ok(())
@@ -695,9 +710,10 @@ impl Tracker<'_> {
         issue: NonZeroU32,
         receipt: &crate::integration::IntegrationReceipt,
         complete: bool,
+        check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
         if let Self::Shared(shared) = self {
-            return shared.publish_integration(issue, receipt, complete);
+            return shared.publish_integration(issue, receipt, complete, check);
         }
         let Some(pr) = &receipt.pull_request else {
             return Ok(());
@@ -721,6 +737,8 @@ impl Tracker<'_> {
         let recorded = String::from_utf8_lossy(&output)
             .lines()
             .any(|line| line.trim() == evidence);
+        let verify = || check.publication(receipt.revision.as_str(), None, &receipt.issue);
+        verify()?;
         if current.status == "done" && recorded {
             return Ok(());
         }
@@ -731,6 +749,7 @@ impl Tracker<'_> {
             self.invoke(None, "issue", &["comment", &receipt.issue, &evidence])?;
         }
         if complete {
+            verify()?;
             self.invoke(None, "issue", &["set", &receipt.issue, "status=done"])?;
         }
         Ok(())

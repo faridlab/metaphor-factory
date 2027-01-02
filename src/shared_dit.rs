@@ -302,10 +302,11 @@ impl SharedTracker {
         key: &str,
         approval: &Approval,
         complete: bool,
+        check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
         self.update(|snapshot| {
             self.require_review(snapshot, reference, &approval.tested)?;
-            snapshot.publish_approval(issue, reference, key, approval, complete)
+            snapshot.publish_approval(issue, reference, key, approval, complete, check)
         })
     }
 
@@ -389,10 +390,11 @@ impl SharedTracker {
         issue: NonZeroU32,
         receipt: &crate::integration::IntegrationReceipt,
         complete: bool,
+        check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
         self.update(|snapshot| {
             self.require_review(snapshot, &receipt.issue, &receipt.revision)?;
-            snapshot.publish_integration(issue, receipt, complete)
+            snapshot.publish_integration(issue, receipt, complete, check)
         })
     }
 

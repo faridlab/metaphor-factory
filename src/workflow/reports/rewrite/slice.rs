@@ -190,7 +190,7 @@ impl Store {
         }
         list.protect(input.source, Some(base))?;
         if slice.remove {
-            self.ready_for_removal(report, &list, base)?;
+            self.ready_for_removal(report, &list, base, input.policy.approval.as_ref())?;
         } else {
             list.selected(&slice.ids)?;
         }
@@ -222,7 +222,11 @@ impl Store {
     }
 
     // Approval refreshes the same list alongside the live DIT requirements.
-    pub(crate) fn rewrite_criteria(&self, run: RunId) -> Result<Criteria, ApprovalError> {
+    pub(crate) fn rewrite_criteria(
+        &self,
+        run: RunId,
+        settings: Option<&crate::presence::Settings>,
+    ) -> Result<Criteria, ApprovalError> {
         let binding: Option<(i64, String, String, String)> = self
             .connection
             .query_row(
@@ -241,7 +245,7 @@ impl Store {
         let ids: Vec<String> = serde_json::from_str(&selection)?;
         if ids.is_empty() {
             let revision = base.try_into().map_err(|_| ApprovalError::Evidence)?;
-            self.ready_for_removal(report, &list, &revision)
+            self.ready_for_removal(report, &list, &revision, settings)
                 .map_err(|_| ApprovalError::Evidence)?;
         }
         list.selected(&ids).map_err(|_| ApprovalError::Evidence)

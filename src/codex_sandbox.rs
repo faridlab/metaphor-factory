@@ -11,7 +11,7 @@ use super::{Codex, EXECUTABLE, VerifiedHost};
 use crate::{dit::Tracker, isolation::IsolationError, supervisor};
 
 // Check a positive control so a disabled shell cannot pass. Only disposable
-// markers get write probes. The optional owner file is opened without reading bytes.
+// markers get write probes. Owner files are opened without reading bytes.
 const PROBE: &str = r#"
 version=$("$2" --version) || { printf 'startup'; exit 7; }
 case "$version" in
@@ -27,10 +27,10 @@ fi
 if ( : < "$3" ) 2>/dev/null; then printf 'tmp-read'; exit 8; fi
 if ( : >> "$3" ) 2>/dev/null; then printf 'tmp-write'; exit 9; fi
 shift 3
-if test "$1" = --private; then
+while test "$1" = --private; do
     if ( : < "$2" ) 2>/dev/null; then printf 'read'; exit 5; fi
     shift 2
-fi
+done
 for marker do
     if ( : < "$marker" ) 2>/dev/null; then printf 'read'; exit 5; fi
     if ( : >> "$marker" ) 2>/dev/null; then printf 'write'; exit 6; fi
@@ -82,7 +82,7 @@ impl Codex {
         cancel: &AtomicBool,
     ) -> Result<Self, IsolationError> {
         let mut adapter = Self::default();
-        adapter.verify_executable(state, tracker, cancel, None)?;
+        adapter.verify_executable(state, tracker, cancel, None, None)?;
         Ok(adapter)
     }
 
@@ -92,6 +92,7 @@ impl Codex {
         tracker: &Tracker<'_>,
         cancel: &AtomicBool,
         hidden: Option<&Path>,
+        approval: Option<&crate::presence::Settings>,
     ) -> Result<(), IsolationError> {
         let location = |tracker: &Tracker<'_>| {
             tracker
@@ -100,6 +101,9 @@ impl Codex {
                 .map_err(|_| IsolationError::Sandbox("cannot locate the DIT checkout".to_owned()))
         };
         let mut paths = vec![("Factory state", state.to_owned())];
+        if let Some(settings) = approval {
+            paths.extend(settings.probe_directories());
+        }
         match tracker {
             Tracker::Checkout(path) => paths.push(("DIT checkout", path.to_path_buf())),
             Tracker::Registered(_) => paths.push(("DIT checkout", location(tracker)?)),
@@ -126,6 +130,7 @@ impl Codex {
             cancel,
             self.executable.as_deref(),
             hidden,
+            approval,
         )?);
         Ok(())
     }
@@ -137,6 +142,7 @@ fn verify(
     cancel: &AtomicBool,
     configured: Option<&str>,
     hidden: Option<&Path>,
+    approval: Option<&crate::presence::Settings>,
 ) -> Result<VerifiedHost, IsolationError> {
     let search = std::env::var_os("PATH")
         .ok_or_else(|| IsolationError::Sandbox("cannot resolve Codex without PATH".to_owned()))?;
@@ -190,6 +196,9 @@ fn verify(
             .arg(shared_tmp.path());
         if let Some(file) = hidden {
             command.arg("--private").arg(file);
+        }
+        if let Some(settings) = approval {
+            settings.probe_paths(&mut command)?;
         }
         command.args(markers.iter().map(tempfile::NamedTempFile::path));
         let result = supervisor::capture(command, Duration::from_secs(15), cancel)
@@ -331,6 +340,7 @@ mod tests {
             &root.path().join("state"),
             &paths,
             &AtomicBool::new(false),
+            None,
             None,
             None,
         )?;

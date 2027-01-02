@@ -315,7 +315,7 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
     let store = Store::open_for_read(&path)?;
     let health = health::preview(config, &store)?;
     if decisions {
-        let decisions = store.queue_decisions()?;
+        let decisions = store.queue_decisions_with_presence(config.approval.as_ref())?;
         if config.overlap.mode == Mode::Off && health.is_empty() {
             return write_json(stdout, &decisions);
         }
@@ -345,7 +345,7 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
         rows.extend(health);
         write_json(stdout, &rows)
     } else {
-        let mut items = store.queue_items()?;
+        let mut items = store.queue_items_with_presence(config.approval.as_ref())?;
         for report in health {
             if report["held"] == true
                 && let Some(item) = items
@@ -408,7 +408,7 @@ pub(crate) fn queue_counts(
     let path = config.database_path();
     if path.try_exists()? {
         let store = Store::open_for_read(&path)?;
-        let decisions = store.queue_decisions()?;
+        let decisions = store.queue_decisions_with_presence(config.approval.as_ref())?;
         if config.overlap.mode != Mode::Off {
             summary.overlap_estimates = store.overlap_estimates(None)?;
         }
@@ -417,7 +417,7 @@ pub(crate) fn queue_counts(
         summary.decision_limit = config.decision_limits.blockers(&decisions);
         summary.stopped |= store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
-        let items = store.queue_items()?;
+        let items = store.queue_items_with_presence(config.approval.as_ref())?;
         for item in items.iter().filter(|item| item.current) {
             match (
                 item.dispatched,
@@ -530,7 +530,7 @@ pub(crate) fn resume(
                 Some(WorkflowError::NeedsInput { .. })
             ) =>
         {
-            write_json(stdout, &crate::question_hold(&store, id)?)
+            write_json(stdout, &crate::question_hold(config, &store, id)?)
         }
         result => write_json(stdout, &result?),
     }
@@ -771,7 +771,7 @@ fn work_pass(
                 && !store.queue_stopped()?
                 && !pending.is_empty()
             {
-                let decisions = store.queue_decisions()?;
+                let decisions = store.queue_decisions_with_presence(config.approval.as_ref())?;
                 let Some(index) = pending.iter().position(|(entry, resource)| {
                     !active.iter().any(|(_, busy)| resource.conflicts(busy))
                         && (entry.resume_publication
@@ -927,7 +927,7 @@ fn dispatch(
         let result = metaphor_factory::workflow::resume_failure(store, &tracker, id, cancel)
             .map(|()| None)
             .map_err(anyhow::Error::from);
-        return publication_result(store, entry, result);
+        return publication_result(config, store, entry, result);
     }
     let registered = Tracker::Registered(record.task.tracker());
     let current_path = registered
@@ -955,7 +955,7 @@ fn dispatch(
                 .resume_review(store, id, &tracker, cancel)
                 .map(Some)
         };
-        return publication_result(store, entry, result);
+        return publication_result(config, store, entry, result);
     }
     if let Some(operator) = override_operator {
         anyhow::ensure!(
@@ -970,7 +970,7 @@ fn dispatch(
             error.downcast_ref::<WorkflowError>(),
             Some(WorkflowError::PlanPending | WorkflowError::NeedsInput { .. })
         ) {
-            return crate::question_hold(store, id);
+            return crate::question_hold(config, store, id);
         }
         if let Some(StoreError::Paused { until, provider }) = error.downcast_ref::<StoreError>() {
             store.hold_queued(id, QueueHold::RateLimited)?;
@@ -1064,6 +1064,7 @@ fn execution_result(
 }
 
 fn publication_result(
+    config: &Config,
     store: &Store,
     entry: &QueueRequest,
     result: anyhow::Result<Option<Revision>>,
@@ -1074,7 +1075,7 @@ fn publication_result(
             let status = store.run(id)?.status;
             if status == RunStatus::NeedsInput
                 || (status == RunStatus::GateHeld && {
-                    let audit = store.audit(id)?;
+                    let audit = config.audit(store, id)?;
                     audit
                         .technical_plan
                         .is_some_and(|plan| plan.decision == "pending")
@@ -1084,7 +1085,7 @@ fn publication_result(
                             .is_some_and(|q| q.answered_at.is_none())
                 })
             {
-                return crate::question_hold(store, id);
+                return crate::question_hold(config, store, id);
             }
             store.record_review_hold(id, None)?;
             Ok(match tested {

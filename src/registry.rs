@@ -324,9 +324,10 @@ impl Adapter for Registered<'_> {
         state: &Path,
         tracker: &crate::dit::Tracker<'_>,
         cancel: &AtomicBool,
+        approval: Option<&crate::presence::Settings>,
     ) -> Result<(), crate::isolation::IsolationError> {
         self.adapter_mut()
-            .verify_worker_host(state, tracker, cancel)
+            .verify_worker_host(state, tracker, cancel, approval)
     }
 
     fn verify_hidden(
@@ -335,9 +336,10 @@ impl Adapter for Registered<'_> {
         tracker: &crate::dit::Tracker<'_>,
         cancel: &AtomicBool,
         file: &Path,
+        approval: Option<&crate::presence::Settings>,
     ) -> Result<(), crate::isolation::IsolationError> {
         self.adapter_mut()
-            .verify_hidden(state, tracker, cancel, file)
+            .verify_hidden(state, tracker, cancel, file, approval)
     }
 
     fn probe(&self) -> Result<Capabilities, ProviderError> {

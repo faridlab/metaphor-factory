@@ -262,6 +262,25 @@ impl Policy {
         Ok(Self::bound(bytes, document, flow))
     }
 
+    /// Resolve a run with the current operator settings, including on resume.
+    /// These settings never come from the project policy or saved route.
+    ///
+    /// # Errors
+    /// Rejects invalid policies, unavailable routes and changed checkpoints.
+    pub fn decode_for_execution(
+        bytes: &[u8],
+        imports: &[definition::Import],
+        registry: &Registry,
+        root: &Path,
+        base: &str,
+        saved: Option<&Value>,
+        approval: Option<&crate::presence::Settings>,
+    ) -> Result<Self, WorkflowError> {
+        let mut policy = Self::decode_scoped(bytes, imports, registry, root, base, saved)?;
+        policy.approval = approval.cloned();
+        Ok(policy)
+    }
+
     #[must_use]
     pub fn route(&self) -> Option<&Value> {
         self.document.route.as_ref()

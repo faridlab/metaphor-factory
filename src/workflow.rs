@@ -255,6 +255,7 @@ pub struct Policy {
     hidden: Option<hidden::Suite>,
     resource_limits: ResourceLimits,
     execution: Option<(String, [u8; 32])>,
+    pub(crate) approval: Option<crate::presence::Settings>,
 }
 
 impl Policy {
@@ -405,6 +406,7 @@ impl Policy {
             hidden: None,
             resource_limits: ResourceLimits::default(),
             execution: None,
+            approval: None,
         };
         policy.apply_parallel_counts();
         policy
@@ -1303,17 +1305,18 @@ fn prepare_criteria(
 ) -> Result<Option<String>, WorkflowError> {
     instructions::preflight(store, input)?;
     let review = &input.policy.document.review;
+    let approval = input.policy.approval.as_ref();
     if !review.require_criteria {
         if (resuming || input.policy.checks_instructions()) && input.worker.is_some() {
-            implementation.verify_worker_host(input.state_dir, tracker, cancel)?;
+            implementation.verify_worker_host(input.state_dir, tracker, cancel, approval)?;
         }
         return Ok(None);
     }
     let task = store.snapshot_criteria(tracker, reference, input, review)?;
     if let Some(suite) = &input.policy.hidden {
-        implementation.verify_hidden(input.state_dir, tracker, cancel, &suite.file)?;
+        implementation.verify_hidden(input.state_dir, tracker, cancel, &suite.file, approval)?;
     } else if input.worker.is_some() {
-        implementation.verify_worker_host(input.state_dir, tracker, cancel)?;
+        implementation.verify_worker_host(input.state_dir, tracker, cancel, approval)?;
     }
     Ok(Some(task))
 }

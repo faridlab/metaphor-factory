@@ -495,6 +495,7 @@ pub trait Adapter {
         _state: &Path,
         _tracker: &crate::dit::Tracker<'_>,
         _cancel: &AtomicBool,
+        _approval: Option<&crate::presence::Settings>,
     ) -> Result<(), crate::isolation::IsolationError> {
         Ok(())
     }
@@ -510,6 +511,7 @@ pub trait Adapter {
         _tracker: &crate::dit::Tracker<'_>,
         _cancel: &AtomicBool,
         _file: &Path,
+        _approval: Option<&crate::presence::Settings>,
     ) -> Result<(), crate::isolation::IsolationError> {
         Err(crate::isolation::IsolationError::Sandbox(
             "cannot protect hidden scenarios".into(),

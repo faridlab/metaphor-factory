@@ -176,8 +176,10 @@ impl Store {
         run: RunId,
         policy_digest: &str,
         mode: Mode,
+        settings: Option<&crate::presence::Settings>,
     ) -> Result<ApprovedRun, IntegrationError> {
         self.ensure_current(run)?;
+        let snapshot = self.connection.unchecked_transaction()?;
         let (revision, worktree, issue, published, attempt): (String, PathBuf, String, bool, i64) =
             self.connection
                 .query_row(
@@ -202,6 +204,9 @@ impl Store {
                 )
                 .optional()?
                 .ok_or(IntegrationError::Approval)?;
+        self.check_presence(run, &revision, settings)
+            .map_err(ApprovalError::Presence)?;
+        snapshot.commit()?;
         if mode == Mode::PullRequest && !published {
             return Err(IntegrationError::Unpublished);
         }
@@ -222,6 +227,8 @@ impl Store {
     }
 
     /// Publish the exact current approval. The caller serializes integration with the workflow lock.
+    /// This wrapper applies no presence requirement. The command line uses
+    /// `integrate_with_tracker` with the operator settings.
     /// # Errors
     /// Returns an error for stale approvals, unsafe refs, mismatched destinations or failed publication.
     pub fn integrate(
@@ -230,7 +237,7 @@ impl Store {
         execution_policy: &crate::workflow::Policy,
         artifacts: &Path,
     ) -> Result<IntegrationReceipt, IntegrationError> {
-        self.integrate_with_tracker(run, execution_policy, artifacts, None)
+        self.integrate_with_tracker(run, execution_policy, artifacts, None, None)
     }
 
     /// Verify shared review ownership against the exact approval used for delivery.
@@ -244,6 +251,7 @@ impl Store {
         execution_policy: &crate::workflow::Policy,
         artifacts: &Path,
         shared: Option<&crate::shared_dit::SharedTracker>,
+        settings: Option<&crate::presence::Settings>,
     ) -> Result<IntegrationReceipt, IntegrationError> {
         let _scope = crate::safety::for_store(self)?;
         crate::safety::check()?;
@@ -252,7 +260,7 @@ impl Store {
             .ok_or(IntegrationError::Policy)?;
         self.check_workflow(run, execution_policy)
             .map_err(|_| IntegrationError::Evidence)?;
-        let approved = self.approved_integration(run, digest, policy.mode)?;
+        let approved = self.approved_integration(run, digest, policy.mode, settings)?;
         if let Some(shared) = shared {
             shared.verify_approval(self.run(run)?.task.issue(), &approved.revision)?;
         }

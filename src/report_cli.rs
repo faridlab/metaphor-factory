@@ -112,7 +112,14 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
             operator,
         } => {
             metaphor_factory::safety::require_operator()?;
-            store.approve_removal(id, run, &hash, &base.try_into()?, &operator)?;
+            store.approve_removal(
+                id,
+                run,
+                &hash,
+                &base.try_into()?,
+                &operator,
+                config.approval.as_ref(),
+            )?;
             return write_json(
                 stdout,
                 &serde_json::json!({"report":id,"removal_run":run,"hash":hash}),
@@ -185,7 +192,7 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
             return write_json(stdout, &summary);
         }
     };
-    write_json(stdout, &store.audit(id)?.report)
+    write_json(stdout, &config.audit(&store, id)?.report)
 }
 
 fn create_issues(store: &Store, id: RunId, stdout: impl Write) -> Result<()> {
@@ -295,7 +302,7 @@ fn recheck(
         &mut review.install(),
         &cancel,
     )?;
-    let mut summary = store.audit(id)?.report.unwrap_or_default();
+    let mut summary = config.audit(store, id)?.report.unwrap_or_default();
     summary["recheck"] = serde_json::json!({
         "finding": finding, "fixed": fixed, "status": if fixed { "fixed" } else { "open" }
     });
