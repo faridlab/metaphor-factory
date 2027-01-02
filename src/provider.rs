@@ -348,6 +348,8 @@ pub enum Event {
         model: String,
     },
     Progress,
+    #[serde(skip)]
+    Reconnecting,
     Activity {
         kind: Activity,
         path: Option<String>,
@@ -364,6 +366,10 @@ pub enum Event {
     },
     Failed {
         #[serde(default)]
+        usage: Option<Usage>,
+    },
+    #[serde(skip)]
+    Disconnected {
         usage: Option<Usage>,
     },
 }
@@ -410,6 +416,8 @@ pub enum ProviderError {
     EventOrder,
     #[error("provider process failed or reported failure")]
     Failed,
+    #[error("the connection to the model service was lost and the provider could not restore it")]
+    ConnectionLost,
     #[error("provider exited without a completion event")]
     Incomplete,
     #[error(
@@ -638,6 +646,7 @@ pub enum Stream {
     Waiting,
     Running {
         session: String,
+        reconnecting: bool,
     },
     Completed {
         session: String,
@@ -646,6 +655,7 @@ pub enum Stream {
     },
     Failed {
         usage: Option<Usage>,
+        disconnected: bool,
     },
 }
 
@@ -662,26 +672,38 @@ impl Stream {
     /// # Errors
     /// Returns an error for empty session IDs or transitions out of order.
     pub fn apply(&mut self, event: Event) -> Result<(), ProviderError> {
-        match (&*self, event) {
+        match (&mut *self, event) {
             (
                 Self::Waiting,
                 Event::Started { session } | Event::StartedWithModel { session, .. },
             ) if !session.trim().is_empty() => {
-                *self = Self::Running { session };
+                *self = Self::Running {
+                    session,
+                    reconnecting: false,
+                };
             }
-            (Self::Running { .. }, Event::Progress | Event::Activity { .. })
-            | (
+            (Self::Running { reconnecting, .. }, Event::Reconnecting) => {
+                *reconnecting = true;
+            }
+            (
+                Self::Running { reconnecting, .. },
+                Event::Progress
+                | Event::Activity { .. }
+                | Event::RateLimited {
+                    terminal: false, ..
+                },
+            ) => {
+                *reconnecting = false;
+            }
+            (
                 _,
                 Event::RateLimited {
                     terminal: false, ..
                 },
             ) => {}
-            (Self::Running { .. }, Event::Completed { output, usage }) => {
-                let Self::Running { session } = std::mem::take(self) else {
-                    return Err(ProviderError::EventOrder);
-                };
+            (Self::Running { session, .. }, Event::Completed { output, usage }) => {
                 *self = Self::Completed {
-                    session,
+                    session: std::mem::take(session),
                     output,
                     usage,
                 };
@@ -694,7 +716,16 @@ impl Stream {
                     terminal: true,
                 },
             ) => {
-                *self = Self::Failed { usage };
+                *self = Self::Failed {
+                    usage,
+                    disconnected: false,
+                };
+            }
+            (Self::Waiting | Self::Running { .. }, Event::Disconnected { usage }) => {
+                *self = Self::Failed {
+                    usage,
+                    disconnected: true,
+                };
             }
             _ => return Err(ProviderError::EventOrder),
         }
@@ -704,12 +735,14 @@ impl Stream {
     /// Accept completion only when the provider event and child exit both succeeded.
     ///
     /// # Errors
-    /// Returns an error for a failed process or missing completion event.
+    /// Returns an error for a failed process, lost connection, or missing completion event.
     pub fn finish(self, exit_success: bool) -> Result<Completion, ProviderError> {
-        if !exit_success {
-            return Err(ProviderError::Failed);
-        }
         match self {
+            Self::Failed { .. }
+            | Self::Running {
+                reconnecting: true, ..
+            } => Err(self.failure()),
+            _ if !exit_success => Err(ProviderError::Failed),
             Self::Completed {
                 session,
                 output,
@@ -719,8 +752,24 @@ impl Stream {
                 output,
                 usage,
             }),
-            Self::Failed { .. } => Err(ProviderError::Failed),
             Self::Waiting | Self::Running { .. } => Err(ProviderError::Incomplete),
+        }
+    }
+
+    pub(crate) fn failure(&self) -> ProviderError {
+        if matches!(
+            self,
+            Self::Failed {
+                disconnected: true,
+                ..
+            } | Self::Running {
+                reconnecting: true,
+                ..
+            }
+        ) {
+            ProviderError::ConnectionLost
+        } else {
+            ProviderError::Failed
         }
     }
 }

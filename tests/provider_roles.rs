@@ -436,7 +436,7 @@ fn reviewer_rejects_operations_as_soon_as_an_item_appears() -> Result<()> {
     // The CLI reports a transport warning as an item, but a reconnect as a top-level error.
     for adapter in [&mut reader as &mut dyn Adapter, &mut Codex::default()] {
         assert_eq!(adapter.decode(r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Falling back from WebSockets to HTTPS transport. ...","severity":"warning"}}"#)?,Some(Event::Progress));
-        assert_eq!(adapter.decode(r#"{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: Connection refused (os error 61))"}"#)?,Some(Event::Failed{usage:None}));
+        assert_eq!(adapter.decode(r#"{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: Connection refused (os error 61))"}"#)?,Some(Event::Reconnecting));
     }
     Ok(())
 }

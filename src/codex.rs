@@ -1,5 +1,8 @@
 //! Codex CLI implementation and opt-in patch review profiles.
 
+#[path = "codex_reconnect.rs"]
+mod reconnect;
+
 #[path = "codex_review.rs"]
 mod review;
 
@@ -28,6 +31,7 @@ const PROVIDER_ENV: &[&str] = &["CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"]
 pub struct Codex {
     executable: Option<String>,
     last_message: Option<String>,
+    reconnect_detail: Option<String>,
     report: bool,
     review: Option<review::Profile>,
     execution: ProviderExecution,
@@ -40,7 +44,7 @@ struct VerifiedHost {
 }
 
 impl Codex {
-    // The capture lacks reasoning items, a thread model, costs and error events.
+    // The capture lacks reasoning items, a thread model and costs.
     // Never include the command, output, reasoning text or patch in progress.
     fn activity(&self, item: &Value) -> Event {
         match (item["type"].as_str(), item["tool"].as_str()) {
@@ -107,6 +111,7 @@ impl Adapter for Codex {
 
     #[cfg(unix)]
     fn begin_call(&mut self) -> Result<crate::provider::AttemptFiles, ProviderError> {
+        self.reconnect_detail = None;
         let Some(profile) = &self.review else {
             return Ok(crate::provider::AttemptFiles::default());
         };
@@ -264,6 +269,7 @@ impl Adapter for Codex {
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        let previous_notice = self.reconnect_detail.take();
         let event: Value = serde_json::from_str(line)?;
         if self.review.is_some() {
             review::check(&event)?;
@@ -282,7 +288,8 @@ impl Adapter for Codex {
         {
             return Err(ProviderError::ReviewOperation);
         }
-        let normalized = match field(&event, "type")? {
+        let kind = field(&event, "type")?;
+        let normalized = match kind {
             "thread.started" => {
                 let session = field(&event, "thread_id")?.to_owned();
                 match event.get("model").and_then(Value::as_str) {
@@ -327,7 +334,28 @@ impl Adapter for Codex {
                     terminal: true,
                 }
             }
-            "turn.failed" | "error" => usage(&event).failed(),
+            "turn.failed" | "error" => {
+                if let Some(detail) = reconnect::notice(&event) {
+                    self.reconnect_detail = Some(detail.to_owned());
+                    Event::Reconnecting
+                } else {
+                    let message = if kind == "error" {
+                        &event["message"]
+                    } else {
+                        &event["error"]["message"]
+                    };
+                    if previous_notice
+                        .as_deref()
+                        .is_some_and(|detail| message.as_str() == Some(detail))
+                    {
+                        Event::Disconnected {
+                            usage: usage(&event).reported(),
+                        }
+                    } else {
+                        usage(&event).failed()
+                    }
+                }
+            }
             _ => return Ok(None),
         };
         Ok(Some(normalized))
