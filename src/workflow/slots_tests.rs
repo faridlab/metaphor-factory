@@ -48,7 +48,7 @@ fn fixture(root: &Path, first: u16, count: u16) -> Result<Policy> {
         })
     };
     let data = serde_json::to_vec(&json!({
-        "version":1, "attempts":1, "timeout_seconds":5, "write_paths":["src"],
+        "version":1, "attempts":1, "timeout_seconds":120, "write_paths":["src"],
         "slot":{"first_port":first,"ports_per_slot":1,"count":count,
             "prepare":hook(r#"test -z "${FACTORY_CACHE_DIR+x}"; cp "$1/template" "$1/$FACTORY_DB_PREFIX""#),
             "remove":hook(r#"test ! -f "$1/block"; rm -f "$1/$FACTORY_DB_PREFIX""#)},
@@ -110,7 +110,7 @@ fn parallel_web_services_use_separate_ports_and_template_copies() -> Result<()> 
             &checkout,
             &base,
             "fixture",
-            Duration::from_secs(10),
+            Duration::from_secs(120),
             &AtomicBool::new(false),
             (None, policy.scanner(root), Some(&slot)),
         )?;

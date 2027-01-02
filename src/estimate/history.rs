@@ -96,6 +96,21 @@ impl Call {
     }
 }
 
+/// Return the stable check name shared by progress events and gate decisions.
+#[must_use]
+pub fn gate_name(name: &str) -> &str {
+    // CI progress and skipped or reused gates append a result to the name.
+    name.strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" ("))
+        .filter(|(_, suffix)| {
+            matches!(
+                *suffix,
+                "skipped" | "reused" | "waiting" | "passed" | "failed" | "unavailable" | "outdated"
+            )
+        })
+        .map_or(name, |(base, _)| base)
+}
+
 impl Record {
     #[cfg(unix)]
     pub fn tokens(&self) -> Option<u128> {
@@ -128,23 +143,7 @@ impl Record {
         };
         // Some browser skips and resume cache hits record only a finish.
         let no_work = name.ends_with(" (skipped)") || name.ends_with(" (reused)");
-        // CI progress and skipped or reused gates append a result to the name.
-        let name = name
-            .strip_suffix(')')
-            .and_then(|s| s.rsplit_once(" ("))
-            .filter(|(_, suffix)| {
-                matches!(
-                    *suffix,
-                    "skipped"
-                        | "reused"
-                        | "waiting"
-                        | "passed"
-                        | "failed"
-                        | "unavailable"
-                        | "outdated"
-                )
-            })
-            .map_or(name, |(base, _)| base);
+        let name = gate_name(name);
         let key = (event.starts_with("baseline"), name.to_owned());
         if event.ends_with("_started") {
             self.broken |= self.open.insert(key, time).is_some();

@@ -11,6 +11,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const NOT_INSTALLED: &str = "not_installed";
+const SIGNED_OUT: &str = "signed_out";
+const UNAVAILABLE: &str = "unavailable";
+const RATE_LIMITED: &str = "rate_limited";
+const REVIEW_INDEPENDENCE: &str = "review_independence";
+
 #[derive(serde::Serialize)]
 pub struct Switch {
     pub role: String,
@@ -137,6 +143,41 @@ impl Policy {
             .providers
             .as_ref()
             .is_some_and(|p| p.fallback.is_some())
+    }
+
+    pub(super) fn substitute_plan(&self) -> Option<serde_json::Value> {
+        use serde_json::json;
+
+        let lists = self.document.providers.as_ref()?.fallback.as_ref()?;
+        let mut plan = json!({
+            "order": "Factory moves only forward through each list.",
+            "reasons": [NOT_INSTALLED, SIGNED_OUT, UNAVAILABLE, RATE_LIMITED, REVIEW_INDEPENDENCE],
+            "rate_limit_wait_seconds": lists.rate_limit_wait_seconds,
+        });
+        for (role, choices) in [("implement", &lists.implement), ("review", &lists.review)] {
+            if choices.is_empty() {
+                continue;
+            }
+            plan[role] = serde_json::Value::Array(
+                choices
+                    .iter()
+                    .map(|choice| {
+                        let mut item = json!({
+                            "provider": choice.provider,
+                            "accepted_tool_version": choice.accepted_tool_version,
+                        });
+                        if !choice.model.is_empty() {
+                            item["model"] = json!(choice.model);
+                        }
+                        if let Some(effort) = &choice.effort {
+                            item["effort"] = json!(effort);
+                        }
+                        item
+                    })
+                    .collect(),
+            );
+        }
+        Some(plan)
     }
 
     pub(super) fn resolve_fallback(
@@ -330,9 +371,9 @@ fn eligible(
     let mut wait = None;
     let reason = match outage {
         Outage::Other => return None,
-        Outage::NotInstalled => "not_installed",
-        Outage::SignedOut => "signed_out",
-        Outage::Unavailable => "unavailable",
+        Outage::NotInstalled => NOT_INSTALLED,
+        Outage::SignedOut => SIGNED_OUT,
+        Outage::Unavailable => UNAVAILABLE,
         Outage::RateLimited { resets_at } => {
             wait = resets_at
                 .max(deadline)
@@ -340,7 +381,7 @@ fn eligible(
             if threshold > 0 && wait.is_none_or(|seconds| seconds <= i64::from(threshold)) {
                 return None;
             }
-            "rate_limited"
+            RATE_LIMITED
         }
     };
     Some(Failure { role, reason, wait })
@@ -413,7 +454,7 @@ impl Choices {
                         reason: if direct {
                             failure.reason
                         } else {
-                            "review_independence"
+                            REVIEW_INDEPENDENCE
                         },
                         wait: if direct { failure.wait } else { None },
                     });
@@ -475,7 +516,7 @@ impl Store {
                   WHERE a.id=(SELECT max(id) FROM attempts WHERE run_id=?1) AND ?8
                   AND a.status IN ('failed','not_started') AND m.provider=?3 AND a.role IN (?2,'compatibility')))",
                 params![id,change.role.as_str(),change.from,change.to,change.reason,change.wait,
-                    revision.as_str(),claimed && change.reason!="review_independence"]).map_err(StoreError::from)?;
+                    revision.as_str(),claimed && change.reason!=REVIEW_INDEPENDENCE]).map_err(StoreError::from)?;
             crate::history::switch(
                 &tx,
                 input.run,

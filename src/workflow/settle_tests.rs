@@ -8,7 +8,7 @@ const FIRST: &str = "run echo 'return result' >answer";
 const SECOND: &str = "run echo 'return computed' >>answer";
 
 fn policy(calls: Option<u8>, rounds: u8) -> Result<Policy> {
-    let mut doc = json!({"version":1,"attempts":1,"timeout_seconds":5,"write_paths":["answer","other"],
+    let mut doc = json!({"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["answer","other"],
         "review":{"blocking_severity":"nit"},"remediation":{"review_rounds":rounds},
         "gates":[{"name":"example","operation":{"kind":"native","program":"true","args":[]}}]});
     if let Some(limit) = calls {

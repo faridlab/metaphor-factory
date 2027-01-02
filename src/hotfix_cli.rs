@@ -117,7 +117,9 @@ pub(crate) fn run(action: &Action, config: &Config, path: &Path, stdout: impl Wr
                     spec.target.resolve(config)?.project_root.canonicalize()? == source,
                     "hotfix.project must use the release checkout"
                 );
-                let fingerprint = Prepared::read(&spec, config)?.fingerprint()?;
+                let prepared = Prepared::read(&spec, config)?;
+                prepared.guard(&store, task.tracker())?;
+                let fingerprint = prepared.fingerprint()?;
                 let (path, issue) = identify_issue(task)?;
                 let request = Request::new(spec, fingerprint, path, SharedRequest::create(config)?);
                 Ok((serde_json::to_string(&request)?, issue))

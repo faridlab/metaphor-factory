@@ -1098,6 +1098,20 @@ impl Gate {
         }
     }
 
+    pub(crate) fn matches_environment(
+        &self,
+        root: &Path,
+        slot: Option<&crate::workflow::slots::Slot>,
+        record: &GateRecord,
+    ) -> bool {
+        if record.image_digest.is_some() {
+            // Container gates receive no host variables.
+            return record.environment_variables.is_empty();
+        }
+        self.prepare(root, None, slot, &self.allow_sensitive)
+            .is_ok_and(|prepared| prepared.environment_variables == record.environment_variables)
+    }
+
     fn prepare<'a>(
         &self,
         root: &Path,

@@ -47,4 +47,10 @@ Wait for active runs to finish. Record the installed version and make a verified
 
 Start with a separate install directory and a copy of the configuration and database. Check the config, reopen a known run with `run show`, inspect approval evidence with `run audit`, and verify a disposable workflow. Existing rows keep their DIT references. The runner applies supported SQLite migrations on its first write.
 
-Switch the executable in use after the checks pass. If testing a rollback, pair the older binary with a copy of the state it previously supported. Follow the [recovery procedure](recovery.md) when an interrupted attempt must be reconciled before restarting work.
+Switch the executable in use after the checks pass.
+
+If you run the [local service](service.md), check `metaphor-factory service status` and restart it with
+`metaphor-factory service stop` followed by `metaphor-factory service start` using the same configuration
+and port. For a managed service, check the executable path and restart the user job instead.
+
+If testing a rollback, pair the older binary with a copy of the state it previously supported. Follow the [recovery procedure](recovery.md) when an interrupted attempt must be reconciled before restarting work.

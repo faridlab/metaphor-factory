@@ -89,6 +89,39 @@ fn command(args: &str, shared: bool) -> String {
     }
 }
 
+/// Screen a short piece of recorded text before showing it in console data.
+#[cfg(unix)]
+#[must_use]
+pub fn console_text(input: &str) -> Option<String> {
+    use crate::{gate_diagnostics::Redactor, secret_scan::Scanner};
+    let mut text: String = input
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}'
+                        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
+                )
+        })
+        .collect();
+    let redactor = Redactor::for_process();
+    for value in [input, text.as_str()] {
+        if !public_text(value)
+            || value.contains(['<', '>'])
+            || Scanner::default().check("console", value).is_err()
+            || redactor.text(value) != value
+        {
+            return None;
+        }
+    }
+    if text.chars().count() > 300 {
+        text = text.chars().take(299).chain(['…']).collect();
+    }
+    Some(text)
+}
+
 #[cfg(test)]
 #[test]
 fn relative_config_keeps_spaces_and_quotes() {
@@ -118,4 +151,15 @@ fn private_paths_stay_local() {
     assert!(public_text(
         "See https://example.org/help for input / output."
     ));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn console_text_checks_the_whole_value_before_shortening() {
+    assert_eq!(console_text("ab\u{202e}c\x1b").as_deref(), Some("abc"));
+    let long = "é".repeat(301);
+    assert_eq!(console_text(&long), Some(format!("{}…", "é".repeat(299))));
+    assert!(console_text(&format!("{long} ghp_{}", "x".repeat(32))).is_none());
+    assert!(console_text("read /private/example.txt").is_none());
+    assert!(console_text("<script>alert(1)</script>").is_none());
 }

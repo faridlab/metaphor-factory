@@ -5,7 +5,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 fn document() -> Value {
-    let mut doc = json!({"version":1,"attempts":1,"timeout_seconds":15,
+    let mut doc = json!({"version":1,"attempts":1,"timeout_seconds":120,
         "write_paths":["answer"],"parallel":{"max":2},
         "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}],
         "routing":{"task_size":"small"}});

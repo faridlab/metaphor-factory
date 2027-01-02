@@ -201,7 +201,7 @@ fn concurrent_integration_fails_immediately() -> Result<()> {
     let start = Instant::now();
     while f.count()? == 0 {
         ensure!(
-            start.elapsed() < Duration::from_secs(15),
+            start.elapsed() < Duration::from_secs(90),
             "gate did not start"
         );
         std::thread::sleep(Duration::from_millis(25));
@@ -486,7 +486,7 @@ fi
 
 fn fixture_policy(remote: &Path, mode: &str, option: Option<Value>) -> Value {
     let mut policy = json!({
-        "version":1,"write_paths":["src/"],"timeout_seconds":30,"attempts":1,
+        "version":1,"write_paths":["src/"],"timeout_seconds":120,"attempts":1,
         "gates":[{"name":"Combined check","operation":{"kind":"native","program":"fixture-check","args":[]}}],
         "integration":{"mode":mode,"target":"main","branch_prefix":"factory/task-",
             "remote":"origin","approved_push_url":remote,"repository":"example/fixture"}

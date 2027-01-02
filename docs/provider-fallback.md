@@ -35,6 +35,8 @@ Add the following section to the execution policy. Replace the model names and v
 }
 ```
 
+The plan shows the approved lists in `substitutes`, with the switch reasons and rate limit wait. In this example, `substitutes.implement` lists `claude-writer` with model `write-model` and tool version `2.1.358`, and the empty review list is omitted.
+
 Each list is optional and holds up to four model selections. Supply at least one substitute. Use an ID only once per role, including the current choice. Each selection pins its own tool version and may use the registry's default model. Factory validates every listed entry, role, model and isolation requirement before dispatch. It checks the live tools and models of the selected pair before work. A switch clears cached compatibility checks.
 
 Use plain implementation and patch review. A substitute cannot preserve the permissions and context of reports, planning, hidden scenarios, review with files, parallel reviewers, bound agents, extension gates, skills or MCP tools. Factory refuses these combinations and refuses fallback lists inside routing profiles. See [provider roles](provider-roles.md) for the tool permissions of each profile.
@@ -89,5 +91,7 @@ Use `metaphor-factory run audit "$RUN"` to inspect `provider_switches`. Each row
 A switch appears in the audit without stopping the run. If a substitute fails or hits a provider limit, the stop reason describes the last failure and notes the substitution. For `review_independence`, approve another independent reviewer under `providers.fallback.review` and register a new run.
 
 The substitute receives fresh context at the last checkpointed commit, or the approved base before the first commit. A reviewer change keeps the implemented revision. Factory preserves unfinished tracked and untracked edits under `run-<id>-held-*/worktree` in the state directory. **Review these archives manually for retention and sensitive content.** Keep useful work before removing any archive.
+
+If a provider check triggers a switch before the first checkpoint, Factory reuses a native baseline only when its inputs, receipt and log still match. A pass qualifies for either baseline mode. An ordinary nonzero exit also qualifies for `observe`. Other results and external checks run again. Progress shows `reused`, and `reused_from` in the new receipt points to the archived source. An interrupted run resumed before that checkpoint, a released limit or a fresh dispatch runs the baseline again.
 
 After an interruption, use `metaphor-factory run resume "$RUN"` for a claimed run. A queued dispatch and a run restarted after `run release-limit` also use the recorded choices. A crash before a switch commits leaves the previous choice in effect. Restore the approved policy and registry if a recorded ID is missing or a pinned input changed. See [recovery](recovery.md) for process checks.

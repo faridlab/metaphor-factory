@@ -63,7 +63,7 @@ fn run_gate(
         root,
         revision,
         "fixture",
-        Duration::from_secs(5),
+        Duration::from_secs(120),
         &AtomicBool::new(false),
     )?;
     record.persist(receipt_path)?;

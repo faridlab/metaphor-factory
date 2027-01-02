@@ -7,7 +7,7 @@ use anyhow::ensure;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Inputs, Policy, Round, WorkflowError, digest};
+use super::{Inputs, Policy, Round, WorkflowError};
 use crate::context::{
     self, Snapshot,
     rules::{Decision, Kind, Limits, Report, Side, quote},
@@ -46,10 +46,6 @@ impl Policy {
     }
 }
 
-fn project_id(root: &Path) -> std::io::Result<String> {
-    Ok(digest(root.canonicalize()?.as_os_str().as_encoded_bytes()))
-}
-
 fn comment(id: &str) -> String {
     format!(
         "needs owner input (question {id}). An instruction exceeds policy. Inspect the source line in run audit and use run decide-instruction to ignore it."
@@ -76,7 +72,8 @@ pub(super) fn preflight(store: &Store, input: &Inputs<'_>) -> Result<(), Workflo
          VALUES(?1,?2,?3,?4)",
             params![
                 input.run.get(),
-                project_id(input.source)?,
+                crate::spaces::identity(&store.connection, &input.source.canonicalize()?)
+                    .map_err(StoreError::from)?,
                 serde_json::to_string(&report)?,
                 pending
             ],
@@ -141,7 +138,9 @@ impl Store {
         if schema_version(&self.connection).map_err(StoreError::from)? < INSTRUCTIONS_VERSION {
             return Ok(());
         }
-        self.restore_decisions(&project_id(root)?, report)?;
+        let project = crate::spaces::identity(&self.connection, &root.canonicalize()?)
+            .map_err(StoreError::from)?;
+        self.restore_decisions(&project, report)?;
         Ok(())
     }
 

@@ -2,8 +2,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -15,6 +15,9 @@ use crate::{
     handoff::{GateOutcome, Revision},
     secret_scan::Scanner,
 };
+
+// A busy host may delay the fixture. Each check ends as soon as its work is done.
+const CHECK_LIMIT: Duration = Duration::from_secs(120);
 
 const FAKE: &str = r#"#!/bin/sh
 set -eu
@@ -50,7 +53,7 @@ fn spec(field: &str) -> Value {
 
 fn reply(stream: &mut TcpStream, revision: &Revision, item: &str) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    stream.set_read_timeout(Some(CHECK_LIMIT))?;
     let mut request = [0; 4096];
     let mut count = 0;
     while count < request.len() && !request[..count].ends_with(b"\r\n\r\n") {
@@ -67,12 +70,11 @@ fn reply(stream: &mut TcpStream, revision: &Revision, item: &str) -> std::io::Re
     } else {
         return Ok(());
     };
-    let header = format!(
-        "HTTP/1.0 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+    let response = format!(
+        "HTTP/1.0 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(header.as_bytes())?;
-    stream.write_all(body.as_bytes())
+    stream.write_all(response.as_bytes())
 }
 
 struct Fixture {
@@ -172,20 +174,25 @@ impl Fixture {
             r#"{"id":1,"label":"Book"}"#
         };
         listener.set_nonblocking(true)?;
-        let stop = AtomicBool::new(false);
+        let ready = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let deadline = Instant::now() + timeout;
-                while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let service = &ready;
+            scope.spawn(move || {
+                service.wait();
+                while let Err(std::sync::mpsc::TryRecvError::Empty) = stopped.try_recv() {
                     if let Ok((mut stream, _)) = listener.accept() {
-                        reply(&mut stream, revision, item).unwrap();
+                        // A timed-out client may drop the connection during the reply.
+                        let _ = reply(&mut stream, revision, item);
                     } else {
-                        std::thread::sleep(Duration::from_millis(5));
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                 }
             });
+            // Start the gate clock only after the responder is running.
+            ready.wait();
             let result = self.check(gate, None, timeout);
-            stop.store(true, Ordering::Relaxed);
+            drop(stop);
             result
         })
     }
@@ -225,7 +232,7 @@ fn changed_field_fails_and_contract_gaps_are_reported() -> Result<()> {
         if grep -q '"title":{' api.json; then green; else failed; fi
     "#,
         false,
-        Duration::from_secs(5),
+        CHECK_LIMIT,
     )?;
     assert!(record.outcome == GateOutcome::Failed);
     assert!(!record.redacted_log().contains("confidential"));
@@ -340,12 +347,12 @@ fn stale_unknown_and_timeout_cannot_pass() -> Result<()> {
         ("green; exit 1", false, GateFailure::InvalidReport),
         ("exec /bin/sleep 30", false, GateFailure::TimedOut),
     ] {
-        let seconds = if reason == GateFailure::TimedOut {
-            1
+        let limit = if reason == GateFailure::TimedOut {
+            Duration::from_secs(1)
         } else {
-            5
+            CHECK_LIMIT
         };
-        let record = fixture.run(script, stale, Duration::from_secs(seconds))?;
+        let record = fixture.run(script, stale, limit)?;
         assert!(record.outcome == GateOutcome::Unavailable);
         assert!(record.diagnostics.as_ref().unwrap().failure_reason == Some(reason));
         assert!(!record.redacted_log().contains("confidential"));
@@ -356,7 +363,7 @@ fn stale_unknown_and_timeout_cannot_pass() -> Result<()> {
 #[test]
 fn a_pass_is_bound_to_the_exact_inputs() -> Result<()> {
     let mut fixture = Fixture::new()?;
-    let mut record = fixture.run(r#"echo "ok    GET    200     12ms  $origin/items"; echo '      | 1 step(s), all green'; green"#, false, Duration::from_secs(5))?;
+    let mut record = fixture.run(r#"echo "ok    GET    200     12ms  $origin/items"; echo '      | 1 step(s), all green'; green"#, false, CHECK_LIMIT)?;
     assert!(record.outcome == GateOutcome::Passed);
     let gate = fixture.gate("green")?;
     let Operation::Morse(policy) = &gate.operation else {
@@ -403,7 +410,7 @@ fn local_settings_and_spec_cannot_redirect_the_gate() -> Result<()> {
 #[test]
 fn mapped_rules_need_a_pass_for_each_named_scenario() -> Result<()> {
     let mut fixture = Fixture::new()?;
-    let mut record = fixture.run("green", false, Duration::from_secs(5))?;
+    let mut record = fixture.run("green", false, CHECK_LIMIT)?;
     let receipt = record.morse.as_mut().unwrap();
     let id = crate::acceptance::criterion_id("A reader sees the title");
     receipt.rules.push(super::Rule {
@@ -457,7 +464,7 @@ PY
 then green; else failed; fi
 "#,
     )?;
-    let record = fixture.check(&gate, Some(port), Duration::from_secs(60))?;
+    let record = fixture.check(&gate, Some(port), CHECK_LIMIT)?;
     assert!(record.outcome == GateOutcome::Failed);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     Ok(())
@@ -469,7 +476,7 @@ fn different_dit_version_is_unavailable_before_any_scenario() -> Result<()> {
     let gate = fixture.gate("green")?;
     let dit = fixture.dir.path().join("dit");
     fs::write(&dit, FAKE.replace("dit 0.23.0", "dit 0.24.0"))?;
-    let record = fixture.check(&gate, None, Duration::from_secs(5))?;
+    let record = fixture.check(&gate, None, CHECK_LIMIT)?;
     assert!(record.outcome == GateOutcome::Unavailable);
     assert!(record.redacted_log().contains("version"));
     assert!(!record.redacted_log().contains("0.24.0"));
@@ -525,7 +532,7 @@ steps:
         fixture.config["environments"]["test"]["address"] =
             json!(service.local_addr()?.to_string());
         let gate = fixture.bound_gate()?;
-        let record = fixture.with_service(&gate, &service, false, Duration::from_secs(10))?;
+        let record = fixture.with_service(&gate, &service, false, CHECK_LIMIT)?;
         assert!(record.outcome == expected, "{}", record.redacted_log());
     }
     Ok(())

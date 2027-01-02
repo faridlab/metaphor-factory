@@ -10,6 +10,10 @@ See [installation and upgrades](docs/install.md) for the packaged runner and ter
 See [roadmap assessments](docs/roadmap-assessments.md) for decisions on optional capabilities after the local release.
 See [decision records](docs/decisions/README.md) for the accepted architecture decisions.
 
+## Workspaces and spaces
+
+Use `workspace add`, `space detect` and `space add` to group existing checkouts by client or personal work. `workspace list` shows active runs and decisions across projects. See [workspaces and spaces](docs/workspaces.md) for target selection, confinement, shared sign-ins and safe moves.
+
 ## Local run history
 
 Create `factory.json` with a configuration version and a local state directory. A relative state directory is resolved beside the configuration file.
@@ -145,13 +149,13 @@ Use the [browser gate](docs/browser.md) to check a local test app when an interf
 Use the [migration gate](docs/migrations.md) to check released migrations and prove each change on private empty and populated databases.
 
 Factory checks changes and evidence for secrets automatically. See [secret checks](docs/local-audit.md#secret-checks) for test key exceptions, incident response and an optional external scanner gate.
-Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
+Add `"baseline": "observe"` to a gate to run it once on the approved base before provider checks. Use `"baseline": "must_pass"` to hold the run if that gate fails or is unavailable. Gates without this field only run after implementation. During a [provider switch](docs/provider-fallback.md#inspect-and-resume), Factory can reuse a verified native baseline on the same inputs, including a nonzero exit for an `observe` gate. Baseline receipts live in the run's `baseline` directory. Both providers see the outcomes. `run audit` compares each baseline with the latest tested revision for that gate and marks a failing test that now passes as fixed.
 
 To allow up to two gate repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 disables gate repairs. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
 
 The first implementation prompt lists the policy's `write_paths` and any protected check files. Later steps can narrow the scope. If implementation changes an ordinary file outside those paths, Factory can spend one of the same gate repairs to ask the implementer to undo that edit before staging. This adds no calls to the maximum. The work stays in the same checkout and round. More than 64 outside paths stop the run immediately. A repeated path, a protected file, a link or a repository boundary stops the run. Test-only reproduction and description steps stop immediately on an out-of-scope edit.
 
-A hidden scenario mismatch, a failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. For hidden scenarios the only failure detail is the criterion ID. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
+A hidden scenario mismatch, a failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. For hidden scenarios the only failure detail is the criterion ID. Each repair creates a commit in the same worktree and restarts the gate sequence. A repair that changes a test or check from the approved base stops the run, even inside `write_paths`. New tests are allowed. A gate repair may [correct a Rust, TypeScript or PHP test file added by this run](docs/local-audit.md#gate-repairs) if it passes the checks against weakening tests. Keep policy files and scripts used indirectly by checks outside the write scope.
 
 To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
 
@@ -483,18 +487,29 @@ Run approval on the machine that has the tested worktree and use `--complete-iss
 
 For a Codex successor that checks DIT between interactive sessions, see the [local continuation schedule](docs/continuation.md).
 
+## Local service
+
+Run `metaphor-factory service start` and open the private one-use link within ten minutes.
+The [read-only service](docs/service.md) stays on loopback after the terminal closes.
+Use `service status`, `service link` or `service stop` with the same configuration.
+`service file` prints an optional user start file for launchd or systemd.
+
 ## Local operator console
 
 Use [private app previews](docs/previews.md) to open a reviewed change on loopback before approval.
 
 Run `metaphor-factory console serve` and open the printed URL on the same machine. Keep that one-use URL private.
 The browser receives a session cookie and redirects to the dashboard. Use Refresh to read new evidence. The
-[web console](docs/decisions/0004-local-console.md) shows owner decisions first, then running, blocked and recent
+[web console](docs/decisions/0006-local-service.md) shows owner decisions first, then running, blocked and recent
 work. Run details show recorded events, gate baselines, review findings and reported usage. Copy the displayed
 commands into a terminal in the original working directory to inspect local evidence or open other tools.
 
 The server binds to `127.0.0.1` on a system-selected port. Use `console serve --port 8080` to select a port.
 Ctrl-C or a Factory safety stop ends the session. Restart the command for a fresh URL.
+
+After sign-in, append `app/` to the dashboard address to open the embedded app. The same session protects
+the [read-only JSON addresses](docs/console-data.md) under `api/v1/`. Without a server, use
+`console data decisions`, `console data now`, `console data work [--project NAME]` or `console data run ID`.
 
 ```sh
 metaphor-factory console

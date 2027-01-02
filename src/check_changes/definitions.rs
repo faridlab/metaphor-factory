@@ -24,7 +24,7 @@ fn word(ch: char) -> bool {
     ch.is_alphanumeric() || matches!(ch, '_' | '$')
 }
 
-fn quoted(text: &str, quote: char) -> usize {
+fn quoted(text: &str, quote: char, complete: &mut bool) -> usize {
     let mut chars = text.char_indices().skip(1);
     while let Some((i, ch)) = chars.next() {
         if ch == quote {
@@ -34,23 +34,25 @@ fn quoted(text: &str, quote: char) -> usize {
             chars.next();
         }
     }
+    *complete = false;
     text.len()
 }
 
-fn rust_literal(text: &str) -> Option<usize> {
+fn rust_literal(text: &str, complete: &mut bool) -> Option<usize> {
     let rest = text.strip_prefix('b').unwrap_or(text);
     let prefix = text.len() - rest.len();
     if let Some(raw) = rest.strip_prefix('r') {
         let count = raw.bytes().take_while(|&b| b == b'#').count();
         let body = raw[count..].strip_prefix('"')?;
         let end = format!("\"{}", &raw[..count]);
-        return Some(
-            body.find(&end)
-                .map_or(text.len(), |i| text.len() - body.len() + i + end.len()),
-        );
+        let Some(index) = body.find(&end) else {
+            *complete = false;
+            return Some(text.len());
+        };
+        return Some(text.len() - body.len() + index + end.len());
     }
     if rest.starts_with('"') {
-        return Some(prefix + quoted(rest, '"'));
+        return Some(prefix + quoted(rest, '"', complete));
     }
     let content = rest.strip_prefix('\'')?;
     // A lifetime has no closing quote.
@@ -59,12 +61,23 @@ fn rust_literal(text: &str) -> Option<usize> {
             .get(content.chars().next()?.len_utf8()..)?
             .starts_with('\'')
     {
-        return Some(prefix + quoted(rest, '\''));
+        return Some(prefix + quoted(rest, '\'', complete));
     }
     None
 }
 
-fn lex(kind: Kind, mut text: &str) -> Vec<Token<'_>> {
+fn lex(kind: Kind, text: &str) -> Vec<Token<'_>> {
+    tokenize(kind, text).0
+}
+
+// Definition hints can use partial input. A repair needs an unambiguous comparison.
+pub(super) fn code(kind: Kind, text: &str) -> Option<Vec<&str>> {
+    let (tokens, complete) = tokenize(kind, text);
+    complete.then(|| tokens.into_iter().map(|token| token.text).collect())
+}
+
+fn tokenize(kind: Kind, mut text: &str) -> (Vec<Token<'_>>, bool) {
+    let mut complete = true;
     let mut tokens = Vec::new();
     let mut line = 1;
     while let Some(ch) = text.chars().next() {
@@ -77,15 +90,23 @@ fn lex(kind: Kind, mut text: &str) -> Vec<Token<'_>> {
         {
             text.find('\n').unwrap_or(text.len())
         } else if let Some(rest) = text.strip_prefix("/*") {
-            rest.find("*/").map_or(text.len(), |i| i + 4)
+            if let Some(end) = rest.find("*/") {
+                if kind == Kind::Rust && rest[..end].contains("/*") {
+                    complete = false;
+                }
+                end + 4
+            } else {
+                complete = false;
+                text.len()
+            }
         } else {
             skip = false;
             if kind == Kind::Rust
-                && let Some(len) = rust_literal(text)
+                && let Some(len) = rust_literal(text, &mut complete)
             {
                 len
             } else if kind != Kind::Rust && matches!(ch, '"' | '\'' | '`') {
-                quoted(text, ch)
+                quoted(text, ch, &mut complete)
             } else if kind == Kind::Rust
                 && let Some(raw) = text.strip_prefix("r#")
                 && raw.starts_with(word)
@@ -107,6 +128,8 @@ fn lex(kind: Kind, mut text: &str) -> Vec<Token<'_>> {
         };
         let (part, rest) = text.split_at(len);
         if skip && kind == Kind::Php && part.contains("@test") {
+            // Only a doc comment can declare a PHPUnit test.
+            complete &= part.starts_with("/**");
             tokens.push(Token {
                 text: "@test",
                 line,
@@ -117,7 +140,7 @@ fn lex(kind: Kind, mut text: &str) -> Vec<Token<'_>> {
         line += u32::try_from(part.matches('\n').count()).unwrap_or_default();
         text = rest;
     }
-    tokens
+    (tokens, complete)
 }
 
 fn normalized(kind: Kind, text: &str) -> u8 {

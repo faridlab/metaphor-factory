@@ -26,6 +26,10 @@ pub struct RunEntry {
 pub struct StageRecord {
     /// Time since the recorded status last changed.
     pub status_seconds: Option<i64>,
+    pub changed_at: Option<i64>,
+    pub stopped_at: Option<String>,
+    pub dispatched: Option<bool>,
+    pub can_cancel: bool,
     /// Time since the latest approval.
     pub approval_seconds: Option<i64>,
     /// A newer run has taken over the same work.
@@ -1201,18 +1205,31 @@ impl Store {
     /// # Errors
     /// Returns an error if the database cannot be read.
     pub fn stage_record(&self, id: RunId) -> Result<StageRecord, StoreError> {
-        if schema_version(&self.connection)? < crate::store::CONTROL_VERSION {
+        let version = schema_version(&self.connection)?;
+        if version < crate::store::CONTROL_VERSION {
             return Ok(StageRecord::default());
         }
         let replaced = match self.ensure_current(id) {
             Err(StoreError::Superseded(_)) => true,
             result => result.map(|()| false)?,
         };
-        Ok(self.connection.query_row(
-            "SELECT
+        let stop = if version >= crate::store::STOP_VERSION {
+            "(SELECT recorded_at FROM run_stops WHERE run_id=?1)"
+        } else {
+            "NULL"
+        };
+        let mut record = self.connection.query_row(
+            &format!("SELECT
                 (SELECT unixepoch() - changed_at FROM run_retention WHERE run_id=?1),
                 (SELECT unixepoch() - max(unixepoch(recorded_at)) FROM approvals WHERE run_id=?1),
-                EXISTS(SELECT 1 FROM run_controls WHERE run_id=?1 AND conflict_at IS NOT NULL)",
+                EXISTS(SELECT 1 FROM run_controls WHERE run_id=?1 AND conflict_at IS NOT NULL),
+                (SELECT changed_at FROM run_retention WHERE run_id=?1),
+                (SELECT dispatched FROM queue_entries WHERE run_id=?1),
+                NOT EXISTS(SELECT 1 FROM run_controls WHERE run_id=?1 AND closed=1)
+                AND EXISTS(SELECT 1 FROM runs WHERE id=?1 AND
+                    (status IN ('implementing','checking','reviewing') OR (status='registered' AND
+                      (EXISTS(SELECT 1 FROM attempts WHERE run_id=?1 AND status='running')
+                       OR EXISTS(SELECT 1 FROM queue_entries WHERE run_id=?1 AND dispatched=1))))), {stop}"),
             [id.get()],
             |row| {
                 Ok(StageRecord {
@@ -1220,9 +1237,18 @@ impl Store {
                     approval_seconds: row.get(1)?,
                     replaced,
                     conflict: row.get(2)?,
+                    changed_at: row.get(3)?,
+                    dispatched: row.get(4)?,
+                    can_cancel: row.get(5)?,
+                    stopped_at: row.get(6)?,
                 })
             },
-        )?)
+        )?;
+        #[cfg(unix)]
+        if record.can_cancel {
+            record.can_cancel = self.active_run(id)?;
+        }
+        Ok(record)
     }
 
     /// Read up to 64 events after the last displayed cursor.

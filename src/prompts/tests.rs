@@ -79,3 +79,27 @@ fn code_and_patches_keep_inline_markers_byte_for_byte() {
         assert_eq!(data(ordinary), ordinary);
     }
 }
+
+#[test]
+fn locked_repair_is_byte_exact_and_the_rule_is_runner_owned() -> anyhow::Result<()> {
+    let snapshots: BTreeMap<String, Snapshot> =
+        serde_json::from_str(include_str!("../../tests/fixtures/prompts.json"))?;
+    let values = &snapshots["repair"].values;
+    assert_eq!(values["test_rule"], super::ADDED_TESTS);
+    assert_eq!(
+        super::REPAIR
+            .after
+            .replace("{{test_rule}}", super::LOCKED_TESTS),
+        super::OLD_REPAIR_END
+    );
+    let args: Vec<_> = values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert!(
+        super::REPAIR
+            .compile("{{round}} {{limit}} {{revision}} {{test_rule}}", &args)
+            .is_err()
+    );
+    Ok(())
+}

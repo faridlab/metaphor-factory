@@ -12,6 +12,8 @@ use crate::{
     review::{ReportedFinding, Severity},
 };
 
+mod added_tests;
+pub(crate) use added_tests::assess_gate_repair;
 mod definitions;
 pub(crate) mod reuse;
 pub(crate) use definitions::{changed_signatures, imports};
@@ -166,6 +168,17 @@ pub(crate) fn assess_changes(
     tested: &Revision,
     mut inspect: impl FnMut(&str, &str, &str, &str),
 ) -> Result<Assessment, CheckChangesError> {
+    inspect_changes(root, base, tested, |_, old, new, before, after| {
+        inspect(old, new, before, after);
+    })
+}
+
+fn inspect_changes(
+    root: &Path,
+    base: &Revision,
+    tested: &Revision,
+    mut inspect: impl FnMut(&str, &str, &str, &str, &str),
+) -> Result<Assessment, CheckChangesError> {
     let source = |revision: &Revision, path: &str| {
         git::text(
             root,
@@ -220,7 +233,7 @@ pub(crate) fn assess_changes(
         };
         if status == "A" {
             let after = source(tested, new)?;
-            inspect(old, new, "", &after);
+            inspect(status, old, new, "", &after);
             result.compare_signals(path, false, &Signals::new(), &signals(file_kind, &after));
             continue;
         }
@@ -236,7 +249,7 @@ pub(crate) fn assess_changes(
         } else {
             source(tested, new)?
         };
-        inspect(old, new, &before, &after);
+        inspect(status, old, new, &before, &after);
         let findings = result.findings.len();
         result.compare(path, file_kind, &before, &after, status == "D");
         // Review still reports every changed test file. Only the repair guard

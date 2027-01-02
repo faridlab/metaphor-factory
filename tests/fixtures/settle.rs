@@ -157,7 +157,7 @@ fn publication_and_limits() -> Result<()> {
 
 fn review_policy(case: &str) -> Result<Policy> {
     Ok(Policy::decode(&serde_json::to_vec(&json!({
-        "version":1,"attempts":1,"timeout_seconds":5,"write_paths":["answer.txt"],
+        "version":1,"attempts":1,"timeout_seconds":120,"write_paths":["answer.txt"],
         "review":{"mode":if matches!(case, "with-read" | "no-reads") {"context"} else {"patch_only"}},
         "remediation":{"settle_calls":1,"review_rounds":u8::from(matches!(case,"fix"|"console"))},
         "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]

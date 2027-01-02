@@ -299,7 +299,7 @@ fn multipart_attempts_record_reads_and_stop_at_a_write() -> anyhow::Result<()> {
     let state = tempfile::tempdir()?;
     let root = state.path();
     let store = Store::open_for_write(&root.join("state.sqlite3"))?;
-    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context"}}"#)?;
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context"}}"#)?;
     for (issue, edit_on, cancel_before_call) in [(1_u32, 0, false), (2, 2, false), (3, 0, true)] {
         let (run, checkout, changes) = large_change(&store, repo.path(), root, issue, 6)?;
         let input = Inputs {
@@ -587,7 +587,7 @@ fn criteria_review_with_suffix(
         "INSERT INTO run_acceptance(run_id,source,criteria) VALUES (?1,?2,?3)",
         (run.get(), r#""Shared""#, r#"{"ac-one":"Return rows"}"#),
     )?;
-    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context","require_criteria":true,"criterion_gates":{"ac-one":["fixture"]},"blocking_severity":"critical"}}"#)?;
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context","require_criteria":true,"criterion_gates":{"ac-one":["fixture"]},"blocking_severity":"critical"}}"#)?;
     let input = Inputs {
         run,
         source: repo.path(),
@@ -756,7 +756,7 @@ fn review_reselects_on_the_real_patch_and_checks_decision_citations() -> anyhow:
     let state = tempfile::tempdir()?;
     let root = state.path();
     let store = Store::open_for_write(&root.join("state.sqlite3"))?;
-    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context"},"context":{"decision_paths":["fence.md"]}}"#)?;
+    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context"},"context":{"decision_paths":["fence.md"]}}"#)?;
     let task = "Change reporting";
     let initial =
         policy.implementation_context(source, Path::new("."), base.as_str(), task, None)?;

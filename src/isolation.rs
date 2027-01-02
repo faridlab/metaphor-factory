@@ -40,7 +40,7 @@ pub enum GateIsolation {
     Container,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GateLimits {
     pub(crate) memory_mib: u32,
@@ -168,6 +168,8 @@ pub struct WorkerConfig {
 
 #[derive(Debug, Error)]
 pub enum IsolationError {
+    #[error("run held: {0}")]
+    Space(String),
     #[error(
         "isolated worker requires absolute runtime and Unix socket paths and an immutable image ID"
     )]
