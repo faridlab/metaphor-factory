@@ -204,6 +204,23 @@ describe("Releases", () => {
     expect(card.textContent).not.toMatch(/commit|tag ·|after not known|Workspace not known/);
   });
 
+  it("counts no gates or changes that were lost with the evidence, and keeps real ones", async () => {
+    const state = { code: "evidence_changed", sentence: "The release evidence cannot be trusted." };
+    const none = { items: [], total: 0 };
+    open(withRelease({ state, contents: none, gates: none }));
+    await read();
+    expect(main()).not.toMatch(/0 of 0|0 changes|Nothing is listed/);
+    expect(
+      screen.getByText("What is in this release is not known until it is prepared again."),
+    ).toBeTruthy();
+    cleanup();
+    open(withRelease({ state }));
+    await read();
+    const card = region("Prepared: invoices 2.4.0");
+    expect(card.getByRole("heading", { name: "6 of 6 gates passed" })).toBeTruthy();
+    expect(region("In invoices 2.4.0").getByText("invoices 2.4.0 · 3 changes")).toBeTruthy();
+  });
+
   it("warns that it cannot go back only when the release is known to change the database", async () => {
     const database = { code: "changed", sentence: "This release changes the database." };
     open(withRelease({ database }));
