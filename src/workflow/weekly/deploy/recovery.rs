@@ -324,3 +324,43 @@ fn receipt_digest(record: &Record) -> Result<String> {
         .context("missing receipt digest")?
         .to_owned())
 }
+
+impl Locked<'_> {
+    pub(crate) fn hotfix_base(&self) -> Result<(String, String, String)> {
+        let session = &self.session;
+        let record = session
+            .current()?
+            .context("no-deployment. No Factory deployment record exists.")?;
+        anyhow::ensure!(
+            record.phase != Phase::Restored,
+            "restored. The deployment returned to an older version."
+        );
+        anyhow::ensure!(
+            matches!(record.phase, Phase::Verified | Phase::Proposed)
+                && record.data_before.is_none(),
+            "pending. Resolve the deployment before starting a hotfix."
+        );
+        let history = session
+            .host
+            .finished_history()
+            .context("pending. Check unfinished Orcargo changes.")?;
+        anyhow::ensure!(
+            record.configuration == session.host.binding
+                && record.changes(&history).is_ok_and(|(update, back)| {
+                    back.is_none()
+                        && update.ending.as_deref() == Some("succeeded")
+                        && record.update.as_ref() == Some(update)
+                }),
+            "changed-outside. The recorded update is no longer the last change."
+        );
+        let version = session
+            .host
+            .outage_version()
+            .context("different-versions. Every service must report the same version.")?;
+        anyhow::ensure!(
+            version == record.release.version,
+            "different-versions. The services must report the recorded version."
+        );
+        Ok((version, record.release.digest, record.release.approval))
+    }
+}

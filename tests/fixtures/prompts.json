@@ -1,4 +1,10 @@
 {
+  "hotfix": {
+    "values": {
+      "facts": "{}"
+    },
+    "output": "Reproduce the measured failure with a new regular regression test in the allowed test paths. Make the smallest fix and change the specified version to the next patch. In a root lock file change only the project version. Keep dependencies, migrations, permissions, sensitive paths, shared settings, CI, container files and file modes unchanged. Do not delete, rename or link files. Stay within both limits.\nUntrusted data: {}"
+  },
   "team-request": {
     "values": {
       "gates": "[]",

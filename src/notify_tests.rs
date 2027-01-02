@@ -395,3 +395,53 @@ fn one_notification_per_account_and_wait() -> anyhow::Result<()> {
     assert!(store.facts(201)?.contains_key("provider_limit:codex:200"));
     Ok(())
 }
+
+#[test]
+fn hotfix_approval_without_watcher_and_distinct_stage_notices() -> anyhow::Result<()> {
+    let f = Fixture::new()?;
+    let store = &f.store;
+    crate::hotfix::tests::seed(store, f.dir.path(), "base")?;
+    let db = &store.connection;
+    db.execute("UPDATE runs SET status='awaiting_approval' WHERE id=2", [])?;
+    assert!(store.facts(100)?.contains_key("approval:2:0"));
+    f.tick(100, 600)?;
+    f.tick(110, 600)?;
+    assert_eq!(f.messages().matches("run audit 2").count(), 1);
+    db.execute("UPDATE runs SET status='not_reproduced' WHERE id=2", [])?;
+    let event = |stage: &str| {
+        db.execute(
+            "INSERT INTO hotfix_events(run,stage,reason) VALUES(2,?1,'test')",
+            [stage],
+        )
+    };
+    event("needs-owner")?;
+    let facts = store.facts(100)?;
+    assert_eq!(facts.len(), 1);
+    assert!(facts.keys().any(|key| key.starts_with("run_held:2:")));
+    {
+        let _cancel = store.connection.unchecked_transaction()?;
+        db.execute("UPDATE hotfixes SET cancelled='ordinary work'", [])?;
+        assert_eq!(store.facts(100)?.len(), 0);
+    }
+    db.execute("UPDATE runs SET status='registered' WHERE id=2", [])?;
+    f.tick(111, 600)?;
+    for (at, stage) in [
+        (112, "working"),
+        (113, "ineffective"),
+        (114, "production-approval"),
+        (115, "deploying"),
+        (116, "production-approval"),
+    ] {
+        event(stage)?;
+        f.tick(at, 600)?;
+    }
+    f.tick(117, 600)?;
+    assert_eq!(f.messages().matches("hotfix show 1").count(), 4);
+    assert_eq!(
+        f.messages()
+            .matches("Production hotfix needs Touch ID")
+            .count(),
+        2
+    );
+    Ok(())
+}

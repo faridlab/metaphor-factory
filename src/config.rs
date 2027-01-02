@@ -208,6 +208,10 @@ impl Config {
         let parent = path.parent().ok_or(ConfigError::MissingParent)?;
         config.state_dir = parent.join(config.state_dir);
         #[cfg(unix)]
+        if let Some(watch) = &mut config.watch {
+            watch.bind_hotfixes(parent);
+        }
+        #[cfg(unix)]
         if let Some(settings) = &mut config.approval {
             settings
                 .bind(&path, &config.state_dir)

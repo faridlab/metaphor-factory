@@ -83,6 +83,7 @@ approval or pull request evidence to the tracker and before completing the issue
 tracker retries. It also checks approvals used for slice progression, rewrite removal and solution
 origins. [Service recovery](service-recovery.md) uses separate statements for test rules and
 single steps. Production incident recovery always requires Touch ID.
+A production [hotfix](hotfix.md) always requires Touch ID.
 
 `run audit RUN` shows each method, key, protection at approval, times and current verification result.
 A required proof that is missing or fails verification appears as `approved (not valid)` in the
@@ -117,6 +118,11 @@ Each compact JSON statement starts with `purpose` (`metaphor-factory approval`),
   to `restore`. Only settlement sets `observed` to the running version and `reason`
   to the operator's explanation. All other uses of these last three fields are null.
   The reason appears on the terminal and stays out of the Touch ID prompt.
+  For outstanding production hotfixes, the approval receipt and the single
+  `approve-deployment` statement also include `hotfixes` and `expires_at`.
+  These follow `reason` in the statement. Each entry lists `incident`, `run`,
+  `base` and `revision`, sorted by run. Expiry is the signing time plus the
+  shortest applicable `approval_seconds`. The prompt names every incident.
 
 Both formats end with `operator`, `method`, `key` (fingerprint or null) and `signed_at`
 (Unix seconds). Each operation has its own bytes. A run signature cannot authorize
@@ -126,8 +132,11 @@ one-use approval and the evidence retained after a manual recovery.
 ### Which decisions have signatures
 
 This table assumes `approval.presence` is `touch-id`. In terminal mode the same
-confirmations record unsigned statements. Production incident recovery still
-requires Touch ID. A command without a signature may still require a terminal.
+confirmations record unsigned statements. Production hotfixes and production
+incident recovery always require Touch ID. For `deploy approve`, `back` and
+`settle`, touch once or type the requested digest once in terminal mode.
+Without approval settings, these commands retain their typed confirmations.
+Production `deploy start` still asks for the release digest. A command without a signature may still require a terminal.
 
 | Operation | Signed |
 | --- | --- |
