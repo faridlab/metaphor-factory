@@ -53,11 +53,13 @@ afterEach(() => {
 });
 
 describe("Production", () => {
-  it("says what it is for, that the watcher runs, and the state of each target", async () => {
+  it("says that the watcher runs, what customers get, and the state of each target", async () => {
     open(fixture);
     await read();
-    expect(screen.getByText(/^Is what customers use working/)).toBeTruthy();
     expect(region("Watcher").getByText("Watching. Last reading 12 s ago.")).toBeTruthy();
+    expect(region("Watcher").getByText("invoices does not answer properly yet.")).toBeTruthy();
+    expect(region("Incident 3 · invoices").getByText("30 min")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "While nothing is read" })).toBeNull();
     expect(target("invoices").getByText("Failing")).toBeTruthy();
     expect(target("rate-quotes").getByText("Healthy")).toBeTruthy();
     expect(target("rate-quotes").getByText(/version not known/)).toBeTruthy();
@@ -96,6 +98,14 @@ describe("Production", () => {
     }
   });
 
+  it("states the limits of production and links to all the rules", async () => {
+    open(fixture);
+    await read();
+    const limits = region("What happens in production");
+    expect(limits.getByText("Waits for a signed approval")).toBeTruthy();
+    expect(limits.getByRole("link", { name: "What agents may do alone" })).toBeTruthy();
+  });
+
   it("shows closed incidents in one line each, with who approved what", async () => {
     open(fixture);
     await read();
@@ -132,6 +142,8 @@ describe("Production", () => {
     expect(region("Watcher").getByText(/gone quiet.*not known/)).toBeTruthy();
     expect(region("What is watched").queryByText("Healthy")).toBeNull();
     expect(screen.getByText(/one may have started since/)).toBeTruthy();
+    expect(region("While nothing is read").getByText("Cannot be noticed")).toBeTruthy();
+    expect(target("invoices").getByText(/No fresh reading\. Last seen failing/)).toBeTruthy();
     cleanup();
     const state = { code: "stopped", sentence: "The watcher has stopped" };
     open(changed({ watcher: { ...data.watcher, state } }));
@@ -187,7 +199,7 @@ describe("Production", () => {
     };
     open(changed({ watcher, targets: none, open: none, closed: none }));
     await read();
-    expect(screen.getByText("Nothing is watched yet")).toBeTruthy();
+    expect(region("Nothing is watched yet").getAllByRole("listitem")).toHaveLength(3);
     expect(region("Watcher").getByText(/never started.*not known/)).toBeTruthy();
     expect(region("Watcher").getByText("Start the watcher").closest("details")?.open).toBe(false);
   });

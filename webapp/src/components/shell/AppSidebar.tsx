@@ -32,7 +32,13 @@ import {
 } from "@/menu";
 import { paths } from "@/paths";
 import { parsePath } from "@/shell/context";
-import { type CountHook, countHookOf, countLabel } from "@/shell/counts";
+import {
+  type CountHook,
+  type CountText,
+  countHookOf,
+  countLabel,
+  countTextOf,
+} from "@/shell/counts";
 import { appGroupName, homeEntry } from "@/shell/mark";
 import { titleMenu, visibleEntries } from "@/shell/menus";
 import { usePins } from "@/shell/pins";
@@ -175,10 +181,10 @@ function SwitcherTitle() {
 }
 
 /** A row's live number, right-aligned; nothing when there is nothing to count. */
-function RowCount({ useCount }: { useCount: CountHook }) {
+function RowCount({ useCount, text }: { useCount: CountHook; text?: CountText }) {
   const n = useCount();
   if (!n) return null;
-  return <span className={s.rowCount}>{countLabel(n)}</span>;
+  return <span className={s.rowCount}>{text ? text(n) : countLabel(n)}</span>;
 }
 
 /**
@@ -220,7 +226,7 @@ function ItemRow({ appId, item, active }: { appId: string; item: MenuItem; activ
             <IconLock size={14} stroke={1.8} />
           </span>
         ) : useCount ? (
-          <RowCount useCount={useCount} />
+          <RowCount useCount={useCount} text={countTextOf(item.key)} />
         ) : null}
       </Link>
       {locked ? null : (
@@ -482,6 +488,8 @@ export function AppSidebar({
   // The chosen app's screens this caller may open: an app with none (a deep link into a part the role cannot
   // use) shows no name over nothing.
   const sections = activeApp ? visibleSections(activeApp, can, runs) : [];
+  // The full list is the whole of the app's navigation, so it is a navigation landmark.
+  const Body = all ? "nav" : "div";
 
   const [width, setWidth] = useState(readWidth);
   const onWidth = useCallback((w: number) => {
@@ -512,7 +520,7 @@ export function AppSidebar({
       <div className={s.sideSearch}>
         <GlobalSearch variant="box" />
       </div>
-      <div className={s.sideBody}>
+      <Body className={s.sideBody} aria-label={all ? t("shell.navigation") : undefined}>
         <HomeRow active={pathname === "/"} />
         <PinnedRows isActive={isActive} />
         {all ? <AllGroups can={can} runs={runs} isActive={isActive} /> : null}
@@ -560,7 +568,7 @@ export function AppSidebar({
         ) : homeApps ? (
           <HomeApps can={can} runs={runs} />
         ) : null}
-      </div>
+      </Body>
       {resizable ? (
         <ResizeHandle
           width={width}

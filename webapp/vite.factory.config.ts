@@ -57,7 +57,7 @@ const fixtureData = (): Plugin => ({
     server.middlewares.use((request, response, next) => {
       // One run is at `runs/<id>` and answers from `run.json`, whatever the number.
       const found =
-        /^\/api\/v1\/(?:(decisions|now|work|production|releases|spend|team)|(run)s\/\d+)(\?.*)?$/.exec(
+        /^\/api\/v1\/(?:(decisions|now|work|production|releases|spend|team|workspaces|knowledge|intake|tools|quality)|(run)s\/\d+)(\?.*)?$/.exec(
           request.url ?? "",
         );
       const name = found?.[1] ?? found?.[2];
