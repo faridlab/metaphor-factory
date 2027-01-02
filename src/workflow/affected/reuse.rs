@@ -104,7 +104,8 @@ impl Selection {
             &input.policy.digest,
             gate,
             input.environment,
-            gate.environment_variables().fingerprint(),
+            gate.environment_variables()
+                .fingerprint(gate.allow_sensitive()),
             round.slot,
             input.worker.map(crate::isolation::Worker::image_digest),
             input.worker.map(crate::isolation::Worker::limits),

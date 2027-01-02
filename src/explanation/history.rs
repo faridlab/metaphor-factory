@@ -91,6 +91,7 @@ impl Store {
     // The approval row owns the operator and time. Both writes share a transaction.
     pub(crate) fn record_reading(
         &self,
+        save: bool,
         attempt: i64,
         choice: Option<Choice>,
         operator: &str,
@@ -123,7 +124,7 @@ impl Store {
                 if saved != choice.label() || owner.as_deref() != Some(operator) {
                     return Err(ApprovalError::ReadingDecided);
                 }
-            } else {
+            } else if save {
                 self.connection.execute(
                     "UPDATE run_explanations SET choice=?2 WHERE attempt_id=?1",
                     params![attempt, choice.label()],

@@ -65,7 +65,11 @@ impl Command {
     ///
     /// # Errors
     /// Rejects invalid inputs, missing permissions and stale confirmations.
-    pub fn run(&self, store: &Store) -> Result<Value> {
+    pub fn run(
+        &self,
+        store: &Store,
+        settings: Option<&crate::presence::Settings>,
+    ) -> Result<Value> {
         let book = Book::open(store, &self.root)?;
         match &self.action {
             Action::Add {
@@ -75,7 +79,7 @@ impl Command {
             } => {
                 let draft = serde_json::from_slice(&crate::agent::read(file)?)
                     .map_err(|_| anyhow::anyhow!("invalid solution JSON"))?;
-                let id = book.add(&draft, commit.as_deref(), *from_run)?;
+                let id = book.add(&draft, commit.as_deref(), *from_run, settings)?;
                 Ok(json!({"id":id,"level":"project"}))
             }
             Action::List => {
@@ -113,7 +117,13 @@ impl Command {
 }
 
 impl Book<'_> {
-    pub(super) fn add(&self, draft: &Draft, commit: Option<&str>, run: Option<i64>) -> Result<i64> {
+    pub(super) fn add(
+        &self,
+        draft: &Draft,
+        commit: Option<&str>,
+        run: Option<i64>,
+        settings: Option<&crate::presence::Settings>,
+    ) -> Result<i64> {
         let body = serde_json::to_string(draft)?;
         ensure!(
             body.len() <= 4096
@@ -147,6 +157,8 @@ impl Book<'_> {
                 params![id, self.project],
                 |row| row.get(0),
             )?;
+            self.store
+                .check_presence(crate::run::RunId::new(id)?, &tested, settings)?;
             Revision::try_from(tested)?
         } else if let Some(hash) = commit {
             Revision::try_from(hash.to_owned())?

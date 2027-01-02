@@ -156,6 +156,14 @@ impl Reason {
         let (code, text) = match error {
             E::TrackerUpdate { run, .. } => return Self::error(run, scanner, policy),
             E::Worktree(cause) => return Self::worktree(cause).checked(scanner),
+            E::Approval(ApprovalError::Presence(_)) => (
+                "approval",
+                "The required operator confirmation was missing or refused.",
+            ),
+            E::FallbackProfile(_) => (
+                "policy",
+                "A substitute provider cannot preserve the required role settings.",
+            ),
             E::Base => ("repository", "The source revision changed."),
             E::Secret(cause)
             | E::Gate(GateError::Secret(cause))
@@ -213,6 +221,7 @@ impl Reason {
                 "Factory could not validate the report or handoff.",
             ),
             E::Store(_)
+            | E::ProviderSwitched
             | E::Approval(_)
             | E::Io(_)
             | E::AlreadyStarted

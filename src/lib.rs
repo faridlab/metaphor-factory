@@ -51,10 +51,13 @@ pub mod limits;
 pub mod model_policy;
 #[cfg(unix)]
 pub mod notify;
+pub mod outage;
 #[cfg(unix)]
 pub mod overlap;
 #[cfg(unix)]
 pub mod plan;
+#[cfg(unix)]
+pub mod presence;
 #[cfg(unix)]
 pub mod preview;
 mod prompts;

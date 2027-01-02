@@ -190,6 +190,17 @@ impl Store {
     /// # Errors
     /// Returns an error if the queue or review history cannot be read.
     pub fn queue_decisions(&self) -> Result<Vec<Decision>, StoreError> {
+        self.queue_decisions_with_presence(None)
+    }
+
+    /// Read the queue using the current operator settings for approval audits.
+    ///
+    /// # Errors
+    /// Returns an error if the queue or run evidence cannot be read.
+    pub fn queue_decisions_with_presence(
+        &self,
+        settings: Option<&crate::presence::Settings>,
+    ) -> Result<Vec<Decision>, StoreError> {
         let version = schema_version(&self.connection)?;
         if version < 6 {
             return Ok(Vec::new());
@@ -203,7 +214,7 @@ impl Store {
                 Err(StoreError::Superseded(_)) => continue,
                 result => result?,
             }
-            let audit = self.audit(id)?;
+            let audit = self.audit_with_presence(id, settings)?;
             let pending_plan = audit.technical_plan.filter(|plan| {
                 plan.decision == "pending" && audit.run.status == RunStatus::GateHeld
             });
@@ -680,6 +691,17 @@ impl Store {
     /// # Errors
     /// Returns an error if the queue or run evidence cannot be read.
     pub fn queue_items(&self) -> Result<Vec<QueueItem>, StoreError> {
+        self.queue_items_with_presence(None)
+    }
+
+    /// Read the queue using the current operator settings for approval audits.
+    ///
+    /// # Errors
+    /// Returns an error if the queue or run evidence cannot be read.
+    pub fn queue_items_with_presence(
+        &self,
+        settings: Option<&crate::presence::Settings>,
+    ) -> Result<Vec<QueueItem>, StoreError> {
         if schema_version(&self.connection)? < 6 {
             return Ok(Vec::new());
         }
@@ -691,7 +713,7 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
             .map(|(id, dispatched, hold_reason)| {
-                let audit = self.audit(RunId::new(id)?)?;
+                let audit = self.audit_with_presence(RunId::new(id)?, settings)?;
                 let current = match self.ensure_current(audit.run.id) {
                     Ok(()) => true,
                     Err(StoreError::Superseded(_)) => false,

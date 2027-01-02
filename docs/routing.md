@@ -69,6 +69,8 @@ To override the automatic choice, add `"override": {"profile": "quality", "opera
 
 The plan lists facts, reasons, rejected profiles and effective settings. Missing registry IDs, incompatible provider assignments and IDs listed in `routing.unavailable_providers` count as unavailable. Only `allow_fallback: true` permits the next available higher profile. If none qualifies, the plan shows the rejections and execution stops. Live installation, authentication, version and model checks still run at dispatch. A failed live check stops the run. Declare the unavailable ID and preview a new run to change the route.
 
+`routing.allow_fallback` selects a higher profile before dispatch, while [provider fallback](provider-fallback.md) changes a role within a run and cannot be configured inside a routing profile.
+
 Execution prints the decision on stderr and saves it in the checkpoint. Use `run audit` to inspect the selected profile and any override. Resume checks the pinned facts, policy, providers, agents and workflow before continuing.
 
 ## Compare finished runs each month

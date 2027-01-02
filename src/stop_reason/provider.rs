@@ -65,6 +65,10 @@ fn protocol(error: &ProviderError) -> Summary {
             "provider",
             "The provider could not meet the required role or isolation policy.",
         ),
+        E::ConnectionLost => (
+            "provider",
+            "The provider lost its connection to the model service and could not restore it.",
+        ),
         E::Failed => PROVIDER,
     }
 }

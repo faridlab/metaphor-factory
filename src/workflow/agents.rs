@@ -64,6 +64,7 @@ impl Policy {
     ) -> Result<[&'a Entry; 2], WorkflowError> {
         let pair = registry.resolve(self.document.providers.as_mut())?;
         self.check_role_profile(pair[0].adapter, pair[1].adapter)?;
+        self.resolve_fallback(registry, pair)?;
         if (self.needs_verified_cli() && pair.iter().any(|entry| entry.unknown_isolation()))
             || ((self.is_report() || self.document.hidden_scenarios.is_some())
                 && pair

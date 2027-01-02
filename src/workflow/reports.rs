@@ -133,6 +133,8 @@ impl PolicyDocument {
                             && g.resources().is_empty()
                             && !g.reusable()
                             && g.environment_variables().names().is_empty()
+                            // The private run path does not forward these variables.
+                            && g.allow_sensitive().is_empty()
                     })
             }
             _ => false,

@@ -664,7 +664,7 @@ Without a registry, Factory uses the built-in IDs `codex` for implementation and
 
 Use unique IDs of up to 128 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. The names `codex` and `claude` identify their respective adapters. Keep credentials in the CLI sign-in. Factory rejects unknown registry fields and values flagged by its secret scanner. Optional [limits](docs/local-audit.md#provider-limits) count only that ID's attempts and apply alongside the global limits. IDs on one adapter share its account's rate-limit pause.
 
-The existing execution policy selects IDs in `providers.current`. In this example, replace the sample versions and model names with values accepted for the installed tools.
+The existing execution policy selects IDs in `providers.current`. See [provider fallback](docs/provider-fallback.md) to approve substitutes for outages. In this example, replace the sample versions and model names with values accepted for the installed tools.
 
 ```json
 {

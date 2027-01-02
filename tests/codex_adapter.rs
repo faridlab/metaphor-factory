@@ -8,6 +8,10 @@ use metaphor_factory::provider::{
     Activity, Adapter, AuthStatus, Event, Request, Role, Stream, Usage,
 };
 
+#[cfg(unix)]
+#[path = "codex_adapter/reconnect.rs"]
+mod reconnect;
+
 #[test]
 fn codex_0_180_0_reports_activity_and_usage() -> Result<()> {
     let mut adapter = Codex::default();
@@ -56,7 +60,10 @@ fn codex_cache_counters_are_parts_of_input() -> Result<()> {
     )?;
     let mut stream = Stream::default();
     stream.apply(failed.ok_or_else(|| anyhow::anyhow!("missing failure"))?)?;
-    let Stream::Failed { usage: Some(usage) } = stream else {
+    let Stream::Failed {
+        usage: Some(usage), ..
+    } = stream
+    else {
         anyhow::bail!("failed turn lost its usage")
     };
     assert_eq!(usage.input_tokens, Some(17));

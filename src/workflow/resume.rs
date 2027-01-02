@@ -35,7 +35,11 @@ pub fn resume(
         implementation,
         reviewer,
         cancel,
-        Dispatch::Resume(confirmed_stopped),
+        if input.policy.continuing() {
+            Dispatch::Substitute
+        } else {
+            Dispatch::Resume(confirmed_stopped)
+        },
     )
 }
 
@@ -163,7 +167,10 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         .document
         .gates
         .iter()
-        .map(|g| g.environment_variables().fingerprint())
+        .map(|gate| {
+            gate.environment_variables()
+                .fingerprint(gate.allow_sensitive())
+        })
         .collect();
     let orcargo = input
         .orcargo
@@ -184,7 +191,7 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         "brief digest": input.brief.map(|s|digest(s.as_bytes())),
         "environment": input.environment,
         "gate environment": digest(&serde_json::to_vec(&env)?),
-        "completion environment": policy.document.completion_environment_variables.fingerprint(),
+        "completion environment": policy.document.completion_environment_variables.fingerprint(&[]),
         "worker image": input.worker.map(Worker::image_digest),
         "worker limits": input.worker.map(Worker::limits),
         "scenario digest": policy.scenario_digest(),
@@ -519,6 +526,16 @@ pub(super) fn check(
     status: RunStatus,
     confirmed: bool,
 ) -> Result<Restart, WorkflowError> {
+    check_dispatch(store, input, status, Dispatch::Resume(confirmed))
+}
+
+pub(super) fn check_dispatch(
+    store: &Store,
+    input: &Inputs<'_>,
+    status: RunStatus,
+    dispatch: Dispatch,
+) -> Result<Restart, WorkflowError> {
+    let confirmed = dispatch == Dispatch::Resume(true);
     let id = input.run;
     if !matches!(
         status,
@@ -558,7 +575,11 @@ pub(super) fn check(
             "cleanup was not confirmed. Check processes and retry with --confirmed-stopped".into(),
         ));
     }
-    safety::processes::check_stopped(input.state_dir, id, runner.as_deref(), confirmed)
+    if dispatch == Dispatch::Substitute && runner.is_some() && runner == safety::processes::runner() {
+        safety::processes::check_groups(input.state_dir, id, false)
+    } else {
+        safety::processes::check_stopped(input.state_dir, id, runner.as_deref(), confirmed)
+    }
         .map_err(|e| WorkflowError::Resume(e.to_string()))?;
     // A complete review may only need publication. If verification would
     // reopen it, take_over checks the current prompts before changing state.
@@ -571,7 +592,8 @@ pub(super) fn check(
     let archive = progress
         .as_ref()
         .is_none_or(|(step, _)| step.held_tree.is_some() || step.scope_repair)
-        || provider;
+        || provider
+        || (input.policy.has_fallback() && store.switch_pending(id)?);
     if (reviewed || matches!(status, RunStatus::Checking | RunStatus::Reviewing))
         && progress
             .as_ref()

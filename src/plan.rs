@@ -511,7 +511,7 @@ fn append_completion<'a>(
         "completion".to_owned(),
         StepKind::CompletionCheck,
         "Metaphor completion",
-        Some(completion.plan(check_shell)),
+        Some(completion.plan(check_shell, &[])),
         None,
     );
 }
@@ -534,7 +534,7 @@ fn append_comparison<'a>(
             format!("{}-{index}", step.id),
             kind,
             gate.name(),
-            Some(gate.environment_variables().plan(check_shell)),
+            Some(gate_environment(gate, check_shell)),
             None,
         );
     }
@@ -553,7 +553,7 @@ fn append_proof<'a>(
             step.id.clone(),
             StepKind::Prove,
             gate.name(),
-            Some(gate.environment_variables().plan(check_shell)),
+            Some(gate_environment(gate, check_shell)),
             None,
         );
     } else {
@@ -580,7 +580,12 @@ fn append_gate<'a>(
         id,
         gate.step_kind(),
         gate.name(),
-        Some(gate.environment_variables().plan(check_shell)),
+        Some(gate_environment(gate, check_shell)),
         baseline,
     );
+}
+
+fn gate_environment(gate: &Gate, check_shell: bool) -> EnvironmentPlan<'_> {
+    gate.environment_variables()
+        .plan(check_shell, gate.allow_sensitive())
 }

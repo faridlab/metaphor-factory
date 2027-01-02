@@ -617,7 +617,13 @@ pub fn preview_at(
     };
     let mut plan = policy.plan_with_environment(check_environment);
     if let Some(limits) = worker {
-        if policy.uses_slot() {
+        if policy.uses_slot()
+            || policy
+                .document
+                .gates
+                .iter()
+                .any(|gate| !gate.allow_sensitive().is_empty())
+        {
             policy.verify_worker()?;
         }
         plan = plan.with_worker_limits(limits);

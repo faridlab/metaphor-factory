@@ -100,6 +100,11 @@ impl Settings {
             Scanner::default().check("route override", &owner.reason)?;
         }
         for profile in [&self.economy, &self.balanced, &self.quality] {
+            if profile.providers.fallback.is_some() {
+                return Err(WorkflowError::Catalogue(
+                    "routing profiles cannot contain providers.fallback",
+                ));
+            }
             if !profile.providers.valid()
                 || !(1..=3600).contains(&profile.providers.compatibility_timeout_seconds)
                 || profile
@@ -260,6 +265,25 @@ impl Policy {
         document.select_route(root, base, registry, bytes, saved)?;
         let flow = definition::Program::resolve(&mut document, imports)?;
         Ok(Self::bound(bytes, document, flow))
+    }
+
+    /// Resolve a run with the current operator settings, including on resume.
+    /// These settings never come from the project policy or saved route.
+    ///
+    /// # Errors
+    /// Rejects invalid policies, unavailable routes and changed checkpoints.
+    pub fn decode_for_execution(
+        bytes: &[u8],
+        imports: &[definition::Import],
+        registry: &Registry,
+        root: &Path,
+        base: &str,
+        saved: Option<&Value>,
+        approval: Option<&crate::presence::Settings>,
+    ) -> Result<Self, WorkflowError> {
+        let mut policy = Self::decode_scoped(bytes, imports, registry, root, base, saved)?;
+        policy.approval = approval.cloned();
+        Ok(policy)
     }
 
     #[must_use]

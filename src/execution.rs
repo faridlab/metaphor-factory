@@ -39,13 +39,14 @@ impl<'a> Prepared<'a> {
     ) -> anyhow::Result<Self> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
-        let mut decoded = Policy::decode_scoped(
+        let mut decoded = Policy::decode_for_execution(
             &policy,
             &config.workflows,
             &config.providers,
             &selected.project_root,
             &spec.base,
             saved,
+            config.approval.as_ref(),
         )?;
         if spec.full {
             decoded.force_full();
@@ -78,7 +79,10 @@ impl<'a> Prepared<'a> {
             return Err(workflow::WorkflowError::HiddenPolicy.into());
         }
         let providers = decoded.resolve_with_agents(&config.providers, &config.agents)?;
-        for entry in providers {
+        for entry in providers
+            .into_iter()
+            .chain(decoded.fallback_entries(&config.providers)?)
+        {
             entry.check_requirements(
                 selected.require_provider_isolation || config.unattended_worker.is_some(),
                 &config.provider_limits,
@@ -120,6 +124,10 @@ impl<'a> Prepared<'a> {
         }
         if self.config.providers.is_explicit() {
             digest.update(Sha256::digest(serde_json::to_vec(&self.providers)?));
+            let extra = self.policy.fallback_entries(&self.config.providers)?;
+            if !extra.is_empty() {
+                digest.update(Sha256::digest(serde_json::to_vec(&extra)?));
+            }
         }
         if self.policy.uses_agents() {
             digest.update(Sha256::digest(serde_json::to_vec(
@@ -175,7 +183,7 @@ impl<'a> Prepared<'a> {
             metaphor_factory::run::RunStatus::NeedsInput
                 | metaphor_factory::run::RunStatus::GateHeld
         ) && {
-            let audit = store.audit(id)?;
+            let audit = self.config.audit(store, id)?;
             audit
                 .questions
                 .last()
@@ -189,7 +197,43 @@ impl<'a> Prepared<'a> {
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
         }
-        store.check_providers_available(self.providers.map(|entry| Some(entry.adapter)))?;
+        let mut mode = resume;
+        loop {
+            let pair = self
+                .policy
+                .select_providers(store, id, &self.config.providers)?
+                .unwrap_or(self.providers);
+            if (mode.is_none() || !self.policy.has_fallback())
+                && !self.inputs(id, None, None).available(store, pair, cancel)?
+            {
+                continue;
+            }
+            match self.dispatch(store, &record, cancel, queued_tracker, mode, pair) {
+                Ok(Some(ready)) => return Ok(ready),
+                Ok(None) => (),
+                Err(error)
+                    if matches!(
+                        error.downcast_ref::<workflow::WorkflowError>(),
+                        Some(workflow::WorkflowError::ProviderSwitched)
+                    ) =>
+                {
+                    mode = Some(false);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn dispatch(
+        &self,
+        store: &Store,
+        record: &metaphor_factory::run::Run,
+        cancel: &AtomicBool,
+        queued_tracker: Option<&Tracker<'_>>,
+        resume: Option<bool>,
+        pair: [&Entry; 2],
+    ) -> anyhow::Result<Option<ReviewReady>> {
+        let id = record.id;
         let worker = self
             .config
             .unattended_worker
@@ -222,19 +266,22 @@ impl<'a> Prepared<'a> {
         };
         // The sandbox probe starts Codex. Defer it until required criteria
         // and instruction checks have run under the claim.
-        let [mut implementation, mut reviewer] = self
-            .providers
-            .map(|entry| entry.install_for_run(worker.as_ref()));
+        let [mut implementation, mut reviewer] =
+            pair.map(|entry| entry.install_for_run(worker.as_ref()));
         if resume.is_none()
             && worker.is_some()
             && !self.policy.is_report()
             && !self.policy.requires_criteria()
             && !self.policy.checks_instructions()
         {
-            implementation.verify_worker_host(self.config.state_dir(), tracker, cancel)?;
+            if !inputs.worker_available(store, [&implementation, &reviewer], cancel)? {
+                return Ok(None);
+            }
+            let approval = self.config.approval.as_ref();
+            implementation.verify_worker_host(inputs.state_dir, tracker, cancel, approval)?;
         }
         if let Some(confirmed) = resume {
-            return Ok(workflow::resume(
+            return Ok(Some(workflow::resume(
                 store,
                 tracker,
                 &inputs,
@@ -242,16 +289,16 @@ impl<'a> Prepared<'a> {
                 &mut reviewer,
                 cancel,
                 confirmed,
-            )?);
+            )?));
         }
-        Ok(execute(
+        Ok(Some(execute(
             store,
             tracker,
             &inputs,
             &mut implementation,
             &mut reviewer,
             cancel,
-        )?)
+        )?))
     }
 
     pub(crate) fn resume_review(
@@ -320,7 +367,10 @@ pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::R
         .iter()
         .any(|entry| entry.adapter == metaphor_factory::model_policy::Provider::Generic);
     if let Some(cfg) = &config {
-        for entry in entries {
+        for entry in entries
+            .into_iter()
+            .chain(policy.fallback_entries(&cfg.providers)?)
+        {
             entry.check_requirements(cfg.unattended_worker.is_some(), &cfg.provider_limits)?;
         }
     }

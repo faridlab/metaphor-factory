@@ -1,10 +1,11 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use metaphor_factory::approval::{ApprovalError, ReviewInput};
 use metaphor_factory::gates::Gate;
@@ -12,6 +13,7 @@ use metaphor_factory::handoff::{Handoff, Revision};
 use metaphor_factory::provider::{
     Adapter, AuthStatus, Capabilities, Event, Invocation, ProviderError, Request, Role,
 };
+use metaphor_factory::registry::Registry;
 use metaphor_factory::review::{Finding, Severity};
 use metaphor_factory::run::TaskRef;
 use metaphor_factory::store::{Store, StoreError};
@@ -60,6 +62,92 @@ fn fixture_request(path: &Path) -> Request<'_> {
         checkout: path,
         prompt: "synthetic-input-secret",
     }
+}
+
+#[test]
+fn supervises_codex_reconnects_with_the_existing_waiting_and_failure_events() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?;
+    let run = store.register(TaskRef::new("fixture".into(), 1.try_into()?)?)?;
+    let executable = dir.path().join("codex");
+    let registry: Registry = serde_json::from_value(serde_json::json!([{
+        "id":"writer", "adapter":"codex", "roles":["implement"], "executable":executable
+    }]))?;
+    let request = fixture_request(dir.path());
+    let execute = |script: &str, timeout| -> anyhow::Result<_> {
+        fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in --version) echo 'codex-cli 0.180.0'; exit 0;; login) exit 0;; esac\ncat >/dev/null\n{script}"
+            ),
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        Ok(store.execute(
+            run.id,
+            &mut registry.entries()[0].install(),
+            &request,
+            timeout,
+            &AtomicBool::new(false),
+        ))
+    };
+
+    let recovered =
+        include_str!("fixtures/provider-events/codex-reconnect/dropped-recovered.jsonl");
+    let gave_up = include_str!("fixtures/provider-events/codex-reconnect/dropped-gave-up.jsonl");
+    let waiting =
+        include_str!("fixtures/provider-events/codex-reconnect/network-wait-recovered.jsonl");
+    let lines: Vec<_> = waiting.lines().take(3).collect();
+    let script = format!(
+        "printf '%s\\n' '{}'\nwhile :; do printf '%s\\n' '{}'; sleep 0.02; done\n",
+        lines[0], lines[2]
+    );
+    let started = Instant::now();
+    assert!(matches!(
+        execute(&script, Duration::from_millis(500))?,
+        Err(StoreError::Execution(ExecutionError::TimedOut))
+    ));
+    assert!(started.elapsed() < Duration::from_secs(4));
+
+    let budget = Duration::from_secs(2);
+    assert_eq!(
+        execute(&format!("cat <<'EVENTS'\n{recovered}EVENTS\n"), budget)??.output(),
+        "fixture answer"
+    );
+    let result = execute(
+        &format!("cat <<'EVENTS'\n{gave_up}EVENTS\nexit 1\n"),
+        budget,
+    )?;
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::Execution(ExecutionError::Protocol(
+                ProviderError::ConnectionLost
+            )))
+        ),
+        "{:?}",
+        result.err()
+    );
+
+    let history = store.attempts(run.id)?;
+    let outcomes: Vec<_> = history
+        .iter()
+        .map(|attempt| attempt.status.as_str())
+        .collect();
+    assert_eq!(outcomes, ["timed_out", "completed", "failed"]);
+    assert!(history[0].events.iter().any(|name| name == "waiting"));
+    assert!(
+        history[1]
+            .events
+            .iter()
+            .any(|name| name == "provider_completed")
+    );
+    let events: Vec<_> = history[2].events.iter().map(String::as_str).collect();
+    assert_eq!(
+        events,
+        ["provider_started", "waiting", "provider_failed", "error"]
+    );
+    Ok(())
 }
 
 #[test]

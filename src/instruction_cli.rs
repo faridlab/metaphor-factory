@@ -21,7 +21,10 @@ pub(crate) struct Decision {
 pub(crate) fn decide(args: &Decision, config: &Config, stdout: impl Write) -> Result<()> {
     let store = Store::open_for_write(&config.database_path())?;
     store.decide_instruction(args.id, &args.conflict, &args.operator, &args.reason)?;
-    write_json(stdout, &store.audit(args.id)?.instruction_conflicts)
+    write_json(
+        stdout,
+        &config.audit(&store, args.id)?.instruction_conflicts,
+    )
 }
 
 pub(crate) fn questions(id: RunId, config: &Config, stdout: impl Write) -> Result<()> {
