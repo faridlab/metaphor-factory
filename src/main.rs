@@ -26,6 +26,8 @@ mod intake;
 #[cfg(unix)]
 mod integration_cli;
 #[cfg(unix)]
+mod limit_cli;
+#[cfg(unix)]
 mod notify_cli;
 #[cfg(unix)]
 mod policy_cli;

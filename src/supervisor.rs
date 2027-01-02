@@ -57,7 +57,7 @@ pub enum ExecutionError {
 // keeps tracker publication and worker cleanup independent of cancellation.
 struct RunPoll {
     store: Store,
-    id: RunId,
+    id: Option<RunId>,
     signal: *const AtomicBool,
     next: Instant,
 }
@@ -86,6 +86,14 @@ pub(crate) fn watch_run(
     id: RunId,
     signal: &AtomicBool,
 ) -> Result<Watch, StoreError> {
+    watch(store, Some(id), signal)
+}
+
+pub(crate) fn watch(
+    store: &Store,
+    id: Option<RunId>,
+    signal: &AtomicBool,
+) -> Result<Watch, StoreError> {
     let reader = Store::open_for_read(&store.path)?;
     reader.connection.busy_timeout(Duration::from_millis(100))?;
     let previous = RUN_POLL.replace(Some(RunPoll {
@@ -107,7 +115,11 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), ExecutionError> {
             return Ok(());
         }
         run.next = Instant::now() + Duration::from_millis(100);
-        match run.store.cancel_requested(run.id) {
+        let stopped = match run.id {
+            Some(id) => run.store.cancel_requested(id),
+            None => run.store.queue_stopped(),
+        };
+        match stopped {
             Ok(true) => Err(ExecutionError::Cancelled),
             Ok(false) => Ok(()),
             Err(StoreError::Database(error))
@@ -152,6 +164,7 @@ pub(crate) struct Observation<'a> {
     pub path: Option<&'a str>,
     pub usage: Option<&'a Usage>,
     pub at_least: u32,
+    pub reset: Option<crate::limits::wait::Reset>,
 }
 
 impl<'a> Observation<'a> {
@@ -196,8 +209,15 @@ impl<'a> Observation<'a> {
             path,
             usage,
             at_least,
+            reset: None,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Diagnostic<'a> {
+    Compatibility(&'a crate::model_policy::ModelSelection),
+    AccountCheck(&'a crate::model_policy::ModelSelection),
 }
 
 pub(crate) fn execute_observed(
@@ -205,7 +225,7 @@ pub(crate) fn execute_observed(
     invocation: Invocation,
     timeout: Duration,
     cancel: &AtomicBool,
-    compatibility: Option<&crate::model_policy::ModelSelection>,
+    diagnostic: Option<Diagnostic<'_>>,
     started: &mut bool,
     mut observe: impl FnMut(Observation<'_>) -> Result<(), ExecutionError>,
 ) -> Result<Completion, ExecutionError> {
@@ -214,24 +234,33 @@ pub(crate) fn execute_observed(
     manage(
         invocation,
         cancel,
-        compatibility.is_some(),
+        diagnostic.is_some(),
         |child, pipe, errors| {
             *started = true;
-            let mut diagnostic = Vec::new();
+            let mut stderr = Vec::new();
             let result = supervise(
                 child,
                 pipe,
                 adapter,
-                errors.map(|source| (source, &mut diagnostic)),
+                errors.map(|source| (source, &mut stderr)),
                 timeout,
                 cancel,
                 &mut observe,
             );
-            match compatibility {
-                Some(selection) => result
-                    .map_err(|error| selection.compatibility_error(error, &pipe.line, &diagnostic)),
-                None => result,
-            }
+            result.map_err(|error| match diagnostic {
+                Some(Diagnostic::AccountCheck(_))
+                    if matches!(
+                        error,
+                        ExecutionError::Protocol(ProviderError::ReviewOperation)
+                    ) =>
+                {
+                    error
+                }
+                Some(
+                    Diagnostic::Compatibility(selection) | Diagnostic::AccountCheck(selection),
+                ) => selection.compatibility_error(error, &pipe.line, &stderr),
+                None => error,
+            })
         },
     )
 }
@@ -531,6 +560,7 @@ struct Pipe {
     sent: usize,
     line: Vec<u8>,
     steps: crate::safety::Steps,
+    reset: crate::limits::wait::Reset,
 }
 
 impl Pipe {
@@ -542,6 +572,7 @@ impl Pipe {
             sent: 0,
             line: Vec::new(),
             steps: crate::safety::Steps::default(),
+            reset: crate::limits::wait::Reset::default(),
         }
     }
 
@@ -615,7 +646,9 @@ impl Pipe {
                     self.steps
                         .observe(&self.line)
                         .map_err(|_| ExecutionError::Cancelled)?;
-                    observe(Observation::from_event(&event))?;
+                    let mut observation = Observation::from_event(&event);
+                    observation.reset = self.reset.observe(adapter.provider(), &event, &self.line);
+                    observe(observation)?;
                     stream.apply(event)?;
                     if matches!(stream, Stream::Failed { .. }) {
                         return Err(stream.failure().into());

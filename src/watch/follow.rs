@@ -324,12 +324,22 @@ impl Job {
             sources: excerpts(&store.connection, self.id)?,
             cancel,
         };
+        let attempts = store.attempts(run)?.len();
         match call.ask(agent, run) {
             Ok(value) => {
                 self.work.explanation = Some(value);
                 "estimate ready".clone_into(&mut self.work.status);
             }
             Err(error) => {
+                if matches!(
+                    error.downcast_ref::<crate::workflow::WorkflowError>(),
+                    Some(crate::workflow::WorkflowError::Store(
+                        crate::store::StoreError::Paused { .. }
+                    ))
+                ) && store.attempts(run)?.len() == attempts
+                {
+                    self.work.tries -= 1;
+                }
                 explain::reason(&error).clone_into(&mut self.work.status);
                 self.work.next_call = now() + 300;
             }

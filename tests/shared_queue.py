@@ -88,6 +88,37 @@ if test -f ../../../factory.json && grep -q unattended_worker ../../../factory.j
         *) exit 16;;
     esac
 fi
+if test -e {shlex.quote(str(root / 'limit'))}; then
+  prompt=$(cat)
+  echo '{{"type":"thread.started","thread_id":"fixture"}}'
+  case "$prompt" in
+    *"synthetic model compatibility check"*)
+      case "$*" in
+        *features.shell_tool=false*features.unified_exec=false*read-only*) ;;
+        *) exit 14;;
+      esac
+      echo "$$" >> {shlex.quote(str(root / 'checks'))}
+      case "$(cat {shlex.quote(str(root / 'limit'))})" in
+        block) sleep 30;;
+        ok)
+          echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"yes"}}}}'
+          echo '{{"type":"turn.completed","usage":{{"input_tokens":6,"output_tokens":1}}}}'
+          exit 0;;
+      esac;;
+    *) if test "$(cat {shlex.quote(str(root / 'limit'))})" = ok; then
+         echo changed >answer.txt
+         echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"done"}}}}'
+         echo '{{"type":"turn.completed"}}'
+         exit 0
+       fi;;
+  esac
+  if test -f {shlex.quote(str(root / 'rejection'))}; then
+    cat {shlex.quote(str(root / 'rejection'))}
+  else
+    echo '{{"type":"error","message":"You’ve hit your usage limit. Try again later."}}'
+  fi
+  exit 1
+fi
 cat >/dev/null
 echo '{{"type":"thread.started","thread_id":"fixture"}}'
 if test ! -e {shlex.quote(str(root / 'measure'))} &&
@@ -139,8 +170,20 @@ case "$1" in
   --help) echo "--restricted --safe-mode --strict-mcp-config --no-session-persistence --json-schema --tools stream-json"; exit 0;;
   auth) echo '{{"loggedIn":true}}'; exit 0;;
 esac
-cat >/dev/null
+prompt=$(cat)
 echo '{{"type":"system","subtype":"init","session_id":"fixture"}}'
+if test -f {shlex.quote(str(root / 'claude-limit'))}; then
+  case "$prompt" in
+    *"synthetic model compatibility check"*)
+      while test "$1" != --tools; do shift; done
+      test "$2" = ""
+      echo "$$" >> {shlex.quote(str(root / 'checks'))};;
+  esac
+  if test "$(cat {shlex.quote(str(root / 'claude-limit'))})" = limited; then
+    cat {shlex.quote(str(root / 'rejection'))}
+    exit 1
+  fi
+fi
 if test -e {shlex.quote(str(root / 'findings'))}; then
   echo '{{"type":"result","subtype":"success","is_error":false,"structured_output":{{"summary":"fixture review","findings":[{{"severity":"minor","category":"fixture","file":null,"line":null,"summary":"Fixture note","failure_scenario":"Fixture failure","suggested_fix":"Adjust the fixture"}}]}}}}'
 else
@@ -1391,6 +1434,119 @@ def control():
     assert released["status"] == "todo" and not (released.get("claim") or {}).get("by")
 
 
+def plain_limit():
+    (root / "rejection").write_text('{"type":"error","status_code":429}\n')
+    provider_wait("plain")
+
+
+def plan_clock():
+    env.pop("TZ", None)
+    future = datetime.now() + timedelta(days=3)
+    day = future.day
+    suffix = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+    message = f"You’ve hit your usage limit. Try again at {future:%b} {day}{suffix}, {future.year} 2:53 PM."
+    (root / "rejection").write_text(json.dumps({"type": "error", "message": message}) + "\n")
+    provider_wait("clock")
+
+
+def claude_reset():
+    notice = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": int(time.time()) + 18000}}
+    failure = {"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429}
+    (root / "rejection").write_text(json.dumps(notice) + "\n" + json.dumps(failure) + "\n")
+    provider_wait("claude")
+
+
+def provider_wait(kind="plan"):
+    group = member("waiting")
+    configure_queue(group, decision_limits={"total": 10, "per_project": 10})
+    jobs = [enqueue(group, issue) for issue in range(1, 6)]
+    assert "provider_waits" not in obj(group, "queue", "status")
+    mode = root / ("claude-limit" if kind == "claude" else "limit")
+    mode.write_text("limited")
+    output(group, "queue", "work")
+    assert [status(group, job) for job in jobs] == ["gate_held"] + ["registered"] * 4
+    assert obj(group, "queue", "decisions") == []
+    wait, = obj(group, "queue", "status")["provider_waits"]
+    if kind in ("clock", "claude"):
+        assert wait["reported_reset"] > wait["since"]
+        assert wait["next_check"] == min(wait["reported_reset"], wait["since"] + 21600)
+    else:
+        assert wait["reported_reset"] is None
+        assert wait["next_check"] - wait["since"] == (60 if kind == "plain" else 300)
+    assert wait["waiting_runs"] == 5 and wait["held_runs"] == [int(jobs[0])]
+    assert "queue status" in obj(group, "run", "audit", jobs[0])["stop"]["next_step"]
+    database = group[0] / "state" / "factory.sqlite3"
+
+    def due():
+        with sqlite3.connect(database) as db:
+            db.execute("UPDATE provider_pauses SET until_time=unixepoch()-1")
+            db.execute("UPDATE provider_waits SET next_check=unixepoch()-1")
+
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT count(*) FROM queue_entries WHERE dispatched=0 AND hold_reason='rate_limited'").fetchone() == (4,)
+        db.execute("UPDATE provider_pauses SET until_time=unixepoch()-1")
+    calls = provider_calls.read_bytes()
+    for _ in range(3):
+        output(group, "queue", "work")
+    assert provider_calls.read_bytes() == calls
+    due()
+    output(group, "queue", "work")
+    later, = obj(group, "queue", "status")["provider_waits"]
+    assert later["since"] == wait["since"] and later["checks_used"] == 1
+    with sqlite3.connect(database) as db:
+        attempts = 2 if kind == "claude" else 1
+        assert db.execute("SELECT count(*) FROM attempts").fetchone() == (attempts,)
+        seconds = 600 if kind in ("plan", "clock") else 120
+        assert db.execute("SELECT seconds FROM provider_waits").fetchone() == (seconds,)
+    due()
+    mode.write_text("ok")
+    output(group, "queue", "work")
+    assert [status(group, job) for job in jobs] == ["awaiting_approval"] * 5
+    assert len((root / "checks").read_text().splitlines()) == 2
+    assert "provider_waits" not in obj(group, "queue", "status")
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT outcome FROM provider_wait_checks ORDER BY id").fetchall() == [("limited",), ("passed",)]
+        assert db.execute("SELECT actor FROM history_entries WHERE action='limit-release'").fetchall() == [("factory",)]
+        assert db.execute("SELECT count(*) FROM limit_waits").fetchone() == (0,)
+
+
+def stopped_check():
+    group = member("stopping")
+    configure_queue(group, shared_dit=None)
+    enqueue(group, 1)
+    direct = str(obj(group, "run", "register", "--tracker", "dit-stopping", "--issue", "2")["id"])
+    mode = root / "limit"
+    mode.write_text("limited")
+    output(group, "queue", "work")
+    with sqlite3.connect(group[0] / "state" / "factory.sqlite3") as db:
+        db.execute("UPDATE provider_pauses SET until_time=0")
+        db.execute("UPDATE provider_waits SET next_check=0")
+    mode.write_text("block")
+    for number, command in enumerate([("queue", "stop"), ("stop", "--all", "--reason", "fixture")], 1):
+        with subprocess.Popen(cli(group, "queue", "work"), env=env) as worker:
+            checks = root / "checks"
+            wait_for(lambda: checks.exists() and len(checks.read_text().splitlines()) == number,
+                     "missing check", worker)
+            # Force a due deadline to exercise the account lease across processes.
+            with sqlite3.connect(group[0] / "state" / "factory.sqlite3") as db:
+                db.execute("UPDATE provider_waits SET next_check=0")
+            rejected = output(group, "run", "execute", direct, "--workspace", "example",
+                              "--project", ".", "--environment", "local", "--base", group[1],
+                              "--policy", str(policy), "--task", str(task), expected=1)
+            assert "rate limited" in rejected.stderr, rejected.stderr
+            assert "successful check" in rejected.stderr and "queue status" in rejected.stderr
+            assert "deferred until" not in rejected.stderr
+            assert status(group, direct) == "registered"
+            output(group, *command)
+            worker.wait(timeout=10)
+            pid = int(checks.read_text().splitlines()[-1])
+            wait_for(lambda: not group_alive(pid), "check survived stop")
+        output(group, "queue", "work")
+        assert len(checks.read_text().splitlines()) == number
+        if number == 1:
+            output(group, "queue", "start")
+
+
 def limits():
     limits = member("limits")
     second_project(limits)
@@ -1826,7 +1982,8 @@ SCENARIOS = {
     pause: 30, draft: 30, control: 59, secrets: 41, contention: 5, expiry: 5,
     slots: 30, renewal: 30, publication: 59, repair: 59, retention: 30,
     outage: 30, writer: 30, stop_all: 59, deferred: 59, completion_cancel: 59,
-    progress: 41, capacity: 11,
+    progress: 41, capacity: 11, provider_wait: 5, stopped_check: 5,
+    plain_limit: 5, plan_clock: 5, claude_reset: 5,
 }
 
 

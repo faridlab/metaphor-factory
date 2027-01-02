@@ -473,9 +473,14 @@ fn bounded_pages_preserve_the_terminal_event_and_gate_names() -> anyhow::Result<
         progress.record(
             &store,
             1,
-            dir.path(),
+            &Request {
+                role: Role::Implement,
+                checkout: dir.path(),
+                prompt: "",
+            },
             &redactor,
             supervisor::Observation {
+                reset: None,
                 name,
                 path,
                 model: None,

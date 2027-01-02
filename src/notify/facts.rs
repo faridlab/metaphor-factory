@@ -149,6 +149,7 @@ impl Store {
             global(&mut facts, Kind::Stop, &generation);
         }
         let db = &self.connection;
+        let grouped = provider_limits(db, &mut facts)?;
         let mut query = db.prepare(
             "SELECT r.id, r.issue,
                 CASE WHEN approved.run_id IS NOT NULL THEN 'approved'
@@ -192,7 +193,7 @@ impl Store {
                     report_fact(&mut facts, id.get(), &summary);
                 }
             } else {
-                add_run(&mut facts, row, id.get())?;
+                add_run(&mut facts, row, id.get(), grouped.contains(&id.get()))?;
             }
         }
         let intake: Option<i64> = db.query_row(
@@ -245,7 +246,45 @@ fn global(facts: &mut Facts, kind: Kind, generation: &str) {
     );
 }
 
-fn add_run(facts: &mut Facts, row: &rusqlite::Row<'_>, run: i64) -> rusqlite::Result<()> {
+fn provider_limits(
+    db: &Connection,
+    facts: &mut Facts,
+) -> rusqlite::Result<std::collections::BTreeSet<i64>> {
+    let mut grouped = std::collections::BTreeSet::new();
+    if crate::store::schema_version(db)? >= crate::store::WAIT_VERSION {
+        let mut query = db.prepare(
+            "SELECT w.provider,w.since,l.run_id FROM provider_waits w
+             LEFT JOIN limit_waits l USING(provider) WHERE ended_at IS NULL",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let provider: String = row.get(0)?;
+            let since: i64 = row.get(1)?;
+            let account = match provider.as_str() {
+                "codex" => "Codex",
+                "claude" => "Claude",
+                "generic" => "Generic provider",
+                _ => "Provider",
+            };
+            facts.entry(format!("provider_limit:{provider}:{since}")).or_insert_with(|| Fact {
+                kind: Kind::Limit,
+                run: 0,
+                text: format!("{account} rate limited since Unix time {since}. metaphor-factory queue status"),
+            });
+            if let Some(id) = row.get::<_, Option<i64>>(2)? {
+                grouped.insert(id);
+            }
+        }
+    }
+    Ok(grouped)
+}
+
+fn add_run(
+    facts: &mut Facts,
+    row: &rusqlite::Row<'_>,
+    run: i64,
+    grouped: bool,
+) -> rusqlite::Result<()> {
     let issue: u32 = row.get(1)?;
     let status: String = row.get(2)?;
     let name = row.get_ref(3)?.as_str().unwrap_or_default();
@@ -272,6 +311,8 @@ fn add_run(facts: &mut Facts, row: &rusqlite::Row<'_>, run: i64) -> rusqlite::Re
         ("awaiting_approval", _, _) => add(Kind::Approval, row.get::<_, i64>(12)?.to_string()),
         ("needs_input", _, _) => add(Kind::Question, attempt.to_string()),
         ("gate_held", Some(id), _) => add(Kind::Plan, id.to_string()),
+        ("gate_held", _, _) if grouped && row.get::<_, bool>(7)? => (),
+        ("registered", _, Some("rate_limited")) if grouped => (),
         ("gate_held", _, _) if row.get::<_, bool>(7)? => {
             add(Kind::Limit, format!("{attempt}:{waiting}"));
         }

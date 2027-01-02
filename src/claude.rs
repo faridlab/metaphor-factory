@@ -87,6 +87,7 @@ enum OutputMode {
 
 #[derive(Default)]
 pub struct Claude {
+    pub(crate) deny_tools: bool,
     executable: Option<String>,
     execution: ProviderExecution,
     reads: Option<Reads>,
@@ -233,6 +234,7 @@ impl Adapter for Claude {
             return Err(ProviderError::ReviewContext);
         }
         Ok(Self {
+            deny_tools: self.deny_tools,
             executable: self.executable.clone(),
             execution: self.execution.clone(),
             reads: Some(Reads::default()),
@@ -406,11 +408,11 @@ impl Adapter for Claude {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
+        if (self.deny_tools || self.mode == OutputMode::Report) && used_tool(&event) {
+            return Err(ProviderError::ReviewOperation);
+        }
         if self.mode == OutputMode::Implement {
             implement::check(&event)?;
-        }
-        if self.mode == OutputMode::Report && used_tool(&event) {
-            return Err(ProviderError::ReviewOperation);
         }
         if let Some(reads) = &mut self.reads {
             reads.observe(&event);
@@ -431,12 +433,14 @@ impl Adapter for Claude {
         {
             "system" if subtype == Some("init") => {
                 // StructuredOutput returns the schema result and has no file access.
-                if (self.reads.is_some()
+                if (self.deny_tools
+                    || self.reads.is_some()
                     || matches!(self.mode, OutputMode::Plan | OutputMode::Report))
                     && (event["tools"].as_array().is_some_and(|tools| {
                         tools.iter().any(|name| {
                             name != "StructuredOutput"
-                                && (self.mode != OutputMode::Review
+                                && (self.deny_tools
+                                    || self.mode != OutputMode::Review
                                     || !matches!(name.as_str(), Some("Read" | "Grep" | "Glob")))
                         })
                     }) || event["mcp_servers"]

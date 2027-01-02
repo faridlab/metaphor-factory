@@ -451,6 +451,21 @@ pub struct AttemptFiles {
 }
 
 pub trait Adapter {
+    /// Check an account only when a validated report follow-up needs it.
+    ///
+    /// # Errors
+    /// Returns an error if the check cannot be recorded or supervised.
+    #[cfg(unix)]
+    fn check_report_limit(
+        &self,
+        _store: &crate::store::Store,
+        _run: crate::run::RunId,
+        _selection: Option<&ModelSelection>,
+        _role: Role,
+    ) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn outage(&self) -> Option<crate::outage::Outage> {
         None
     }

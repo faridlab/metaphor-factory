@@ -422,7 +422,7 @@ impl Configuration {
 pub(crate) fn pause(db: &Connection, id: RunId, reason: Option<&str>) -> Result<()> {
     let previous: Option<String> = db
         .query_row(
-            "SELECT hold_reason FROM queue_entries WHERE run_id=? AND dispatched=0",
+            "SELECT hold_reason FROM queue_entries WHERE run_id=?",
             [id.get()],
             |row| row.get(0),
         )

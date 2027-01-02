@@ -200,6 +200,7 @@ impl Definition {
 }
 
 pub(super) struct Generic<'a> {
+    pub(super) deny_tools: bool,
     entry: &'a Entry,
     config: &'a Definition,
     execution: ProviderExecution,
@@ -217,6 +218,7 @@ impl<'a> Generic<'a> {
             entry,
             config,
             execution: ProviderExecution::Host,
+            deny_tools: false,
             decoder: Decoder::default(),
             pending: Cell::default(),
             review_dir: Cell::default(),
@@ -427,7 +429,7 @@ impl Adapter for Generic<'_> {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event = match &self.config.events {
-            Some(mapping) => mapping.decode(&mut self.decoder, line)?,
+            Some(mapping) => mapping.decode(&mut self.decoder, line, self.deny_tools)?,
             None => Some(Event::Completed {
                 output: line.to_owned(),
                 usage: None,

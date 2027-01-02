@@ -166,6 +166,13 @@ pub(crate) struct Entry {
     removal: Option<String>,
 }
 
+#[cfg(unix)]
+pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
+    let mut entry = Entry::run("limit-release", id);
+    entry.actor = "factory";
+    append(db, &entry)
+}
+
 impl Entry {
     fn factory(action: &'static str, target: &'static str) -> Self {
         Self {
