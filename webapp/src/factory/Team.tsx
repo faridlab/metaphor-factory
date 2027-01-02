@@ -3,7 +3,6 @@ import { IconLock } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { CountTabs } from "@/components/desk/CountTabs";
-import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
 import { Page } from "@/components/page/Page";
@@ -11,7 +10,16 @@ import { CardSkeleton } from "@/components/page/Skeletons";
 import { EmptyState, StatusPill } from "@/components/primitives";
 import { formatDateTime } from "@/lib/format";
 import { readFactory } from "./api";
-import { CommandBox, dollars, durationText, EVERY, NOT_KNOWN, RunLink, timeText } from "./common";
+import {
+  CommandBox,
+  dollars,
+  durationText,
+  NOT_KNOWN,
+  PageLoadError,
+  pageEvery,
+  RunLink,
+  timeText,
+} from "./common";
 import s from "./team.module.css";
 import type { Action, Change, Limit, List, Look, Role, Rule, Team as TeamData } from "./team.types";
 
@@ -347,7 +355,7 @@ export function Team() {
   const { data, error, refetch } = useQuery({
     queryKey: ["factory", "team"],
     queryFn: ({ signal }) => readFactory<TeamData>("team", signal),
-    refetchInterval: EVERY,
+    refetchInterval: pageEvery,
   });
   const team = data?.data;
   return (
@@ -358,7 +366,7 @@ export function Team() {
         </Callout>
       ) : null}
       {error && !data ? (
-        <LoadError error={error} what="team and rules" onRetry={() => void refetch()} />
+        <PageLoadError error={error} what="team and rules" onRetry={() => void refetch()} />
       ) : null}
       {!data && !error ? <CardSkeleton label="Reading the team and rules" /> : null}
       {team ? (

@@ -10,10 +10,12 @@ import work from "./fixtures/work.json";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
 
-function open(body: unknown) {
+function open(body: unknown, status = 200) {
   const fetch = vi.fn(
     async (address: string) =>
-      new Response(JSON.stringify(String(address).includes("releases") ? body : decisions)),
+      new Response(JSON.stringify(String(address).includes("releases") ? body : decisions), {
+        status,
+      }),
   );
   vi.stubGlobal("fetch", fetch);
   setUpShell();
@@ -238,5 +240,12 @@ describe("Releases", () => {
     await act(() => client.refetchQueries());
     expect(await screen.findByText("Could not refresh")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Prepared: invoices 2.4.0" })).toBeTruthy();
+  });
+
+  it("says calmly that this version does not send the page yet, when the service answers 404", async () => {
+    open({ version: 1, error: { code: "not_found", message: "There is no such address." } }, 404);
+    expect(await screen.findByText("Not available in this version yet")).toBeTruthy();
+    expect(screen.queryByText("This was deleted or never existed")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

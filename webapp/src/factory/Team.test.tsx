@@ -9,8 +9,8 @@ import fixture from "./fixtures/team.json";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
 
-function open(body: unknown) {
-  const fetch = vi.fn(async () => new Response(JSON.stringify(body)));
+function open(body: unknown, status = 200) {
+  const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", fetch);
   setUpShell();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -174,5 +174,12 @@ describe("Team and rules", () => {
     );
     const limit = fixture.data.limits.items.find((l) => l.code === "run_cost")?.value;
     expect(now.data.held.items[0].reason.sentence).toContain(`$${limit?.toFixed(2)}`);
+  });
+
+  it("says calmly that this version does not send the page yet, when the service answers 404", async () => {
+    open({ version: 1, error: { code: "not_found", message: "There is no such address." } }, 404);
+    expect(await screen.findByText("Not available in this version yet")).toBeTruthy();
+    expect(screen.queryByText("This was deleted or never existed")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
