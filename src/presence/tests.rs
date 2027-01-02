@@ -506,3 +506,59 @@ fn host_one_touch() -> Result<()> {
         &decode::<64>(&signed.signature)?,
     )
 }
+
+#[test]
+fn removed_signing_key_blocks_moved_target_and_saved_receipt() -> Result<()> {
+    use crate::{integration::Options, workflow::Policy};
+
+    let dir = tempfile::tempdir()?;
+    let case = Case::new(dir.path())?;
+    let policy = Policy::decode(&serde_json::to_vec(&json!({
+        "version":1,"attempts":1,"timeout_seconds":5,"write_paths":["answer"],
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}],
+        "integration":{"mode":"local_branch","target":"destination","branch_prefix":"factory/task-","target_moved":{}}
+    }))?)?;
+    let (_, digest) = policy.integration().unwrap();
+    let db = &case.store.connection;
+    db.execute("UPDATE reviews SET policy=?1", [digest])?;
+    db.execute("UPDATE finding_decisions SET policy=?1", [digest])?;
+    case.approve(&case.signer)?;
+    let publication = case.store.prepare_publication(case.run)?;
+    case.store.record_publication(case.run, &publication.key)?;
+    let artifacts = dir.path().join("artifacts");
+    fs::create_dir(&artifacts)?;
+    let integrate = || {
+        case.store.integrate_with_options(
+            case.run,
+            &policy,
+            &artifacts,
+            Options::default(),
+            Some(&case.settings),
+        )
+    };
+    let revoked = || -> Result<()> {
+        keys(&case.settings, &[])?;
+        let error = integrate().err().unwrap().to_string();
+        assert!(error.contains("no longer enrolled"), "{error}");
+        Ok(())
+    };
+    revoked()?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM integration_rechecks", [], |r| r
+            .get::<_, u32>(0))?,
+        0
+    );
+    // Resume a recorded comparison without needing a provider or a live tracker.
+    keys(&case.settings, &[&case.signer.public()])?;
+    crate::git::output(&dir.path().join("repo"), &["branch", "destination", "HEAD"])?;
+    db.execute(
+        "INSERT INTO integration_rechecks(run_id,attempt_id,approved_revision,
+        approved_base,target_revision,final_revision,outcome,detail)
+        VALUES(1,1,?1,?1,?1,?1,'already_merged','{}')",
+        [case.revision.as_str()],
+    )?;
+    let receipt = integrate()?;
+    assert_eq!(receipt.revision.as_str(), case.revision.as_str());
+    assert!(artifacts.join("integration.json").is_file());
+    revoked()
+}

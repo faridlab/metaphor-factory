@@ -36,19 +36,15 @@ pub(crate) fn integrate(args: &Args, config: &Config, stdout: impl Write) -> Res
             id,
             config.unattended_worker.as_ref(),
             |source, base, route| {
-                let mut policy = if route.is_some() {
-                    Policy::decode_for_execution(
-                        &bytes,
-                        &config.workflows,
-                        &config.providers,
-                        source,
-                        base,
-                        route,
-                        config.approval.as_ref(),
-                    )?
-                } else {
-                    document
-                };
+                let mut policy = Policy::decode_for_execution(
+                    &bytes,
+                    &config.workflows,
+                    &config.providers,
+                    source,
+                    base,
+                    route,
+                    config.approval.as_ref(),
+                )?;
                 policy.bind_path(source, &args.policy)?;
                 policy.force_full();
                 policy.set_resource_limits(&config.resource_limits)?;

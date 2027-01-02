@@ -650,7 +650,6 @@ impl Tracker<'_> {
     #[cfg(unix)]
     pub fn publish_run_approval(
         &self,
-        store: &Store,
         issue: NonZeroU32,
         reference: &str,
         key: &str,
@@ -658,6 +657,7 @@ impl Tracker<'_> {
         complete: bool,
         check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
+        let store = check.store;
         let recheck: bool = store.connection.query_row(
             r#"SELECT EXISTS(SELECT 1 FROM run_checkpoints WHERE run_id=?1 AND json_extract(inputs,'$."target moved"')=1)"#,
             [approval.run.get()],

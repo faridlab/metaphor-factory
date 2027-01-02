@@ -73,6 +73,18 @@ requirement changes. Tracker approval comments name the method and, for a signat
 The operator name is a label supplied by the caller. Touch ID does not identify which enrolled finger
 was used.
 
+## When the integration target moves
+
+With [moved-target checks](moved-target.md), the proof stays tied to the **approved revision**.
+The recheck records why the review still covers a different final commit. Factory verifies the proof
+before comparison, after a deliverable result, before each push and when publishing to the tracker
+or completing the issue. Retries check again, even with a saved receipt. Returning a held issue to
+`todo` needs no proof, including when a previous return failed.
+
+Approving again with a proof moves the run to the time of its newest approval. Run ID breaks ties
+within the same second. Once an attempt has a recorded recheck, its turn is over. A new approval
+does not put that attempt back in line.
+
 ## Machines without Touch ID
 
 Set `"approval": {"presence": "terminal", "enrolment": "approval-files/keys.json"}`.

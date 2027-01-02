@@ -265,12 +265,13 @@ pub(super) fn push(
     policy: &IntegrationPolicy,
     tip: &Revision,
     revision: &Revision,
+    verify: impl FnOnce() -> Result<(), super::IntegrationError>,
 ) -> Result<()> {
     safety::check()?;
     let url = policy.destination(root)?;
     let reference = format!("refs/heads/{}", policy.target);
     let spec = format!("{}:{reference}", revision.as_str());
-    let result = git::guarded(
+    let mut command = git::guarded(
         || git::command(root),
         &[
             "push",
@@ -281,8 +282,9 @@ pub(super) fn push(
             url,
             &spec,
         ],
-    )?
-    .output()?;
+    )?;
+    verify()?;
+    let result = command.output()?;
     let output = String::from_utf8(result.stdout)?;
     let flag = output.lines().find_map(|line| {
         let mut fields = line.split('\t');

@@ -1319,7 +1319,6 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
             };
             metaphor_factory::safety::check()?;
             tracker.publish_run_approval(
-                &store,
                 task.issue(),
                 &publication.issue,
                 &publication.key,

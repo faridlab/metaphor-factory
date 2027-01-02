@@ -19,6 +19,8 @@ A CI gate requires a published commit, so policies with a CI gate cannot enable 
 
 Approve without `--complete-issue` so DIT stays in review. Run `run integrate ID --policy FILE` for each approval. The queue never starts integration. After successful push or local delivery, handle issue completion in the tracker. Pull requests still support `complete_on_merge`.
 
+[Approval proofs](approval-presence.md#when-the-integration-target-moves) cover the reviewed commit even when delivery uses a different commit. Factory checks the proof again before delivery and tracker publication, while returning a held issue needs no proof.
+
 ## Order and comparison
 
 One integration holds the Git common-directory lock at a time. Within a Factory store, runs for the same workspace, project and policy digest go in approval order, with run ID breaking ties. A recorded outcome ends that turn, including a hold. Integrate the earlier run first or use `run integrate ID --policy FILE --out-of-order --operator NAME` to record who skipped which earlier run.

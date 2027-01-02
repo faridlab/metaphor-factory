@@ -204,15 +204,16 @@ fn publish(
     // A held outcome that still waits for its return needs no proof: nothing is
     // delivered, the issue only goes back. Everything else is checked before the
     // comparison and its gates start.
-    let waiting = Decision::load(&store.connection, approved.attempt, None)
-        .map_err(retry)?
-        .is_some_and(|last| {
-            last.final_revision.is_none() && last.approved_revision == approved.revision
-        });
+    let previous = Decision::load(&store.connection, approved.attempt, None).map_err(retry)?;
+    let waiting = previous.as_ref().is_some_and(|last| {
+        last.final_revision.is_none() && last.approved_revision == approved.revision
+    });
     if !waiting {
         store.approval_proof(run, &approved.revision, presence)?;
     }
-    let (decision, moved, number) = turn.decide(&approved, settings.merge).map_err(retry)?;
+    let (decision, moved, number) = turn
+        .decide(&approved, settings.merge, previous)
+        .map_err(retry)?;
     if decision.final_revision.is_none() {
         let message = held_message(
             &decision.outcome,
@@ -252,9 +253,13 @@ fn publish(
 }
 
 impl Turn<'_> {
-    fn decide(&self, approved: &ApprovedRun, merge: bool) -> Result<(Decision, bool, Option<u64>)> {
+    fn decide(
+        &self,
+        approved: &ApprovedRun,
+        merge: bool,
+        previous: Option<Decision>,
+    ) -> Result<(Decision, bool, Option<u64>)> {
         let db = &self.store.connection;
-        let previous = Decision::load(db, approved.attempt, None)?;
         let mut skipped = None;
         let mut operator: Option<String> = None;
         if let Some(last) = &previous {
@@ -589,6 +594,7 @@ impl Proof {
         store: &Store,
         policy: &IntegrationPolicy,
         approved: &ApprovedRun,
+        verify: impl FnOnce() -> Result<(), IntegrationError>,
     ) -> Result<(), IntegrationError> {
         if approved.explain && self.outcome == "kept" {
             let commits = git_steps::commits(
@@ -622,6 +628,7 @@ impl Proof {
                 policy,
                 &self.target_revision,
                 &self.final_revision,
+                verify,
             )
             .map_err(retry)?;
             mark_merged(

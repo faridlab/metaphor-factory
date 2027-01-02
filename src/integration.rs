@@ -241,7 +241,7 @@ impl Store {
 
     /// Publish the exact current approval. The caller serializes integration with the workflow lock.
     /// This wrapper applies no presence requirement. The command line uses
-    /// `integrate_with_tracker` with the operator settings.
+    /// `integrate_with_options` with the operator settings.
     /// # Errors
     /// Returns an error for stale approvals, unsafe refs, mismatched destinations or failed publication.
     pub fn integrate(
@@ -306,6 +306,7 @@ impl Store {
         // The delivered revision can differ from the approved one after a recheck.
         // The proof always belongs to the approved revision.
         let reviewed = approved.revision.clone();
+        let verify = || self.approval_proof(run, &reviewed, settings);
         let delivery = proof.as_ref().map(|record| record.delivery(&approved));
         let branch = policy.branch(run, delivery.as_ref().unwrap_or(&approved))?;
         let scanner = execution_policy.scanner(self.state_dir()?);
@@ -345,10 +346,10 @@ impl Store {
             None
         };
         let approved = delivery.unwrap_or(approved);
-        // Checks and scans above can take long. Read the proof again before anything leaves.
-        self.approval_proof(run, &reviewed, settings)?;
+        // Scans, remote lookups and pushes can each take a long time.
+        verify()?;
         if let Some(record) = &mut proof {
-            record.merge(self, policy, &approved)?;
+            record.merge(self, policy, &approved, verify)?;
         }
         let destination = if policy.mode == Mode::LocalBranch {
             None
@@ -366,16 +367,16 @@ impl Store {
         }) {
             return Err(IntegrationError::PullRequest);
         }
-        self.approval_proof(run, &reviewed, settings)?;
+        verify()?;
         create_local_branch(&approved, &reference)?;
         let pull_request = if existing.is_some() {
             existing
         } else {
             if let Some(destination) = destination {
                 crate::safety::check()?;
-                push_branch(&approved, destination, &reference)?;
+                push_branch(&approved, destination, &reference, verify)?;
             }
-            body.map(|body| policy.create_pull_request(&approved, &branch, &body))
+            body.map(|body| policy.create_pull_request(&approved, &branch, &body, verify))
                 .transpose()?
         };
         if let Some(pr) = pull_request
@@ -538,6 +539,7 @@ impl IntegrationPolicy {
         approved: &ApprovedRun,
         branch: &str,
         body: &str,
+        verify: impl FnOnce() -> Result<(), IntegrationError>,
     ) -> Result<PullRequest, IntegrationError> {
         let title = git::text(
             &approved.worktree,
@@ -546,6 +548,7 @@ impl IntegrationPolicy {
         let mut file = tempfile::NamedTempFile::new()?;
         file.write_all(body.as_bytes())?;
         let body_path = file.path().to_str().ok_or(IntegrationError::Evidence)?;
+        verify()?;
         let created = gh(
             &approved.worktree,
             &[
@@ -676,6 +679,7 @@ fn push_branch(
     approved: &ApprovedRun,
     destination: &str,
     reference: &str,
+    verify: impl FnOnce() -> Result<(), IntegrationError>,
 ) -> Result<(), IntegrationError> {
     let cwd = &approved.worktree;
     let remote = git::text(cwd, &["ls-remote", "--refs", "--", destination, reference])?;
@@ -687,6 +691,7 @@ fn push_branch(
         return Err(IntegrationError::Conflict);
     }
     let refspec = format!("{}:{reference}", approved.revision.as_str());
+    verify()?;
     crate::safety::check()?;
     git::output(
         cwd,
