@@ -467,7 +467,7 @@ pub(super) fn prompt_suffix(
         ],
     )?;
     if prompt.len() > MAX_INPUT_BYTES {
-        return Err(WorkflowError::Input);
+        return Err(input.policy.prompt_limit());
     }
     Ok(prompt)
 }

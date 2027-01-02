@@ -165,6 +165,12 @@ If any check fails, Factory reports the reason before model checks or attempts.
 The direct run stays registered. Queued work shows `isolation_required`.
 Correct the cause and retry the same run. Each pass repeats the checks.
 
+A `workspace_rules` hold means that guidance is unreadable or all allowed write
+paths are protected. The worker checks again on the next pass and can still
+dispatch other entries. A `workspace_protected` stop means that a started run
+proposed a protected change. Follow the [workspace rules guidance](workspaces.md#set-workspace-rules)
+and register a new run.
+
 Keep operator files and sockets outside
 the task checkout. Keep the runtime and image under operator control, and
 verify that the image contains no credentials in its files or tool configuration.

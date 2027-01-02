@@ -565,7 +565,20 @@ mod shape {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("webapp/src/factory/fixtures")
             .join(format!("{name}.json"));
-        let fixture: Value = serde_json::from_slice(&fs::read(path)?)?;
+        let mut fixture: Value = serde_json::from_slice(&fs::read(path)?)?;
+        // The web samples do not show the incident evidence list yet.
+        if name == "production" {
+            let words = json!({"code":"","sentence":""});
+            let evidence = json!([{"sentence":"","at":""}]);
+            for group in ["open", "closed"] {
+                for row in fixture["data"][group]["items"].as_array_mut().unwrap() {
+                    row["causes"] = json!({"state":words,"acting_on":"","total":1,"items":[{
+                        "key":"","origin":"","state":"","sentence":"","action":words,
+                        "for":evidence,"against":evidence,"unknown":evidence
+                    }]});
+                }
+            }
+        }
         visit(name, "", &[&fixture], actual);
         if name == "team" && actual["data"]["configuration"]["state"]["code"] != "missing" {
             let codes = |answer: &Value, list: &str| {
@@ -593,6 +606,14 @@ mod shape {
     fn operation_null(page: &str, path: &str, field: &str) {
         assert!(
             matches!(path, "person.name" | "person.role")
+                || (page == "production"
+                    && matches!(
+                        path,
+                        "open.items[].causes.acting_on"
+                            | "closed.items[].causes.acting_on"
+                            | "open.items[].causes.total"
+                            | "closed.items[].causes.total"
+                    ))
                 || match page {
                     "releases" => matches!(
                         field,

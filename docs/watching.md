@@ -161,6 +161,27 @@ stretch. Sleep and downtime cannot prove recovery. Restarting resumes
 saved state. On restart, removing a target closes its incident with an
 explicit record that recovery was not measured.
 
+### Possible causes
+
+`watch show ID` and the production console weigh checks, deployment times,
+recovery results, hotfixes, log patterns and agent suggestions. Each cause
+lists evidence for and against it and what remains unknown. The current
+action comes first. A proposal still needs approval.
+
+A check or network probe can be ruled out after three passes while the
+service fails, with no failure or unknown reading for that check. A later
+failure makes it possible again. Timing can rule out a deployment that
+started after the failures. After a rollback or restart, a failure at or
+after the deadline must belong to the same outage to rule out that cause.
+If the service recovers and fails again during the same incident, the saved
+readings no longer separate the two outages. A cause that the rollback or
+restart ruled out can then become possible again.
+
+No cause is confirmed. Recovery after a change does not prove why the
+service failed. Log counts and agent suggestions cannot rule anything out
+or start a step. Counts survive excerpt removal. Older incidents have no
+list unless the watcher records another failing reading while they are open.
+
 ### Stops and alarms
 
 Ctrl-C and SIGTERM end polling and request provider cancellation. The guard

@@ -14,6 +14,8 @@ use crate::workflow::slots::{Pool, SlotPlan};
 
 #[derive(Serialize)]
 pub struct Plan<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_rules: Option<serde_json::Value>,
     version: u32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) solutions: Vec<crate::solutions::Suggestion>,
@@ -147,6 +149,7 @@ impl GateIsolation {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Implementation<'a> {
+    pub workspace_rules: Option<&'a crate::workspace_rules::Bound>,
     pub flow: &'a Program,
     pub route: Option<&'a serde_json::Value>,
     pub blocking_severity: Option<crate::review::Severity>,
@@ -359,6 +362,9 @@ impl<'a> Plan<'a> {
         }
         Self {
             version: 1,
+            workspace_rules: implementation
+                .workspace_rules
+                .map(crate::workspace_rules::Bound::summary),
             solutions: Vec::new(),
             route: implementation.route,
             gate_isolation: GateIsolation::TrustedLocal,

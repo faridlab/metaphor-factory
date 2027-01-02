@@ -41,6 +41,7 @@ pub(crate) fn run(action: &Action, config: &Path, mut stdout: impl Write) -> any
     let registry = config.as_ref().map_or(&defaults, |c| &c.providers);
     let mut policy =
         Policy::decode_scoped(&read_input(path)?, imports, registry, root, revision, None)?;
+    policy.bind_workspace(Config::preview_rules(config.as_ref(), root)?)?;
     policy.bind_path(root, path)?;
     if let Some(config) = &config {
         policy.bind_decision_sources(&config.decision_sources)?;

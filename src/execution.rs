@@ -17,6 +17,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{Config, ExecutionSpec, read_input, workspace::Selection};
 
+// Only a fresh binding can hold an undispatched entry. A later gate failure
+// belongs to the started run and must keep its own stop reason.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct WorkspaceRefusal(workflow::WorkflowError);
+
 pub(crate) struct Prepared<'a> {
     config: &'a Config,
     spec: &'a ExecutionSpec,
@@ -113,6 +119,46 @@ impl<'a> Prepared<'a> {
         })
     }
 
+    pub(crate) fn bind_rules(
+        &mut self,
+        store: &Store,
+        run: Option<RunId>,
+        warn: bool,
+    ) -> anyhow::Result<()> {
+        use metaphor_factory::workspace_rules::Checkpoint;
+        let config = self.config;
+        let current = || {
+            store.project_rules(
+                &self.selected.project_root,
+                &config.workspace_rules,
+                &config.source_path,
+            )
+        };
+        let checkpoint = run
+            .map(|id| store.checkpoint_rules(id))
+            .transpose()?
+            .unwrap_or(Checkpoint::New);
+        let rules = match checkpoint {
+            Checkpoint::New => {
+                return self
+                    .policy
+                    .bind_workspace(current()?)
+                    .map_err(|error| WorkspaceRefusal(error).into());
+            }
+            Checkpoint::Started(saved) => {
+                if warn && current().ok().as_ref() != Some(&saved) {
+                    metaphor_factory::commands::diagnostic(serde_json::json!({
+                        "event":"workspace_rules_warning","run_id":run,
+                        "warning":"Workspace rules have changed or are unreadable. This run keeps the version it started with."
+                    }).to_string());
+                }
+                saved
+            }
+        };
+        self.policy.bind_workspace(rules)?;
+        Ok(())
+    }
+
     pub(crate) fn guard(&self, store: &Store, tracker: &str) -> Result<(), IsolationError> {
         crate::spaces_cli::guard(
             store,
@@ -197,6 +243,7 @@ impl<'a> Prepared<'a> {
         id: RunId,
         fingerprint: [u8; 32],
     ) -> anyhow::Result<(workflow::LimitPlan, metaphor_factory::estimate::Target)> {
+        self.bind_rules(store, Some(id), false)?;
         self.policy.bind_execution(String::new(), fingerprint);
         self.policy
             .select_providers(store, id, &self.config.providers)?;
@@ -251,6 +298,7 @@ impl<'a> Prepared<'a> {
         queued_tracker: Option<&Tracker<'_>>,
         resume: Option<bool>,
     ) -> anyhow::Result<ReviewReady> {
+        self.bind_rules(store, Some(id), true)?;
         let record = store.run(id)?;
         self.guard(store, record.task.tracker())?;
         self.bind_execution(store, queued_tracker.is_none())?;
@@ -416,12 +464,13 @@ impl<'a> Prepared<'a> {
     }
 
     pub(crate) fn resume_review(
-        &self,
+        mut self,
         store: &Store,
         run: RunId,
         tracker: &Tracker<'_>,
         cancel: &AtomicBool,
     ) -> anyhow::Result<Revision> {
+        self.bind_rules(store, Some(run), true)?;
         self.guard(store, store.run(run)?.task.tracker())?;
         if self.config.unattended_worker.is_some() || self.policy.requires_container() {
             self.policy.verify_worker()?;
@@ -487,7 +536,7 @@ pub(crate) fn check_providers(
         .any(|entry| entry.adapter == metaphor_factory::model_policy::Provider::Generic);
     if let Some(cfg) = &config {
         let mut limits = cfg.provider_limits.clone();
-        if !cfg.workspace_limits.is_empty() {
+        if !cfg.workspace_limits.is_empty() || !cfg.workspace_rules.is_empty() {
             let store = cfg.read_limit_store()?;
             if let Some(key) = space {
                 let selected = metaphor_factory::spaces::registrations(Some(&store))?

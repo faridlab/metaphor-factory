@@ -110,6 +110,10 @@ impl SignIn {
 
 #[derive(Subcommand)]
 pub(super) enum Space {
+    /// Show the workspace and repository rules for this space.
+    Rules {
+        key: String,
+    },
     Detect {
         path: PathBuf,
     },
@@ -158,8 +162,10 @@ pub(super) enum Space {
 }
 
 fn overview(config: &Config) -> Result<spaces::Overview> {
-    let store = spaces::read(&config.database_path())?
-        .map(|s| s.with_workspace_limits(config.workspace_limits.clone()));
+    let store = spaces::read(&config.database_path())?.map(|s| {
+        s.with_workspace_limits(config.workspace_limits.clone())
+            .with_workspace_rules(&config.workspace_rules)
+    });
     let mut view = spaces::overview(
         store.as_ref(),
         spaces::Sources {
@@ -170,6 +176,10 @@ fn overview(config: &Config) -> Result<spaces::Overview> {
     )?;
     if store.is_none() {
         view.unknown_limits = config.workspace_limits.keys().cloned().collect();
+        view.unknown_rules = config.workspace_rules.keys().cloned().collect();
+    }
+    if !config.workspace_rules.is_empty() {
+        view.separation.rules = "inherited_from_workspace";
     }
     Ok(view)
 }
@@ -184,11 +194,12 @@ fn show_connection(
     shared: Option<&str>,
     out: impl Write,
 ) -> Result<()> {
-    let group = overview(config)?
+    let mut group = overview(config)?
         .workspaces
         .into_iter()
         .find(|w| w.name == name)
         .context("unknown workspace")?;
+    group.rules = config.rules_summary(name);
     if let Some(space) = shared {
         let source = group
             .spaces
@@ -210,7 +221,13 @@ pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<
         Command::Space { action } => return space_command(action, config, out),
     };
     match action {
-        Workspace::List => write_json(out, &overview(config)?),
+        Workspace::List => {
+            let mut view = overview(config)?;
+            for group in &mut view.workspaces {
+                group.rules = config.rules_summary(&group.name);
+            }
+            write_json(out, &view)
+        }
         Workspace::Show { name } => show_workspace(config, &name, out),
         Workspace::Add {
             name,
@@ -227,7 +244,9 @@ pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<
             show_workspace(config, &name, out)
         }
         Workspace::Remove { name, operator } => {
-            let store = open()?.with_workspace_limits(config.workspace_limits.clone());
+            let store = open()?
+                .with_workspace_limits(config.workspace_limits.clone())
+                .with_workspace_rules(&config.workspace_rules);
             spaces::remove_workspace(&store, &name, &operator_name(operator)?)?;
             write_json(out, &json!({"action":"workspace-remove"}))
         }
@@ -258,6 +277,7 @@ fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> 
                 .collect::<Vec<_>>();
             return write_json(out, &rows);
         }
+        Space::Rules { key } => return config.show_space_rules(&key, out),
         Space::Show { key } => key,
         Space::Detect { path } => {
             return write_json(out, &detect(config, &registrations()?, &path, None, None)?);

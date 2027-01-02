@@ -96,7 +96,8 @@ The answer has no field for calls before this month.
 ## Team
 
 `configuration` names the file. `looks` lists problems and active substitutions. `roles` shows
-the settings for each policy. Factory checks up to 100 policy files, most recent first.
+the policy file settings before workspace rules apply. Use `plan` for effective settings.
+Factory checks up to 100 policy files, most recent first.
 It uses queue requests and direct execution checkpoints with activity in the last 30 days.
 Activity includes attempts, recorded status changes and provider switches. The queue has no
 entry time. Entries without dated activity cannot establish recent use.
@@ -224,9 +225,20 @@ Each list shows up to 100 items and its full count.
   Times of renewed service and closure and the close reason need a recorded event.
   `watching_until` is null. Settling depends on further readings. The watcher does
   not measure wrong customer results, so `still_wrong` is null.
-- Signals show first and last times and counts. A cause needs a saved model estimate.
-  It includes the model's unknowns and confidence if present. There is no recorded
-  repeat test for an incident. No estimate means a null cause.
+- With a project filter, targets and incidents count only services whose hotfix
+  project is selected. Services without a project are hidden.
+- Signals show first and last times and counts. `cause` holds the model estimate,
+  its unknowns and confidence. It is null without an estimate.
+- `causes.state` has a code and sentence. `recorded` has items. `none_found`
+  means the watcher recorded checks but found no possible cause. Older incidents
+  show `not_recorded`. Damaged details show `unknown`. The last two have a null
+  `total` and empty `items`.
+- Each item has a `key`, `sentence`, `origin` (`measured`, `log`, `agent` or
+  `hotfix`) and `state` (`possible` or `ruled_out`). Evidence in `for`, `against`
+  and `unknown` has a sentence and a UTC time `at`, or null if untimed.
+  `acting_on` names the first item's key when a step is active or proposed.
+  Its `action` has a code and sentence. Otherwise both fields are null.
+  Other possible causes come next, then ruled-out causes.
 - A recovery step needs a recovery row. Its state is `proposed`, `approved`, `running`,
   `confirming`, `recovered` or `stopped`, as recorded. A refusal before a plan can
   have no versions. A proposed rollback requires unchanged migration files. Other
@@ -285,6 +297,13 @@ ten cards, stopped work first. The first stage is Queued, the approval stage is 
 stage is Approved. `not_shown` counts replaced runs and other closed runs (`cancelled`) for the selected
 project. A card can carry an owner `decision` or a Factory stop in `held`. Its `state` is null except for
 `failed` and `report_ready`. A failed card has a stop explanation and no hold.
+
+- The queue hold `workspace_rules` means Factory could not read the workspace guidance
+  or the workspace protects every allowed write path. Check the guidance, task and
+  policy. The worker retries on its next pass.
+- The stop code `workspace_protected` means a plan or change named a protected path.
+  Revise the task or ask the operator to change the workspace rules, then register
+  a new run. Widening `write_paths` cannot lift the protection.
 
 A run includes ordered steps, findings, evidence, messages and terminal commands with explanations.
 Its decision repeats the inbox choices. A finding has its own `options` and `decider` when it can be decided.

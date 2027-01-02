@@ -117,7 +117,8 @@ pub(crate) fn run(action: &Action, config: &Config, path: &Path, stdout: impl Wr
                     spec.target.resolve(config)?.project_root.canonicalize()? == source,
                     "hotfix.project must use the release checkout"
                 );
-                let prepared = Prepared::read(&spec, config)?;
+                let mut prepared = Prepared::read(&spec, config)?;
+                prepared.bind_rules(&store, None, false)?;
                 prepared.guard(&store, task.tracker())?;
                 let fingerprint = prepared.fingerprint()?;
                 let (path, issue) = identify_issue(task)?;

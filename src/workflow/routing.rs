@@ -312,7 +312,7 @@ impl Policy {
     }
 
     pub(super) fn check_staged_route(&self, root: &Path) -> Result<(), WorkflowError> {
-        if self.route().is_some() {
+        if self.route().is_some() || self.protects_paths() {
             let paths = crate::git::text(
                 root,
                 &[
@@ -332,6 +332,7 @@ impl Policy {
     }
 
     pub(super) fn check_route_paths(&self, files: &[PathBuf]) -> Result<(), WorkflowError> {
+        self.check_workspace_paths(files)?;
         if let Some(settings) = &self.document.routing
             && files.iter().any(|file| {
                 settings.sensitive(file)

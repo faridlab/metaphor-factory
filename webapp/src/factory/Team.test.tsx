@@ -116,6 +116,24 @@ describe("Team and rules", () => {
     expect(actions.getByText(/the plan is estimated above 150 lines/)).toBeTruthy();
   });
 
+  it("puts the setting apart from a sentence that ends with a full stop", async () => {
+    const [first] = fixture.data.actions.items;
+    const kind = { code: "setting", sentence: "A setting controls this action." };
+    const decided_by = { kind, key: "provider_limits", file: null };
+    const action = { ...first, why: "A money limit counts reported cost.", decided_by, wins: null };
+    open(
+      { ...fixture, data: { ...fixture.data, actions: { items: [action], total: 1 } } },
+      "/app/team?section=actions",
+    );
+    await read();
+    const row = region("What agents may do alone").getByRole("listitem", { name: action.action });
+    expect(within(row).getByText("provider_limits").parentElement?.textContent).toBe(
+      "provider_limits",
+    );
+    expect(row.textContent).toContain("A setting controls this action.");
+    expect(row.textContent).not.toMatch(/\.:|\.\./);
+  });
+
   it("leaves an action that a policy decides out of the count", async () => {
     const [first] = fixture.data.actions.items;
     const undecided = {

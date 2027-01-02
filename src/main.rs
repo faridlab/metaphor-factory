@@ -63,6 +63,8 @@ mod weekly_cli;
 #[cfg(unix)]
 mod workflow_cli;
 mod workspace;
+#[cfg(unix)]
+mod workspace_rules_cli;
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -868,6 +870,7 @@ fn explain_context(
     task: &str,
     config: &std::path::Path,
 ) -> anyhow::Result<context::Snapshot> {
+    let rules = workspace_rules_cli::context_rules(config, root)?;
     let mut monitor = None;
     let mut prepared = if let Some(path) = policy {
         let bytes = read_input(path)?;
@@ -899,6 +902,7 @@ fn explain_context(
         } else if policy.uses_agents() {
             policy.resolve_providers(&metaphor_factory::registry::Registry::default())?;
         }
+        policy.bind_workspace(rules)?;
         let mut preview = policy.implementation_context(root, scope, base, task, None)?;
         if (policy.checks_instructions() || policy.solutions_enabled()) && config.try_exists()? {
             let loaded = Config::load(config)?;
@@ -911,7 +915,7 @@ fn explain_context(
         }
         preview
     } else {
-        context::implementation(root, scope, base, task, None, context::DEFAULT_BUDGET)?
+        context::workspace_context(root, scope, base, task, rules.as_ref())?
     };
     prepared.explain_code_map(root);
     drop(monitor);
@@ -1128,7 +1132,7 @@ fn audit_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<(
     let store = Store::open_for_read(&config.database_path())?;
     #[cfg(unix)]
     let store = config.configure_limits(store);
-    write_json(stdout, &config.audit(&store, id)?)
+    config.write_run_audit(&store, id, stdout)
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {

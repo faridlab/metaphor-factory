@@ -161,6 +161,9 @@ impl Store {
             .as_str()
             .context("missing review base")?;
         let mut policy = load(source, base, inputs.get("route"))?;
+        policy.bind_workspace(crate::workspace_rules::Bound::saved(
+            inputs.get(crate::workspace_rules::KEY),
+        )?)?;
         policy.bind_account(&crate::spaces::Account::for_run(self, run)?)?;
         ensure!(
             inputs["scenario digest"] == json!(policy.scenario_digest())
@@ -585,6 +588,25 @@ impl Decision {
         checks: &Path,
         scanner: Scanner<'_>,
     ) -> Result<()> {
+        if turn.document.protects_paths() {
+            let names = git_steps::files(
+                root,
+                &[
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    self.target_revision.as_str(),
+                    head.as_str(),
+                    "--",
+                ],
+            )?;
+            let paths = names
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>();
+            turn.document.check_workspace_paths(&paths)?;
+        }
         let (count, failed) = weekly::recheck(
             turn.store,
             turn.document,

@@ -30,6 +30,8 @@ pub(super) struct Work {
     pub status: String,
     pub failure: Option<String>,
     pub explanation: Option<Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    patterns: super::causes::Patterns,
     pub tries: u32,
     pub run: Option<i64>,
     pub evidence_error: Option<String>,
@@ -177,10 +179,13 @@ impl Job {
         }
         let tx = store.connection.unchecked_transaction()?;
         for (source, text) in sources {
-            tx.execute(
+            if tx.execute(
                 "INSERT INTO watch_evidence VALUES(?1,?2,?3) ON CONFLICT DO NOTHING",
                 params![self.id, source, text],
-            )?;
+            )? == 1
+            {
+                super::causes::count(&mut self.work.patterns, &source, &text);
+            }
         }
         self.work.collected = missing.is_empty();
         self.work.evidence_error = (!missing.is_empty()).then(|| "evidence unavailable".into());

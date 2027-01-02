@@ -17,6 +17,8 @@ pub struct Overview {
     pub workspaces: Vec<Workspace>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unknown_limits: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown_rules: Vec<String>,
     pub separation: Separation,
     pub unassigned: Counts,
 }
@@ -40,6 +42,8 @@ pub struct Workspace {
     pub limits: BudgetView,
     #[serde(rename = "workspace_limits", skip_serializing_if = "Option::is_none")]
     pub budget: Option<crate::limits::WorkspaceUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<serde_json::Value>,
     pub spaces: Vec<Space>,
     pub connections: Vec<Link>,
 }
@@ -245,6 +249,7 @@ fn workspaces(db: &Connection, day: &str) -> Result<Vec<Workspace>> {
                 counts: Summary::zero().counts(day),
                 limits: BudgetView::default(),
                 budget: None,
+                rules: None,
                 spaces: Vec::new(),
                 connections: Vec::new(),
             })
@@ -293,6 +298,7 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
         )?,
         workspaces: Vec::new(),
         unknown_limits: Vec::new(),
+        unknown_rules: Vec::new(),
         unassigned: Summary::zero().counts(&day),
         separation: Separation {
             code: "not_required",
@@ -303,6 +309,7 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
         },
     };
     let Some(store) = store else { return Ok(view) };
+    view.unknown_rules = store.unknown_rules()?;
     if super::schema_version(&store.connection)? < super::SPACES_VERSION {
         return Ok(view);
     }

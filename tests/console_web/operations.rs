@@ -294,3 +294,79 @@ fn damaged_evidence_marks_only_the_affected_rows() -> Result<()> {
     assert_eq!(before, snapshot(root)?);
     Ok(())
 }
+
+#[test]
+fn damaged_incident_json_fails_watch_commands_but_keeps_the_console_readable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = setup(root)?;
+    let store = Store::open_for_read(&root.join("state/factory.sqlite3"))?;
+    store.watch_status()?;
+    store.watch_show(1, false)?;
+    for (update, expected) in [
+        (
+            "UPDATE incidents SET deployment='bad' WHERE id=1",
+            "not_recorded",
+        ),
+        (
+            "UPDATE incidents SET deployment='{}', details='bad' WHERE id=1",
+            "unknown",
+        ),
+        ("UPDATE incidents SET details='[]' WHERE id=1", "unknown"),
+    ] {
+        db.execute(update, [])?;
+        assert!(store.watch_status().is_err());
+        assert!(store.watch_show(1, false).is_err());
+        let page = terminal(root, &["production"], true)?;
+        assert_eq!(
+            page["data"]["open"]["items"][0]["causes"]["state"]["code"],
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn causes_agree_after_closure_without_private_excerpts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = setup(root)?;
+    let store = Store::open_for_read(&root.join("state/factory.sqlite3"))?;
+    let page = |group: &str| -> Result<Value> {
+        Ok(terminal(root, &["production"], true)?["data"][group]["items"][0]["causes"].take())
+    };
+    let old = page("open")?;
+    assert_eq!(old["state"]["code"], "not_recorded");
+    assert_eq!(old, store.watch_show(1, false)?["causes"]);
+    db.execute_batch(r#"UPDATE incidents SET details=json_set(details,'$.checks',json('{}')),
+        work='{"patterns":{"memory":{"logs":1}},"explanation":{"likely_cause":"Busy"}}' WHERE id=1;"#)?;
+    shape::check("production", &terminal(root, &["production"], true)?)?;
+    let opened = page("open")?;
+    for group in ["open", "closed"] {
+        if group == "closed" {
+            db.execute_batch("UPDATE incidents SET closed_at=unixepoch() WHERE id=1; DELETE FROM watch_evidence;")?;
+        }
+        let show = store.watch_show(1, false)?;
+        assert!(show.get("checks").is_none());
+        assert!(!show.to_string().contains("hidden-evidence"));
+        let mut expected = show["causes"].clone();
+        assert_eq!(expected["total"], 3);
+        assert_eq!(expected["items"][0]["for"][0]["at"], 2);
+        expected["items"][0]["for"][0]["at"] = json!("1970-01-01T00:00:02Z");
+        assert_eq!(page(group)?, expected);
+        assert_eq!(expected, opened);
+        assert!(!expected.to_string().contains("hidden-evidence"));
+    }
+    db.execute_batch(r#"UPDATE incidents SET work='{"explanation":{"causes":[
+        {"cause":"<script>","supports":["contact user@example.invalid"],"contradicts":["codex@private"]}
+    ]}}' WHERE id=1;"#)?;
+    let filtered = page("closed")?;
+    let claim = &filtered["items"][1];
+    assert_eq!(claim["sentence"], "[withheld]");
+    for side in ["for", "against"] {
+        assert_eq!(claim[side][0]["sentence"], "[withheld]");
+    }
+    db.execute_batch("UPDATE incidents SET details='bad' WHERE id=1;")?;
+    assert_eq!(page("closed")?["state"]["code"], "unknown");
+    Ok(())
+}

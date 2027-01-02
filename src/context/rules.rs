@@ -105,7 +105,11 @@ impl Evidence {
             source_hash: digest(path.as_bytes()),
             line,
             sha256: digest(text.as_bytes()),
-            quote: quote(text),
+            quote: if path == "workspace rules" {
+                "[workspace rules]".into()
+            } else {
+                quote(text)
+            },
         }
     }
 }
@@ -113,6 +117,7 @@ impl Evidence {
 #[derive(Clone, Copy)]
 pub(crate) struct Limits<'a> {
     pub(crate) paths: &'a [PathBuf],
+    pub(crate) workspace: Option<&'a crate::workspace_rules::Bound>,
     pub(crate) gates: &'a [Gate],
     pub(crate) suggestions: bool,
 }
@@ -136,6 +141,11 @@ impl<'a> Limits<'a> {
 
     fn boundary(self, subject: &Subject, rule: &Rule) -> Option<String> {
         match (subject, rule) {
+            (Subject::Path(path), Rule::Require)
+                if self.workspace.is_some_and(|rules| rules.protects(path)) =>
+            {
+                Some("Workspace protected path".into())
+            }
             (Subject::Path(path), Rule::Require) if approve_path(path, self.paths).is_err() => {
                 Some(format!("write_paths: {:?}", self.paths))
             }
@@ -304,6 +314,7 @@ impl Scan {
 
 pub(super) fn apply(
     files: &mut [(InstructionSource, String)],
+    workspace: Option<&mut String>,
     limits: Limits<'_>,
     revision: &str,
     scope: &Path,
@@ -319,8 +330,17 @@ pub(super) fn apply(
         previous: BTreeMap::new(),
         omitted: BTreeSet::new(),
     };
-    for (file, (source, text)) in files.iter().enumerate() {
-        let path = source.path.to_str().ok_or(ContextError::Scope)?;
+    let sources = workspace
+        .as_deref()
+        .map(|text| (Path::new("workspace rules"), text))
+        .into_iter()
+        .chain(
+            files
+                .iter()
+                .map(|(source, text)| (source.path.as_path(), text)),
+        );
+    for (file, (source, text)) in sources.enumerate() {
+        let path = source.to_str().ok_or(ContextError::Scope)?;
         let mut fence = Fence::default();
         for (index, raw) in text.lines().enumerate() {
             if fence.code(raw) {
@@ -335,7 +355,7 @@ pub(super) fn apply(
                     rule,
                     Evidence::new(path, number, raw),
                 );
-            } else if limits.suggestions {
+            } else if limits.suggestions && path != "workspace rules" {
                 let item = format!("{}:{number} {}\n", quote(path), quote(raw));
                 if scan.report.remaining.len() + item.len() <= 8192 {
                     scan.report.remaining.push_str(&item);
@@ -343,7 +363,11 @@ pub(super) fn apply(
             }
         }
     }
-    for (file, (_, text)) in files.iter_mut().enumerate() {
+    for (file, text) in workspace
+        .into_iter()
+        .chain(files.iter_mut().map(|(_, text)| text))
+        .enumerate()
+    {
         *text = text
             .split_inclusive('\n')
             .enumerate()

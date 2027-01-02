@@ -104,6 +104,8 @@ pub mod team;
 pub mod watch;
 #[cfg(unix)]
 pub mod workflow;
+#[cfg(unix)]
+pub mod workspace_rules;
 pub mod worktree;
 
 #[cfg(unix)]

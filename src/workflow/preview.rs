@@ -65,6 +65,7 @@ impl Policy {
         source.agent = self.bound_agent(Role::Review)?;
         source.prompts = &self.document.prompts;
         source.limits = self.instruction_limits();
+        source.workspace = self.workspace_rules.as_ref();
         Ok(source)
     }
 
@@ -173,7 +174,7 @@ impl Policy {
             }
         };
         if prompt.len() > MAX_INPUT_BYTES {
-            return Err(WorkflowError::Input);
+            return Err(self.prompt_limit());
         }
         scanner.check(label, &prompt)?;
         Ok(prompt)

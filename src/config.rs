@@ -61,6 +61,9 @@ pub(crate) struct Config {
     pub(crate) limits_key: &'static str,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) workspace_rules: metaphor_factory::workspace_rules::Settings,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) workspace_limits: metaphor_factory::limits::WorkspaceLimits,
     #[cfg(unix)]
     #[serde(default)]
@@ -126,6 +129,9 @@ pub(crate) enum ConfigError {
         "notifications require valid operator settings and configuration outside Git repositories"
     )]
     Notifications,
+    #[cfg(unix)]
+    #[error("invalid configuration for workspace_rules: {0}")]
+    Rules(#[source] anyhow::Error),
     #[cfg(unix)]
     #[error("invalid CLI configuration: {0}")]
     Cli(#[source] anyhow::Error),
@@ -264,13 +270,21 @@ impl Config {
         #[derive(Deserialize)]
         struct Keys {
             limits: Option<serde::de::IgnoredAny>,
+            workspace_rules: Option<serde::de::IgnoredAny>,
         }
-        self.limits_key =
-            if serde_json::from_slice::<Keys>(contents).is_ok_and(|keys| keys.limits.is_some()) {
-                "limits"
-            } else {
-                "provider_limits"
-            };
+        let keys = serde_json::from_slice::<Keys>(contents).ok();
+        if keys
+            .as_ref()
+            .is_some_and(|keys| keys.workspace_rules.is_some())
+        {
+            metaphor_factory::workspace_rules::validate(&self.workspace_rules, path)
+                .map_err(ConfigError::Rules)?;
+        }
+        self.limits_key = if keys.is_some_and(|keys| keys.limits.is_some()) {
+            "limits"
+        } else {
+            "provider_limits"
+        };
         for (name, target) in &mut self.deployments {
             target
                 .configure_recovery(path, contents, name, self.watch.as_ref())
@@ -316,5 +330,17 @@ impl Config {
     #[cfg(unix)]
     pub(crate) fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+}
+
+#[cfg(not(unix))]
+impl Config {
+    pub(crate) fn write_run_audit(
+        &self,
+        store: &metaphor_factory::store::Store,
+        id: metaphor_factory::run::RunId,
+        out: impl std::io::Write,
+    ) -> anyhow::Result<()> {
+        crate::write_json(out, &self.audit(store, id)?)
     }
 }
