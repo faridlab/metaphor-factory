@@ -4,8 +4,8 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{
-    Job, Refused, Settings, Store, checks, digest, extensions, fs, git, package, read, risks, save,
-    timed,
+    Job, Refused, Settings, Store, checks, database, digest, extensions, fs, git, package, read,
+    risks, save, timed,
 };
 
 fn validate(job: &Job<'_>, row: &mut Value) -> Result<()> {
@@ -79,6 +79,10 @@ impl Settings {
         job.available()?;
         job.policy.resource_limits.check_disk(&root)?;
         git::check_lfs(&job.source, job.revision.as_str())?;
+        save(
+            &root.join("database.json"),
+            &self.database_comparison(job, plan)?,
+        )?;
         let mut file = tempfile::NamedTempFile::new_in(&root)?;
         file.write_all(notes(plan)?.as_bytes())?;
         file.as_file().sync_all()?;
@@ -123,7 +127,12 @@ impl Settings {
             self.binding(job)? == plan["inputs"],
             "release inputs changed while preparing"
         );
-        save(&record, &self.record(job, plan)?)
+        let prepared = self.record(job, plan)?;
+        ensure!(
+            prepared.get("database").is_some(),
+            Refused::Evidence("missing migration comparison, prepare the release again")
+        );
+        save(&record, &prepared)
     }
 
     fn record(&self, job: &Job<'_>, plan: &Value) -> Result<Value> {
@@ -141,6 +150,16 @@ impl Settings {
             let file = root.join(format!("{step}.json"));
             record[step] = read(&file)?;
             record["receipts"][step] = json!(digest(&fs::read(file)?));
+        }
+        if let Some((saved, hash)) = database::receipt(root)? {
+            ensure!(
+                saved == self.database_comparison(job, plan)?,
+                Refused::Evidence(
+                    "The migration comparison differs from the saved result. Restore the previous release tag to its original state or prepare a new record with --version set to the committed version and --reason set to a new reason."
+                )
+            );
+            record["database"] = saved;
+            record["receipts"]["database"] = json!(hash);
         }
         validate(job, &mut record["checks"])?;
         let build = &record["build"];
@@ -170,6 +189,6 @@ impl Settings {
             extensions::operator_file(&path) && fs::read(path)? == bytes,
             Refused::Evidence("release record changed")
         );
-        Ok(json!({"record":record,"digest":digest(&bytes)}))
+        Ok(json!({"record":record,"digest":digest(&bytes),"database":database::words(&record)}))
     }
 }

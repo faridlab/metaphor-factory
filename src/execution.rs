@@ -38,6 +38,15 @@ impl<'a> Prepared<'a> {
         config: &'a Config,
         saved: Option<&serde_json::Value>,
     ) -> anyhow::Result<Self> {
+        Self::read_with(spec, config, saved, read_input)
+    }
+
+    pub(crate) fn read_with(
+        spec: &'a ExecutionSpec,
+        config: &'a Config,
+        saved: Option<&serde_json::Value>,
+        read_input: impl Fn(&std::path::Path) -> anyhow::Result<Vec<u8>>,
+    ) -> anyhow::Result<Self> {
         let selected = spec.target.resolve(config)?;
         let policy = read_input(&spec.policy)?;
         let mut decoded = Policy::decode_for_execution(

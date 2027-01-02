@@ -43,7 +43,7 @@ pub(in crate::console) fn project((workspace, project): &(String, String)) -> St
     name(if project == "." { workspace } else { project })
 }
 
-pub(super) struct Clock {
+pub(crate) struct Clock {
     db: Connection,
     now: i64,
 }

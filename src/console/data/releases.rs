@@ -3,7 +3,10 @@ use super::{
     options::argument,
     production::{label, time},
 };
-use metaphor_factory::workflow::weekly::deploy::{self, Target};
+use metaphor_factory::workflow::weekly::{
+    deploy::{self, Target},
+    release,
+};
 use std::{cmp::Reverse, collections::BTreeSet, path::Path};
 
 pub(super) fn location(row: &mut Value, config: &Config, path: &Path, data: &Value, repo: &str) {
@@ -181,7 +184,7 @@ fn prepared(
     json!({"repository":name(repo),"workspace":null,"project":null,"version":label(&record["version"]).unwrap_or_default(),
  "previous_version":base,"tag":label(&record["tag"]).unwrap_or_default(),"commit":label(&record["commit"]).unwrap_or_default(),
  "digest":digest,"state":state,"checked_at":null,"contents":contents(record,links),"files":List::bounded(files),
- "gates":release_gates(record),"database":null,"hotfixes":{"code":"recorded","sentence":"Only fixes linked to this release are listed.",
+ "gates":release_gates(record),"database":release::database_words(record),"hotfixes":{"code":"recorded","sentence":"Only fixes linked to this release are listed.",
  "items":hotfixes.items,"total":hotfixes.total},"steps":steps,"check_command":check_command})
 }
 
@@ -376,6 +379,52 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_explains_the_recorded_migration_comparison() -> anyhow::Result<()> {
+        let clock = Clock::new()?;
+        let database = |record: &Value| {
+            let latest = json!({"record":record});
+            prepared("demo", &latest, &Value::Null, Vec::new(), "", false, &clock)["database"]
+                .take()
+        };
+        for (state, sentence) in [
+            (
+                "changed",
+                "The migration files changed since release 1.0.0.",
+            ),
+            (
+                "unchanged",
+                "The migration files are the same as in release 1.0.0.",
+            ),
+        ] {
+            let record = json!({"base":[1,0,0],"database":{"state":state}});
+            assert_eq!(database(&record), json!({"code":state,"sentence":sentence}));
+        }
+        for (record, reason) in [
+            (
+                json!({"database":{"state":"unknown","reason":"no_migration_rules"}}),
+                "no migration rules",
+            ),
+            (
+                json!({"database":{"state":"unknown","reason":"no_previous_release"}}),
+                "no previous release",
+            ),
+            (
+                json!({"database":{"state":"unknown","reason":"no_migration_files"}}),
+                "no regular files",
+            ),
+            (json!({}), "prepared before"),
+            (json!({"database":null}), "cannot be read"),
+            (json!({"database":{"state":"unchanged"}}), "cannot be read"),
+            (Value::Null, "release evidence cannot be trusted"),
+        ] {
+            let result = database(&record);
+            assert_eq!(result["code"], "unknown");
+            assert!(result["sentence"].as_str().unwrap().contains(reason));
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_recorded_results_can_pass() {
