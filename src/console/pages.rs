@@ -13,14 +13,15 @@ use metaphor_factory::{
     workflow::definition,
 };
 
-use super::{Config, directory, graph, html::Html, printable};
+use super::{Config, directory, graph, html::Html, now, printable};
 use crate::queue_cli;
 
 const UNKNOWN: &str = "unknown";
 const NOT_FOUND: &str = "404 Not Found";
 // Group, address and name. A group name is shown once, above its first page.
-const NAV: [(&str, &str, &str); 7] = [
+const NAV: [(&str, &str, &str); 8] = [
     ("", "/", "Needs you"),
+    ("", "/now", "Factory now"),
     ("", "/runs", "Runs"),
     ("", "/queue", "Queue"),
     ("Set up", "/projects", "Projects"),
@@ -33,6 +34,7 @@ const NAV: [(&str, &str, &str); 7] = [
 enum Page<'a> {
     Workflows(&'a str),
     Start,
+    Now,
     Projects,
     Runs(Option<RunId>),
     Detail(RunId, i64),
@@ -45,6 +47,7 @@ fn route(target: &str) -> Option<Page<'_>> {
     match target {
         "/workflows" => Some(Page::Workflows("")),
         "/" => Some(Page::Start),
+        "/now" => Some(Page::Now),
         "/projects" => Some(Page::Projects),
         "/runs" => Some(Page::Runs(None)),
         "/queue" => Some(Page::Queue),
@@ -77,6 +80,7 @@ pub(super) fn render(
     let title = match page {
         Page::Workflows(_) => "Workflows".into(),
         Page::Start => "Needs you".into(),
+        Page::Now => "Factory now".into(),
         Page::Projects => "Projects and environments".into(),
         Page::Runs(_) => "Runs".into(),
         Page::Detail(id, _) => format!("Run {}", id.get()),
@@ -155,6 +159,7 @@ fn content(
         }
         Page::Start => dashboard(h, config, read()?.as_ref())?,
         Page::Queue => queue(h, config, path)?,
+        Page::Now => now::page(h, config, path)?,
         Page::Runs(before) => runs(h, config, read()?.as_ref(), before)?,
         Page::Agents => agents(h, config, path),
     }
@@ -170,7 +175,7 @@ pub(super) fn factory(h: &mut Html, path: &Path, args: &str) {
     }
 }
 
-fn project_name(project: Option<&(String, String)>) -> String {
+pub(super) fn project_name(project: Option<&(String, String)>) -> String {
     project.map_or_else(
         || UNKNOWN.into(),
         |(workspace, name)| {
