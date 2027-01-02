@@ -13,14 +13,15 @@ use metaphor_factory::{
     workflow::definition,
 };
 
-use super::{Config, directory, graph, html::Html, printable};
+use super::{Config, directory, graph, html::Html, printable, work};
 use crate::queue_cli;
 
 const UNKNOWN: &str = "unknown";
 const NOT_FOUND: &str = "404 Not Found";
 // Group, address and name. A group name is shown once, above its first page.
-const NAV: [(&str, &str, &str); 7] = [
+const NAV: [(&str, &str, &str); 8] = [
     ("", "/", "Needs you"),
+    ("", "/work", "Work"),
     ("", "/runs", "Runs"),
     ("", "/queue", "Queue"),
     ("Set up", "/projects", "Projects"),
@@ -39,6 +40,7 @@ enum Page<'a> {
     Queue,
     Agents,
     Limits,
+    Work(Option<&'a str>),
 }
 
 fn route(target: &str) -> Option<Page<'_>> {
@@ -50,9 +52,13 @@ fn route(target: &str) -> Option<Page<'_>> {
         "/queue" => Some(Page::Queue),
         "/agents" => Some(Page::Agents),
         "/limits" => Some(Page::Limits),
+        "/work" => Some(Page::Work(None)),
         _ => {
             if let Some(tail) = target.strip_prefix("/workflows/") {
                 return Some(Page::Workflows(tail));
+            }
+            if let Some(project) = target.strip_prefix("/work?project=") {
+                return Some(Page::Work(Some(project)));
             }
             if let Some(value) = target.strip_prefix("/runs?before=") {
                 return Some(Page::Runs(Some(value.parse().ok()?)));
@@ -83,6 +89,7 @@ pub(super) fn render(
         Page::Queue => "Queue".into(),
         Page::Agents => "Agents and workflows".into(),
         Page::Limits => "Limits and usage".into(),
+        Page::Work(_) => "Work".into(),
     };
     h.markup("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>");
     h.text(&title);
@@ -102,6 +109,7 @@ pub(super) fn render(
         h.markup("\"");
         if url == target
             || (url == "/workflows" && matches!(page, Page::Workflows(_)))
+            || (url == "/work" && matches!(page, Page::Work(_)))
             || (url == "/runs" && target.starts_with("/runs"))
         {
             h.markup(" aria-current=\"page\"");
@@ -157,6 +165,7 @@ fn content(
         Page::Queue => queue(h, config, path)?,
         Page::Runs(before) => runs(h, config, read()?.as_ref(), before)?,
         Page::Agents => agents(h, config, path),
+        Page::Work(project) => work::page(h, config, read()?.as_ref(), project)?,
     }
     Ok(())
 }
@@ -170,7 +179,7 @@ pub(super) fn factory(h: &mut Html, path: &Path, args: &str) {
     }
 }
 
-fn project_name(project: Option<&(String, String)>) -> String {
+pub(super) fn project_name(project: Option<&(String, String)>) -> String {
     project.map_or_else(
         || UNKNOWN.into(),
         |(workspace, name)| {

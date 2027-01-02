@@ -35,12 +35,20 @@ tbody tr:hover, tbody tr:focus-within { background: var(--tint) }
 tbody tr:last-child td:first-child { border-bottom-left-radius: 16px }
 tbody tr:last-child td:last-child { border-bottom-right-radius: 16px }
 code { display: inline-block; max-width: 100%; background: var(--inner); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font: 12px/1.5 "Geist Mono", ui-monospace, monospace; color: var(--ink); white-space: pre-wrap }
+.filter { flex-direction: row; flex-wrap: wrap; gap: 8px; margin: 14px 0 }
+.filter a { border: 1px solid var(--edge); border-radius: 16px; min-height: 32px; padding: 0 14px }
+.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr)); gap: 12px; align-items: start }
+.board h2 { margin: 12px 0 8px }
+article { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; margin-bottom: 10px }
+article p { color: var(--ink) }
+article b { border: 1px solid var(--focus); border-radius: 8px; padding: 0 6px; font-weight: 500; color: var(--focus) }
 @media (max-width: 48rem) {
   body { display: block }
   header { border-right: 0; border-bottom: 1px solid var(--tint) }
   main { padding: 16px 14px 48px }
   nav { flex-direction: row; flex-wrap: wrap }
   nav small { display: none }
+  .board { grid-template-columns: minmax(0, 1fr) }
   table, tbody, tr { display: block }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   tr { padding: 8px 14px }

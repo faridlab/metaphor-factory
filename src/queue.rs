@@ -125,7 +125,9 @@ fn decision_query(version: u32) -> String {
     )
 }
 
-fn report_action(report: &serde_json::Value) -> Option<&'static str> {
+/// The decision a finished report still needs from the owner, if any.
+#[must_use]
+pub fn report_action(report: &serde_json::Value) -> Option<&'static str> {
     if !report["decision"].is_null() {
         return None;
     }
