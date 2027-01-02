@@ -21,6 +21,8 @@ The integrated synthetic fixture in DIT #64 took 8.88 seconds serially and 6.86 
 
 If a provider is unavailable, hold the run and surface the reason. Revisit automatic routing when comparable workloads provide evidence about provider quality, latency, and budget. A future fallback must have an explicitly approved provider and equivalent role, context and permissions. Require a fresh review after an implementation changes. Keep monetary limits operator-defined.
 
+Update. [Provider fallback](provider-fallback.md) now permits explicit substitutes for plain implementation and patch review during recognized outages. The original hold or failure remains the default.
+
 ## Extensions, MCP and CI
 
 DIT #33 · Keep native command gates and existing integration contracts. Assess each proposed extension on its own demand.

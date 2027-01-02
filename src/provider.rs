@@ -442,6 +442,12 @@ pub struct AttemptFiles {
 }
 
 pub trait Adapter {
+    fn outage(&self) -> Option<crate::outage::Outage> {
+        None
+    }
+
+    fn clear_outage(&self) {}
+
     /// Check resources immediately before spawn and transfer private input files.
     ///
     /// # Errors

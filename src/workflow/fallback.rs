@@ -1,0 +1,640 @@
+//! Forward-only changes to the approved provider pair within one run.
+
+use super::{
+    Adapter, ExecutionError, Inputs, ModelSelection, Policy, ProviderError, ProviderPolicy, Role,
+    RunId, Store, StoreError, Worker, WorkflowError, resume, safety,
+};
+use crate::model_policy::Provider;
+use crate::outage::Outage;
+use crate::registry::{Entry, Registry};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(serde::Serialize)]
+pub struct Switch {
+    pub role: String,
+    pub from_provider: String,
+    pub to_provider: String,
+    pub reason: String,
+    pub wait_seconds: Option<i64>,
+    pub revision: Option<String>,
+    pub attempt_id: Option<i64>,
+    pub started_attempt: Option<i64>,
+    pub recorded_at: String,
+}
+
+impl Switch {
+    pub(crate) fn summary(&self) -> String {
+        format!(
+            "{}: {} -> {} ({})",
+            self.role, self.from_provider, self.to_provider, self.reason
+        )
+    }
+}
+
+pub(crate) fn switches(db: &Connection, run: RunId) -> rusqlite::Result<Vec<Switch>> {
+    db.prepare(
+        "SELECT role,from_provider,to_provider,reason,wait_seconds,revision,attempt_id,
+        started_attempt,recorded_at FROM provider_switches WHERE run_id=?1 ORDER BY id",
+    )?
+    .query_map([run.get()], |row| {
+        Ok(Switch {
+            role: row.get(0)?,
+            from_provider: row.get(1)?,
+            to_provider: row.get(2)?,
+            reason: row.get(3)?,
+            wait_seconds: row.get(4)?,
+            revision: row.get(5)?,
+            attempt_id: row.get(6)?,
+            started_attempt: row.get(7)?,
+            recorded_at: row.get(8)?,
+        })
+    })?
+    .collect()
+}
+
+pub(crate) fn mark_started(
+    db: &Connection,
+    run: RunId,
+    role: &str,
+    provider: &str,
+    attempt: i64,
+) -> rusqlite::Result<bool> {
+    let changed: Option<(String, String)> = db
+        .query_row(
+            "UPDATE provider_switches SET started_attempt=?4 WHERE run_id=?1 AND role=?2
+         AND to_provider=?3 AND started_attempt IS NULL
+         RETURNING from_provider, reason",
+            params![run.get(), role, provider, attempt],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((from, reason)) = changed {
+        // Event details have a 256-byte limit. Keep the complete IDs in the audit.
+        let mut text = format!("{role}: {from} -> {provider} ({reason})");
+        if text.len() > 256 {
+            text = format!("{role}: {from:.100}... -> {provider:.100}... ({reason})");
+        }
+        crate::store::append_event(db, attempt, "substitute_started", Some(&text))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+struct Candidate {
+    model: ModelSelection,
+    adapter: Provider,
+}
+
+impl Candidate {
+    fn id(&self) -> &str {
+        &self.model.provider
+    }
+    fn pair(&self) -> (&ModelSelection, Provider) {
+        (&self.model, self.adapter)
+    }
+}
+
+pub(super) struct Choices {
+    implement: Vec<Candidate>,
+    review: Vec<Candidate>,
+    live: AtomicBool,
+}
+
+impl Choices {
+    fn list(&self, role: Role) -> &[Candidate] {
+        match role {
+            Role::Implement => &self.implement,
+            Role::Review => &self.review,
+        }
+    }
+
+    fn remaining(&self, role: Role, id: &str) -> Result<&[Candidate], WorkflowError> {
+        let list = self.list(role);
+        let start = list.iter().position(|c| c.id() == id).ok_or_else(|| {
+            WorkflowError::Resume(format!(
+                "recorded {} provider {id} is absent from the policy list",
+                role.as_str()
+            ))
+        })?;
+        Ok(&list[start..])
+    }
+}
+
+impl Policy {
+    #[must_use]
+    pub fn has_fallback(&self) -> bool {
+        self.document
+            .providers
+            .as_ref()
+            .is_some_and(|p| p.fallback.is_some())
+    }
+
+    pub(super) fn resolve_fallback(
+        &mut self,
+        registry: &Registry,
+        pair: [&Entry; 2],
+    ) -> Result<(), WorkflowError> {
+        let Some(providers) = &self.document.providers else {
+            return Ok(());
+        };
+        let Some(lists) = &providers.fallback else {
+            return Ok(());
+        };
+        let resolve = |role, first: &Entry, list: &[ModelSelection]| {
+            let mut choices = vec![Candidate {
+                model: providers.current.selection(role).clone(),
+                adapter: first.adapter,
+            }];
+            for selection in list {
+                let mut model = selection.clone();
+                let entry = registry.lookup(&model.provider)?;
+                entry.resolve_model(&mut model)?;
+                if !entry.allows(role) {
+                    return Err(WorkflowError::ProviderRole(entry.id.clone(), role));
+                }
+                if self.needs_verified_cli() && entry.unknown_isolation() {
+                    return Err(WorkflowError::ProviderIsolation);
+                }
+                choices.push(Candidate {
+                    model,
+                    adapter: entry.adapter,
+                });
+            }
+            Ok(choices)
+        };
+        self.choices = Some(Choices {
+            implement: resolve(Role::Implement, pair[0], &lists.implement)?,
+            review: resolve(Role::Review, pair[1], &lists.review)?,
+            live: AtomicBool::new(false),
+        });
+        Ok(())
+    }
+
+    /// Return the additional registry entries in policy order.
+    ///
+    /// # Errors
+    /// Rejects entries missing from the operator registry.
+    pub fn fallback_entries<'a>(
+        &self,
+        registry: &'a Registry,
+    ) -> Result<Vec<&'a Entry>, WorkflowError> {
+        let Some(choices) = &self.choices else {
+            return Ok(Vec::new());
+        };
+        choices.implement[1..]
+            .iter()
+            .chain(&choices.review[1..])
+            .map(|c| registry.lookup(c.id()))
+            .collect()
+    }
+
+    /// Restore the recorded pair without changing the approved policy digest.
+    ///
+    /// # Errors
+    /// Rejects missing or reordered choices.
+    pub fn select_providers<'a>(
+        &mut self,
+        store: &Store,
+        id: RunId,
+        registry: &'a Registry,
+    ) -> Result<Option<[&'a Entry; 2]>, WorkflowError> {
+        let history = switches(&store.connection, id).map_err(StoreError::from)?;
+        let Some(choices) = &self.choices else {
+            if !history.is_empty() {
+                return Err(WorkflowError::Resume(
+                    "recorded provider switch requires providers.fallback".into(),
+                ));
+            }
+            return Ok(None);
+        };
+        let current = |role: Role| {
+            let mut list = choices.list(role);
+            for change in history.iter().filter(|s| s.role == role.as_str()) {
+                let next = choices.remaining(role, &change.to_provider)?;
+                if list[0].id() != change.from_provider || next.len() >= list.len() {
+                    return Err(WorkflowError::Resume(
+                        "recorded provider order differs from policy".into(),
+                    ));
+                }
+                list = next;
+            }
+            Ok(&list[0])
+        };
+        let writer = current(Role::Implement)?;
+        let reader = current(Role::Review)?;
+        let policy = self
+            .document
+            .providers
+            .as_mut()
+            .ok_or(WorkflowError::ProviderPolicy)?;
+        policy.current.implement.clone_from(&writer.model);
+        policy.current.review.clone_from(&reader.model);
+        policy.check_independence(writer.adapter, reader.adapter)?;
+        Ok(Some([
+            registry.lookup(writer.id())?,
+            registry.lookup(reader.id())?,
+        ]))
+    }
+
+    pub(super) fn continuing(&self) -> bool {
+        self.choices
+            .as_ref()
+            .is_some_and(|c| c.live.swap(false, Ordering::Relaxed))
+    }
+}
+
+struct Failure {
+    role: Role,
+    reason: &'static str,
+    wait: Option<i64>,
+}
+
+fn eligible(
+    error: &WorkflowError,
+    adapters: [&dyn Adapter; 2],
+    now: i64,
+    threshold: u32,
+) -> Option<Failure> {
+    let roles = [(Role::Implement, adapters[0]), (Role::Review, adapters[1])];
+    let (role, outage, deadline) = match error {
+        WorkflowError::Store(StoreError::Paused { provider, until }) => {
+            let (role, adapter) = roles
+                .into_iter()
+                .find(|(_, a)| a.outage().is_some() && a.adapter_name() == provider)
+                .or_else(|| {
+                    roles
+                        .into_iter()
+                        .find(|(_, a)| a.adapter_name() == provider)
+                })?;
+            (
+                role,
+                adapter
+                    .outage()
+                    .unwrap_or(Outage::RateLimited { resets_at: None }),
+                Some(*until),
+            )
+        }
+        WorkflowError::ProviderCompatibility(e)
+        | WorkflowError::Store(StoreError::Execution(e))
+        | WorkflowError::Exhausted(StoreError::Execution(e)) => {
+            let ExecutionError::Protocol(protocol) = e else {
+                return None;
+            };
+            let observed = || {
+                roles
+                    .into_iter()
+                    .find_map(|(role, adapter)| adapter.outage().map(|reason| (role, reason)))
+            };
+            let (role, outage) = match protocol {
+                ProviderError::Failed | ProviderError::AuthenticationUnavailable => observed()?,
+                ProviderError::Unavailable { source, .. }
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    observed()?
+                }
+                ProviderError::Compatibility {
+                    provider, reason, ..
+                } => {
+                    let (role, adapter) = roles
+                        .into_iter()
+                        .find(|(_, a)| a.provider_id() == provider)?;
+                    let why = adapter
+                        .outage()
+                        .or((*reason == "sign-in required").then_some(Outage::SignedOut))?;
+                    (role, why)
+                }
+                _ => return None,
+            };
+            (role, outage, None)
+        }
+        _ => return None,
+    };
+    let mut wait = None;
+    let reason = match outage {
+        Outage::Other => return None,
+        Outage::NotInstalled => "not_installed",
+        Outage::SignedOut => "signed_out",
+        Outage::Unavailable => "unavailable",
+        Outage::RateLimited { resets_at } => {
+            wait = resets_at
+                .max(deadline)
+                .map(|t| t.saturating_sub(now).max(0));
+            if threshold > 0 && wait.is_none_or(|seconds| seconds <= i64::from(threshold)) {
+                return None;
+            }
+            "rate_limited"
+        }
+    };
+    Some(Failure { role, reason, wait })
+}
+
+struct Change<'a> {
+    role: Role,
+    from: &'a str,
+    to: &'a str,
+    reason: &'static str,
+    wait: Option<i64>,
+}
+
+fn authors<'a>(
+    store: &Store,
+    run: RunId,
+    choices: &'a Choices,
+) -> Result<Vec<&'a Candidate>, WorkflowError> {
+    let mut stmt = store
+        .connection
+        .prepare(
+            "SELECT DISTINCT m.provider FROM attempts a
+        JOIN attempt_models m ON m.attempt_id=a.id WHERE a.run_id=?1 AND a.role='implement'
+        AND a.status='completed'",
+        )
+        .map_err(StoreError::from)?;
+    let ids = stmt
+        .query_map([run.get()], |r| r.get::<_, String>(0))
+        .map_err(StoreError::from)?;
+    ids.map(|id| Ok(&choices.remaining(Role::Implement, &id.map_err(StoreError::from)?)?[0]))
+        .collect()
+}
+
+impl Choices {
+    fn choose<'a>(
+        &'a self,
+        providers: &ProviderPolicy,
+        failure: &Failure,
+        previous: &[&Candidate],
+    ) -> Result<Vec<Change<'a>>, WorkflowError> {
+        let writers = self.remaining(Role::Implement, &providers.current.implement.provider)?;
+        let readers = self.remaining(Role::Review, &providers.current.review.provider)?;
+        let (options, reviews) = match failure.role {
+            Role::Implement => (&writers[1..], readers),
+            Role::Review => (&writers[..1], &readers[1..]),
+        };
+        if options.is_empty() || reviews.is_empty() {
+            return Ok(Vec::new());
+        }
+        for writer in options {
+            let Some(reader) = reviews.iter().find(|r| {
+                providers.independent(writer.pair(), r.pair())
+                    && previous
+                        .iter()
+                        .all(|w| providers.independent(w.pair(), r.pair()))
+            }) else {
+                continue;
+            };
+            let mut changes = Vec::new();
+            for (role, from, to) in [
+                (Role::Implement, &writers[0], writer),
+                (Role::Review, &readers[0], reader),
+            ] {
+                if from.id() != to.id() {
+                    let direct = role == failure.role;
+                    changes.push(Change {
+                        role,
+                        from: from.id(),
+                        to: to.id(),
+                        reason: if direct {
+                            failure.reason
+                        } else {
+                            "review_independence"
+                        },
+                        wait: if direct { failure.wait } else { None },
+                    });
+                }
+            }
+            return Ok(changes);
+        }
+        Err(WorkflowError::ReviewHeld(format!(
+            "no independent reviewer for {} with {}. Approve another reviewer and register a new run",
+            options[0].id(),
+            reviews[0].id()
+        )))
+    }
+}
+
+impl Store {
+    pub(super) fn switch_pending(&self, run: RunId) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE((SELECT started_attempt IS NULL FROM provider_switches
+             WHERE run_id=?1 ORDER BY id DESC LIMIT 1),0)",
+            [run.get()],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn record_switches(
+        &self,
+        input: &Inputs<'_>,
+        changes: &[Change<'_>],
+        claimed: bool,
+        cancel: &AtomicBool,
+    ) -> Result<bool, WorkflowError> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(StoreError::from)?;
+        let id = input.run.get();
+        let mut revision = input.expected_base.clone();
+        if claimed {
+            let saved: Option<String> = tx
+                .query_row(
+                    "SELECT progress FROM run_checkpoints WHERE run_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .map_err(StoreError::from)?;
+            if let Some(saved) = saved {
+                let (step, _): resume::Saved = serde_json::from_str(&saved)?;
+                revision.clone_from(step.revision());
+            }
+        }
+        for change in changes {
+            tx.execute("INSERT INTO provider_switches
+                (run_id,role,from_provider,to_provider,reason,wait_seconds,revision,attempt_id)
+                VALUES (?1,?2,?3,?4,?5,?6,?7,
+                 (SELECT a.id FROM attempts a JOIN attempt_models m ON a.id=m.attempt_id
+                  WHERE a.id=(SELECT max(id) FROM attempts WHERE run_id=?1) AND ?8
+                  AND a.status IN ('failed','not_started') AND m.provider=?3 AND a.role IN (?2,'compatibility')))",
+                params![id,change.role.as_str(),change.from,change.to,change.reason,change.wait,
+                    revision.as_str(),claimed && change.reason!="review_independence"]).map_err(StoreError::from)?;
+        }
+        tx.execute("DELETE FROM provider_checks", [])
+            .map_err(StoreError::from)?;
+        if cancel.load(Ordering::Relaxed)
+            || safety::check().is_err()
+            || self.cancel_requested(input.run)?
+        {
+            return Ok(false);
+        }
+        tx.commit().map_err(StoreError::from)?;
+        for change in changes {
+            eprintln!(
+                "{}: {} -> {} ({})",
+                change.role.as_str(),
+                change.from,
+                change.to,
+                change.reason
+            );
+        }
+        Ok(true)
+    }
+}
+
+impl Inputs<'_> {
+    pub(super) fn switched(&self, store: &Store) -> Result<bool, StoreError> {
+        Ok(self.policy.has_fallback()
+            && store.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM provider_switches WHERE run_id=?1)",
+                [self.run.get()],
+                |r| r.get::<_, bool>(0),
+            )?)
+    }
+
+    pub(super) fn after_failure(
+        &self,
+        store: &Store,
+        error: WorkflowError,
+        adapters: [&dyn Adapter; 2],
+        cancel: &AtomicBool,
+        pending: &mut Option<(&Worker, PathBuf)>,
+    ) -> WorkflowError {
+        match self.substitute(store, &error, adapters, cancel, Some(pending)) {
+            Ok(true) => WorkflowError::ProviderSwitched,
+            Ok(false) => error,
+            Err(held) => held,
+        }
+    }
+
+    fn substitute(
+        &self,
+        store: &Store,
+        error: &WorkflowError,
+        adapters: [&dyn Adapter; 2],
+        cancel: &AtomicBool,
+        pending: Option<&mut Option<(&Worker, PathBuf)>>,
+    ) -> Result<bool, WorkflowError> {
+        let Some(choices) = &self.policy.choices else {
+            return Ok(false);
+        };
+        let providers = self
+            .policy
+            .document
+            .providers
+            .as_ref()
+            .ok_or(WorkflowError::ProviderPolicy)?;
+        let settings = providers
+            .fallback
+            .as_ref()
+            .ok_or(WorkflowError::ProviderPolicy)?;
+        let now = crate::limits::clock(&store.connection).map_err(StoreError::from)?;
+        let Some(failure) = eligible(error, adapters, now, settings.rate_limit_wait_seconds) else {
+            return Ok(false);
+        };
+        if cancel.load(Ordering::Relaxed)
+            || safety::check().is_err()
+            || store.cancel_requested(self.run)?
+        {
+            return Ok(false);
+        }
+        let claimed = pending.is_some();
+        let _lease = if claimed {
+            None
+        } else {
+            let lease = store.lock_workflow(self.run)?;
+            if store.run(self.run)?.status != super::RunStatus::Registered {
+                return Ok(false);
+            }
+            Some(lease)
+        };
+        let previous = authors(store, self.run, choices)?;
+        let changes = match choices.choose(providers, &failure, &previous) {
+            Err(WorkflowError::ReviewHeld(_))
+                if matches!(error, WorkflowError::Store(StoreError::Paused { .. })) =>
+            {
+                return Ok(false);
+            }
+            other => other?,
+        };
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        if let Some(slot) = pending
+            && let Some((worker, path)) = slot.as_ref()
+        {
+            if worker.finish_recorded(path).is_err() {
+                return Ok(false);
+            }
+            *slot = None;
+        }
+        if !store.record_switches(self, &changes, claimed, cancel)? {
+            return Ok(false);
+        }
+        choices.live.store(claimed, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    /// Check account pauses before opening a worker or taking the claim.
+    ///
+    /// # Errors
+    /// Preserves the original pause when no switch is possible.
+    pub fn available(
+        &self,
+        store: &Store,
+        entries: [&Entry; 2],
+        cancel: &AtomicBool,
+    ) -> anyhow::Result<bool> {
+        match store.check_providers_available(entries.map(|e| Some(e.adapter))) {
+            Ok(()) => Ok(true),
+            Err(error @ StoreError::Paused { .. }) if self.policy.has_fallback() => {
+                let adapters = entries.map(Entry::install);
+                let failure = WorkflowError::Store(error);
+                if self.substitute(store, &failure, [&adapters[0], &adapters[1]], cancel, None)? {
+                    return Ok(false);
+                }
+                match failure {
+                    WorkflowError::Store(original) => Err(original.into()),
+                    other => Err(other.into()),
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn probe_writer(
+        &self,
+        writer: &dyn Adapter,
+        cancel: &AtomicBool,
+    ) -> Result<(), WorkflowError> {
+        if self.policy.has_fallback() {
+            crate::provider::probe_for_run(
+                writer,
+                self.policy.agent_timeout(Role::Implement),
+                cancel,
+            )
+            .map_err(WorkflowError::ProviderCompatibility)?;
+            // This probe checks installation only. A resumed review may never call the writer.
+            writer.clear_outage();
+        }
+        Ok(())
+    }
+
+    /// Identify a missing executable before the host sandbox proof.
+    ///
+    /// # Errors
+    /// Returns a probe failure if there is no approved replacement.
+    pub fn worker_available(
+        &self,
+        store: &Store,
+        adapters: [&dyn Adapter; 2],
+        cancel: &AtomicBool,
+    ) -> Result<bool, WorkflowError> {
+        if let Err(error) = self.probe_writer(adapters[0], cancel) {
+            if self.substitute(store, &error, adapters, cancel, None)? {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+}

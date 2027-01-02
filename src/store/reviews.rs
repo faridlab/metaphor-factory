@@ -113,7 +113,7 @@ impl Store {
             version,
             invocation,
         };
-        let attempt = self.reserve_call(
+        let (attempt, switched) = self.reserve_call(
             adapter,
             timeout,
             &Redactor::for_process(),
@@ -125,7 +125,9 @@ impl Store {
             invocation: call.invocation,
             decoder,
             timeout,
-            markers: usize::from(call.agent.is_some()) + call.templates.len(),
+            markers: usize::from(switched)
+                + usize::from(call.agent.is_some())
+                + call.templates.len(),
         })
     }
 

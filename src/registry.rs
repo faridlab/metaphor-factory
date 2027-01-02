@@ -69,7 +69,10 @@ impl Entry {
                 .is_none_or(|model| model != "unknown" && safe_identifier(model).is_some())
     }
 
-    fn resolve_model(&self, selection: &mut ModelSelection) -> Result<(), WorkflowError> {
+    pub(crate) fn resolve_model(
+        &self,
+        selection: &mut ModelSelection,
+    ) -> Result<(), WorkflowError> {
         if selection.model.is_empty() {
             selection.model = self.model.clone().ok_or(WorkflowError::ProviderPolicy)?;
         }
@@ -102,7 +105,11 @@ impl Entry {
                 Installed::Generic(Box::new(adapter))
             }
         };
-        Registered { entry: self, inner }
+        Registered {
+            entry: self,
+            inner,
+            observation: crate::outage::Observation::default(),
+        }
     }
 }
 
@@ -165,7 +172,7 @@ impl Registry {
         self.resolve(None)
     }
 
-    fn lookup(&self, id: &str) -> Result<&Entry, WorkflowError> {
+    pub(crate) fn lookup(&self, id: &str) -> Result<&Entry, WorkflowError> {
         self.entries
             .iter()
             .find(|entry| entry.id == id)
@@ -205,7 +212,7 @@ impl Entry {
         }
     }
 
-    fn allows(&self, role: Role) -> bool {
+    pub(crate) fn allows(&self, role: Role) -> bool {
         self.roles.contains(&role)
             && (self.adapter == Provider::Generic || self.assigned_role() == role)
     }
@@ -220,6 +227,7 @@ enum Installed<'a> {
 pub struct Registered<'a> {
     entry: &'a Entry,
     inner: Installed<'a>,
+    observation: crate::outage::Observation,
 }
 
 impl Registered<'_> {
@@ -257,7 +265,16 @@ impl Registered<'_> {
 }
 
 impl Adapter for Registered<'_> {
+    fn outage(&self) -> Option<crate::outage::Outage> {
+        self.observation.reason.get()
+    }
+
+    fn clear_outage(&self) {
+        self.observation.clear();
+    }
+
     fn begin_call(&mut self) -> Result<crate::provider::AttemptFiles, ProviderError> {
+        self.observation.clear();
         self.adapter_mut().begin_call()
     }
     fn local_model(&self) -> bool {
@@ -308,6 +325,7 @@ impl Adapter for Registered<'_> {
         };
         Ok(Self {
             entry: self.entry,
+            observation: crate::outage::Observation::default(),
             inner,
         })
     }
@@ -362,7 +380,10 @@ impl Adapter for Registered<'_> {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Capabilities, ProviderError> {
-        let mut caps = self.adapter().probe_with_limits(timeout, cancel)?;
+        self.observation.clear();
+        let result = self.adapter().probe_with_limits(timeout, cancel);
+        self.observation.probe(&result);
+        let mut caps = result?;
         caps.roles.retain(|role| self.entry.roles.contains(role));
         Ok(caps)
     }
@@ -393,6 +414,9 @@ impl Adapter for Registered<'_> {
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
-        self.adapter_mut().decode(line)
+        let decoded = self.adapter_mut().decode(line)?;
+        self.observation
+            .observe(self.entry.adapter, line, decoded.as_ref());
+        Ok(decoded)
     }
 }

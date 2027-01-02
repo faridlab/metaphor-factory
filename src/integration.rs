@@ -316,6 +316,13 @@ impl Store {
                 body.push_str("\n\n");
                 body.push_str(&safe_markdown(&notice));
             }
+            for change in crate::workflow::fallback::switches(&self.connection, run)? {
+                body.push_str("\n\n");
+                body.push_str(&safe_markdown(&format!(
+                    "Provider switch for {}",
+                    change.summary()
+                )));
+            }
             if let Some(record) = &proof {
                 record.append(&mut body);
             }

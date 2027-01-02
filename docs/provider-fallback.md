@@ -1,0 +1,77 @@
+# Continue a run with an approved substitute
+
+A provider outage can interrupt implementation or patch review. To let Factory continue the same run, approve an ordered list for each role that may change. Without `providers.fallback`, Factory keeps the original provider and its usual failure or hold.
+
+## Setup
+
+Register the permitted entries in the operator's `factory.json`. An explicit array replaces the built-in registry. This example uses three entries and opts Claude into implementation.
+
+```json
+{
+  "providers": [
+    {"id":"codex","adapter":"codex","roles":["implement"]},
+    {"id":"claude-writer","adapter":"claude","roles":["implement"]},
+    {"id":"claude","adapter":"claude","roles":["review"]}
+  ]
+}
+```
+
+Add the following section to the execution policy. Replace the model names and versions with ones you verified. This example explicitly allows two different Claude models to work on the same run if Codex fails. An owner who requires different adapters must also provide an independent substitute reviewer when a change would put both roles on Claude.
+
+```json
+{
+  "providers": {
+    "current": {
+      "implement":{"provider":"codex","model":"primary","accepted_tool_version":"0.180.0"},
+      "review":{"provider":"claude","model":"review-model","accepted_tool_version":"2.1.358"}
+    },
+    "allow_same_adapter": true,
+    "fallback": {
+      "implement":[{"provider":"claude-writer","model":"write-model","accepted_tool_version":"2.1.358"}],
+      "review":[],
+      "rate_limit_wait_seconds":300
+    }
+  }
+}
+```
+
+Each list is optional and holds up to four model selections. Supply at least one substitute. Use an ID only once per role, including the current choice. Each selection pins its own tool version and may use the registry's default model. Factory validates every listed entry, role, model and isolation requirement before dispatch. It checks the live tools and models of the selected pair before work. A switch clears cached compatibility checks.
+
+Use plain implementation and patch review. A substitute cannot preserve the permissions and context of reports, planning, hidden scenarios, review with files, parallel reviewers, bound agents, extension gates, skills or MCP tools. Factory refuses these combinations and refuses fallback lists inside routing profiles. See [provider roles](provider-roles.md) for the tool permissions of each profile.
+
+## When a switch is allowed
+
+Factory tries the existing retries first. It recognizes the following reasons.
+
+| Audit reason | Evidence |
+| --- | --- |
+| `not_installed` | The probe could not find the executable. Other I/O errors do not qualify. |
+| `signed_out` | The probe reports unavailable authentication, the synthetic compatibility check reports a required sign-in, or a failed call reports HTTP 401. Claude also reports `no_credential` in its failed result. |
+| `unavailable` | A failed call reports HTTP 500–599. Claude also reports `connection_failed`. Codex can report exactly `Selected model is at capacity. Please try a different model.` |
+| `rate_limited` | A failed result reports 429, Codex reports a recognized usage or rate limit, a generic adapter reports a rate limit, or the selected adapter already has an active pause. The wait rule below applies. |
+
+Claude must report an error in the final result. Assistant text and retry notices do not establish an outage. Codex must emit a top-level error or failed turn. Factory recognizes the leading status in `unexpected status NNN `, the 429 retry-limit message, `You’ve hit your usage limit.` and `rate limit exceeded: `. It can remove one exact `Reconnecting... N/M (...)` wrapper. Unrecognized messages from other CLI versions remain unknown failures. Model text, tool output, repository contents and stderr from role attempts cannot authorize a switch.
+
+A Codex login probe can report an unknown status even with an environment key. With fallback enabled, a probe that does not confirm sign-in forces a fresh synthetic check. A missing network can leave Codex reconnecting until timeout. Timeouts never qualify.
+
+### Rate limits
+
+Set `rate_limit_wait_seconds` from 0 to 604800. The default is 300. Factory switches only if the remaining wait is **strictly longer** than this setting, or the setting is zero. It uses the later of the existing pause deadline and a known reset. For Claude, the last rejected rate-limit notice in that call can supply an integer `resetsAt` in Unix seconds, in the future and at most 366 days away.
+
+An unknown wait keeps the usual outcome unless the setting is zero. A Codex plan limit gives only a local clock time. It can switch only with zero. The observed Codex text-only limit normally ends as a failed attempt without a pause. The existing 5–300 second backoff still applies to every entry sharing a paused adapter. Zero permits a switch and leaves that pause in force.
+
+## Independence and limits
+
+Factory moves only forward through each list. IDs must differ. Adapters must differ unless the owner enabled `allow_same_adapter` and the models differ. The reviewer must be independent of the selected implementer and every implementer that completed an implementation attempt in this run.
+
+When a new implementer conflicts with the reviewer, Factory looks for the next independent reviewer. It records both changes together, with `review_independence` as the reviewer's reason. If necessary it tries the next implementer. When no candidate can be reviewed independently, Factory holds the run and preserves any existing pause. Exhausting the failing role's list leaves the original failure or hold in place.
+
+A refusal, HTTP 400 or 403, a forbidden operation, a tool or sandbox violation, a changed version, an unknown model, a malformed or incomplete response, cancellation, unconfirmed cleanup, a failed gate, a blocking review, a secret or an out-of-scope edit cannot trigger substitution. Budget limits cannot trigger it either. Attempts across all providers count toward the existing run, issue, project and day limits. Entry limits still apply to each entry separately. Metered compatibility checks still consume budget.
+
+## Inspect and resume
+
+Use `metaphor-factory run audit "$RUN"` to inspect `provider_switches`. Each row names the role, old and new IDs, reason, known wait, starting revision, failed attempt when present, first substitute attempt and time. A probe can fail before an attempt exists. The first role attempt adds a `substitute_started` event in the console. Factory prints each change on standard error and includes it in the pull request. The handoff names the active pair.
+
+The substitute receives fresh context at the last checkpointed commit, or the approved base before the first commit. A reviewer change keeps the implemented revision. Factory preserves unfinished tracked and untracked edits under `run-<id>-held-*/worktree` in the state directory. **Review these archives manually for retention and sensitive content.** Keep useful work before removing any archive.
+
+After an interruption, use `metaphor-factory run resume "$RUN"` for a claimed run. A queued dispatch and a run restarted after `run release-limit` also use the recorded choices. A crash before a switch commits leaves the previous choice in effect. Restore the approved policy and registry if a recorded ID is missing or a pinned input changed. See [recovery](recovery.md) for process checks.

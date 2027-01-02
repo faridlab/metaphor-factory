@@ -7,6 +7,8 @@ use serde::Serialize;
 
 use crate::run::{Run, RunId, RunStatus};
 use crate::store::{Store, StoreError, TELEMETRY_VERSION, schema_version};
+#[cfg(unix)]
+pub use crate::workflow::fallback::Switch as ProviderSwitch;
 
 pub struct RunEntry {
     pub id: RunId,
@@ -18,6 +20,9 @@ pub struct RunEntry {
 
 #[derive(Serialize)]
 pub struct RunAudit {
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub provider_switches: Vec<ProviderSwitch>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<serde_json::Value>,
@@ -924,6 +929,12 @@ impl Store {
         let db = self.connection.unchecked_transaction()?;
         let version = schema_version(&db)?;
         let mut report = RunAudit {
+            #[cfg(unix)]
+            provider_switches: if version >= crate::store::SWITCH_VERSION {
+                crate::workflow::fallback::switches(&db, id)?
+            } else {
+                Vec::new()
+            },
             #[cfg(unix)]
             route: self.saved_route(id)?,
             #[cfg(unix)]

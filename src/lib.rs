@@ -50,6 +50,7 @@ pub mod limits;
 pub mod model_policy;
 #[cfg(unix)]
 pub mod notify;
+pub mod outage;
 #[cfg(unix)]
 pub mod overlap;
 #[cfg(unix)]

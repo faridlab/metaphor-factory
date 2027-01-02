@@ -915,3 +915,25 @@ fn recheck_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
         .prepare("SELECT outcome, final_revision FROM integration_rechecks")?;
     Ok(())
 }
+
+#[test]
+fn switch_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE provider_switches")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", RECHECK_VERSION)?;
+    drop(store);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(id)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(id)?)?);
+    Ok(())
+}

@@ -35,7 +35,11 @@ pub fn resume(
         implementation,
         reviewer,
         cancel,
-        Dispatch::Resume(confirmed_stopped),
+        if input.policy.continuing() {
+            Dispatch::Substitute
+        } else {
+            Dispatch::Resume(confirmed_stopped)
+        },
     )
 }
 
@@ -480,6 +484,16 @@ pub(super) fn check(
     status: RunStatus,
     confirmed: bool,
 ) -> Result<Restart, WorkflowError> {
+    check_dispatch(store, input, status, Dispatch::Resume(confirmed))
+}
+
+pub(super) fn check_dispatch(
+    store: &Store,
+    input: &Inputs<'_>,
+    status: RunStatus,
+    dispatch: Dispatch,
+) -> Result<Restart, WorkflowError> {
+    let confirmed = dispatch == Dispatch::Resume(true);
     let id = input.run;
     if !matches!(
         status,
@@ -519,7 +533,11 @@ pub(super) fn check(
             "cleanup was not confirmed. Check processes and retry with --confirmed-stopped".into(),
         ));
     }
-    safety::processes::check_stopped(input.state_dir, id, runner.as_deref(), confirmed)
+    if dispatch == Dispatch::Substitute && runner.is_some() && runner == safety::processes::runner() {
+        safety::processes::check_groups(input.state_dir, id, false)
+    } else {
+        safety::processes::check_stopped(input.state_dir, id, runner.as_deref(), confirmed)
+    }
         .map_err(|e| WorkflowError::Resume(e.to_string()))?;
     check_bindings(store, input, &inputs)?;
     let progress: Option<Saved> = progress.as_deref().map(serde_json::from_str).transpose()?;
@@ -530,7 +548,8 @@ pub(super) fn check(
     let archive = progress
         .as_ref()
         .is_none_or(|(step, _)| step.held_tree.is_some())
-        || provider;
+        || provider
+        || (input.policy.has_fallback() && store.switch_pending(id)?);
     if (reviewed || matches!(status, RunStatus::Checking | RunStatus::Reviewing))
         && progress
             .as_ref()

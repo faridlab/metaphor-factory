@@ -9,7 +9,7 @@ impl Policy {
         writer: Provider,
         reader: Provider,
     ) -> Result<(), WorkflowError> {
-        if writer != Provider::Claude && reader != Provider::Codex {
+        if !self.has_fallback() && writer != Provider::Claude && reader != Provider::Codex {
             return Ok(());
         }
         let feature = if self.is_report() {
@@ -35,6 +35,9 @@ impl Policy {
         } else {
             return Ok(());
         };
+        if self.has_fallback() {
+            return Err(WorkflowError::FallbackProfile(feature));
+        }
         Err(WorkflowError::RoleProfile(feature))
     }
 }

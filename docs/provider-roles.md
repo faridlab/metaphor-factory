@@ -65,4 +65,4 @@ Only these exact single-role lists select the new profiles. Listing both roles k
 
 The IDs must differ. Using the same adapter twice requires `providers.allow_same_adapter` set to `true` and different models. Check `console agents` and follow the [provider version checks](../README.md#select-provider-versions). Claude compatibility checks disable all tools. Codex review uses the same read-only profile for compatibility and review.
 
-With either new role, Factory refuses reports, hidden scenarios, planning, review with files, parallel reviewers, an agent bound to either role, extension gates, skills and MCP tools before claiming work. Use patch-only review. There is no automatic provider substitution.
+With either new role, Factory refuses reports, hidden scenarios, planning, review with files, parallel reviewers, an agent bound to either role, extension gates, skills and MCP tools before claiming work. Use patch-only review. To approve substitutes for outages, configure [provider fallback](provider-fallback.md).
