@@ -1,13 +1,13 @@
 {
-  "name": "orcargo-webapp",
+  "name": "factory-webapp",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "dev:page": "vite --config vite.orcargo.config.ts",
-    "build:page": "tsc --noEmit && vite build --config vite.orcargo.config.ts",
+    "dev:page": "vite --config vite.factory.config.ts",
+    "build:page": "tsc --noEmit && vite build --config vite.factory.config.ts",
     "preview": "vite preview",
     "lint": "biome check .",
     "format": "biome format --write .",

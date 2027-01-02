@@ -1,5 +1,4 @@
 import path from "node:path";
-import { searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
 
 /**
@@ -8,14 +7,6 @@ import { defineConfig } from "vitest/config";
  * dan menjaga `test` ter-type dengan benar. Vitest memprioritaskan file ini.
  */
 export default defineConfig({
-  server: {
-    fs: {
-      allow: [
-        searchForWorkspaceRoot(import.meta.dirname),
-        path.resolve(import.meta.dirname, "../assets/logo"),
-      ],
-    },
-  },
   resolve: {
     alias: { "@": path.resolve(import.meta.dirname, "./src") },
   },

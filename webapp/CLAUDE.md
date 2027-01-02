@@ -1,8 +1,10 @@
 # CLAUDE.md — Backbone Admin Webapp
 
-> **In Orcargo this folder is a public copy of the skeleton.** Orcargo's own page is `src/orcargo/`, built by
-> `vite.orcargo.config.ts` into `page/`; read the `CLAUDE.md` of the repository first. Change the rest only to take over a
-> newer skeleton, and keep product names out. "This repo" below means the skeleton.
+> **In Metaphor Factory this folder is a copy of the skeleton.** The Factory's own page is `src/factory/`, built by
+> `vite.factory.config.ts` into `page/`, which is committed: run `scripts/page.sh` after a change and commit both.
+> The copy was taken from the public copy in the Orcargo repository at commit
+> `4efde0be111283a783e110050852df8e78056335`. Change the rest only to take over a newer public copy, and keep
+> product names out. "This repo" below means the skeleton.
 
 Behavior rules for working in this repo. Lean and prescriptive. Read it fully
 before changing code. Depth lives in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
