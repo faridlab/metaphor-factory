@@ -16,6 +16,8 @@ pub(crate) enum Action {
     SkillHash { directory: PathBuf },
     /// Hash a saved MCP tools array without starting a server.
     ToolsHash { file: PathBuf },
+    /// Show each seat's duties, limits, inputs, outputs and allowed messages.
+    Duties,
     /// List available agent identities.
     List,
     /// Show a checked definition and its SHA-256.
@@ -47,6 +49,7 @@ pub(crate) fn run(action: Action, config: &Path, stdout: impl Write) -> anyhow::
             let tools_sha256 = metaphor_factory::extensions::tools_hash(&read_input(&file)?)?;
             write_json(stdout, &serde_json::json!({"tools_sha256":tools_sha256}))
         }
+        Action::Duties => write_json(stdout, &metaphor_factory::team::DUTIES),
         Action::List => write_json(
             stdout,
             &load()?.1.agents().map(Agent::summary).collect::<Vec<_>>(),

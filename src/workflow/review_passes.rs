@@ -17,6 +17,7 @@ use crate::store::{RecordedAttempt, StoreError};
 use crate::supervisor::ExecutionError;
 
 pub(super) struct Plan<'a> {
+    pub team: Option<&'a super::team::State>,
     pub handoff: &'a Handoff,
     pub health: Option<&'a serde_json::Value>,
     pub gates: &'a [GateRecord],
@@ -24,6 +25,7 @@ pub(super) struct Plan<'a> {
 }
 
 pub(super) struct Reports {
+    pub discussion: super::team::Discussion,
     pub attempt: RecordedAttempt,
     pub groups: GroupEvidence,
     pub open: BTreeSet<String>,
@@ -200,6 +202,7 @@ impl Round<'_> {
         let mut files = Vec::new();
         let names = &self.input.policy.document.parallel.reviewers;
         let reserved = review_team::overhead(names);
+        let mut discussion = super::team::Discussion::new(self, plan)?;
         let result = self.run_passes(
             plan,
             review.prompt.len() + reserved,
@@ -215,7 +218,9 @@ impl Round<'_> {
                 if let Some(extra) = &health {
                     self.append_health(&mut prompt, extra, reserved);
                 }
+                discussion.append(self, &mut prompt, reserved, pass.as_deref());
                 let mut team = Team {
+                    discussion: &mut discussion,
                     plan,
                     directory,
                     copy: copy.as_ref(),
@@ -236,7 +241,10 @@ impl Round<'_> {
         if let Err(WorkflowError::Approval(ApprovalError::Secret(error))) = &result {
             error.incident(&artifacts, &review.snapshot.revision)?;
         }
-        result
+        result.map(|mut reports| {
+            reports.discussion = discussion;
+            reports
+        })
     }
 
     fn pass(
@@ -503,6 +511,7 @@ impl Round<'_> {
         snapshot.instructions.extend(opened);
         self.history.observe(&report, &mut open, |_| true)?;
         Ok(Reports {
+            discussion: super::team::Discussion::default(),
             attempt,
             groups,
             open,

@@ -35,8 +35,24 @@ Keep the case set, pair and results outside this repository and the source check
 
 ## Choose a pair
 
-Copy [pair.json](../benchmarks/pair.json) and pass the copy with `--pair PATH`. Give each entry a distinct name. The optional `prompt` prefixes the task seen by both roles. Optional `context`, `remediation` and `timeout_seconds` use Factory policy syntax. To pin models and tool versions, add `current` with the [provider selections](../README.md#select-provider-versions) for `codex` and `claude`. Explicit profiles add compatibility calls in each fresh state directory. These calls appear in the usage history.
+Copy [pair.json](../benchmarks/pair.json) and pass the copy with `--pair PATH`. Give each entry a distinct name. The optional `prompt` prefixes the task seen by both roles. Optional `context`, `team`, `review`, `parallel`, `remediation` and `timeout_seconds` use Factory policy syntax. To pin models and tool versions, add `current` with the [provider selections](../README.md#select-provider-versions) for `codex` and `claude`. Explicit profiles add compatibility calls in each fresh state directory. These calls appear in the usage history.
 
 The scripted modes `perfect`, `failing` and `escape` target the bundled examples. Real tools require owner approval, `"provider": "real"` and the explicit `--allow-real` flag. A real review case still uses the scripted patch writer. Review the data and budgets with the owner before enabling any real call.
 
 Run the offline self-test with `python3 tests/benchmark.py target/debug/metaphor-factory`. It prints elapsed time. Its temporary `--record-prompts` logs include every scripted prompt and policy for leakage checks. This option is disabled for real providers. Leave it off for private cases.
+
+## Compare team handovers
+
+The [team pair](../benchmarks/team-pair.json) uses the same real provider roles, criteria, named reviewers and settlement budget on both sides. Both allow one review repair on implementation cases so the comparison can include repair handovers and promises. Review cases keep the original patch. Only the second configuration enables [team handovers](teamwork.md).
+
+The three bundled cases are too small to decide whether to enable team handovers. The owner needs [private cases](#add-a-private-case) with several requirements each. After obtaining owner approval for the data and cost, start in a new results folder. The caps below are examples.
+
+```sh
+python3 scripts/benchmark.py --factory target/debug/metaphor-factory \
+  --pair benchmarks/team-pair.json --results .metaphor-factory/team-results \
+  --allow-real --max-runs 18 --max-seconds 7200 --max-tokens 3000000
+```
+
+When the comparison reaches a cap it stops before the next run. Raise that cap and repeat the command in the same results folder to continue.
+
+The offline self-test uses [scripted providers](../benchmarks/team-scripted.json). Each run reports `provider_calls` from recorded attempts, including the fixed patch writer, and `owner_interruptions` from individual owner questions plus unresolved blocking findings. A question batch can contain several questions. Switch on by default only if scores improve or interruptions fall at a cost the owner accepts.

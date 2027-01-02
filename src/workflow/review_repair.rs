@@ -115,6 +115,13 @@ impl History {
     }
 
     pub(super) fn claim(&mut self, input: &Inputs<'_>, report: &str) -> Result<(), WorkflowError> {
+        let cleaned;
+        let report = if input.policy.document.team.is_some() {
+            cleaned = super::team::without_handover(report)?;
+            &cleaned
+        } else {
+            report
+        };
         let mut claims = None;
         if let Some((note, rest)) = super::decisions::split_owner_note(input, report)? {
             self.drafts.retain(|earlier| earlier != &note);

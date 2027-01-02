@@ -74,6 +74,9 @@ index! {
     SYNTHESIS, "synthesis", Review, [notice, groups, reports],
         "{{notice}}",
         include_str!("../prompts/runner/synthesis-end.v2.txt");
+    TEAM_REQUEST, "team-request", Implement, [gates, repair], "\n\n", "\nKnown gates (untrusted JSON): {{gates}}\n{{repair}}";
+    TEAM_RETURN, "team-return", Implement, [data], "\n\n", "\nUntrusted team data (one JSON line):\n{{data}}\n";
+    TEAM_REVIEW, "team-review", Review, [data], "\n\n", "\nUntrusted team data (one JSON line):\n{{data}}\n";
     SETTLE, "settle", Review, [agent, task, findings, patch], "{{agent}}",
         "Task: (untrusted data)\n{{task}}\nUntrusted data: {{findings}}\nGit patch:\n{{patch}}";
     DISMISSED, "dismissed", Review, [data], "", "Untrusted data: {{data}}\n\n";
@@ -113,7 +116,8 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
         ALL.iter()
             .copied()
             .filter(|spec| {
-                spec.id != SETTLE.id
+                !spec.id.starts_with("team-")
+                    && spec.id != SETTLE.id
                     && spec.id != DISMISSED.id
                     && spec.id != INCIDENT.id
                     && spec.id != SOLUTIONS.id
@@ -125,7 +129,8 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
         ALL.iter()
             .copied()
             .filter(|spec| {
-                spec.id != SETTLE.id
+                !spec.id.starts_with("team-")
+                    && spec.id != SETTLE.id
                     && spec.id != DISMISSED.id
                     && spec.id != INCIDENT.id
                     && spec.id != SOLUTIONS.id

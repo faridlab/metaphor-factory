@@ -19,6 +19,7 @@ use crate::review::{
 use evidence::Code;
 
 mod evidence;
+mod topic;
 
 const REPORTED_AGAIN: &str = "Reported again after a dismissal.";
 
@@ -141,12 +142,23 @@ impl Round<'_> {
             error.incident(&directory, plan.handoff.details().tested.as_str())?;
         }
         let (findings, unique) = self.attribute(evaluated?, reports.sources)?;
+        let mut discussion = reports.discussion;
         let (findings, judge) = self.settle(
             reviewer,
             &receipt,
             plan.patch,
             (findings, reports.open, providers),
             &mut outcomes,
+            &mut discussion,
+        )?;
+        let more = self.history.should_repair(&findings, input.policy);
+        discussion.finish(
+            self,
+            plan,
+            reports.attempt.id,
+            &findings,
+            &mut outcomes,
+            more,
         )?;
         let receipt = ReviewInput {
             result: judge.as_ref().unwrap_or(receipt.result),
@@ -161,7 +173,13 @@ impl Round<'_> {
             )
             .map_err(StoreError::from)?;
         }
-        self.finish_review(&receipt, findings, &mut outcomes, &directory, reading)
+        self.finish_review(
+            &receipt,
+            (findings, more),
+            &mut outcomes,
+            &directory,
+            reading,
+        )
     }
 
     pub(super) fn sensitive_paths(&self) -> &[PathBuf] {
@@ -255,6 +273,7 @@ impl Round<'_> {
         patch: &str,
         (mut review, open, providers): (Findings, BTreeSet<String>, BTreeSet<String>),
         ledger: &mut Ledger,
+        discussion: &mut super::team::Discussion,
     ) -> Result<(Findings, Option<RecordedAttempt>), WorkflowError> {
         let mut code = Code::new(receipt, self.sensitive_paths());
         self.reconcile_review(&mut review, open, &mut code, ledger)?;
@@ -262,7 +281,10 @@ impl Round<'_> {
         review.count_blocking(threshold)?;
         let policy = &self.input.policy.document;
         let limit = policy.remediation.settle_calls;
-        if limit == 0 || review.same_adapter_review.is_some() || providers.is_empty() {
+        if limit == 0
+            || review.same_adapter_review.is_some()
+            || (providers.is_empty() && policy.team.is_none())
+        {
             return Ok((review, None));
         }
         let (used, mut judged) = self.budget()?;
@@ -273,7 +295,8 @@ impl Round<'_> {
             .structured()
             .filter(|row| {
                 let base = identity(&row.id);
-                providers.contains(base)
+                (providers.contains(base)
+                    || (discussion.carried(&row.id) && !row.reviewers.is_empty()))
                     && row.blocks(threshold)
                     && row.details.severity <= Severity::Minor
                     && !ledger.sensitive.contains(base)
@@ -307,26 +330,42 @@ impl Round<'_> {
             return Ok((review, None));
         }
         let ids: BTreeSet<_> = eligible.into_iter().map(|row| row.id.clone()).collect();
-        let (attempt, opened) =
-            self.ask_judge(reviewer, &prompt, &ids, &receipt.handoff.details().tested)?;
+        let (attempt, opened) = self.ask_judge(
+            reviewer,
+            &prompt,
+            &ids,
+            &receipt.handoff.details().tested,
+            false,
+        )?;
         self.check_owner()?;
         let input = ReviewInput {
             result: &attempt,
             reviewed_context: &opened,
             ..*receipt
         };
-        let reply = decode(self.input, attempt.output());
+        let reply = self.judge_reply(&input)?;
+        let verdicts = collect_reply(reply, &ids, &mut review, &input, ledger);
+        code.classify(&review, ledger);
+        discussion.critic(self, &review, attempt.id, &verdicts);
+        apply(&mut review, verdicts, &input, patch, &mut code, ledger);
+        let owner = if used + 1 < u32::from(limit) && policy.team.is_some() {
+            self.topic_review(reviewer, receipt, patch, &mut review, ledger, discussion)?
+        } else {
+            None
+        };
+        review.count_blocking(threshold)?;
+        Ok((review, Some(owner.unwrap_or(attempt))))
+    }
+
+    fn judge_reply(&self, input: &ReviewInput<'_>) -> Result<Option<ReviewOutput>, WorkflowError> {
+        let reply = decode(self.input, input.result.output());
         if let Err(WorkflowError::Secret(error)) = &reply {
             error.incident(
                 &self.input.state_dir.join(self.review_directory()),
-                receipt.handoff.details().tested.as_str(),
+                input.handoff.details().tested.as_str(),
             )?;
         }
-        let verdicts = collect_reply(reply?, &ids, &mut review, &input, ledger);
-        code.classify(&review, ledger);
-        apply(&mut review, verdicts, &input, patch, &mut code, ledger);
-        review.count_blocking(threshold)?;
-        Ok((review, Some(attempt)))
+        reply
     }
 
     fn ask_judge(
@@ -335,6 +374,7 @@ impl Round<'_> {
         prompt: &str,
         ids: &BTreeSet<String>,
         revision: &super::Revision,
+        topic: bool,
     ) -> Result<(RecordedAttempt, Vec<InstructionSource>), WorkflowError> {
         let artifacts = self.input.state_dir.join(self.review_directory());
         let mut isolated;
@@ -373,7 +413,12 @@ impl Round<'_> {
                 adapter.take_review_reads(),
             );
             copy.remove()?;
-            write_record(&artifacts.join("settle-files.json"), &files)?;
+            let name = if topic {
+                "topic-files.json"
+            } else {
+                "settle-files.json"
+            };
+            write_record(&artifacts.join(name), &files)?;
             opened?
         } else {
             Vec::new()
