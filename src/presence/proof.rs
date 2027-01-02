@@ -160,6 +160,20 @@ impl Details {
     }
 }
 
+// Terminal confirmations never need to locate the helper or read a key file.
+struct DigestSigner<'a>(Option<&'a Settings>);
+
+impl Signer for DigestSigner<'_> {
+    fn sign(&self, message: &[u8], reason: &str) -> Result<super::helper::Signed> {
+        let settings = self.0.context("missing approval settings")?;
+        #[cfg(test)]
+        if let Some(signer) = &settings.test_signer {
+            return signer.sign(message, reason);
+        }
+        super::Helper::new(settings)?.sign(message, reason)
+    }
+}
+
 impl Proof {
     pub(crate) fn prepare(
         db: &Connection,
@@ -246,46 +260,42 @@ impl Proof {
         Ok(())
     }
 
-    pub(crate) fn for_set(
+    pub(crate) fn confirm_digest(
         settings: Option<&Settings>,
         time: i64,
+        reason: &str,
+        label: &str,
+        hash: &str,
         build: impl FnOnce(&str, Option<&str>, i64) -> Result<String>,
     ) -> Result<Self> {
-        Self::prepare_statement(settings, |details| {
+        let mut proof = Self::prepare_statement(settings, |details| {
             build(&details.method, details.key.as_deref(), time)
-        })
+        })?;
+        proof.confirm_statement(&DigestSigner(settings), reason, label, hash)?;
+        Ok(proof)
     }
 
-    pub(crate) fn confirm_set(
-        &mut self,
-        settings: Option<&Settings>,
-        name: &str,
-        hash: &str,
-    ) -> Result<()> {
-        if self.details.key.is_some() {
-            let helper = super::Helper::new(settings.context("missing approval settings")?)?;
-            self.sign(
-                &format!("Approve Factory change set {name} at {}", &hash[..12]),
-                &helper,
-            )
-        } else {
-            let mut out = io::stderr().lock();
-            writeln!(out, "Type the change set digest to confirm: {hash}")?;
-            confirm_text(hash, &mut out)
-        }
+    pub(crate) fn signed_at(&self) -> Result<i64> {
+        let stored: Value = serde_json::from_str(&self.statement)?;
+        stored["signed_at"]
+            .as_i64()
+            .context("missing approval time")
     }
 
-    pub(crate) fn check_set(
-        &self,
+    pub(crate) fn check_digest(
+        proof: Option<&Self>,
         settings: Option<&Settings>,
         build: impl FnOnce(&str, Option<&str>, i64) -> Result<String>,
     ) -> Result<()> {
-        let stored: Value = serde_json::from_str(&self.statement)?;
-        let time = stored["signed_at"]
-            .as_i64()
-            .context("missing approval time")?;
-        let expected = build(&self.details.method, self.details.key.as_deref(), time)?;
-        self.verify_statement(&expected, settings)
+        let Some(proof) = proof else {
+            return unsigned(settings);
+        };
+        let expected = build(
+            &proof.details.method,
+            proof.details.key.as_deref(),
+            proof.signed_at()?,
+        )?;
+        proof.verify_statement(&expected, settings)
     }
 
     pub(crate) fn save(
@@ -309,7 +319,11 @@ impl Proof {
         Ok(self.details)
     }
 
-    fn read(db: &Connection, run: RunId, attempt: i64) -> rusqlite::Result<Option<Self>> {
+    pub(super) fn read(
+        db: &Connection,
+        run: RunId,
+        attempt: i64,
+    ) -> rusqlite::Result<Option<Self>> {
         db.query_row(
             "SELECT method,statement,signature,key,enrolment FROM approval_proofs
              WHERE run_id=?1 AND attempt_id=?2",
@@ -438,8 +452,13 @@ fn checked(
     settings: Option<&Settings>,
 ) -> Result<()> {
     if let Some(row) = proof {
-        row.check(db, subject, settings)?;
-    } else if let Some(config) = settings {
+        return row.check(db, subject, settings);
+    }
+    unsigned(settings)
+}
+
+fn unsigned(settings: Option<&Settings>) -> Result<()> {
+    if let Some(config) = settings {
         let method = match config.presence {
             Method::TouchId => "with Touch ID",
             Method::Terminal => "at a terminal",

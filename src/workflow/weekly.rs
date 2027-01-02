@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Policy, ResourceLimits, Revision, Store, definition, digest, slots};
-use crate::{extensions, git, model_policy, notify, safety, store::LocalLease};
+use crate::{extensions, git, model_policy, notify, presence, safety, store::LocalLease};
 
 mod checks;
 pub(crate) use checks::recheck;
@@ -42,6 +42,7 @@ pub struct Operator<'a> {
     pub limits: &'a ResourceLimits,
     pub worker: Option<&'a crate::isolation::WorkerConfig>,
     pub workflows: &'a [definition::Import],
+    pub approval: Option<&'a presence::Settings>,
     pub notifications: Option<&'a notify::Settings>,
     pub retention_days: Option<u32>,
 }

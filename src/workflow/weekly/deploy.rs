@@ -22,6 +22,7 @@ pub(crate) mod probe;
 mod receipts;
 pub(crate) mod recovery;
 mod rollout;
+mod signing;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -51,12 +52,16 @@ pub enum Action {
         target: String,
         #[arg(long)]
         digest: String,
+        #[arg(long)]
+        operator: Option<String>,
     },
     /// Close a pending deployment after manual recovery without changing the stack.
     Settle {
         target: String,
         #[arg(long)]
         digest: String,
+        #[arg(long)]
+        operator: Option<String>,
         #[arg(long)]
         reason: String,
     },
@@ -228,6 +233,7 @@ impl Action {
         let config = targets
             .get(name)
             .context("configure the deployment target first")?;
+        self.require_name(operator)?;
         if matches!(
             self,
             Self::Approve { .. } | Self::Back { .. } | Self::Settle { .. }
@@ -244,11 +250,12 @@ impl Action {
             "approval requires production"
         );
         safety::check()?;
-        let session = Session::open(name, config, operator.state)
+        let mut session = Session::open(name, config, operator.state)
             .map_err(|_| anyhow::anyhow!("target busy or unsafe deployment settings"))?;
         let store = Store::open_for_write(&operator.state.join("factory.sqlite3"))?;
         let _scope = safety::for_store(&store)?;
         let _lease = store.lock_orcargo().context("busy Orcargo environment")?;
+        session.authority = self.authority(operator, &store)?;
         if let Some(view) = self.inspect(&session, &store)? {
             return Ok(view);
         }
@@ -256,7 +263,9 @@ impl Action {
         history::deploy(&store, self, name, |start| {
             // Interactive operations check their receipts before asking for confirmation.
             let confirmed = |expected: &str| {
-                confirm(expected)?;
+                if operator.approval.is_none() || matches!(self, Self::Start { .. }) {
+                    confirm(expected)?;
+                }
                 start()
             };
             match self {
