@@ -215,10 +215,10 @@ impl PolicyDocument {
         };
         let facts = settings.measure(self, root, base)?;
         let (tier, mut decision) = settings.choose(&facts, registry, saved)?;
-        let profile = match tier {
-            Tier::Economy => &mut settings.economy,
-            Tier::Balanced => &mut settings.balanced,
-            Tier::Quality => &mut settings.quality,
+        let (profile, tier_name) = match tier {
+            Tier::Economy => (&mut settings.economy, "economy"),
+            Tier::Balanced => (&mut settings.balanced, "balanced"),
+            Tier::Quality => (&mut settings.quality, "quality"),
         };
         // Revalidate the selected provider IDs and registry model preferences.
         let entries = registry.resolve(Some(&mut profile.providers))?;
@@ -241,6 +241,7 @@ impl PolicyDocument {
         self.route = Some(decision);
         self.providers = Some(profile.providers.clone());
         self.agents = std::mem::take(&mut profile.agents);
+        self.agents.review_source = Some(agents::ReviewAssignment::Route(tier_name));
         self.parallel.reviewers = std::mem::take(&mut profile.reviewers);
         self.remediation = std::mem::take(&mut profile.remediation);
         self.routing = Some(settings);

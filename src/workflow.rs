@@ -87,6 +87,7 @@ mod team;
 #[cfg(test)]
 mod team_tests;
 pub use resume::resume;
+pub(crate) mod review_access;
 mod review_copy;
 mod review_passes;
 mod review_repair;
@@ -279,15 +280,6 @@ pub struct Policy {
 }
 
 impl Policy {
-    #[must_use]
-    pub fn review_with_files(&self) -> bool {
-        self.allows_review_files()
-            && self
-                .agents
-                .get("review")
-                .is_none_or(crate::agent::Agent::reads_files)
-    }
-
     pub(crate) fn allows_review_files(&self) -> bool {
         self.document.review.mode == ReviewMode::Context
     }
@@ -318,6 +310,9 @@ impl Policy {
             return Err(WorkflowError::Policy);
         }
         let mut document: PolicyDocument = serde_json::from_slice(bytes)?;
+        if document.agents.review.is_some() {
+            document.agents.review_source = Some(agents::ReviewAssignment::Policy);
+        }
         document.configure_rewrite()?;
         document
             .parallel
@@ -841,6 +836,7 @@ impl Policy {
         )
         .with_team(self.document.team.as_ref().map(team::Settings::plan))
         .with_substitutes(self.substitute_plan())
+        .with_review_access(self.review_access_plan())
         .with_selection(self.document.selection_plan())
         .with_isolation(self.document.gate_isolation, None)
         .with_remediation(

@@ -181,6 +181,10 @@ impl<'a> Prepared<'a> {
         )
     }
 
+    pub(crate) fn review_access_warning(&self) -> Option<String> {
+        self.policy.review_access_warning()
+    }
+
     fn bind_execution(&mut self, store: &Store, direct: bool) -> anyhow::Result<()> {
         let checksum = digest_hex(&self.policy_digest);
         crate::history_cli::observe(store, self.config, &self.spec.target, &checksum)?;
@@ -230,6 +234,9 @@ impl<'a> Prepared<'a> {
         }
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
+        }
+        if let Some(warning) = self.review_access_warning() {
+            crate::workflow_cli::review_access_warning(&warning, Some(id));
         }
         let account = Account::for_root(store, &self.selected.project_root)?;
         self.policy.bind_account(&account)?;

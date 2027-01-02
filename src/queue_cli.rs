@@ -589,8 +589,12 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
         }
         (None, _) => SharedRequest::create(config)?,
     };
+    let warning = prepared.review_access_warning();
     let request = Request::new(args.spec, fingerprint, tracker_path, shared);
     let enqueued = store.enqueue_run(args.id, &issue, &serde_json::to_string(&request)?)?;
+    if enqueued && let Some(warning) = warning {
+        crate::workflow_cli::review_access_warning(&warning, Some(args.id));
+    }
     write_json(stdout, &json!({ "run_id": args.id, "enqueued": enqueued }))
 }
 

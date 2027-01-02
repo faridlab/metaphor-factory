@@ -16,6 +16,16 @@ use crate::registry::{Entry, Registry};
 pub(super) struct Assignments {
     pub(super) implement: Option<String>,
     pub(super) review: Option<String>,
+    #[serde(skip)]
+    pub(super) review_source: Option<ReviewAssignment>,
+    #[serde(skip)]
+    pub(super) review_step: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReviewAssignment {
+    Policy,
+    Route(&'static str),
 }
 
 impl Assignments {
