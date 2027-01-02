@@ -20,6 +20,7 @@ use metaphor_factory::{
 };
 use serde_json::json;
 
+mod live;
 mod support;
 
 #[path = "fixtures/hidden.rs"]
@@ -387,6 +388,7 @@ fn metaphor_completion_runs_after_review_and_blocks_approval_on_failure() -> Res
 fn live_provider_workflow_reaches_human_review_on_a_synthetic_task() -> Result<()> {
     use metaphor_factory::{claude::Claude, codex::Codex};
 
+    live::requested("live_provider_workflow_reaches_human_review_on_a_synthetic_task")?;
     let test = "live_provider_workflow_reaches_human_review_on_a_synthetic_task";
     let Some(fixture) = support::dit_fixture(test)? else {
         return Ok(());
