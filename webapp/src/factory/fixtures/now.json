@@ -195,9 +195,7 @@
           "code": "integration",
           "sentence": "Run 43 is joining its change with the main line; run 44 goes next.",
           "held_by_run_id": 43,
-          "waiting_run_ids": [
-            44
-          ],
+          "waiting_run_ids": [44],
           "since": "2027-01-02T04:40:00Z"
         },
         {
