@@ -131,3 +131,90 @@ fn a_second_process_cannot_enter_a_locked_target() -> Result<()> {
     assert!(!root.join("invoked").exists());
     Ok(())
 }
+
+#[test]
+fn settlement_requires_an_operator_and_one_terminal_confirmation() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let program = root.join("stack");
+    fs::write(
+        &program,
+        include_str!("../src/workflow/weekly/deploy/fake.py"),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    fs::write(root.join("orcargo.yaml"), "name: example")?;
+    fs::write(
+        root.join("state.json"),
+        json!({"version":"1.0.0","mode":"good","calls":[],
+        "history":{"attempts":[]}})
+        .to_string(),
+    )?;
+    fs::write(root.join("factory.json"),json!({"version":1,"state_dir":"state",
+        "approval":{"presence":"terminal","enrolment":"keys"},
+        "deployments":{"demo":{"kind":"test","orcargo":program,"environment":"demo",
+            "settings":root.join("orcargo.yaml"),"repository":"example","checks":{"health":[program,"health"]},
+            "services":["app"],"way_back":"propose","seconds":30,"practice_days":14}}
+    }).to_string())?;
+    let folder = root.join("state/deployments/demo");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    let record = json!({"target":"demo","configuration":"prior",
+        "release":{"digest":"package","approval":"approved","version":"1.1.0","previous":"1.0.0","migration":null},
+        "production_approval":null,"previous":"1.0.0","backup":{"started":1,"finished":2,"succeeded":true,"version":"1.0.0"},
+        "attempts":0,"prefix":"initial","update":null,"checks":null,"rollback":null,"recovery":null,
+        "data_before":null,"data_after":null,"planted":false,"drill_count":0,"drill":null,
+        "phase":"blocked","started_ms":3,"returning_ms":null,"recovery_ms":null,"duration_ms":0});
+    let mut id = String::new();
+    for byte in Sha256::digest(serde_json::to_vec(&record)?) {
+        write!(id, "{byte:02x}")?;
+    }
+    let view = json!({"record":record,"digest":id,"state":"needs a decision"});
+    for name in ["current".into(), id.clone()] {
+        fs::write(folder.join(format!("{name}.json")), view.to_string())?;
+    }
+    let output = Command::new("python3").current_dir(&root).args(["-c",r"
+import json,os,pty,select,subprocess,sys
+for key in ('CODEX_THREAD_ID','CODEX_SANDBOX','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CI'):
+    os.environ.pop(key,None)
+binary,digest=sys.argv[1:]
+for owner in ([],['--operator','owner']):
+    master,slave=pty.openpty()
+    os.write(master,(digest+'\n').encode())
+    result=subprocess.run([binary,'deploy','settle','demo','--digest',digest,'--reason','Checked data',*owner],
+        stdin=slave,stderr=slave,stdout=subprocess.PIPE,timeout=30)
+    messages=b''
+    while select.select([master],[],[],0)[0]:
+        messages+=os.read(master,8192)
+    os.close(slave)
+    os.close(master)
+    if not owner:
+        assert result.returncode and b'--operator' in messages and b'Type' not in messages, messages
+    else:
+        assert not result.returncode and messages.count(b'Type the deployment digest')==1, messages
+        assert b'Checked data' in messages
+        assert json.loads(result.stdout)['record']['confirmations'][0]['method']=='terminal'
+",env!("CARGO_BIN_EXE_metaphor-factory"),&id]).output()?;
+    anyhow::ensure!(output.status.success(), "{output:?}");
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    for (decision, field, expected) in [
+        ("started", "operator", "owner"),
+        ("succeeded", "method", "terminal"),
+    ] {
+        let fields: String = db.query_row(
+            "SELECT document FROM history_entries JOIN history_details USING(seq)
+            WHERE action='deployment-settle' AND decision=?1",
+            [decision],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&fields)?["fields"][field],
+            expected
+        );
+    }
+    Ok(())
+}

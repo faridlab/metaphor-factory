@@ -17,6 +17,27 @@ fn tests_exact_copies_and_resumes_after_rejected_second_push() -> Result<()> {
     let f = Fixture::new()?;
     let revisions = f.review()?;
     let view = f.approve()?;
+    let (digest, data): (String, String) =
+        f.db()?
+            .query_row("SELECT digest,proof FROM change_set_approvals", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+    let proof: Value = serde_json::from_str(&data)?;
+    let at = serde_json::from_str::<Value>(proof["statement"].as_str().unwrap())?["signed_at"]
+        .as_i64()
+        .unwrap();
+    let parts = PROJECTS
+        .iter()
+        .zip(&revisions)
+        .map(|(name, revision)| format!(r#"{{"project":"{name}","revision":"{revision}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        proof["statement"],
+        format!(
+            r#"{{"purpose":"metaphor-factory approval","version":1,"operation":"approve-change-set","name":"update","digest":"{digest}","parts":[{parts}],"operator":"owner","method":"terminal","key":null,"signed_at":{at}}}"#
+        )
+    );
     let evidence = &view["checks"][0];
     assert_eq!(evidence["inputs"]["consumer"]["revision"], revisions[1]);
     assert_eq!(evidence["inputs"]["producers"][0]["revision"], revisions[0]);
@@ -670,6 +691,15 @@ impl Fixture {
             .args(args)
             .output()?;
         ensure!(output.status.success(), "{output:?}");
+        if args.starts_with(&["changeset", "approve"]) {
+            let messages = String::from_utf8(output.stderr)?.replace("\r\n", "\n");
+            assert!(
+                messages.ends_with(&format!(
+                    "Type the change set digest to confirm: {digest}\n"
+                )),
+                "{messages}"
+            );
+        }
         Ok(())
     }
     fn integrate(&self) -> Result<Value> {
