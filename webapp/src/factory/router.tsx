@@ -9,6 +9,7 @@ import { AppLayout } from "@/components/AppLayout";
 import { FactoryNow } from "./FactoryNow";
 import { NeedsYou } from "./NeedsYou";
 import { OneRun } from "./OneRun";
+import { Production } from "./Production";
 import { Work } from "./Work";
 
 /** Where the program serves the page; the development server uses the same. */
@@ -23,6 +24,7 @@ export function buildRouter(history?: RouterHistory) {
     page("/now", FactoryNow),
     page("/work", Work),
     page("/run", OneRun),
+    page("/production", Production),
     // The rail's button for the app leads here.
     createRoute({
       getParentRoute: () => root,

@@ -1,0 +1,112 @@
+.targets,
+.list,
+.closed {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.target {
+  min-width: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--bb-border);
+  border-radius: var(--bb-r-card);
+  background: var(--bb-surface);
+  overflow-wrap: anywhere;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+}
+
+.name,
+.label,
+.heading {
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.heading {
+  margin: 0;
+  font-size: inherit;
+}
+
+.label {
+  margin: 6px 0 0;
+}
+
+.text,
+.quiet,
+.warn {
+  margin: 2px 0 0;
+}
+
+.text {
+  color: var(--bb-text);
+}
+
+.quiet {
+  color: var(--bb-muted);
+}
+
+.warn {
+  color: var(--bb-warn);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px 24px;
+}
+
+.columns > div {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.part {
+  min-width: 0;
+}
+
+.closed > li {
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.closed > li + li {
+  border-top: 1px solid var(--bb-rule);
+}
+
+.list > li + li {
+  margin-top: 4px;
+}
+
+.closed summary,
+.fold summary {
+  cursor: pointer;
+  color: var(--bb-text);
+}
+
+.closed details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.fold {
+  margin-top: 4px;
+  min-width: 0;
+}
