@@ -58,7 +58,9 @@ A Codex login probe can report an unknown status even with an environment key. W
 
 ### Rate limits
 
-Set `rate_limit_wait_seconds` from 0 to 604800. The default is 300. Factory switches only if the remaining wait is **strictly longer** than this setting, or the setting is zero. It uses the later of the existing pause deadline and a known reset. For Claude, the last rejected rate-limit notice in that call can supply an integer `resetsAt` in Unix seconds, in the future and at most 366 days away.
+Set `rate_limit_wait_seconds` from 0 to 604800. The default is 300. Factory switches only if the remaining wait is **strictly longer** than this setting, or the setting is zero. For a limited account, `until` is the latest of the pause deadline, the next check and a plausible reset. The account stays closed even when the check is due. Factory tries an approved substitute before claiming a queued run. A wait needs a [successful check](local-audit.md#waiting-for-a-provider) only for work that still needs that account.
+
+Factory uses future resets up to 35 days away to schedule checks. When a call fails, the switch decision uses the later of `until` and a provider reset up to 366 days away. Claude can supply Unix seconds in `resetsAt` on the last rejected notice before a failed 429 result.
 
 Codex limits end the attempt at the first matching error, even inside a reconnect notice. Alongside structured limits, Factory recognizes these messages from Codex CLI 0.180.0.
 
@@ -66,9 +68,9 @@ Codex limits end the attempt at the first matching error, even inside a reconnec
 - The [recorded messages](../tests/fixtures/provider-events/codex-limit/) for workspace credits, workspace spend caps and exhausted API quota. These must match in full.
 - HTTP 429, including `exceeded retry limit, last status: 429 `, and messages starting with `rate limit exceeded: `.
 
-Only a stream limit ending in `Please try again in <seconds>s.` gives a Codex reset. Factory rounds decimal seconds up and ignores milliseconds, minutes and delays over 366 days. A plan clock has no time zone. The first 429 notice can omit the delay, and Factory does not wait through retries to learn it.
+A stream limit ending in `Please try again in <seconds>s.` gives a Codex reset. Factory rounds decimal seconds up and ignores milliseconds, minutes and delays over 366 days. For scheduling only, Factory reads a plan or single-model limit ending in `try again at 2:53 PM.` or `try again at Jan 8th, 2027 2:23 PM.` using the host system zone when `TZ` is unset. A time alone means today. Up to two minutes late counts as now. Other past times and invalid dates are ignored. A different provider zone or a daylight saving change can make the estimate wrong. The first 429 notice can omit the delay, and Factory does not wait through retries to learn it.
 
-Plan, model, workspace and quota limits start a 300-second pause. With the default wait of 300, the run stays held. A setting of 60 allows a switch while more than 60 seconds remain. Zero allows a switch even when the wait is unknown. A switch leaves the pause in force for every entry using that adapter.
+Plan, model, workspace and quota limits start a 300-second pause. With the default wait of 300, that pause alone keeps the run waiting. A setting of 60 allows a switch while more than 60 seconds remain. Zero allows a switch even when the wait is unknown. A switch leaves the pause in force for every entry using that adapter.
 
 ## Independence and limits
 

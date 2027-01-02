@@ -57,11 +57,28 @@ The value is an absolute ceiling. Usage still counts toward everyone else's tota
 
 Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
 
-A provider rate limit during a role or compatibility check pauses every entry using that adapter. The pause starts at 5 seconds and doubles on repeat rejections, up to 300 seconds. A Codex plan or model usage limit, exhausted workspace credits, a workspace spend cap or exhausted API quota starts at 300 seconds.
+### Waiting for a provider
 
-Codex can report these limits, HTTP 429 or a stream rate limit as plain text in an error or failed turn. Unknown wording stays a failed attempt. Only a [recognized stream delay](provider-fallback.md#rate-limits) in seconds can raise the minimum pause, up to 300 seconds. Codex prints plan clocks in its own local time without a zone. A container may use a different zone, and midnight or daylight saving changes can make the time ambiguous.
+A rate limit ending a role or compatibility call closes the account for all entries using that adapter. An [approved substitute](provider-fallback.md#rate-limits) can take over. Other queued runs wait without spending an attempt. The short pause still doubles from 5 to 300 seconds. Plan, model, workspace and quota exhaustion start at 300 seconds.
 
-A successful call after expiry resets the backoff. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
+| What happened | When Factory checks |
+| --- | --- |
+| A plausible reset was reported | At the reset, at most six hours away |
+| No reset, minimum pause of 300 seconds | After five minutes |
+| Other limit without a reset, including 429 | After one minute |
+| Check failed and the previous reset is still ahead | Use that reset unless the provider supplies a new one, at most six hours from now |
+| No future reset after a failed check, or real work hit another limit within an hour of success | Double the delay up to one hour |
+| Daily allowance spent | Next local midnight, once the short pause has expired |
+
+Checks respect the pause. A notice followed by a successful call starts only a short pause. Queued runs continue when it expires.
+
+The 35-day reset cutoff applies only to scheduling. A [Codex plan clock](provider-fallback.md#rate-limits) can guide scheduling when `TZ` is unset. Only a successful check reopens the account. A queue worker checks only for waiting work. It restarts eligible held runs from the approved base and leaves other holds intact. A direct run needs `run release-limit` if held. Direct execution or resume can perform a due check inline.
+
+The optional `factory.json` setting `"limit_checks": {"per_day": 24, "timeout_seconds": 60}` shows the defaults. Allow 1 to 96 checks per adapter account per local day and 10 to 300 seconds each. Each check uses the compatibility prompt in an empty folder. Codex and Claude run with tools disabled. Generic adapters use their configured preflight and worker. Configure their CLI to disable tools. A reported tool operation fails the check. It may cost tokens or money. Factory can limit the number, tools and time of calls. It cannot cap the size of one call. Checks have their own budget outside `provider_limits` and run attempts.
+
+Use `queue status` for the reason, start, reset, next check, outcome, waiting runs, daily count and reported tokens. Missing usage makes totals incomplete. Fix a missing installation, sign-in or version mismatch locally. These probes spend no check. Factory tries the limited selection first, then newer waiting selections if it cannot start locally.
+
+Use `queue pause "$RUN"` to keep a held run back and `queue resume "$RUN"` to let it continue. After buying credits, confirm `queue check-limit PROVIDER --operator NAME` in a terminal using the provider shown in status. This grants one early check even above budget. The command itself makes no call. A queue stop or emergency stop also stops checks.
 
 ## Execution boundaries
 

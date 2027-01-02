@@ -80,6 +80,7 @@ impl Mapping {
         &self,
         state: &mut Decoder,
         line: &str,
+        deny_tools: bool,
     ) -> Result<Option<Event>, ProviderError> {
         let value: Value = serde_json::from_str(line)?;
         if !value.is_object() {
@@ -92,6 +93,9 @@ impl Mapping {
                 .ok_or(ProviderError::InvalidField("mapped string"))
         };
         let kind = field(&self.kind)?;
+        if deny_tools && matches!(kind, "tool_use" | "tool_call") {
+            return Err(ProviderError::ReviewOperation);
+        }
         let event = if kind == self.started {
             let session = field(&self.session)?.to_owned();
             if state.next_step && state.session.as_ref() == Some(&session) {
@@ -130,6 +134,7 @@ impl Mapping {
             if let Some(key) = &self.reason {
                 match field(key)? {
                     "stop" => {}
+                    "tool-calls" if deny_tools => return Err(ProviderError::ReviewOperation),
                     "tool-calls" => {
                         state.message = None;
                         state.next_step = true;

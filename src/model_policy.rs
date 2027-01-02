@@ -247,7 +247,7 @@ impl ProviderPolicy {
             let request = Request {
                 role,
                 checkout: fixture.path(),
-                prompt: "This is a synthetic model compatibility check. Do not use tools. Return an affirmative response. When a review schema is present, use an empty findings array.",
+                prompt: COMPATIBILITY_PROMPT,
             };
             let invocation = adapter
                 .prepare_probed(&request, Some(selection), true)
@@ -287,7 +287,9 @@ impl ProviderPolicy {
                     other => WorkflowError::Store(other),
                 })?;
             } else {
-                check_unmetered(adapter, invocation, duration, cancel, selection, store)?;
+                check_unmetered(
+                    adapter, invocation, duration, cancel, selection, role, store,
+                )?;
             }
             passed.extend(key);
         }
@@ -305,12 +307,16 @@ impl ProviderPolicy {
 }
 
 #[cfg(unix)]
+pub(crate) const COMPATIBILITY_PROMPT: &str = "This is a synthetic model compatibility check. Do not use tools. Return an affirmative response. When a review schema is present, use an empty findings array.";
+
+#[cfg(unix)]
 fn check_unmetered(
     adapter: &mut dyn Adapter,
     invocation: Invocation,
     timeout: std::time::Duration,
     cancel: &std::sync::atomic::AtomicBool,
     selection: &ModelSelection,
+    role: Role,
     store: Option<&Store>,
 ) -> Result<(), WorkflowError> {
     let provider = adapter.adapter_name();
@@ -321,23 +327,30 @@ fn check_unmetered(
         )?;
     }
     let mut limited = false;
+    let mut opened = false;
     let result = supervisor::execute_observed(
         adapter,
         invocation,
         timeout,
         cancel,
-        Some(selection),
+        Some(supervisor::Diagnostic::Compatibility(selection)),
         &mut false,
         |event| {
             if event.name == "rate_limited"
-                && !limited
+                && !opened
                 && let Some(db) = store
             {
+                crate::limits::wait::unmetered(
+                    &db.connection,
+                    provider,
+                    selection,
+                    role,
+                    (!limited).then_some(event.at_least),
+                    event.reset,
+                )
+                .map_err(|error| ExecutionError::Record(Box::new(error)))?;
                 limited = true;
-                let db = &db.connection;
-                crate::limits::clock(db)
-                    .and_then(|now| crate::limits::backoff(db, provider, now, event.at_least))
-                    .map_err(|error| ExecutionError::Record(Box::new(error)))?;
+                opened = event.reset.is_some();
             }
             Ok(())
         },
@@ -351,6 +364,17 @@ fn check_unmetered(
             )
         })
     {
+        if !opened {
+            crate::limits::wait::unmetered(
+                &db.connection,
+                provider,
+                selection,
+                role,
+                None,
+                Some(crate::limits::wait::Reset::default()),
+            )
+            .map_err(StoreError::from)?;
+        }
         db.check_pause(
             provider,
             crate::limits::clock(&db.connection).map_err(StoreError::from)?,

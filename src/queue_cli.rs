@@ -134,7 +134,13 @@ pub(crate) enum View {
     Start,
     /// Hold a queued run for an owner decision until queue resume.
     Wait { id: RunId, reason: WaitReason },
-    /// Pause an undispatched queued run.
+    /// Allow one early check of a limited provider account.
+    CheckLimit {
+        provider: String,
+        #[arg(long)]
+        operator: String,
+    },
+    /// Pause a queued run before dispatch or automatic limit release.
     Pause { id: RunId },
     /// Resume a paused queued run.
     Resume { id: RunId },
@@ -269,6 +275,9 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
             );
             Ok(())
         }
+        View::CheckLimit { provider, operator } => {
+            crate::limit_cli::grant(config, &provider, &operator, stdout)
+        }
         View::Start => {
             Store::open_for_write(&config.database_path())?.start_queue()?;
             if let Some(reason) = safety::reason(config.state_dir()) {
@@ -364,6 +373,8 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
 pub(crate) struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     watch: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    provider_waits: Vec<serde_json::Value>,
     pub(crate) worker_active: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stopped: bool,
@@ -420,6 +431,7 @@ pub(crate) fn queue_counts(
         summary.stopped |= store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
         summary.watch = store.watch_summary()?;
+        summary.provider_waits = store.provider_waits(config.limit_checks)?;
         let items = store.queue_items_with_presence(config.approval.as_ref())?;
         for item in items.iter().filter(|item| item.current) {
             match (
@@ -435,7 +447,7 @@ pub(crate) fn queue_counts(
                     summary.held += 1;
                 }
                 (false, None, _) => summary.pending += 1,
-                (false, Some("operator_paused"), _) => summary.paused += 1,
+                (_, Some("operator_paused"), _) => summary.paused += 1,
                 (
                     true,
                     _,
@@ -644,7 +656,8 @@ fn work(
     priority: Option<(RunId, &str)>,
     mut stdout: impl Write,
 ) -> anyhow::Result<()> {
-    let store = Store::open_for_write(&config.database_path())?;
+    let store =
+        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
     let mut inspector = Inspector::new(&config.overlap, &cancel);
@@ -760,6 +773,7 @@ fn work_pass(
     mut stdout: impl Write,
 ) -> anyhow::Result<Vec<(RunId, bool)>> {
     let path = config.database_path();
+    config.checker(cancel).queue(store)?;
     let mut pending = pending_requests(config, store, priority)?;
     inspector.begin();
     inspector.refresh(store)?;
@@ -975,8 +989,10 @@ fn dispatch(
         ) {
             return crate::question_hold(config, store, id);
         }
-        if let Some(StoreError::Paused { until, provider }) = error.downcast_ref::<StoreError>() {
-            store.hold_queued(id, QueueHold::RateLimited)?;
+        if let Some(StoreError::Paused {
+            until, provider, ..
+        }) = error.downcast_ref::<StoreError>()
+        {
             return Ok(
                 json!({"run_id":id,"status":"rate_limited","provider":provider,"until":until}),
             );
