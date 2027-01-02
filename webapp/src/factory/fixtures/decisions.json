@@ -30,8 +30,8 @@
             "project": "invoices",
             "workspace": "harbour",
             "decision": {
-              "code": "exception",
-              "sentence": "The reviewers disagree."
+              "code": "changes_required",
+              "sentence": "The review requires changes: 2 findings are open."
             },
             "question": "Can the change be approved with its 2 open findings, or is a finding wrong?",
             "risk": "high",
@@ -51,30 +51,30 @@
                 "reason": "The reviewers disagree and the finding is about money: read both sides before you decide."
               },
               {
-                "label": "Accept the risk of finding 1",
+                "label": "Accept the risk: A refund can be larger than what was paid",
                 "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding accept 41 1 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding accept 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
               },
               {
-                "label": "Reject finding 1 as wrong",
+                "label": "Reject as wrong: A refund can be larger than what was paid",
                 "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding reject 41 1 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding reject 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
               },
               {
-                "label": "Accept the risk of finding 2",
+                "label": "Accept the risk: No test for a refund in another currency",
                 "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding accept 41 2 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding accept 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
               },
               {
-                "label": "Reject finding 2 as wrong",
+                "label": "Reject as wrong: No test for a refund in another currency",
                 "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding reject 41 2 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding reject 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": false,
                 "reason": null
               },
@@ -124,21 +124,21 @@
               {
                 "label": "Read the plan first",
                 "sentence": "Shows the technical plan and what it touches. Changes nothing.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38 --findings",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38",
                 "recommended": true,
                 "reason": "Read what the plan changes before you decide."
               },
               {
                 "label": "Approve the plan",
                 "sentence": "The work starts from this plan. The approval is recorded with your name.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console approve 38 --revision 5d20c8e --plan 3b9e1f0a --operator \"$OPERATOR\"",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console approve 38 --revision 5d20c8e6babbd4fe1b70ae358592d9a8f41d4aa7 --plan 3b9e1f0a6b9da7c3d8df1ce7422801174ac0ac49095c6995e29676d41ec6e625 --operator \"$OPERATOR\"",
                 "recommended": false,
                 "reason": null
               },
               {
                 "label": "Reject the plan",
                 "sentence": "Rejects the plan, which cancels the run. This cannot be undone.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console approve 38 --revision 5d20c8e --plan 3b9e1f0a --operator \"$OPERATOR\" --reject",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console approve 38 --revision 5d20c8e6babbd4fe1b70ae358592d9a8f41d4aa7 --plan 3b9e1f0a6b9da7c3d8df1ce7422801174ac0ac49095c6995e29676d41ec6e625 --operator \"$OPERATOR\" --reject",
                 "recommended": false,
                 "reason": null
               }
@@ -171,7 +171,7 @@
               {
                 "label": "Approve",
                 "sentence": "Records your approval of the tested revision a84f3d2. The run moves to Approved; it is not released.",
-                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run approve 35 --revision a84f3d2 --operator \"$OPERATOR\"",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run approve 35 --revision a84f3d2f8191fb8473b02830069ad9e367d2dab1 --operator \"$OPERATOR\"",
                 "recommended": true,
                 "reason": "The checks passed and the review has no open finding."
               },
@@ -221,14 +221,14 @@
             "options": [
               {
                 "label": "Raise the limit to $8.00",
-                "sentence": "The run starts again from the approved base; the unfinished work is archived. It can spend up to the new limit.",
+                "sentence": "The run starts again from the approved base; the unfinished work is archived. It can spend up to the new limit. The command asks for the run number in your own terminal; it refuses piped input.",
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run raise-limit 40 --scope run --metric cost_usd --value 8 --operator \"$OPERATOR\" --reason \"$REASON\"",
                 "recommended": true,
                 "reason": "The known cost is just over the limit, so the work cannot finish under it."
               },
               {
                 "label": "Release the hold",
-                "sentence": "Releases the hold under the current limits. The run starts again from the approved base; the unfinished work is archived. The limit has not changed, so it may stop again at once.",
+                "sentence": "Releases the hold under the current limits. The run starts again from the approved base; the unfinished work is archived. The limit has not changed, so it may stop again at once. The command asks for the run number in your own terminal; it refuses piped input.",
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run release-limit 40",
                 "recommended": false,
                 "reason": null

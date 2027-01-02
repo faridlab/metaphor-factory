@@ -197,8 +197,8 @@
             "updated_at": "2027-01-02T04:26:00Z",
             "held": null,
             "decision": {
-              "code": "exception",
-              "sentence": "The reviewers disagree."
+              "code": "changes_required",
+              "sentence": "The review requires changes: 2 findings are open."
             },
             "risk": "high",
             "stuck": {

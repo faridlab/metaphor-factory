@@ -91,7 +91,9 @@ describe("One run", () => {
       findings.getByText("Implementer: The limit is checked by the payment service."),
     ).toBeTruthy();
     expect(findings.getByText("You decide: the reviewer and the builder disagree.")).toBeTruthy();
-    expect(findings.getByText("Reject finding 1 as wrong")).toBeTruthy();
+    expect(
+      findings.getByText("Reject as wrong: A refund can be larger than what was paid"),
+    ).toBeTruthy();
   });
 
   it("shows the steps, findings, evidence, messages and commands", async () => {

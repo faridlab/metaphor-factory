@@ -59,7 +59,7 @@ describe("Work", () => {
       "Time in stage: 16 min",
       "Needs attention: high",
       "Waiting on you",
-      "The reviewers disagree.",
+      "The review requires changes: 2 findings are open.",
       "Stuck",
     ]) {
       expect(within(full).getByText(words)).toBeTruthy();

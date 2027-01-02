@@ -122,8 +122,8 @@
           "project": "invoices",
           "workspace": "harbour",
           "decision": {
-            "code": "exception",
-            "sentence": "The reviewers disagree."
+            "code": "changes_required",
+            "sentence": "The review requires changes: 2 findings are open."
           },
           "risk": "high",
           "waiting_since": "2027-01-02T04:26:00Z",
@@ -142,7 +142,7 @@
           },
           "risk": "low",
           "waiting_since": "2027-01-02T03:40:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38"
         },
         {
           "run_id": 35,

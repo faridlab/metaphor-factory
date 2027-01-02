@@ -194,9 +194,7 @@ function FindingRow({ finding, replies }: { finding: Finding; replies: Message[]
   return (
     <li>
       <div className={s.head}>
-        <span>
-          {finding.id}. {finding.title}
-        </span>
+        <span>{finding.title}</span>
         <span className={s.links}>
           <StatusPill
             status={`${words(finding.severity)} severity`}
@@ -216,7 +214,7 @@ function FindingRow({ finding, replies }: { finding: Finding; replies: Message[]
       ))}
       {finding.decider ? <p className={s.decider}>{finding.decider}</p> : null}
       {finding.options ? (
-        <OptionList options={finding.options} about={`finding ${finding.id}`} />
+        <OptionList options={finding.options} about={`the finding ${finding.title}`} />
       ) : null}
     </li>
   );
@@ -241,13 +239,23 @@ function EvidenceRow({ evidence }: { evidence: Evidence }) {
   );
 }
 
-function MessageRow({ message }: { message: Message }) {
+/** A topic names a finding by its long id; on screen the finding's title stands for it. */
+function topicText(topic: string, findings: Finding[]): string {
+  const finding = findings.find((item) => topic === `finding:${item.id}`);
+  return finding
+    ? `about: ${finding.title}`
+    : topic.startsWith("finding:")
+      ? "about a finding"
+      : topic;
+}
+
+function MessageRow({ message, findings }: { message: Message; findings: Finding[] }) {
   return (
     <li>
       <div className={s.head}>
         <span>
           {words(message.kind)}: {message.sender} to {message.receiver}
-          {message.topic ? ` · ${message.topic.replace(":", " ")}` : ""}
+          {message.topic ? ` · ${topicText(message.topic, findings)}` : ""}
         </span>
         <StatusPill
           status={message.settled ? "Settled" : "Open"}
@@ -338,7 +346,7 @@ function Details({ answer }: { answer: RunAnswer }) {
                 {[...messages.items]
                   .sort((a, b) => Number(a.settled) - Number(b.settled))
                   .map((message) => (
-                    <MessageRow key={message.id} message={message} />
+                    <MessageRow key={message.id} message={message} findings={findings.items} />
                   ))}
               </ul>
             </Section>
