@@ -603,6 +603,14 @@ pub trait Adapter {
         self.provider().map_or("unknown", Provider::as_str)
     }
 
+    fn account(&self) -> &str {
+        self.adapter_name()
+    }
+    #[cfg(unix)]
+    fn availability(&self) -> (Option<Provider>, &str) {
+        (self.provider(), self.account())
+    }
+
     fn provider_id(&self) -> &str {
         self.adapter_name()
     }

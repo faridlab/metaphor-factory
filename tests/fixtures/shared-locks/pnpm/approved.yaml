@@ -1,0 +1,30 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      fx-alpha:
+        specifier: ^1.0.0
+        version: 1.0.0
+      fx-gamma:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+packages:
+
+  fx-alpha@1.0.0:
+    resolution: {integrity: sha512-NIniJSdqaKR8Q1SJNGC3wP6zQerPkVAtEE20BD5XlzptQKjv1tyzB9QpkFOCUZTV/68lDolvfRvyYa8jX7l0GQ==, tarball: http://127.0.0.1:48731/tgz/fx-alpha-1.0.0.tgz}
+
+  fx-gamma@1.0.0:
+    resolution: {integrity: sha512-jtIpB0SWZVePvihaCYOvCzY3RoKZ02ff+jx2fV4ewtqOowyQOEJnFEk8Th8I3UQyj7FaqkvqgR3ARp3u6oP7bQ==, tarball: http://127.0.0.1:48731/tgz/fx-gamma-1.0.0.tgz}
+
+snapshots:
+
+  fx-alpha@1.0.0: {}
+
+  fx-gamma@1.0.0: {}

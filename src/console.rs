@@ -249,7 +249,7 @@ fn agents(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
     use metaphor_factory::model_policy::Provider;
     use metaphor_factory::provider::Role;
     for entry in config.providers.entries() {
-        let adapter = entry.install();
+        let adapter = entry.install(&metaphor_factory::spaces::Account::default());
         let (label, limit) = match entry.adapter {
             Provider::Codex if adapter.supports_role(Role::Review) => {
                 ("Codex  review in a read-only sandbox", "")
@@ -1017,8 +1017,10 @@ pub(super) fn confirm(
     args: &super::ApproveArgs,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    if args.plan.is_none() && config.approval.is_some() {
-        metaphor_factory::safety::require_operator()?;
+    if args.plan.is_none()
+        && let Some(approval) = &config.approval
+    {
+        approval.require_operator()?;
     }
     let id = args.id;
     let revision = args.revision.as_str();

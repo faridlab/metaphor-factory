@@ -55,7 +55,10 @@ impl Store {
             } else {
                 "Provider rate limit reached. Waiting for a successful check."
             };
-            result.push(json!({
+            let spaces = crate::spaces::Account::users(self, &provider).map_err(|e| {
+                StoreError::Worker(crate::isolation::IsolationError::Space(e.to_string()))
+            })?;
+            let mut item = json!({
                 "provider": provider, "since": row.get::<_, i64>(1)?, "reason": reason,
                 "reported_reset": row.get::<_, Option<i64>>(2)?,
                 "next_check": if full { next.max(end) } else { next },
@@ -63,7 +66,11 @@ impl Store {
                 "checks_used": used, "checks_allowed": settings.per_day, "owner_check": granted,
                 "input_tokens": input, "output_tokens": output, "tokens_complete": complete,
                 "waiting_runs": runs.len(), "held_runs": held,
-            }));
+            });
+            if !spaces.is_empty() {
+                item["spaces"] = json!(spaces);
+            }
+            result.push(item);
         }
         Ok(result)
     }

@@ -654,7 +654,7 @@ pub(super) fn run_context(config: &Config, store: &Store, audit: &RunAudit) -> R
         next,
         messages: store.messages(id)?,
         history: Remaining::load(store),
-        action: decision_command(store, audit),
+        action: data_command(store, audit),
     })
 }
 
@@ -818,7 +818,7 @@ fn local_commands(h: &mut Html, config: &Config, path: &Path, store: &Store, aud
     }
 }
 
-fn refusal(error: &ApprovalError) -> String {
+pub(super) fn refusal(error: &ApprovalError) -> String {
     match error {
         ApprovalError::Unresolved(1) => "1 unresolved finding prevents approval.",
         ApprovalError::Unresolved(n) => {
@@ -831,7 +831,7 @@ fn refusal(error: &ApprovalError) -> String {
         }
         ApprovalError::MissingReview => "The latest attempt has no final review.",
         ApprovalError::ReadingRequired(_) => {
-            "The owner must choose how to handle the reading questions."
+            "The owner must choose how to handle the reading questions with --reading."
         }
         ApprovalError::PlanMismatch => {
             "The pending plan does not match the latest completed attempt."
@@ -841,6 +841,19 @@ fn refusal(error: &ApprovalError) -> String {
         _ => "The recorded evidence does not establish that this run can be approved.",
     }
     .into()
+}
+
+pub(super) fn data_command(store: &Store, audit: &RunAudit) -> Result<Option<String>, String> {
+    let action = decision_command(store, audit)?;
+    if action.is_some()
+        && audit.run.status != RunStatus::ReportReady
+        && !store
+            .approval_checkout_present(audit.run.id, audit.run.status)
+            .unwrap_or(false)
+    {
+        return Err("The recorded checkout is unavailable for approval.".into());
+    }
+    Ok(action)
 }
 
 fn decision_command(store: &Store, audit: &RunAudit) -> Result<Option<String>, String> {
@@ -972,7 +985,7 @@ fn agents(h: &mut Html, config: &Config, path: &Path) {
     h.note("Availability unknown. The console does not start providers.");
     h.table(&["Provider", "Adapter", "Implementation", "Review"]);
     for entry in config.providers.entries() {
-        let provider = entry.install();
+        let provider = entry.install(&metaphor_factory::spaces::Account::default());
         let role = |role| {
             if provider.supports_role(role) {
                 "allowed"
@@ -1055,7 +1068,10 @@ fn limits(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
     h.heading("Provider budgets");
     budgets(h, &config.provider_limits)?;
     for entry in config.providers.entries() {
-        if let Some(extra) = entry.install().extra_limits() {
+        if let Some(extra) = entry
+            .install(&metaphor_factory::spaces::Account::default())
+            .extra_limits()
+        {
             h.heading(&entry.id);
             budgets(h, extra)?;
         }

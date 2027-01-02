@@ -436,8 +436,16 @@ fn shared_adapter_requires_opt_in_and_distinct_resolved_models() -> Result<()> {
     ));
     policy.allow_same_adapter = true;
     let [writer, reader] = registry.resolve(Some(&mut policy))?;
-    assert!(writer.install().supports_role(Role::Implement));
-    assert!(reader.install().supports_role(Role::Review));
+    assert!(
+        writer
+            .install(&crate::spaces::Account::default())
+            .supports_role(Role::Implement)
+    );
+    assert!(
+        reader
+            .install(&crate::spaces::Account::default())
+            .supports_role(Role::Review)
+    );
     // The policy exception cannot grant a review permission profile to a dual listing.
     let registry: Registry = serde_json::from_value(json!([
         {"id":"first","adapter":"codex","model":"a","roles":["implement"]},

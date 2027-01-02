@@ -61,7 +61,7 @@ impl Profile {
             crate::claude::review_schema(self.criteria, self.resolutions, self.verdicts)?,
         )
         .map_err(private_file)?;
-        let mut command = adapter.command();
+        let mut command = adapter.command()?;
         command
             .current_dir(directory.path())
             .args([

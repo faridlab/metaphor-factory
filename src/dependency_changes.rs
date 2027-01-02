@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod decisions;
+pub(crate) mod locks;
 mod pnpm;
 mod readers;
 

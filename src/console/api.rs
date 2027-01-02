@@ -1,4 +1,5 @@
-use super::data::{Problem, Question};
+use super::data::{Only, Problem, Question};
+use clap::ValueEnum;
 
 pub(super) fn parse(target: &str) -> Result<Question, Problem> {
     let (path, query) = target
@@ -8,16 +9,20 @@ pub(super) fn parse(target: &str) -> Result<Question, Problem> {
         "/api/v1/decisions" => Question::Decisions,
         "/api/v1/now" => Question::Now,
         "/api/v1/work" => {
-            let project = query
-                .map(|q| {
-                    let value = q
-                        .strip_prefix("project=")
-                        .filter(|v| !v.contains('&'))
-                        .ok_or(Problem::BAD)?;
-                    decode(value)
-                })
-                .transpose()?;
-            return Ok(Question::Work(project));
+            let mut project = None;
+            let mut only = None;
+            for pair in query.into_iter().flat_map(|q| q.split('&')) {
+                let (key, value) = pair.split_once('=').ok_or(Problem::BAD)?;
+                let value = decode(value)?;
+                match key {
+                    "project" if project.is_none() => project = Some(value),
+                    "only" if only.is_none() => {
+                        only = Some(Only::from_str(&value, false).map_err(|_| Problem::BAD)?);
+                    }
+                    _ => return Err(Problem::BAD),
+                }
+            }
+            return Ok(Question::Work(project, only));
         }
         _ => {
             let id = path
@@ -63,7 +68,7 @@ mod tests {
     #[test]
     fn only_decode_the_project_once() {
         let question = parse("/api/v1/work?project=a+b%2Fc%2520%26").unwrap();
-        assert!(matches!(question, Question::Work(Some(p)) if p == "a+b/c%20&"));
+        assert!(matches!(question, Question::Work(Some(p),None) if p == "a+b/c%20&"));
         for url in [
             "/api/v1/work?project=%2",
             "/api/v1/work?project=%C0%80",

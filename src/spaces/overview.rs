@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Connection, PathBuf, Registration, Result, Serialize, Sources, SpendToday, Store, Target,
-    ensure, registrations, usage::Projects,
+    Connection, Context, PathBuf, Registration, Result, Serialize, Sources, SpendToday, Store,
+    Target, ensure, registrations, usage::Projects,
 };
 use crate::{
     presence::Settings,
@@ -45,6 +45,7 @@ pub struct Space {
     pub name: String,
     pub workspace: String,
     pub folder: PathBuf,
+    pub sign_in: super::SignIn,
     pub folder_state: &'static str,
     pub message: Option<String>,
     pub target: Target,
@@ -60,6 +61,7 @@ pub struct Link {
     pub from: String,
     pub to: String,
     pub reason: String,
+    pub shares_sign_in: bool,
     pub shares_memory: bool,
     pub added_at: i64,
 }
@@ -107,7 +109,8 @@ impl Summary {
 }
 
 pub(super) struct Assignment {
-    id: RunId,
+    pub(super) id: RunId,
+    pub(super) conflict: bool,
     pub(super) identity: Option<String>,
     dispatched: Option<bool>,
 }
@@ -116,17 +119,20 @@ pub(super) struct Assignment {
 // taking min/max would incorrectly discard contradictory evidence.
 pub(super) fn assignments(db: &Connection) -> Result<Vec<Assignment>> {
     let mut query = db.prepare(&format!(
-        "WITH targets(id,dispatched,w,p) AS (
-        SELECT r.id,q.dispatched,{} FROM runs r
+        "WITH targets(id,dispatched,w,p,recorded_w,recorded_p) AS (
+        SELECT r.id,q.dispatched,{},x.workspace,x.project FROM runs r
         LEFT JOIN queue_entries q ON q.run_id=r.id LEFT JOIN run_controls x ON x.run_id=r.id
     ), hashes AS (
         SELECT a.run_id,min(u.project) lo,max(u.project) hi FROM attempts a
         JOIN attempt_usage u ON u.attempt_id=a.id GROUP BY a.run_id
     )
     SELECT t.id,t.dispatched,CASE WHEN h.lo IS NULL THEN pair.identity
-        WHEN h.lo=h.hi AND (pair.identity IS NULL OR pair.identity=h.lo) THEN checkout.identity END
+        WHEN h.lo=h.hi AND (pair.identity IS NULL OR pair.identity=h.lo) THEN checkout.identity END,
+        (h.lo IS NOT NULL AND (h.lo<>h.hi OR (pair.identity IS NOT NULL AND pair.identity<>h.lo)))
+        OR (t.w IS NOT NULL AND t.recorded_w IS NOT NULL AND t.w<>t.recorded_w)
+        OR (t.p IS NOT NULL AND t.recorded_p IS NOT NULL AND t.p<>t.recorded_p)
     FROM targets t LEFT JOIN hashes h ON h.run_id=t.id
-    LEFT JOIN spaces pair ON pair.target_workspace=t.w AND pair.target_project=t.p
+    LEFT JOIN spaces pair ON pair.target_workspace=coalesce(t.w,t.recorded_w) AND pair.target_project=coalesce(t.p,t.recorded_p)
     LEFT JOIN spaces checkout ON checkout.identity=h.lo",
         crate::queue::TARGET_COLUMNS
     ))?;
@@ -137,6 +143,7 @@ pub(super) fn assignments(db: &Connection) -> Result<Vec<Assignment>> {
             id: RunId::new(r.get(0)?)?,
             dispatched: r.get(1)?,
             identity: r.get(2)?,
+            conflict: r.get(3)?,
         });
     }
     Ok(result)
@@ -238,10 +245,15 @@ fn workspaces(db: &Connection, day: &str) -> Result<Vec<Workspace>> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut links = db.prepare(
-        "SELECT user_space,used_space,reason,share_memory,added_at
-        FROM space_connections WHERE workspace=?1 ORDER BY user_space,used_space",
-    )?;
+    let sharing = if super::schema_version(db)? >= crate::store::SIGN_INS_VERSION {
+        "share_sign_in"
+    } else {
+        "0"
+    };
+    let mut links = db.prepare(&format!(
+        "SELECT user_space,used_space,reason,share_memory,added_at,{sharing}
+        FROM space_connections WHERE workspace=?1 ORDER BY user_space,used_space"
+    ))?;
     for workspace in &mut list {
         workspace.connections = links
             .query_map([&workspace.name], |r| {
@@ -250,6 +262,7 @@ fn workspaces(db: &Connection, day: &str) -> Result<Vec<Workspace>> {
                     to: r.get(1)?,
                     reason: r.get(2)?,
                     shares_memory: r.get(3)?,
+                    shares_sign_in: r.get(5)?,
                     added_at: r.get(4)?,
                 })
             })?
@@ -290,6 +303,11 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
     let db = &store.connection;
     view.workspaces = workspaces(db, &day)?;
     let all = registrations(Some(store))?;
+    let accounts = super::sign_in::Registry::load(store)?;
+    if accounts.separated() {
+        view.separation.sign_ins = "by_space_or_explicit_connection";
+    }
+    let mut descriptions = accounts.descriptions();
     let mut counts = collect_counts(store, sources.settings, &all, &day)?;
     let mut unassigned = counts.remove(&None).unwrap_or_else(Summary::zero);
     for group in &mut view.workspaces {
@@ -317,6 +335,9 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
                 name: space.name.clone(),
                 workspace: space.workspace.clone(),
                 folder: space.root.clone(),
+                sign_in: descriptions
+                    .remove(&space.key())
+                    .context("space changed during overview")?,
                 folder_state,
                 message,
                 target: space.target.clone(),
@@ -334,13 +355,7 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
         unassigned.add(remaining);
     }
     view.unassigned = unassigned.counts(&day);
-    if view
-        .workspaces
-        .iter()
-        .filter(|w| !w.spaces.is_empty())
-        .count()
-        > 1
-    {
+    if accounts.requires_confinement() {
         view.separation.code = "confined_runs_only";
     }
     Ok(view)

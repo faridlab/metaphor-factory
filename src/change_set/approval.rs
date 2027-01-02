@@ -157,6 +157,7 @@ impl ChangeSets<'_> {
     /// # Errors
     /// Requires interactive confirmation of current evidence and all run approvals.
     pub fn approve(&self, name: &str, expected: &str, operator: &str) -> Result<()> {
+        crate::presence::check_requirement(self.settings)?;
         let _lock = self.lock(name)?;
         let operator = self.store.approval_operator(operator)?;
         let state = self.load(name)?;

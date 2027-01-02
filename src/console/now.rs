@@ -56,12 +56,13 @@ pub(super) struct Stopped {
     pub action: Option<String>,
     /// The worker's order among queued runs.
     pub turn: usize,
+    pub decision_limit: bool,
     pub since: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Floor {
-    queue_stopped: bool,
+    pub queue_stopped: bool,
     pub moving: Vec<Moving>,
     pub queued: Vec<Stopped>,
     pub held: Vec<Stopped>,
@@ -200,6 +201,7 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
             floor.queued.push(Stopped {
                 action: None,
                 turn,
+                decision_limit: full,
                 reason,
                 run: audit.run,
                 project: entry.project,
@@ -238,9 +240,8 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
         };
         floor.held.push(Stopped {
             turn: usize::MAX,
-            action: store
-                .next_command(&audit)?
-                .map(metaphor_factory::stop_reason::NextCommand::args),
+            decision_limit: false,
+            action: held_command(store, &audit)?,
             reason,
             run: audit.run,
             project: entry.project,
@@ -252,6 +253,19 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
         floor.overlaps = overlaps(store, &floor.held)?;
     }
     Ok(floor)
+}
+
+fn held_command(store: &Store, audit: &RunAudit) -> Result<Option<String>> {
+    if audit
+        .stop
+        .as_ref()
+        .is_some_and(|stop| stop.code == "secret")
+    {
+        return Ok(Some(format!("run attempts {}", audit.run.id.get())));
+    }
+    Ok(store
+        .next_command(audit)?
+        .map(metaphor_factory::stop_reason::NextCommand::args))
 }
 
 fn open(entry: &metaphor_factory::audit::RunEntry) -> bool {
@@ -490,11 +504,11 @@ pub(super) struct Overlap {
     pub area: &'static str,
     pub held: bool,
     allowed: bool,
-    order: Option<String>,
+    pub order: Option<String>,
     partial: bool,
 }
 
-fn overlaps(store: &Store, held: &[Stopped]) -> Result<Vec<Overlap>> {
+pub(super) fn overlaps(store: &Store, held: &[Stopped]) -> Result<Vec<Overlap>> {
     let reports = store.overlap_estimates(None)?;
     let mut seen = BTreeMap::new();
     for report in &reports {

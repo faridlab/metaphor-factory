@@ -103,11 +103,16 @@ struct Changed {
     path: PathBuf,
 }
 
-fn pulls(repository: &str, cancel: &AtomicBool) -> Option<Vec<Pull>> {
+fn pulls(
+    account: &crate::spaces::Account,
+    repository: &str,
+    cancel: &AtomicBool,
+) -> Option<Vec<Pull>> {
     if !crate::integration::valid_repository(repository) {
         return None;
     }
     let mut command = Command::new("gh");
+    account.gh(&mut command).ok()?;
     command.env("GH_PROMPT_DISABLED", "1").args([
         "pr",
         "list",
@@ -220,7 +225,7 @@ pub struct Inspector<'a> {
     settings: &'a Settings,
     cancel: &'a AtomicBool,
     cache: BTreeMap<(String, String), Area>,
-    remote: BTreeMap<String, Option<Vec<Pull>>>,
+    remote: BTreeMap<(String, Option<PathBuf>), Option<Vec<Pull>>>,
     open: Vec<Work>,
     partial: bool,
     remaining: usize,
@@ -390,10 +395,14 @@ impl<'a> Inspector<'a> {
             .iter()
             .find(|r| r.workspace == work.project.0 && r.project == work.project.1)
         {
+            let account = crate::spaces::Account::for_run(store, work.id)?;
             let pulls = self
                 .remote
-                .entry(remote.repository.clone())
-                .or_insert_with(|| pulls(&remote.repository, self.cancel));
+                .entry((
+                    remote.repository.clone(),
+                    account.folder().map(Path::to_owned),
+                ))
+                .or_insert_with(|| pulls(&account, &remote.repository, self.cancel));
             report.remote = Some("not checked");
             report.partial |= pulls.is_none();
             if let Some(pulls) = pulls {

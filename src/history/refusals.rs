@@ -12,6 +12,8 @@ pub enum Refused {
     Confirmation(&'static str),
     #[error("{0}")]
     Evidence(&'static str),
+    #[error("{0}")]
+    Policy(String),
 }
 
 impl Refused {
@@ -20,12 +22,16 @@ impl Refused {
             Self::Terminal => "operator-required",
             Self::Confirmation(_) => "confirmation",
             Self::Evidence(_) => "evidence",
+            Self::Policy(_) => "policy",
         }
     }
 }
 
 // Keep the deployment CLI's short error without disclosing the underlying file or program.
 pub(crate) fn verification_error(error: &anyhow::Error, message: &'static str) -> anyhow::Error {
+    if let Some(Refused::Policy(problem)) = error.downcast_ref::<Refused>() {
+        return Refused::Policy(problem.clone()).into();
+    }
     if error.is::<Refused>() || error.is::<serde_json::Error>() {
         Refused::Evidence(message).into()
     } else {

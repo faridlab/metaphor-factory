@@ -123,6 +123,8 @@ pub struct RunAudit {
     pub dit_publication: Option<PublicationStatus>,
     pub token_usage: Option<TokenUsage>,
     pub cost: Option<Cost>,
+    pub cost_complete: bool,
+    pub without_cost: usize,
     pub remaining_quota: Option<u64>,
 }
 
@@ -455,18 +457,38 @@ pub struct UsageReport {
     pub cost: Option<Cost>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Serialize)]
 pub struct UsageTotal {
     pub key: Option<String>,
     pub attempts: usize,
     pub reporting_attempts: usize,
     pub token_usage: Option<TokenUsage>,
     pub cost: Option<Cost>,
+    pub cost_complete: bool,
+    pub without_cost: usize,
+}
+
+impl Default for UsageTotal {
+    fn default() -> Self {
+        Self {
+            key: None,
+            attempts: 0,
+            reporting_attempts: 0,
+            token_usage: None,
+            cost: None,
+            cost_complete: true,
+            without_cost: 0,
+        }
+    }
 }
 
 impl UsageTotal {
     fn add(&mut self, usage: Option<&UsageReport>) {
         self.attempts += 1;
+        if usage.is_none_or(|report| report.cost.is_none()) {
+            self.cost_complete = false;
+            self.without_cost += 1;
+        }
         let Some(usage) = usage else { return };
         self.reporting_attempts += 1;
         // Cache reads and reasoning are subsets of the input and output totals.
@@ -552,10 +574,14 @@ impl RunAudit {
         self.attempts = read_attempts(db, self.run.id, version)?;
         let mut total = UsageTotal::default();
         for attempt in &self.attempts {
-            total.add(attempt.usage.as_ref());
+            if attempt.status != "not_started" {
+                total.add(attempt.usage.as_ref());
+            }
         }
         self.token_usage = total.token_usage;
         self.cost = total.cost;
+        self.cost_complete = total.cost_complete;
+        self.without_cost = total.without_cost;
         Ok(())
     }
 
@@ -1061,6 +1087,8 @@ impl Store {
             dit_publication: None,
             token_usage: None,
             cost: None,
+            cost_complete: true,
+            without_cost: 0,
             remaining_quota: None,
         };
         if version >= 2 {

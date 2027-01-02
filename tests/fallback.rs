@@ -22,7 +22,7 @@ fn codex_reconnects_follow_the_stream_until_success_or_failure() -> Result<()> {
         ("sign-in-hidden", Some(SignedOut)),
         ("rate-limit-hidden", None),
     ] {
-        let mut adapter = writer.install();
+        let mut adapter = writer.install(&metaphor_factory::spaces::Account::default());
         let path = format!("tests/fixtures/provider-events/codex-reconnect/{name}.jsonl");
         for line in std::fs::read_to_string(path)?.lines() {
             match adapter.decode(line)? {
@@ -53,7 +53,8 @@ fn codex_reconnects_follow_the_stream_until_success_or_failure() -> Result<()> {
 #[test]
 fn the_event_after_a_reconnect_notice_decides_the_outcome() -> Result<()> {
     let registry = Registry::default();
-    let mut adapter = registry.default_pair()?[0].install();
+    let mut adapter =
+        registry.default_pair()?[0].install(&metaphor_factory::spaces::Account::default());
     let detail = "unexpected status 404 Not Found, url: ws://example.invalid/socket";
     let notice = json!({"type":"error","message":format!("Reconnecting... 1/5 ({detail})")});
     for (event, expected) in [
@@ -100,7 +101,7 @@ fn only_terminal_failures_identify_a_service_outage() -> Result<()> {
         let entry = if name == "codex" { writer } else { reader };
         let mut terminal = 0;
         for line in std::fs::read_to_string(&path)?.lines() {
-            let mut adapter = entry.install();
+            let mut adapter = entry.install(&metaphor_factory::spaces::Account::default());
             let event: Value = serde_json::from_str(line)?;
             adapter.decode(line)?;
             let failed = matches!(
@@ -128,7 +129,7 @@ fn messages_and_tool_results_cannot_trigger_a_switch() -> Result<()> {
         json!({"type":"user","message":{"content":[{"type":"tool_result","content":text}]}}),
     ] {
         for entry in [writer, reader] {
-            let mut adapter = entry.install();
+            let mut adapter = entry.install(&metaphor_factory::spaces::Account::default());
             adapter.decode(&event.to_string())?;
             assert_eq!(adapter.outage(), None);
         }
@@ -140,11 +141,11 @@ fn messages_and_tool_results_cannot_trigger_a_switch() -> Result<()> {
         "Reconnecting... x/5 (unexpected status 503 failure)",
         "Reconnecting... 2/5 (Reconnecting... 1/5 (unexpected status 503 failure))",
     ] {
-        let mut adapter = writer.install();
+        let mut adapter = writer.install(&metaphor_factory::spaces::Account::default());
         adapter.decode(&json!({"type":"error","message":message}).to_string())?;
         assert_eq!(adapter.outage(), Some(Outage::Other));
     }
-    let mut adapter = reader.install();
+    let mut adapter = reader.install(&metaphor_factory::spaces::Account::default());
     adapter.decode(r#"{"type":"result","is_error":true,"result":"I refuse"}"#)?;
     assert_eq!(adapter.outage(), Some(Outage::Other));
     Ok(())
@@ -220,7 +221,8 @@ fn fallback_requires_plain_roles_and_cannot_be_nested_in_routing() -> Result<()>
 #[test]
 fn only_the_last_rejected_reset_in_this_call_counts() -> Result<()> {
     let registry = Registry::default();
-    let mut reader = registry.default_pair()?[1].install();
+    let mut reader =
+        registry.default_pair()?[1].install(&metaphor_factory::spaces::Account::default());
     let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?

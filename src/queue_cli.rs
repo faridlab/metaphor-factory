@@ -195,13 +195,14 @@ impl SharedRequest {
             .transpose()
     }
 
-    fn open(&self, name: &str, run: RunId) -> Result<SharedTracker, DitError> {
-        SharedTracker::open(
+    fn open(&self, store: &Store, name: &str, run: RunId) -> anyhow::Result<SharedTracker> {
+        Ok(SharedTracker::open(
+            metaphor_factory::spaces::Account::for_run(store, run)?,
             self.config.clone(),
             name.to_owned(),
             self.actor.clone(),
             run,
-        )
+        )?)
     }
 }
 
@@ -538,7 +539,7 @@ pub(crate) fn resume(
         let shared = request
             .shared
             .as_ref()
-            .map(|s| s.open(name, id))
+            .map(|s| s.open(&store, name, id))
             .transpose()?;
         let tracker = shared
             .as_ref()
@@ -1003,7 +1004,7 @@ fn dispatch(
     let shared = request
         .shared
         .as_ref()
-        .map(|request| request.open(record.task.tracker(), id))
+        .map(|request| request.open(store, record.task.tracker(), id))
         .transpose()?;
     let tracker = shared
         .as_ref()
@@ -1252,7 +1253,7 @@ pub(crate) fn approval_target(store: &Store, id: RunId) -> anyhow::Result<Option
         "the registered DIT workspace differs from the queued checkout"
     );
     let target = match request.shared {
-        Some(shared) => ApprovalTarget::Shared(shared.open(record.task.tracker(), id)?),
+        Some(shared) => ApprovalTarget::Shared(shared.open(store, record.task.tracker(), id)?),
         None => ApprovalTarget::Local(request.tracker_path),
     };
     Ok(Some(target))

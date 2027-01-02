@@ -116,8 +116,11 @@ fn hostile_task_requires_confinement_before_claim_or_probe() -> Result<()> {
 fn other_checkout_is_probed_and_memories_are_filtered() -> Result<()> {
     let case = hostile(true)?;
     let root = case.fixture.root.path();
+    fs::create_dir(root.join("fake-home"))?;
     register(&case, false)?;
     register(&case, true)?;
+    case.fixture
+        .cli(&["space", "sign-in", "a/source", "--machine"], None)?;
     let execute = || -> Result<_> {
         Ok(case
             .fixture

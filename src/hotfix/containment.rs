@@ -275,9 +275,14 @@ impl Controls<'_> {
             serde_json::from_value(fix.document()?["integration"].clone())?;
         complete(&fix.source)?;
         let tip = if manual.is_none() || policy.mode == Mode::LocalBranch {
-            git_steps::target(&fix.source, &policy, fix.run)?
-                .as_str()
-                .to_owned()
+            git_steps::target(
+                &fix.source,
+                &policy,
+                fix.run,
+                &crate::spaces::Account::for_run(store, fix.run)?,
+            )?
+            .as_str()
+            .to_owned()
         } else {
             fix.main["tip"]
                 .as_str()

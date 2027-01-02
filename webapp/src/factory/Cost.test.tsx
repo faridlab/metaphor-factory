@@ -14,11 +14,11 @@ import type { Period, Spend, Sum } from "./spend.types";
 const spend = fixture.data as unknown as Spend;
 const { today, month } = spend.periods;
 
-function open(body: unknown, inbox: unknown = decisions, at = "/app/cost") {
+function open(body: unknown, inbox: unknown = decisions, at = "/app/cost", status = 200) {
   const answers = { spend: body, decisions: inbox };
   const fetch = vi.fn(async (address: string | URL | Request) => {
     const found = String(address).endsWith("/spend") ? answers.spend : answers.decisions;
-    return new Response(JSON.stringify(found));
+    return new Response(JSON.stringify(found), { status });
   });
   vi.stubGlobal("fetch", fetch);
   setUpShell();
@@ -276,5 +276,17 @@ describe("the example spend", () => {
       expect(row?.title ?? run.title).toBe(run.title);
       if ("cost" in run) expect(row?.cost).toEqual(run.cost);
     }
+  });
+
+  it("says calmly that this version does not send the page yet, when the service answers 404", async () => {
+    open(
+      { version: 1, error: { code: "not_found", message: "There is no such address." } },
+      decisions,
+      "/app/cost",
+      404,
+    );
+    expect(await screen.findByText("Not available in this version yet")).toBeTruthy();
+    expect(screen.queryByText("This was deleted or never existed")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

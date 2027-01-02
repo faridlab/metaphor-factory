@@ -1,3 +1,5 @@
+mod requirement;
+pub(crate) use super::requirement::tests::{NoPrompt, blocked, refused};
 mod run_providers;
 
 use super::*;
@@ -11,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-const PUBLIC: &str = "043aec24a865d71e39a71858a4afaa8f216bff43ae1b24324c82e23b2a4e096b1b668399146c28c5666009f47a1767820b4c7afb09bbcd5bc0dfc9feb755820e22";
+pub(super) const PUBLIC: &str = "043aec24a865d71e39a71858a4afaa8f216bff43ae1b24324c82e23b2a4e096b1b668399146c28c5666009f47a1767820b4c7afb09bbcd5bc0dfc9feb755820e22";
 const RAW: &str = "0dda055974c562cffe9319a8ec45e20e9a9e2b2e5611e71ad199944d8371b87ed6f32cefc763dcf49baa3612ce4dda66d75bd68c04ba0058e6cd153219d83894";
 
 #[test]
@@ -381,7 +383,7 @@ fn facts_are_read_again_after_the_prompt_without_holding_a_writer() -> Result<()
     case.empty()
 }
 
-fn script(path: &Path, body: &str) -> Result<()> {
+pub(super) fn script(path: &Path, body: &str) -> Result<()> {
     fs::write(path, format!("#!/bin/sh\n/bin/cat >/dev/null\n{body}\n"))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())

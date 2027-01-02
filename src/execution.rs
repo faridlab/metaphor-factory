@@ -9,6 +9,7 @@ use metaphor_factory::{
     provider::Adapter,
     registry::Entry,
     run::RunId,
+    spaces::Account,
     store::Store,
     workflow::{self, Inputs, Policy, ReviewReady},
 };
@@ -180,19 +181,10 @@ impl<'a> Prepared<'a> {
         )
     }
 
-    pub(crate) fn execute(
-        mut self,
-        store: &Store,
-        id: RunId,
-        cancel: &AtomicBool,
-        queued_tracker: Option<&Tracker<'_>>,
-        resume: Option<bool>,
-    ) -> anyhow::Result<ReviewReady> {
-        let record = store.run(id)?;
-        self.guard(store, record.task.tracker())?;
+    fn bind_execution(&mut self, store: &Store, direct: bool) -> anyhow::Result<()> {
         let checksum = digest_hex(&self.policy_digest);
         crate::history_cli::observe(store, self.config, &self.spec.target, &checksum)?;
-        let request = if queued_tracker.is_none() {
+        let request = if direct {
             let mut request = serde_json::to_value(self.spec)?;
             request["task"] = serde_json::to_value(std::path::absolute(&self.spec.task)?)?;
             request["policy"] = serde_json::to_value(std::path::absolute(&self.spec.policy)?)?;
@@ -205,6 +197,20 @@ impl<'a> Prepared<'a> {
         }
         let fingerprint = self.fingerprint()?;
         self.policy.bind_execution(request, fingerprint);
+        Ok(())
+    }
+
+    pub(crate) fn execute(
+        mut self,
+        store: &Store,
+        id: RunId,
+        cancel: &AtomicBool,
+        queued_tracker: Option<&Tracker<'_>>,
+        resume: Option<bool>,
+    ) -> anyhow::Result<ReviewReady> {
+        let record = store.run(id)?;
+        self.guard(store, record.task.tracker())?;
+        self.bind_execution(store, queued_tracker.is_none())?;
         // A repeated execute must not probe a provider while waiting for an answer.
         if matches!(
             record.status,
@@ -225,12 +231,15 @@ impl<'a> Prepared<'a> {
         if self.policy.requires_container() && self.config.unattended_worker.is_none() {
             return Err(IsolationError::Required.into());
         }
+        let account = Account::for_root(store, &self.selected.project_root)?;
+        self.policy.bind_account(&account)?;
         let mut mode = resume;
         loop {
             let pair = self
                 .policy
                 .select_providers(store, id, &self.config.providers)?
                 .unwrap_or(self.providers);
+            account.check_pair(pair, self.config.unattended_worker.is_some(), cancel)?;
             if mode.is_none() || !self.policy.has_fallback() {
                 match self.inputs(id, None, None).available(store, pair, cancel) {
                     Ok(true) => (),
@@ -254,7 +263,14 @@ impl<'a> Prepared<'a> {
                     &self.config.checker(cancel),
                 )?;
             }
-            match self.dispatch(store, &record, cancel, queued_tracker, mode, pair) {
+            match self.dispatch(
+                store,
+                &record,
+                cancel,
+                queued_tracker,
+                mode,
+                (pair, &account),
+            ) {
                 Ok(Some(ready)) => return Ok(ready),
                 Ok(None) => (),
                 Err(error)
@@ -291,7 +307,7 @@ impl<'a> Prepared<'a> {
         cancel: &AtomicBool,
         queued_tracker: Option<&Tracker<'_>>,
         resume: Option<bool>,
-        pair: [&Entry; 2],
+        (pair, account): ([&Entry; 2], &Account),
     ) -> anyhow::Result<Option<ReviewReady>> {
         let id = record.id;
         let worker = self
@@ -327,7 +343,7 @@ impl<'a> Prepared<'a> {
         // The sandbox probe starts Codex. Defer it until required criteria
         // and instruction checks have run under the claim.
         let [mut implementation, mut reviewer] =
-            pair.map(|entry| entry.install_for_run(worker.as_ref()));
+            pair.map(|entry| entry.install_for_run(account, worker.as_ref()));
         implementation.probe_root(&self.selected.project_root);
         if resume.is_none()
             && worker.is_some()
@@ -404,7 +420,11 @@ impl<'a> Prepared<'a> {
     }
 }
 
-pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::Result<()> {
+pub(crate) fn check_providers(
+    bytes: &[u8],
+    path: &std::path::Path,
+    space: Option<&str>,
+) -> anyhow::Result<()> {
     let mut config = path.try_exists()?.then(|| Config::load(path)).transpose()?;
     let defaults = metaphor_factory::registry::Registry::default();
     let mut policy = Policy::decode_scoped(
@@ -436,6 +456,21 @@ pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::R
             entry.check_requirements(cfg.unattended_worker.is_some(), &cfg.provider_limits)?;
         }
     }
+    let account = if let Some(key) = space {
+        let cfg = config
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing registry"))?;
+        Account::for_space(&Store::open_for_read(&cfg.database_path())?, key)?
+    } else {
+        Account::default()
+    };
+    account.check_pair(
+        entries,
+        config
+            .as_ref()
+            .is_some_and(|cfg| cfg.unattended_worker.is_some()),
+        &cancel,
+    )?;
     let worker = if policy.requires_container() || generic {
         config
             .as_ref()
@@ -446,7 +481,7 @@ pub(crate) fn check_providers(bytes: &[u8], path: &std::path::Path) -> anyhow::R
         None
     };
     let [mut implementation, mut reviewer] =
-        entries.map(|entry| entry.install_for_run(worker.as_ref()));
+        entries.map(|entry| entry.install_for_run(&account, worker.as_ref()));
     let result = policy.check_providers_with_worker(
         &mut implementation,
         &mut reviewer,

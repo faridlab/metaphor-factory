@@ -24,7 +24,7 @@ fn providers(registry: &Registry, policy: &ProviderPolicy, report: bool) -> Resu
             let entry = registry.lookup(&selection.provider)?;
             ensure!(
                 !entry.unknown_isolation(),
-                "providers.{role} {} needs verified CLI isolation to protect other workspaces",
+                "providers.{role} {} needs verified CLI isolation to protect other spaces",
                 entry.id
             );
             ensure!(

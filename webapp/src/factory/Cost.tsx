@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { CountTabs } from "@/components/desk/CountTabs";
-import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
 import { Page } from "@/components/page/Page";
@@ -14,9 +13,10 @@ import { readFactory } from "./api";
 import {
   costNote,
   dollars,
-  EVERY,
   MayDoAloneLink,
   NOT_KNOWN,
+  PageLoadError,
+  pageEvery,
   RunLink,
   runLabel,
   runNumbers,
@@ -527,7 +527,7 @@ export function Cost() {
   const { data, error, refetch } = useQuery({
     queryKey: ["factory", "spend"],
     queryFn: ({ signal }) => readFactory<Spend>("spend", signal),
-    refetchInterval: EVERY,
+    refetchInterval: pageEvery,
   });
   const spend = data?.data;
   return (
@@ -538,7 +538,7 @@ export function Cost() {
         </Callout>
       ) : null}
       {error && !data ? (
-        <LoadError error={error} what="spend" onRetry={() => void refetch()} />
+        <PageLoadError error={error} what="spend" onRetry={() => void refetch()} />
       ) : null}
       {!data && !error ? <CardSkeleton label="Reading what was spent" /> : null}
       {spend ? (

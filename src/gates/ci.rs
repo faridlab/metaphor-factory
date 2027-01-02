@@ -14,6 +14,8 @@ mod github;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(skip)]
+    pub(crate) account: crate::spaces::Account,
     provider: String,
     repository: String,
     pub(super) workflow: String,
@@ -255,7 +257,7 @@ impl Policy {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default(),
         );
-        let mut client = client::Client::new(timeout, cancel);
+        let mut client = client::Client::new(timeout, cancel, &self.account);
         let mut receipt = self.receipt(revision, self.hash(root, revision)?);
         let (mut state, mut failure, mut message) = if receipt.workflow_sha256.as_ref()
             == Some(&self.workflow_sha256)

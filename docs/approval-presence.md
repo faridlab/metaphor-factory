@@ -49,6 +49,151 @@ For stronger protection have an administrator install the verified public file u
 directory, readable by the operator. Keep the private key file separate. Protect the configuration
 and binaries as well.
 
+## Put the requirement out of reach of your account
+
+A program running as you can remove `approval` from your configuration. Without the
+requirement file, that lets it record unsigned approvals. An administrator can set
+a minimum on this machine that applies even when the section disappears or a
+different configuration is selected. **For Touch ID, pin the public enrolment too.**
+Without a pin, a program can point Factory at its own key or replace an account-owned
+enrolment.
+
+Factory looks for one file. On macOS it uses
+`/Library/Application Support/metaphor-factory/approval-requirement.json`.
+The real folders avoid the symbolic link at `/etc`. Keep the public enrolment beside
+the requirement. The minimal Codex sandbox on the tested Mac could read files under
+`/private/etc` but could not read the file in Application Support. Factory checks that
+the sandbox cannot read approval files and holds the run if it can. On Linux and
+other Unix systems the usual system configuration directory gives the fixed path
+`/etc/metaphor-factory/approval-requirement.json`. Neither a command option nor an
+environment variable selects the file.
+
+Use a JSON object with `version` 1 and `presence` set to `touch-id` or `terminal`.
+The optional `enrolment` is an absolute path. No other fields are accepted. A terminal
+minimum also allows a Touch ID configuration. A Touch ID minimum rules out terminal
+proofs. Both require an `approval` section and reject unsigned approvals. With a pin,
+the configured enrolment must resolve to that path.
+
+Factory checks the file and every folder back to `/`. They must belong to root and
+neither group nor others may write them. Use ordinary path components with no links,
+`.` or `..`. Each file must be regular, readable and have one hard link. The limits
+are 64 KiB for the requirement and 1 MiB for a pinned enrolment. On macOS an access
+control list (ACL) can grant write access even on a read-only file. At configuration
+load, Factory rejects every ACL entry except a clear denial. It checks the names and
+compares them with the opened files. Later reads repeat the file and folder checks
+without listing ACLs again. Inspect the entry lines even if the mode ends in `@` instead of
+`+`. On Linux, by design of POSIX ACLs, the group mode bits include the ACL mask.
+The check rejects a mask that permits writing.
+
+Only a missing requirement file or missing folder on the way to it leaves the old
+behaviour in place. The owner and mode of the folders count only when the file exists. A bad or unreadable requirement, an unsafe path, a missing or
+bad pinned file, or weaker settings block both new approvals and use of saved ones.
+This applies to run and console approval, integration (including moved targets),
+publishing approval and pull request evidence, completing tracker issues and retrying
+those updates, starting the next slice, counting evidence for rewrite removal,
+accepting a solution origin, approving and integrating change sets, approving and
+verifying releases, deployment approval and start, manual way back and settlement,
+standing recovery rules, individual incident recovery and production hotfixes.
+Production incident recovery and production hotfixes still require Touch ID.
+You can still inspect state, run `stop --all`, cancel work and withdraw a recovery rule.
+
+Fix the requirement before running `deploy start` again, even after an interruption,
+or starting a new practice run with `deploy practise`. While blocked, `deploy show`
+and `deploy practise` can still reconcile a pending deployment without changing the
+stack. A change to the requirement does not interrupt an automatic way back inside
+a test deployment that is already running.
+
+### Install on macOS
+
+Enrol first as described above. Save the fingerprint separately. Work from the
+operator configuration directory outside Git. Check the entire public file, including
+all old keys. Keep `key_file` private and in its original location. Check the existing
+folders first, including the destination if it already exists. Stop if you see a link, an unexpected owner, a writable group or
+other permission, or a granting ACL. Never change permissions on shared system
+folders to make a check pass. Only an administrator runs the installation commands.
+Factory never writes the requirement or asks for administrator rights.
+
+```sh
+dir='/Library/Application Support/metaphor-factory'
+/bin/ls -lde / /Library '/Library/Application Support'
+sudo install -d -o root -g wheel -m 0755 "$dir"
+/bin/ls -lde "$dir"
+sudo install -o root -g wheel -m 0644 approval-files/keys.json "$dir/keys.json"
+sudo -k
+```
+
+Change `approval.enrolment` in the operator configuration to
+`/Library/Application Support/metaphor-factory/keys.json`. Keep `approval.presence`
+set to `touch-id`. Now install the requirement.
+
+```sh
+cat > approval-files/approval-requirement.json <<'JSON'
+{"version":1,"presence":"touch-id","enrolment":"/Library/Application Support/metaphor-factory/keys.json"}
+JSON
+sudo install -o root -g wheel -m 0644 approval-files/approval-requirement.json "$dir/approval-requirement.json"
+sudo -k
+/bin/ls -lde / /Library '/Library/Application Support' "$dir" "$dir/keys.json" "$dir/approval-requirement.json"
+cat "$dir/approval-requirement.json" "$dir/keys.json"
+metaphor-factory approval status
+```
+
+### Install on Linux
+
+Linux has no Touch ID, so a pin adds little for terminal confirmation. If the Codex
+sandbox can read an enrolment under `/etc`, Factory will hold every Codex run
+(access was observed under `/private/etc` on macOS and is untested on Linux).
+
+Set `approval.presence` to `terminal` and keep `approval.enrolment` in your private
+`approval-files` directory. Install only the requirement.
+
+```sh
+dir=/etc/metaphor-factory
+ls -ld / /etc
+sudo install -d -o root -g root -m 0755 "$dir"
+ls -ld "$dir"
+cat > approval-files/approval-requirement.json <<'JSON'
+{"version":1,"presence":"terminal"}
+JSON
+sudo install -o root -g root -m 0644 approval-files/approval-requirement.json "$dir/approval-requirement.json"
+sudo -k
+ls -ld / /etc "$dir" "$dir/approval-requirement.json"
+cat "$dir/approval-requirement.json"
+metaphor-factory approval status
+```
+
+### Check the installed files and maintain the keys
+
+**After copying**, compare the installed requirement with the intended settings and
+every installed public entry with your trusted record. Compare each enrolled
+fingerprint from `approval status` with the fingerprint saved at enrolment. A program
+could have changed the draft before the copy. Comparing only with that draft can
+miss a substitution. Check the files again after every replacement.
+
+Look for `administrator_requirement` with the expected path, presence and enrolment,
+`satisfied` true and `problem` null. Status can succeed and report a problem. While
+the requirement has a problem, the hardware results (`secure_enclave` and `biometry`)
+and each stored key's `enrolled` field are null. The ordinary `requirement` field
+shows your configured method or null if the section is missing. With no system
+file the administrator field is absent. **Restart running watchers, workers and
+consoles** after installation, changes or removal. They read the requirement when
+they start.
+
+To add a Touch ID key, choose a new `key_file`, leave the pin in place and run
+`metaphor-factory approval enrol`. A missing pin must be restored first. Copy the
+installed public file to a private draft, append the printed `entry` last and have
+the administrator check and reinstall the public file with the command above.
+Run `sudo -k`, inspect the installed contents and permissions, and check the old
+and new fingerprints again. Factory leaves the pinned file untouched.
+
+To remove the minimum, set `dir` as above for your platform and have the administrator
+remove only the requirement. Keep the public keys to verify earlier signatures.
+
+```sh
+sudo rm "$dir/approval-requirement.json"
+sudo -k
+metaphor-factory approval status
+```
+
 ## Approve and check
 
 Review the patch, evidence, accepted findings and skipped gates. Use the usual `run approve` or
@@ -135,7 +280,7 @@ This table assumes `approval.presence` is `touch-id`. In terminal mode the same
 confirmations record unsigned statements. Production hotfixes and production
 incident recovery always require Touch ID. For `deploy approve`, `back` and
 `settle`, touch once or type the requested digest once in terminal mode.
-Without approval settings, these commands retain their typed confirmations.
+Without approval settings or a system requirement, these commands retain their typed confirmations.
 Production `deploy start` still asks for the release digest. A command without a signature may still require a terminal.
 
 | Operation | Signed |
@@ -177,7 +322,7 @@ Touch ID accepts only Touch ID. Both refuse unsigned approvals.
 ## Upgrade and recover
 
 Back up the database before upgrading. The first write upgrades it to schema 45. Existing approvals
-have no proof and appear as `unsigned`. Without an `approval` object, the original approval commands,
+have no proof and appear as `unsigned`. Without an `approval` object or system requirement, the original approval commands,
 JSON and tracker comment format continue to work. An unsigned tracker comment has no method or
 fingerprint. Enabling a requirement means repeating any unsigned approval still needed for delivery.
 A stored signature always needs its enrolment. Removing the configuration cannot make that signature
@@ -196,13 +341,24 @@ enrolment command overwrites an existing file.
 current `administrator` level from file and directory ownership and permissions at the time of
 the check. The audit shows the protection level recorded with each proof.
 
-This does not protect against a machine administrator. A program running as the operator can edit
-the local database, which is why Factory checks proofs again when using them. It can replace Factory
-or its helper, change the configuration to allow new unsigned approvals, or substitute an
-account-protected enrolment. The fingerprint in proofs and tracker comments makes a key change
-visible. An administrator-protected enrolment prevents the account from replacing that file.
-Replacing the helper alone cannot produce a valid signature for an existing trusted key without
-using that key. Deleting the private file stops new signatures and forges nothing.
+Without an administrator requirement, the account can change the configuration
+to allow unsigned approvals. A protected minimum closes that route in a trusted
+Factory installation. The account can usually write to the program folder and
+replace Factory or its helper. This protection cannot defend against changed
+programs, a changed database, commands that deliver outside Factory, or a program
+running as administrator or using a still valid sudo session. Replacing the helper
+alone cannot sign with an existing trusted key without using it. Deleting the
+private file stops new signatures and forges nothing.
+
+Keep the parent folders protected even when the requirement is absent. If a program
+can hide the file by changing a folder above it, Factory may see no requirement.
+On Linux a program can launch Factory in its own mount namespace with a different
+view of the files. A later check outside that namespace still refuses an unsigned
+approval under the installed requirement. The Linux mode check does not cover
+NFSv4 ACLs.
+
+If you develop Factory on a machine with a requirement, tests that launch the
+real program see it too. Unsigned approvals in those tests will be refused.
 
 Another program can start its own prompt with any reason text. A program can also imitate a terminal,
 so terminal mode stops only plain scripts and mistakes. The verified Codex sandbox checks access to

@@ -368,6 +368,7 @@ Use [change sets](docs/change-sets.md) to test and approve related revisions acr
 To [recheck an approval against a moving target](docs/moved-target.md), add
 `"target_moved": {}` to `integration` and approve without `--complete-issue`.
 Only push mode with an explicit `"merge": true` can advance the target.
+Optional [shared file rules](docs/moved-target.md#shared-files) rebuild lock files, generated files and export lists, and check migration numbers before replay.
 
 With the default policy in pull request mode, approve the run without `--complete-issue`. Factory records the
 approval in DIT and keeps the issue in review. In the other modes without rechecking, no later step can
@@ -508,7 +509,7 @@ Ctrl-C or a Factory safety stop ends the session. Restart the command for a fres
 
 After sign-in, append `app/` to the dashboard address to open the embedded app. The same session protects
 the [read-only JSON addresses](docs/console-data.md) under `api/v1/`. Without a server, use
-`console data decisions`, `console data now`, `console data work [--project NAME]` or `console data run ID`.
+`console data decisions`, `console data now`, `console data work [--project NAME] [--only waiting_on_you|held]` or `console data run ID`.
 
 ```sh
 metaphor-factory console

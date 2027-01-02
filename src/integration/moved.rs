@@ -22,6 +22,7 @@ use crate::{
 
 pub(crate) mod git_steps;
 mod history;
+mod shared;
 #[cfg(test)]
 mod tests;
 pub(crate) use history::audit;
@@ -31,6 +32,8 @@ pub(crate) use history::audit;
 pub struct TargetMoved {
     #[serde(default)]
     merge: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared: Vec<shared::Rule>,
 }
 
 impl TargetMoved {
@@ -48,7 +51,7 @@ impl TargetMoved {
                 "target_moved cannot use a CI gate because CI requires publication first".into(),
             ));
         }
-        Ok(())
+        shared::validate(&self.shared).map_err(|error| IntegrationError::Recheck(error.to_string()))
     }
 }
 
@@ -117,7 +120,8 @@ impl Store {
         }
         let _lease = if let Some(step) = options.change_set {
             let lease = git_steps::lock(&approved.worktree).map_err(retry)?;
-            let tip = git_steps::target(&approved.worktree, policy, run).map_err(retry)?;
+            let tip = git_steps::target(&approved.worktree, policy, run, &approved.account)
+                .map_err(retry)?;
             step.check_tip(&approved.worktree, &tip).map_err(retry)?;
             Some(lease)
         } else {
@@ -156,7 +160,8 @@ impl Store {
         let base = inputs["base revision"]
             .as_str()
             .context("missing review base")?;
-        let policy = load(source, base, inputs.get("route"))?;
+        let mut policy = load(source, base, inputs.get("route"))?;
+        policy.bind_account(&crate::spaces::Account::for_run(self, run)?)?;
         ensure!(
             inputs["scenario digest"] == json!(policy.scenario_digest())
                 && inputs["worker image"] == json!(worker.map(WorkerConfig::image_digest))
@@ -207,7 +212,7 @@ struct Turn<'a> {
     options: Options<'a>,
 }
 
-fn retry(error: anyhow::Error) -> IntegrationError {
+pub(super) fn retry(error: anyhow::Error) -> IntegrationError {
     let mut message = format!("{error:#}");
     if !message.contains("repeat run integrate") && !message.contains("integrate it first") {
         message.push_str("; resolve this and repeat run integrate");
@@ -337,7 +342,7 @@ impl Turn<'_> {
         }
         self.verify_shared(approved)?;
         let root = &approved.worktree;
-        let tip = git_steps::target(root, self.policy, self.run)?;
+        let tip = git_steps::target(root, self.policy, self.run, &approved.account)?;
         if let Some(step) = self.options.change_set {
             step.check_tip(root, &tip)?;
         }
@@ -425,12 +430,17 @@ impl Turn<'_> {
         if self.policy.mode == Mode::LocalBranch {
             return Ok(false);
         }
-        let url = self.policy.destination(&approved.worktree)?;
-        Ok(!crate::git::text(
-            &approved.worktree,
-            &["ls-remote", "--refs", "--", url, &reference],
-        )?
-        .is_empty())
+        let url = self
+            .policy
+            .destination(&approved.worktree, &approved.account)?;
+        Ok(!approved
+            .account
+            .remote_text(
+                &approved.worktree,
+                url,
+                &["ls-remote", "--refs", "--", url, &reference],
+            )?
+            .is_empty())
     }
 
     fn compare(&self, approved: &ApprovedRun, tip: Revision) -> Result<Decision> {
@@ -512,6 +522,15 @@ impl Decision {
         } else if !git_steps::ancestor(root, base, tip)? {
             self.outcome = "rewritten".into();
         } else {
+            if let Some(settings) = &turn.policy.target_moved
+                && !settings.shared.is_empty()
+                && shared::check(self, turn, approved, &settings.shared, scanner)?
+            {
+                return Ok(());
+            }
+            let base = &self.approved_base;
+            let tip = &self.target_revision;
+            let revision = &self.approved_revision;
             let replay = git_steps::rebase(approved, base, tip, turn.store.state_dir()?, turn.run)?;
             let head = match replay {
                 git_steps::Replay::Conflict(paths) => {
@@ -553,31 +572,50 @@ impl Decision {
                 .prefix("recheck-")
                 .tempdir_in(turn.artifacts)?
                 .keep();
-            let (count, failed) = weekly::recheck(
-                turn.store,
-                turn.document,
-                root,
-                &head,
-                &checks,
-                turn.options.worker,
-            )?;
-            if failed.is_empty() {
-                self.outcome = "kept".into();
-                self.final_revision = Some(head);
-                self.detail = json!({"checks":count});
-            } else {
-                self.outcome = "gates_failed".into();
-                self.detail = json!({"gates":safe_names(&failed,scanner)});
-            }
+            self.recheck(turn, root, head, &checks, scanner)?;
+        }
+        Ok(())
+    }
+
+    fn recheck(
+        &mut self,
+        turn: &Turn<'_>,
+        root: &Path,
+        head: Revision,
+        checks: &Path,
+        scanner: Scanner<'_>,
+    ) -> Result<()> {
+        let (count, failed) = weekly::recheck(
+            turn.store,
+            turn.document,
+            root,
+            &head,
+            checks,
+            turn.options.worker,
+        )?;
+        if failed.is_empty() {
+            self.outcome = "kept".into();
+            self.final_revision = Some(head);
+            self.detail["checks"] = json!(count);
+        } else {
+            self.outcome = "gates_failed".into();
+            self.detail["gates"] = json!(safe_names(&failed, scanner));
         }
         Ok(())
     }
 
     fn proof(self, published_pr: Option<u64>) -> Result<Proof, IntegrationError> {
-        let reason = self.patch_id.map(|id| {
-            let count=&self.detail["checks"];
-            format!("The reviewed patch is unchanged (patch id {id}); {count} checks passed again on the final commit.")
-        });
+        let reason = if self.detail.get("rebuilt").is_some() {
+            Some(format!(
+                "{REBUILT} {} checks passed again on the final commit.",
+                self.detail["checks"]
+            ))
+        } else {
+            self.patch_id.map(|id| {
+                let count = &self.detail["checks"];
+                format!("The reviewed patch is unchanged (patch id {id}); {count} checks passed again on the final commit.")
+            })
+        };
         Ok(Proof {
             approved_revision: self.approved_revision,
             approved_base: self.approved_base,
@@ -694,6 +732,7 @@ impl Proof {
                 || {
                     git_steps::push(
                         &approved.worktree,
+                        &approved.account,
                         policy,
                         &self.target_revision,
                         &self.final_revision,
@@ -731,6 +770,8 @@ fn safe_names(names: &[String], scanner: Scanner<'_>) -> Vec<String> {
         .collect()
 }
 
+const REBUILT: &str = "The patch is the same outside the rebuilt files. In the rebuilt files the same lock entries or lines changed.";
+
 fn held_message(outcome: &str, target: &str, detail: &Value) -> String {
     let (what, key) = match outcome {
         "conflict" => ("Rebase conflict", "files"),
@@ -738,6 +779,7 @@ fn held_message(outcome: &str, target: &str, detail: &Value) -> String {
         "gates_failed" => ("Mandatory checks failed", "gates"),
         _ => ("Target history was rewritten", "files"),
     };
+    let what = detail["reason"].as_str().unwrap_or(what);
     let names = detail[key].as_array().map(|items| {
         items
             .iter()

@@ -581,3 +581,78 @@ fn old_failed_attempt_or_manual_update_after_release_prevents_any_step() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn administrator_blocks_standing_rules_without_preventing_withdrawal() -> Result<()> {
+    use crate::presence::tests::{blocked, refused};
+    let f = Fixture::new(false, "good")?;
+    let denied = blocked(&f.root)?;
+    let controls = Controls {
+        approval: Some(&denied),
+        ..f.controls()
+    };
+    let db = &f.store.connection;
+    let until: String = db.query_row("SELECT date('now','+2 days')", [], |r| r.get(0))?;
+    let terms = rules::Terms {
+        target: "sample".into(),
+        kind: "test",
+        steps: vec![Step::Restart],
+        configuration: f.deployments["sample"].binding()?,
+        expires: rules::end(db, &until)?,
+    };
+    refused(Subject::Rule(&terms).sign(
+        &denied,
+        &crate::presence::tests::NoPrompt,
+        "owner",
+        clock(db)?,
+        terms.expires,
+    ));
+    refused(rules::allow(
+        &f.store,
+        &controls,
+        "sample",
+        &[Step::Restart],
+        &until,
+        "owner",
+    ));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM recovery_rules", [], |r| r
+            .get::<_, u32>(0))?,
+        0
+    );
+    f.rule(Step::Restart)?;
+    let rule = rules::Rule::load(db, 1)?;
+    assert_eq!(rule.view(&controls, clock(db)?)["applies"], false);
+    rules::withdraw(db, "sample")?;
+    Ok(())
+}
+
+#[test]
+fn administrator_blocks_individual_recovery_before_signing() -> Result<()> {
+    use crate::presence::tests::{NoPrompt, blocked, refused};
+    let f = Fixture::new(true, "good")?;
+    let proposal = f.pass()?;
+    let _lease = LocalLease::open(&f.root.join("watch.lock"))?;
+    let denied = blocked(&f.root)?;
+    let controls = Controls {
+        approval: Some(&denied),
+        ..f.controls()
+    };
+    refused(approval::approve_with(
+        &f.store,
+        &controls,
+        1,
+        &proposal.digest,
+        "owner",
+        &NoPrompt,
+    ));
+    assert_eq!(
+        f.store
+            .connection
+            .query_row("SELECT count(approval) FROM recoveries", [], |r| r
+                .get::<_, u32>(0))?,
+        0
+    );
+    assert!(!f.root.join("restarted").exists());
+    Ok(())
+}
