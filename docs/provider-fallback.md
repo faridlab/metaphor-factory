@@ -47,12 +47,14 @@ Factory tries the existing retries first. It recognizes the following reasons.
 | --- | --- |
 | `not_installed` | The probe could not find the executable. Other I/O errors do not qualify. |
 | `signed_out` | The probe reports unavailable authentication, the synthetic compatibility check reports a required sign-in, or a failed call reports HTTP 401. Claude also reports `no_credential` in its failed result. |
-| `unavailable` | A failed call reports HTTP 500–599. Claude also reports `connection_failed`. Codex can report exactly `Selected model is at capacity. Please try a different model.` |
+| `unavailable` | A failed call reports HTTP 500–599. Claude also reports `connection_failed`. Codex can lose its connection or report exactly `Selected model is at capacity. Please try a different model.` |
 | `rate_limited` | A failed result reports 429, Codex reports a recognized usage or rate limit, a generic adapter reports a rate limit, or the selected adapter already has an active pause. The wait rule below applies. |
 
-Claude must report an error in the final result. Assistant text and retry notices do not establish an outage. Codex must emit a top-level error or failed turn. Factory recognizes the leading status in `unexpected status NNN `, the 429 retry-limit message, `You’ve hit your usage limit.` and `rate limit exceeded: `. It can remove one exact `Reconnecting... N/M (...)` wrapper. Unrecognized messages from other CLI versions remain unknown failures. Model text, tool output, repository contents and stderr from role attempts cannot authorize a switch.
+Claude must report an error in the final result. Assistant text and retry notices do not establish an outage. For Codex errors and failed turns, Factory recognizes the leading status in `unexpected status NNN `, the 429 retry-limit message, `You’ve hit your usage limit.` and `rate limit exceeded: `. It can remove one exact `Reconnecting... N/M (...)` wrapper. Unrecognized messages from other CLI versions remain unknown failures. Model text, tool output, repository contents and stderr from role attempts cannot authorize a switch.
 
-A Codex login probe can report an unknown status even with an environment key. With fallback enabled, a probe that does not confirm sign-in forces a fresh synthetic check. A missing network can leave Codex reconnecting until timeout. Timeouts never qualify.
+Factory lets Codex reconnect during a compatibility check, implementation or review. If Codex repeats the last recognized reconnect cause as its final error or exits while still reconnecting, Factory treats the service as unavailable. Progress or activity clears the reconnect state. A different final error is judged on its own. Waiting for the network until the timeout never triggers a switch.
+
+A Codex login probe can report an unknown status even with an environment key. With fallback enabled, an unknown status forces a fresh synthetic check.
 
 ### Rate limits
 
@@ -71,6 +73,8 @@ A refusal, HTTP 400 or 403, a forbidden operation, a tool or sandbox violation, 
 ## Inspect and resume
 
 Use `metaphor-factory run audit "$RUN"` to inspect `provider_switches`. Each row names the role, old and new IDs, reason, known wait, starting revision, failed attempt when present, first substitute attempt and time. A probe can fail before an attempt exists. The first role attempt adds a `substitute_started` event in the console. Factory prints each change on standard error and includes it in the pull request. The handoff names the active pair.
+
+`console show` and `console approve` list each switch with the role, both provider IDs and the reason so you can check who did the work before confirming. The [signed approval](approval-presence.md) still covers the run, attempt, tested revision and policy, with provider identities recorded separately in the audit.
 
 The substitute receives fresh context at the last checkpointed commit, or the approved base before the first commit. A reviewer change keeps the implemented revision. Factory preserves unfinished tracked and untracked edits under `run-<id>-held-*/worktree` in the state directory. **Review these archives manually for retention and sensitive content.** Keep useful work before removing any archive.
 

@@ -16,7 +16,9 @@ def log(stage):
     with (root / 'calls').open('a') as output:
         print(name, stage, file=output)
 log(args[0])
-if args[0] == 'sandbox': sys.exit(1)
+if args[0] == 'sandbox':
+    (root / (name + '.sandbox')).write_text(json.dumps(args))
+    sys.exit(1)
 if args == ['--version']:
     version = '2' if mode == 'version' else '1'
     print(version + ' (Claude Code)' if claude else 'codex-cli ' + version)
@@ -37,11 +39,19 @@ if claude:
     emit(type='system',subtype='init',session_id='fixture',tools=[],mcp_servers=[],permissionMode='dontAsk')
 else:
     emit(type='thread.started',thread_id='fixture')
+if (check and mode == 'lost-check') or (not check and mode in ['lost','lost-exit','lost-hang']):
+    detail = 'stream disconnected before completion: error sending request'
+    emit(type='error',message='Reconnecting... 1/5 (' + detail + ')')
+    log('reconnecting')
+    if mode == 'lost-hang': time.sleep(20)
+    if mode != 'lost-exit': emit(type='error',message=detail)
+    sys.exit(1)
 review = dict(summary='checked',findings=[])
 if not check:
-    if mode == 'wait' and (root / 'stop-implement').exists():
+    stop = root / ('stop-implement' if name.endswith('writer') else 'stop-review')
+    if mode == 'wait' and stop.exists():
         (root / 'paused').touch()
-        while (root / 'stop-implement').exists(): time.sleep(.05)
+        while stop.exists(): time.sleep(.05)
         (root / 'exited').touch()
         sys.exit()
     if mode == 'timeout': time.sleep(20)
@@ -184,6 +194,102 @@ impl Case {
         self.fixture.cli(&self.args(false), error)?;
         self.audit()
     }
+}
+
+#[test]
+fn lost_connection_switches_the_writer_unless_the_call_times_out() -> Result<()> {
+    for mode in ["lost", "lost-exit", "lost-check", "lost-hang"] {
+        let mut case = Case::new("writer", "c-reader")?;
+        case.mode("writer", mode)?;
+        if mode == "lost-hang" {
+            case.policy["timeout_seconds"] = json!(1);
+            let audit = case.execute(Some("timeout"))?;
+            assert!(audit.get("provider_switches").is_none());
+            let calls = case.calls()?;
+            assert!(calls.contains("writer reconnecting"));
+            assert!(!calls.contains("next-"));
+        } else {
+            let audit = case.execute(None)?;
+            assert_eq!(audit["run"]["status"], "awaiting_approval");
+            let change = &audit["provider_switches"][0];
+            assert_eq!(change["reason"], "unavailable");
+            assert_eq!(change["to_provider"], "next-writer");
+            let calls = case.calls()?;
+            assert!(calls.contains("next-writer role"));
+            assert_eq!(
+                calls.lines().any(|s| s == "writer role"),
+                mode != "lost-check"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn disconnected_codex_reviewer_is_replaced_on_the_same_commit() -> Result<()> {
+    let mut case = Case::new("c-writer", "reader")?;
+    case.policy["providers"]["allow_same_adapter"] = json!(true);
+    case.mode("reader", "lost")?;
+    let audit = case.execute(None)?;
+    assert_eq!(audit["run"]["status"], "awaiting_approval");
+    let change = &audit["provider_switches"][0];
+    assert_eq!(change["role"], "review");
+    assert_eq!(change["reason"], "unavailable");
+    assert_eq!(change["revision"], audit["review"]["revision"]);
+    assert_eq!(
+        case.calls()?
+            .lines()
+            .filter(|line| line.ends_with(" role"))
+            .collect::<Vec<_>>(),
+        ["c-writer role", "reader role", "c-next-reader role"]
+    );
+    Ok(())
+}
+
+#[test]
+fn console_discloses_the_switch_before_approval() -> Result<()> {
+    let case = Case::new("writer", "c-reader")?;
+    case.mode("writer", "503")?;
+    let audit = case.execute(None)?;
+    let revision = audit["review"]["revision"].as_str().unwrap();
+    let notice = "implement: writer -> next-writer (unavailable)";
+    let f = &case.fixture;
+    let show = f.runner()?.args(["console", "show", "1"]).output()?;
+    assert!(show.status.success());
+    assert!(String::from_utf8(show.stdout)?.lines().any(|s| s == notice));
+    let answer = f.root.path().join("answer");
+    fs::write(&answer, format!("{revision}\n"))?;
+    let approved = f
+        .runner()?
+        .args([
+            "console",
+            "approve",
+            "1",
+            "--revision",
+            revision,
+            "--operator",
+            "owner",
+        ])
+        .stdin(fs::File::open(answer)?)
+        .output()?;
+    assert!(
+        approved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&approved.stderr)
+    );
+    let output = String::from_utf8(approved.stdout)?;
+    let (before, _) = output
+        .split_once("Type the tested revision to confirm")
+        .unwrap();
+    assert!(before.lines().any(|s| s == notice));
+    let audit = case.audit()?;
+    assert_eq!(audit["approvals"][0]["revision"], revision);
+    assert_eq!(audit["approvals"][0]["attempt"], audit["review"]["attempt"]);
+    assert_eq!(audit["provider_switches"][0]["from_provider"], "writer");
+    assert_eq!(audit["provider_switches"][0]["to_provider"], "next-writer");
+    assert_eq!(audit["attempts"][0]["provider"], "writer");
+    assert_eq!(audit["attempts"][1]["provider"], "next-writer");
+    Ok(())
 }
 
 #[test]
@@ -588,9 +694,7 @@ fn cancellation_during_a_call_never_starts_a_substitute() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn sandbox_proof_failure_stops_before_the_first_call() -> Result<()> {
-    let mut case = Case::new("writer", "c-reader")?;
+fn scripted_worker(case: &mut Case) -> Result<()> {
     let root = case.fixture.root.path();
     install(
         root,
@@ -609,6 +713,87 @@ esac
     case.config["unattended_worker"] = json!({"runtime":root.join("engine"),"socket":root.join("engine.sock"),
         "image":format!("sha256:{}","1".repeat(64))});
     case.policy["gate_isolation"] = json!("container");
+    Ok(())
+}
+
+#[test]
+fn resumed_review_ignores_a_signed_out_writer_probe() -> Result<()> {
+    let mut case = Case::new("c-writer", "reader")?;
+    scripted_worker(&mut case)?;
+    case.policy["providers"]["allow_same_adapter"] = json!(true);
+    case.mode("reader", "wait")?;
+    case.prepare()?;
+    let f = &case.fixture;
+    f.cli(&case.args(true), None)?;
+    fs::write(f.root.path().join("stop-review"), "")?;
+    resume::interrupt(f, "review")?;
+    case.mode("c-writer", "signed")?;
+    case.mode("reader", "403")?;
+    let earlier = case.calls()?;
+    f.cli(&["run", "resume", "1"], Some("reported failure"))?;
+    let calls = case.calls()?;
+    let calls = calls.strip_prefix(&earlier).unwrap();
+    assert!(calls.contains("c-writer auth"));
+    assert!(!calls.contains("c-writer role"));
+    assert!(calls.contains("reader role"));
+    assert!(!calls.contains("next-"));
+    assert!(case.audit()?.get("provider_switches").is_none());
+    Ok(())
+}
+
+#[test]
+fn substitute_sandbox_checks_approval_files_before_and_after_claim() -> Result<()> {
+    for claimed in [false, true] {
+        let mut case = Case::new("writer", "c-reader")?;
+        scripted_worker(&mut case)?;
+        if claimed {
+            case.policy["context"] = json!({"budget_bytes":0,"instruction_conflicts":{}});
+        }
+        let root = case.fixture.root.path();
+        fs::remove_file(root.join("writer"))?;
+        case.config["approval"] =
+            json!({"presence":"touch-id","enrolment":"keys.json","key_file":"signing.key"});
+        fs::write(root.join("keys.json"), r#"{"format":1,"keys":[]}"#)?;
+        fs::write(root.join("signing.key"), "fixture")?;
+        case.prepare()?;
+        let output = case
+            .fixture
+            .runner()?
+            .env("CLAUDE_CONFIG_DIR", root)
+            .args(case.args(false))
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains("Codex sandbox"),
+            "{stderr}"
+        );
+        assert_eq!(root.join("tracker/owner").exists(), claimed);
+        let args: Vec<String> =
+            serde_json::from_slice(&fs::read(root.join("next-writer.sandbox"))?)?;
+        for file in ["keys.json", "signing.key"] {
+            let path = root.join(file).canonicalize()?;
+            assert!(
+                args.windows(2).any(|pair| pair[0] == "--private"
+                    && std::path::Path::new(&pair[1]) == path.as_path())
+            );
+        }
+        let calls = case.calls()?;
+        assert!(calls.contains("next-writer sandbox"));
+        assert!(!calls.contains(" role"));
+        assert!(!calls.contains(" check"));
+        assert_eq!(
+            case.audit()?["provider_switches"][0]["reason"],
+            "not_installed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sandbox_proof_failure_stops_before_the_first_call() -> Result<()> {
+    let mut case = Case::new("writer", "c-reader")?;
+    scripted_worker(&mut case)?;
+    let root = case.fixture.root.path();
     case.prepare()?;
     let output = case
         .fixture

@@ -394,6 +394,16 @@ fn show_preview(store: &Store, id: RunId, out: &mut impl Write) -> anyhow::Resul
     Ok(())
 }
 
+fn show_switches(
+    audit: &metaphor_factory::audit::RunAudit,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    for change in &audit.provider_switches {
+        writeln!(out, "{}", printable(&change.summary()))?;
+    }
+    Ok(())
+}
+
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
     let audit = config.audit(&store, id)?;
@@ -420,6 +430,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         show_attempt(out, attempt)?;
         show_usage(out, attempt)?;
     }
+    show_switches(&audit, out)?;
     if let Some(review) = &audit.review {
         if let Some(notice) = &review.same_adapter_review {
             writeln!(out, "{}", printable(notice))?;
@@ -962,6 +973,7 @@ fn confirm(config: &Config, args: &super::ApproveArgs, out: &mut impl Write) -> 
         review.revision == revision,
         "revision does not match recorded review"
     );
+    show_switches(&audit, out)?;
     if !review.criteria.is_empty() {
         show_criteria(&store, id, &audit, out)?;
     }

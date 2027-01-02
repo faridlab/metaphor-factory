@@ -5,6 +5,67 @@ use metaphor_factory::{outage::Outage, provider::Adapter, registry::Registry, wo
 use serde_json::{Value, json};
 
 #[test]
+fn codex_reconnects_follow_the_stream_until_success_or_failure() -> Result<()> {
+    use Outage::{RateLimited, SignedOut, Unavailable};
+    use metaphor_factory::provider::Event;
+
+    let registry = Registry::default();
+    let writer = registry.default_pair()?[0];
+    for (name, expected) in [
+        ("dropped-gave-up", Some(Unavailable)),
+        ("server-error-gave-up", Some(Unavailable)),
+        ("dropped-recovered", None),
+        ("server-error-recovered", None),
+        ("high-demand-recovered", None),
+        ("network-wait-recovered", None),
+        ("websocket-fallback", None),
+        ("sign-in-hidden", Some(SignedOut)),
+        ("rate-limit-hidden", Some(RateLimited { resets_at: None })),
+    ] {
+        let mut adapter = writer.install();
+        let path = format!("tests/fixtures/provider-events/codex-reconnect/{name}.jsonl");
+        for line in std::fs::read_to_string(path)?.lines() {
+            match adapter.decode(line)? {
+                Some(Event::Reconnecting) => assert_eq!(adapter.outage(), Some(Unavailable)),
+                Some(Event::Progress | Event::Activity { .. }) => {
+                    assert_eq!(adapter.outage(), None);
+                }
+                Some(Event::Failed { .. } | Event::Disconnected { .. }) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(adapter.outage(), expected, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_event_after_a_reconnect_notice_decides_the_outcome() -> Result<()> {
+    let registry = Registry::default();
+    let mut adapter = registry.default_pair()?[0].install();
+    let detail = "unexpected status 404 Not Found, url: ws://example.invalid/socket";
+    let notice = json!({"type":"error","message":format!("Reconnecting... 1/5 ({detail})")});
+    for (event, expected) in [
+        (json!({"type":"turn.started"}), None),
+        (
+            json!({"type":"error","message":"refused"}),
+            Some(Outage::Other),
+        ),
+        (
+            json!({"type":"error","message":detail}),
+            Some(Outage::Unavailable),
+        ),
+    ] {
+        let _files = adapter.begin_call()?;
+        adapter.decode(&notice.to_string())?;
+        assert_eq!(adapter.outage(), Some(Outage::Unavailable));
+        adapter.decode(&event.to_string())?;
+        assert_eq!(adapter.outage(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn only_terminal_failures_identify_a_service_outage() -> Result<()> {
     use Outage::{Other, RateLimited, SignedOut, Unavailable};
     let registry = Registry::default();

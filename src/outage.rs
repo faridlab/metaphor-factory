@@ -98,9 +98,19 @@ impl Observation {
     }
 
     pub fn observe(&self, kind: Provider, line: &str, decoded: Option<&Event>) {
-        if matches!(decoded, Some(Event::Completed { .. })) {
-            self.clear();
-            return;
+        match decoded {
+            Some(Event::Reconnecting | Event::Disconnected { .. }) => {
+                self.reason.set(Some(Outage::Unavailable));
+            }
+            Some(Event::Completed { .. }) => self.clear(),
+            Some(
+                Event::Progress
+                | Event::Activity { .. }
+                | Event::RateLimited {
+                    terminal: false, ..
+                },
+            ) if kind == Provider::Codex => self.clear(),
+            _ => {}
         }
         let Some(event @ (Event::RateLimited { .. } | Event::Failed { .. })) = decoded else {
             return;

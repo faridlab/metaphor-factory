@@ -957,11 +957,7 @@ impl Store {
         let version = schema_version(&db)?;
         let mut report = RunAudit {
             #[cfg(unix)]
-            provider_switches: if version >= crate::store::SWITCH_VERSION {
-                crate::workflow::fallback::switches(&db, id)?
-            } else {
-                Vec::new()
-            },
+            provider_switches: crate::workflow::fallback::audit(&db, version, id)?,
             #[cfg(unix)]
             route: self.saved_route(id)?,
             #[cfg(unix)]

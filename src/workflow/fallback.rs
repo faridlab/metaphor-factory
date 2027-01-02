@@ -25,12 +25,20 @@ pub struct Switch {
 }
 
 impl Switch {
-    pub(crate) fn summary(&self) -> String {
+    #[must_use]
+    pub fn summary(&self) -> String {
         format!(
             "{}: {} -> {} ({})",
             self.role, self.from_provider, self.to_provider, self.reason
         )
     }
+}
+
+pub(crate) fn audit(db: &Connection, version: u32, run: RunId) -> rusqlite::Result<Vec<Switch>> {
+    if version < crate::store::SWITCH_VERSION {
+        return Ok(Vec::new());
+    }
+    switches(db, run)
 }
 
 pub(crate) fn switches(db: &Connection, run: RunId) -> rusqlite::Result<Vec<Switch>> {
@@ -288,7 +296,9 @@ fn eligible(
                     .find_map(|(role, adapter)| adapter.outage().map(|reason| (role, reason)))
             };
             let (role, outage) = match protocol {
-                ProviderError::Failed | ProviderError::AuthenticationUnavailable => observed()?,
+                ProviderError::Failed
+                | ProviderError::ConnectionLost
+                | ProviderError::AuthenticationUnavailable => observed()?,
                 ProviderError::Unavailable { source, .. }
                     if source.kind() == std::io::ErrorKind::NotFound =>
                 {
@@ -300,9 +310,11 @@ fn eligible(
                     let (role, adapter) = roles
                         .into_iter()
                         .find(|(_, a)| a.provider_id() == provider)?;
-                    let why = adapter
-                        .outage()
-                        .or((*reason == "sign-in required").then_some(Outage::SignedOut))?;
+                    let why = adapter.outage().or(match *reason {
+                        "sign-in required" => Some(Outage::SignedOut),
+                        "connection lost" => Some(Outage::Unavailable),
+                        _ => None,
+                    })?;
                     (role, why)
                 }
                 _ => return None,
