@@ -1,0 +1,755 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "configuration": {
+      "file": "~/.metaphor-factory/factory.json",
+      "state": {
+        "code": "current",
+        "sentence": "Read from your configuration and policy files."
+      }
+    },
+    "policies_sentence": "Policies used in the last 30 days: plain and planned.",
+    "looks": {
+      "items": [
+        {
+          "code": "substitute_in_use",
+          "sentence": "A substitute is doing the implementing under the plain policy.",
+          "detail": "claude-writer stands in for codex on run 44, because codex is rate limited.",
+          "at": "2027-01-02T05:00:00Z",
+          "run_id": 44,
+          "file": "~/.metaphor-factory/policies/plain.json",
+          "change": {
+            "label": "See the wait",
+            "sentence": "Shows why a provider is paused and when it is checked again. Changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json queue status",
+            "file": "~/.metaphor-factory/policies/plain.json"
+          }
+        },
+        {
+          "code": "role_without_agent",
+          "sentence": "The reviewer in the planned policy has no named agent.",
+          "detail": "It works from the Factory's default instructions. That is allowed; name one if the reviews need a focus.",
+          "at": null,
+          "run_id": null,
+          "file": "~/.metaphor-factory/policies/planned.json",
+          "change": {
+            "label": "List the agents you can name",
+            "sentence": "Shows every agent the Factory knows. Changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json agent list",
+            "file": "~/.metaphor-factory/policies/planned.json"
+          }
+        }
+      ],
+      "total": 2
+    },
+    "roles": {
+      "items": [
+        {
+          "policy": "plain",
+          "file": "~/.metaphor-factory/policies/plain.json",
+          "projects": ["invoices"],
+          "role": {
+            "code": "implement",
+            "sentence": "Implementer"
+          },
+          "agent": null,
+          "agent_note": "No named agent is possible here: the Factory refuses named agents when a substitute is listed.",
+          "provider": {
+            "id": "codex",
+            "adapter": "codex"
+          },
+          "model": "coding-large",
+          "substitutes": {
+            "items": [
+              {
+                "provider": "claude-writer",
+                "model": "writer-large",
+                "tools": "Edits files only: runs no commands and has no operating system sandbox."
+              }
+            ],
+            "total": 1
+          },
+          "substitute_in_use": {
+            "provider": "claude-writer",
+            "model": "writer-large",
+            "instead_of": "codex",
+            "reason": {
+              "code": "rate_limit",
+              "sentence": "codex is rate limited."
+            },
+            "since": "2027-01-02T04:05:00Z",
+            "retry_at": "2027-01-02T05:00:00Z",
+            "run_id": 44
+          },
+          "tools": {
+            "code": "sandbox",
+            "sentence": "Reads and edits files and runs commands inside the Codex sandbox."
+          },
+          "writes": {
+            "code": "workspace",
+            "sentence": "Writes only in the policy's folders."
+          },
+          "write_paths": ["src", "tests"],
+          "network": "Reaches its model service. Commands it runs have no network.",
+          "limits": {
+            "timeout_seconds": 1800,
+            "attempts": 2,
+            "repairs_after_checks": 2,
+            "repairs_after_review": 1
+          },
+          "change": {
+            "label": "See what is installed",
+            "sentence": "Shows the providers and what each can do. Changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console agents",
+            "file": "~/.metaphor-factory/policies/plain.json"
+          }
+        },
+        {
+          "policy": "plain",
+          "file": "~/.metaphor-factory/policies/plain.json",
+          "projects": ["invoices"],
+          "role": {
+            "code": "review",
+            "sentence": "Reviewer"
+          },
+          "agent": null,
+          "agent_note": "No named agent is possible here: the Factory refuses named agents when a substitute is listed.",
+          "provider": {
+            "id": "claude",
+            "adapter": "claude"
+          },
+          "model": "review-large",
+          "substitutes": {
+            "items": [],
+            "total": 0
+          },
+          "substitute_in_use": null,
+          "tools": {
+            "code": "none",
+            "sentence": "No tools. It reads the change it is given and answers."
+          },
+          "writes": {
+            "code": "none",
+            "sentence": "Cannot write."
+          },
+          "write_paths": [],
+          "network": "Reaches only its own model service, with that service's sign-in.",
+          "limits": {
+            "timeout_seconds": 1800,
+            "attempts": 2,
+            "repairs_after_checks": null,
+            "repairs_after_review": null
+          },
+          "change": {
+            "label": "See what is installed",
+            "sentence": "Shows the providers and what each can do. Changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console agents",
+            "file": "~/.metaphor-factory/policies/plain.json"
+          }
+        },
+        {
+          "policy": "planned",
+          "file": "~/.metaphor-factory/policies/planned.json",
+          "projects": ["invoices", "rate-quotes"],
+          "role": {
+            "code": "implement",
+            "sentence": "Implementer"
+          },
+          "agent": {
+            "id": "backend-engineer",
+            "version": "1",
+            "responsibilities": "Implement server behavior and service contracts.",
+            "definition": "agents/engineering/backend-engineer.json",
+            "origin": {
+              "code": "built_in",
+              "sentence": "Built into the Factory program."
+            },
+            "sha256": null
+          },
+          "agent_note": null,
+          "provider": {
+            "id": "codex",
+            "adapter": "codex"
+          },
+          "model": "coding-large",
+          "substitutes": {
+            "items": [],
+            "total": 0
+          },
+          "substitute_in_use": null,
+          "tools": {
+            "code": "sandbox",
+            "sentence": "Reads and edits files and runs commands inside the Codex sandbox."
+          },
+          "writes": {
+            "code": "workspace",
+            "sentence": "Writes only in the policy's folders."
+          },
+          "write_paths": ["src", "tests", "migrations"],
+          "network": "Reaches its model service. Commands it runs have no network.",
+          "limits": {
+            "timeout_seconds": 1800,
+            "attempts": 2,
+            "repairs_after_checks": 2,
+            "repairs_after_review": 1
+          },
+          "change": {
+            "label": "Read the agent's definition",
+            "sentence": "Shows the instructions and the hash. Changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json agent show backend-engineer",
+            "file": "~/.metaphor-factory/policies/planned.json"
+          }
+        },
+        {
+          "policy": "planned",
+          "file": "~/.metaphor-factory/policies/planned.json",
+          "projects": ["invoices", "rate-quotes"],
+          "role": {
+            "code": "review",
+            "sentence": "Reviewer and planner"
+          },
+          "agent": null,
+          "agent_note": "No named agent: it works from the Factory's default instructions.",
+          "provider": {
+            "id": "claude",
+            "adapter": "claude"
+          },
+          "model": null,
+          "substitutes": {
+            "items": [],
+            "total": 0
+          },
+          "substitute_in_use": null,
+          "tools": {
+            "code": "none",
+            "sentence": "No tools. It reads the change it is given and answers."
+          },
+          "writes": {
+            "code": "none",
+            "sentence": "Cannot write."
+          },
+          "write_paths": [],
+          "network": "Reaches only its own model service, with that service's sign-in.",
+          "limits": {
+            "timeout_seconds": 1800,
+            "attempts": 2,
+            "repairs_after_checks": null,
+            "repairs_after_review": null
+          },
+          "change": {
+            "label": "List the agents you can name",
+            "sentence": "Shows every agent the Factory knows. Changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json agent list",
+            "file": "~/.metaphor-factory/policies/planned.json"
+          }
+        }
+      ],
+      "total": 4
+    },
+    "limits": {
+      "items": [
+        {
+          "code": "run_cost",
+          "label": "Money per run",
+          "value": 4.0,
+          "unit": "usd",
+          "sentence": "Only cost a provider reports counts.",
+          "file": "~/.metaphor-factory/factory.json",
+          "key": "provider_limits.run.cost_usd"
+        },
+        {
+          "code": "day_cost",
+          "label": "Money per day",
+          "value": 25.0,
+          "unit": "usd",
+          "sentence": "Only cost a provider reports counts.",
+          "file": "~/.metaphor-factory/factory.json",
+          "key": "provider_limits.day.cost_usd"
+        },
+        {
+          "code": "run_attempts",
+          "label": "Provider calls per run",
+          "value": 30,
+          "unit": "calls",
+          "sentence": "The run stops and waits for you at this number.",
+          "file": "~/.metaphor-factory/factory.json",
+          "key": "provider_limits.run.attempts"
+        },
+        {
+          "code": "day_attempts",
+          "label": "Provider calls per day",
+          "value": 80,
+          "unit": "calls",
+          "sentence": "New calls stop until the next day, or until you raise it for a run.",
+          "file": "~/.metaphor-factory/factory.json",
+          "key": "provider_limits.day.attempts"
+        },
+        {
+          "code": "open_decisions",
+          "label": "Open decisions",
+          "value": 3,
+          "unit": "decisions",
+          "sentence": "No new run starts while this many wait for you. The same number applies per project.",
+          "file": "~/.metaphor-factory/factory.json",
+          "key": "decision_limits"
+        }
+      ],
+      "total": 5
+    },
+    "actions": {
+      "items": [
+        {
+          "code": "approve_change",
+          "action": "Accept a finished change",
+          "locked": true,
+          "answer": {
+            "code": "always_owner",
+            "sentence": "Always asks you"
+          },
+          "condition": null,
+          "why": "Every run stops until you approve the exact tested version. Putting it into the main line is a further command that you run.",
+          "decided_by": {
+            "kind": {
+              "code": "fixed",
+              "sentence": "Fixed by the Factory"
+            },
+            "file": null,
+            "key": null
+          },
+          "wins": null
+        },
+        {
+          "code": "sensitive",
+          "action": "Every change needs your approval. Agents cannot dismiss findings that look sensitive, such as money or sign-in.",
+          "locked": true,
+          "answer": {
+            "code": "always_owner",
+            "sentence": "Always asks you"
+          },
+          "condition": null,
+          "why": "The Factory recognises them by words, file names and your list of paths, so it can miss one.",
+          "decided_by": {
+            "kind": {
+              "code": "fixed",
+              "sentence": "Fixed by the Factory"
+            },
+            "file": null,
+            "key": null
+          },
+          "wins": "Wins over the setting that lets a second agent settle small findings."
+        },
+        {
+          "code": "production",
+          "action": "Release to production, or go back",
+          "locked": true,
+          "answer": {
+            "code": "always_owner",
+            "sentence": "Always asks you"
+          },
+          "condition": null,
+          "why": "Each production step needs your signed approval.",
+          "decided_by": {
+            "kind": {
+              "code": "fixed",
+              "sentence": "Fixed by the Factory"
+            },
+            "file": null,
+            "key": null
+          },
+          "wins": "Wins over any recovery rule: a standing rule works on test targets only."
+        },
+        {
+          "code": "factory_rules",
+          "action": "Change the Factory's rules, limits or what agents may write",
+          "locked": true,
+          "answer": {
+            "code": "always_owner",
+            "sentence": "Always asks you"
+          },
+          "condition": null,
+          "why": "These are your files. An answer to an agent's question grants no access; a changed policy needs a new run.",
+          "decided_by": {
+            "kind": {
+              "code": "fixed",
+              "sentence": "Fixed by the Factory"
+            },
+            "file": null,
+            "key": null
+          },
+          "wins": "Wins over anything written in guidance files or asked by an agent."
+        },
+        {
+          "code": "spend_past_limit",
+          "action": "Spend past a limit",
+          "locked": false,
+          "answer": {
+            "code": "asks_when",
+            "sentence": "Asks when:"
+          },
+          "condition": "A run reaches a limit. It stops and waits; only you can raise the limit for that run.",
+          "why": "A money limit counts only cost a provider reports.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/factory.json",
+            "key": "provider_limits"
+          },
+          "wins": null
+        },
+        {
+          "code": "plan",
+          "action": "Start writing code from a technical plan",
+          "locked": false,
+          "answer": {
+            "code": "asks_when",
+            "sentence": "Asks when:"
+          },
+          "condition": "planned: the plan is estimated above 150 lines, names a file under migrations or src/auth, or has an open question. plain: no planning, so it does not ask.",
+          "why": "Each policy has its own planning rule.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/policies/planned.json",
+            "key": "planning"
+          },
+          "wins": null
+        },
+        {
+          "code": "dependency",
+          "action": "Add or upgrade a dependency",
+          "locked": false,
+          "answer": {
+            "code": "asks_when",
+            "sentence": "Asks when:"
+          },
+          "condition": "planned: any dependency not on the allow list, which is empty. plain: no separate question; you see it when you approve the change.",
+          "why": "Each policy has its own dependency rule.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/policies/planned.json",
+            "key": "dependency_review"
+          },
+          "wins": null
+        },
+        {
+          "code": "test_recovery",
+          "action": "Restart or go back on a test target",
+          "locked": false,
+          "answer": {
+            "code": "asks_when",
+            "sentence": "Asks when:"
+          },
+          "condition": "No rule you signed for that target covers it. A rule you signed lets the Factory act once without asking.",
+          "why": "Recovery is set per watched target, and the rule itself needs your signature.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/factory.json",
+            "key": "watch.targets.recovery"
+          },
+          "wins": null
+        },
+        {
+          "code": "small_finding",
+          "action": "Set aside a small review finding",
+          "locked": false,
+          "answer": {
+            "code": "asks_when",
+            "sentence": "Asks when:"
+          },
+          "condition": "It touches money, sign-in, data or security, or a second opinion cannot back the dismissal.",
+          "why": "The fixed rule on sensitive findings wins over the setting that allows settling.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/policies/planned.json",
+            "key": "remediation.settle_calls"
+          },
+          "wins": "Sensitive findings: the fixed rule wins."
+        },
+        {
+          "code": "edit_files",
+          "action": "Edit files in the allowed folders",
+          "locked": false,
+          "answer": {
+            "code": "no_ask",
+            "sentence": "Does not ask"
+          },
+          "condition": null,
+          "why": "plain allows src and tests; planned also allows migrations. A change outside them is stopped.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/policies/plain.json",
+            "key": "write_paths"
+          },
+          "wins": null
+        },
+        {
+          "code": "checks",
+          "action": "Run the checks and repair after a failure",
+          "locked": false,
+          "answer": {
+            "code": "no_ask",
+            "sentence": "Does not ask"
+          },
+          "condition": null,
+          "why": "Up to 2 repairs per run, then the run stops.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/policies/plain.json",
+            "key": "remediation.gate_attempts"
+          },
+          "wins": null
+        },
+        {
+          "code": "substitute",
+          "action": "Switch to an approved substitute provider",
+          "locked": false,
+          "answer": {
+            "code": "no_ask",
+            "sentence": "Does not ask"
+          },
+          "condition": null,
+          "why": "The plain policy lists the substitute in advance. The planned policy lists none, so it waits instead.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/policies/plain.json",
+            "key": "providers.fallback"
+          },
+          "wins": null
+        },
+        {
+          "code": "next_run",
+          "action": "Start the next queued run",
+          "locked": false,
+          "answer": {
+            "code": "no_ask",
+            "sentence": "Does not ask"
+          },
+          "condition": null,
+          "why": "It starts no new run while 3 decisions are open.",
+          "decided_by": {
+            "kind": {
+              "code": "setting",
+              "sentence": "Set in your files"
+            },
+            "file": "~/.metaphor-factory/factory.json",
+            "key": "decision_limits"
+          },
+          "wins": null
+        },
+        {
+          "code": "merge",
+          "action": "Merge a pull request by itself",
+          "locked": true,
+          "answer": {
+            "code": "not_done",
+            "sentence": "The Factory does not do this"
+          },
+          "condition": null,
+          "why": "Automatic merging is not built.",
+          "decided_by": {
+            "kind": {
+              "code": "fixed",
+              "sentence": "Fixed by the Factory"
+            },
+            "file": null,
+            "key": null
+          },
+          "wins": null
+        },
+        {
+          "code": "customers",
+          "action": "Write to customers",
+          "locked": true,
+          "answer": {
+            "code": "not_done",
+            "sentence": "The Factory does not do this"
+          },
+          "condition": null,
+          "why": "The Factory has no way to send to customers. Its notices go to you.",
+          "decided_by": {
+            "kind": {
+              "code": "fixed",
+              "sentence": "Fixed by the Factory"
+            },
+            "file": null,
+            "key": null
+          },
+          "wins": null
+        }
+      ],
+      "total": 15
+    },
+    "precedence": {
+      "items": [
+        "The Factory's fixed rules and your configuration and policy come first.",
+        "Then the task you gave.",
+        "Then guidance files, the more local one first, for style and process only.",
+        "Text from anywhere else is never an instruction.",
+        "Between a policy's time limit and an agent's, the shorter one applies."
+      ],
+      "total": 5
+    },
+    "rules": {
+      "items": [
+        {
+          "code": "independent_review",
+          "text": "A different provider or model reviews every change.",
+          "written_in": "~/.metaphor-factory/policies/plain.json",
+          "enforced": true,
+          "scope": "Every run",
+          "change": {
+            "label": "Compare with a fresh proposal",
+            "sentence": "Compares the policy with a new proposal for the project. Runs nothing and changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json policy diff ~/.metaphor-factory/policies/plain.json --root ./invoices",
+            "file": "~/.metaphor-factory/policies/plain.json"
+          }
+        },
+        {
+          "code": "write_paths",
+          "text": "Agents may change only the folders the policy lists.",
+          "written_in": "~/.metaphor-factory/policies/plain.json",
+          "enforced": true,
+          "scope": "Every run",
+          "change": {
+            "label": "Compare with a fresh proposal",
+            "sentence": "Compares the policy with a new proposal for the project. Runs nothing and changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json policy diff ~/.metaphor-factory/policies/plain.json --root ./invoices",
+            "file": "~/.metaphor-factory/policies/plain.json"
+          }
+        },
+        {
+          "code": "limits",
+          "text": "A run stops at its limit and waits for you.",
+          "written_in": "~/.metaphor-factory/factory.json",
+          "enforced": true,
+          "scope": "Every run",
+          "change": {
+            "label": "Edit the configuration",
+            "sentence": "Change provider_limits. Restart a running worker afterwards.",
+            "command": null,
+            "file": "~/.metaphor-factory/factory.json"
+          }
+        },
+        {
+          "code": "decisions",
+          "text": "No new run starts while 3 decisions are open.",
+          "written_in": "~/.metaphor-factory/factory.json",
+          "enforced": true,
+          "scope": "The queue",
+          "change": {
+            "label": "Edit the configuration",
+            "sentence": "Change decision_limits. Runs already started go on.",
+            "command": null,
+            "file": "~/.metaphor-factory/factory.json"
+          }
+        },
+        {
+          "code": "migrations",
+          "text": "A database migration must apply and roll back before review.",
+          "written_in": "~/.metaphor-factory/policies/planned.json",
+          "enforced": true,
+          "scope": "Runs under the planned policy",
+          "change": {
+            "label": "Compare with a fresh proposal",
+            "sentence": "Compares the policy with a new proposal for the project. Runs nothing and changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json policy diff ~/.metaphor-factory/policies/planned.json --root ./invoices",
+            "file": "~/.metaphor-factory/policies/planned.json"
+          }
+        },
+        {
+          "code": "secrets",
+          "text": "A change that holds a recognised secret is stopped before it is committed.",
+          "written_in": null,
+          "enforced": true,
+          "scope": "Every run",
+          "change": {
+            "label": "Cannot be changed",
+            "sentence": "This is part of the Factory, not a setting.",
+            "command": null,
+            "file": null
+          }
+        },
+        {
+          "code": "production",
+          "text": "Production changes need your signature.",
+          "written_in": null,
+          "enforced": true,
+          "scope": "Every production target",
+          "change": {
+            "label": "Cannot be changed",
+            "sentence": "This is part of the Factory, not a setting.",
+            "command": null,
+            "file": null
+          }
+        },
+        {
+          "code": "guide_config",
+          "text": "Protect path: config/",
+          "written_in": "invoices/CLAUDE.md",
+          "enforced": false,
+          "scope": "Project invoices",
+          "change": {
+            "label": "See which guidance is used",
+            "sentence": "Shows the guidance an agent would get and which line wins. Calls no model.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
+            "file": "invoices/CLAUDE.md"
+          }
+        },
+        {
+          "code": "guide_publish",
+          "text": "Never run cargo publish",
+          "written_in": "invoices/AGENTS.md",
+          "enforced": false,
+          "scope": "Project invoices",
+          "change": {
+            "label": "See which guidance is used",
+            "sentence": "Shows the guidance an agent would get and which line wins. Calls no model.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
+            "file": "invoices/AGENTS.md"
+          }
+        },
+        {
+          "code": "guide_prose",
+          "text": null,
+          "written_in": "rate-quotes/CLAUDE.md",
+          "enforced": false,
+          "scope": "Project rate-quotes",
+          "change": {
+            "label": "See which guidance is used",
+            "sentence": "Shows the guidance an agent would get and which line wins. Calls no model.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json context explain --policy ~/.metaphor-factory/policies/plain.json --task task.md",
+            "file": "rate-quotes/CLAUDE.md"
+          }
+        }
+      ],
+      "total": 10
+    }
+  }
+}

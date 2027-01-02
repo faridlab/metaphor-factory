@@ -136,17 +136,31 @@ impl Store {
         self.update_report(run, &report)
     }
 
+    /// Read the verified hash of the undecided product plan.
+    ///
+    /// # Errors
+    /// Refuses a stale plan or a report still waiting for answers.
+    pub fn product_approval_hash(&self, run: RunId) -> Result<String> {
+        let report = self.product_for_approval(run, None)?;
+        Ok(report["hash"].as_str().ok_or(InvalidReport)?.to_owned())
+    }
+
+    fn product_for_approval(&self, run: RunId, expected: Option<&str>) -> Result<Value> {
+        let report = self.pending_product(run)?;
+        ensure!(
+            expected.is_none_or(|hash| report["hash"] == hash) && report["plan"].is_object(),
+            "expected the current plan hash"
+        );
+        Ok(report)
+    }
+
     /// Authorize only the exact reviewed set of tasks, matches and policies.
     ///
     /// # Errors
     /// Rejects stale hashes, open questions or a previous decision.
     pub fn approve_product(&self, run: RunId, expected: &str, operator: &str) -> Result<()> {
         let _lease = self.lock_workflow(run)?;
-        let mut report = self.pending_product(run)?;
-        ensure!(
-            report["hash"] == expected && report["plan"].is_object(),
-            "expected the current plan hash"
-        );
+        let mut report = self.product_for_approval(run, Some(expected))?;
         let mut decision = self.report_receipt(operator, expected)?;
         decision["status"] = json!("approved");
         check_strings(&decision, Scanner::new(self.state_dir()?, &[]))?;

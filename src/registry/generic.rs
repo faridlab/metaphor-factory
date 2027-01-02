@@ -469,7 +469,7 @@ fn completion_clears_a_nonterminal_limit() -> anyhow::Result<()> {
     use crate::outage::Outage;
 
     let entry: Entry = serde_json::from_str(include_str!("../../docs/opencode.json"))?;
-    let mut adapter = entry.install();
+    let mut adapter = entry.install(&crate::spaces::Account::default());
     // The generic JSON mapping only emits terminal limits.
     let notice = Event::RateLimited {
         at_least: 0,

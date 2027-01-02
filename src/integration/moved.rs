@@ -120,7 +120,8 @@ impl Store {
         }
         let _lease = if let Some(step) = options.change_set {
             let lease = git_steps::lock(&approved.worktree).map_err(retry)?;
-            let tip = git_steps::target(&approved.worktree, policy, run).map_err(retry)?;
+            let tip = git_steps::target(&approved.worktree, policy, run, &approved.account)
+                .map_err(retry)?;
             step.check_tip(&approved.worktree, &tip).map_err(retry)?;
             Some(lease)
         } else {
@@ -159,7 +160,8 @@ impl Store {
         let base = inputs["base revision"]
             .as_str()
             .context("missing review base")?;
-        let policy = load(source, base, inputs.get("route"))?;
+        let mut policy = load(source, base, inputs.get("route"))?;
+        policy.bind_account(&crate::spaces::Account::for_run(self, run)?)?;
         ensure!(
             inputs["scenario digest"] == json!(policy.scenario_digest())
                 && inputs["worker image"] == json!(worker.map(WorkerConfig::image_digest))
@@ -210,7 +212,7 @@ struct Turn<'a> {
     options: Options<'a>,
 }
 
-fn retry(error: anyhow::Error) -> IntegrationError {
+pub(super) fn retry(error: anyhow::Error) -> IntegrationError {
     let mut message = format!("{error:#}");
     if !message.contains("repeat run integrate") && !message.contains("integrate it first") {
         message.push_str("; resolve this and repeat run integrate");
@@ -340,7 +342,7 @@ impl Turn<'_> {
         }
         self.verify_shared(approved)?;
         let root = &approved.worktree;
-        let tip = git_steps::target(root, self.policy, self.run)?;
+        let tip = git_steps::target(root, self.policy, self.run, &approved.account)?;
         if let Some(step) = self.options.change_set {
             step.check_tip(root, &tip)?;
         }
@@ -428,12 +430,17 @@ impl Turn<'_> {
         if self.policy.mode == Mode::LocalBranch {
             return Ok(false);
         }
-        let url = self.policy.destination(&approved.worktree)?;
-        Ok(!crate::git::text(
-            &approved.worktree,
-            &["ls-remote", "--refs", "--", url, &reference],
-        )?
-        .is_empty())
+        let url = self
+            .policy
+            .destination(&approved.worktree, &approved.account)?;
+        Ok(!approved
+            .account
+            .remote_text(
+                &approved.worktree,
+                url,
+                &["ls-remote", "--refs", "--", url, &reference],
+            )?
+            .is_empty())
     }
 
     fn compare(&self, approved: &ApprovedRun, tip: Revision) -> Result<Decision> {
@@ -725,6 +732,7 @@ impl Proof {
                 || {
                     git_steps::push(
                         &approved.worktree,
+                        &approved.account,
                         policy,
                         &self.target_revision,
                         &self.final_revision,

@@ -201,3 +201,41 @@ fn settlement_rechecks_the_observed_version_and_reports_the_proof() -> Result<()
     assert_eq!(calls(&root, "rollback")?, 0);
     Ok(())
 }
+
+#[test]
+fn administrator_blocks_production_approval_start_back_and_settlement() -> Result<()> {
+    use crate::presence::tests::{blocked, refused};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let mut config = fake(&root, "health")?;
+    config.kind = Kind::Production;
+    config.way_back = Way::Propose;
+    let denied = blocked(&root)?;
+    let settings = software(&root, 7)?;
+    let release = proof("1.1.0");
+    let mut session = Session::open("sample", &config, &root)?;
+    session.authority = Some(Authority {
+        settings: &denied,
+        owner: Some("owner"),
+        config: &config.settings,
+    });
+    refused(session.approve(&release, "owner", |_| panic!("unexpected start")));
+    assert!(!session.root.join("approval.json").exists());
+    session.authority.as_mut().unwrap().settings = &settings;
+    session.approve(&release, "owner", confirmed)?;
+    session.authority.as_mut().unwrap().settings = &denied;
+    refused(session.consume(&release, "1.0.0", |_| panic!("unexpected prompt")));
+    assert!(session.root.join("approval.json").exists());
+    session.authority.as_mut().unwrap().settings = &settings;
+    let proposal = session.start(&release, false, confirmed)?;
+    let id = proposal["digest"].as_str().unwrap();
+    session.authority.as_mut().unwrap().settings = &denied;
+    refused(session.back(id, |_| panic!("unexpected start")));
+    refused(session.settle(id, "Checked", |_| panic!("unexpected start")));
+    for action in ["approve-way-back", "settle-deployment"] {
+        assert!(!session.root.join(format!("{action}-{id}.json")).exists());
+    }
+    assert!(session.pending()?);
+    assert_eq!(calls(&root, "rollback")?, 0);
+    Ok(())
+}

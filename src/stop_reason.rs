@@ -151,14 +151,16 @@ impl Reason {
         }
     }
 
-    fn confirmation(error: &anyhow::Error) -> Summary {
-        if error.is::<crate::presence::Refused>() {
-            (
+    fn confirmation(error: &anyhow::Error) -> Self {
+        if let Some(crate::history::Refused::Policy(problem)) = error.downcast_ref() {
+            Self::fixed("policy", problem)
+        } else if error.is::<crate::presence::Refused>() {
+            Self::fixed(
                 "approval_refused",
                 "The owner declined the approval confirmation.",
             )
         } else {
-            (
+            Self::fixed(
                 "approval_missing",
                 "The required approval confirmation is missing or no longer valid.",
             )
@@ -194,7 +196,9 @@ impl Reason {
             E::TrackerUpdate { run, .. } => return Self::classify(run, policy),
             E::Worktree(cause) => return Some(Self::worktree(cause)),
             E::Approval(ApprovalError::Presence(error))
-            | E::Dit(crate::dit::DitError::Presence(error)) => Self::confirmation(error),
+            | E::Dit(crate::dit::DitError::Presence(error)) => {
+                return Some(Self::confirmation(error));
+            }
             E::FallbackProfile(feature) => {
                 return Some(Self::fixed(
                     "fallback_profile",

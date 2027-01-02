@@ -116,9 +116,13 @@ pub(super) fn page(
         projects,
         columns,
         closed,
-    } = collect(config, Some(store), |target| {
-        selected.is_none_or(|wanted| target.map(key).as_deref() == Some(wanted))
-    })?;
+        ..
+    } = collect(
+        config,
+        Some(store),
+        |_| true,
+        |target| selected.is_none_or(|wanted| target.map(key).as_deref() == Some(wanted)),
+    )?;
     filter(h, &projects, selected);
     board(h, columns);
     if closed > 0 {
@@ -136,12 +140,14 @@ pub(super) fn page(
 pub(super) struct Board {
     pub projects: BTreeMap<String, (String, String)>,
     pub columns: [Column; 6],
-    closed: usize,
+    pub closed: usize,
+    pub replaced: usize,
 }
 
 pub(super) fn collect(
     config: &Config,
     store: Option<&Store>,
+    include: impl Fn(&Card) -> bool,
     matches: impl Fn(Option<&(String, String)>) -> bool,
 ) -> Result<Board> {
     let mut board = Board::default();
@@ -164,6 +170,7 @@ pub(super) fn collect(
         let record = store.stage_record(entry.id)?;
         if closed(entry.recorded_status, &record) {
             board.closed += 1;
+            board.replaced += usize::from(record.replaced);
             continue;
         }
         let decision = waiting.get(&entry.id.get()).copied();
@@ -181,6 +188,7 @@ pub(super) fn collect(
             let audit = config.audit(store, entry.id)?;
             if closed(audit.run.status, &record) {
                 board.closed += 1;
+                board.replaced += usize::from(record.replaced);
                 continue;
             }
             let place = place(store, &audit, &entry, &record, decision)?;
@@ -195,7 +203,7 @@ pub(super) fn collect(
         } else {
             None
         };
-        board.columns[place.stage as usize].add(Card {
+        let card = Card {
             run,
             project: entry.project,
             seconds,
@@ -206,7 +214,10 @@ pub(super) fn collect(
             risk: decision.map(|item| item.risk),
             page_hold: place.page_hold,
             note: place.note,
-        });
+        };
+        if include(&card) {
+            board.columns[place.stage as usize].add(card);
+        }
     }
     Ok(board)
 }
@@ -372,7 +383,7 @@ fn stopped_at(audit: &RunAudit, code: &str) -> Stage {
     }
 }
 
-fn stop_words(code: &str) -> Words {
+pub(super) fn stop_words(code: &str) -> Words {
     match code {
         "gate" => Words::new("gate", "A required check did not pass."),
         "gate_decision" => Words::new("gate_decision", "A check result needs your decision."),

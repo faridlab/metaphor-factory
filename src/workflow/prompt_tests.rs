@@ -361,15 +361,17 @@ fn claude_implementer_receives_scope_and_protected_files() -> Result<()> {
         {"id":"writer","adapter":"claude","roles":["implement"]},
         {"id":"reader","adapter":"codex","roles":["review"]}
     ]))?;
-    let invocation = registry.entries()[0].install().prepare_probed(
-        &Request {
-            role: Role::Implement,
-            checkout: &source,
-            prompt: &prompt,
-        },
-        None,
-        false,
-    )?;
+    let invocation = registry.entries()[0]
+        .install(&crate::spaces::Account::default())
+        .prepare_probed(
+            &Request {
+                role: Role::Implement,
+                checkout: &source,
+                prompt: &prompt,
+            },
+            None,
+            false,
+        )?;
     let input = String::from_utf8(invocation.stdin)?;
     let scope = input
         .lines()
@@ -408,15 +410,17 @@ fn unused_cli_keeps_builtin_identity_arguments_and_prompts() -> Result<()> {
                 "Check answer",
                 None,
             )?;
-            let call = entry.install().prepare_probed(
-                &Request {
-                    role,
-                    checkout: &source,
-                    prompt: &prompt,
-                },
-                None,
-                false,
-            )?;
+            let call = entry
+                .install(&crate::spaces::Account::default())
+                .prepare_probed(
+                    &Request {
+                        role,
+                        checkout: &source,
+                        prompt: &prompt,
+                    },
+                    None,
+                    false,
+                )?;
             calls.push((
                 call.command
                     .get_args()

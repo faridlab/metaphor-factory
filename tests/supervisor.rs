@@ -85,7 +85,7 @@ fn supervises_codex_reconnects_with_the_existing_waiting_and_failure_events() ->
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
         Ok(store.execute(
             run.id,
-            &mut registry.entries()[0].install(),
+            &mut registry.entries()[0].install(&metaphor_factory::spaces::Account::default()),
             &request,
             timeout,
             &AtomicBool::new(false),

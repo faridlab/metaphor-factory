@@ -96,7 +96,8 @@ fn configured_cli_contract_in_both_modes() -> Result<()> {
     let dir = root.path();
     for entry in [fixture(dir)?, plain(dir, "plain")?] {
         let providers = registry(&entry)?;
-        let mut adapter = providers.entries()[0].install();
+        let mut adapter =
+            providers.entries()[0].install(&metaphor_factory::spaces::Account::default());
         let session = if entry["cli"]["output"] == "final" {
             "unknown"
         } else {
@@ -133,7 +134,7 @@ fn private_input_is_removed_after_exit() -> Result<()> {
     entry["cli"]["input"] = json!("file");
     entry["cli"]["arguments"]["implement"] = json!(["file", "{prompt_file}", "{model}"]);
     let providers = registry(&entry)?;
-    let mut adapter = providers.entries()[0].install();
+    let mut adapter = providers.entries()[0].install(&metaphor_factory::spaces::Account::default());
     let invocation = adapter.prepare(&Request {
         role: Role::Implement,
         checkout: root.path(),
@@ -171,7 +172,7 @@ fn malformed_large_stalled_and_failed_calls_are_rejected() -> Result<()> {
         };
         let providers = registry(&entry)?;
         let error = run(
-            &mut providers.entries()[0].install(),
+            &mut providers.entries()[0].install(&metaphor_factory::spaces::Account::default()),
             root.path(),
             role,
             &mut vec![],
@@ -234,13 +235,18 @@ fn operator_controls_cannot_be_relaxed_by_a_policy() -> Result<()> {
     );
     entry["cli"]["isolation"] = json!("unknown");
     entry["cli"]["versions"] = json!(["2"]);
-    assert!(registry(&entry)?.entries()[0].install().probe().is_err());
+    assert!(
+        registry(&entry)?.entries()[0]
+            .install(&metaphor_factory::spaces::Account::default())
+            .probe()
+            .is_err()
+    );
     entry["cli"]["versions"] = json!(["1.17.9"]);
     entry["cli"]["min_free_memory_bytes"] = json!(u64::MAX);
     let providers = registry(&entry)?;
     assert!(
         run(
-            &mut providers.entries()[0].install(),
+            &mut providers.entries()[0].install(&metaphor_factory::spaces::Account::default()),
             root.path(),
             Role::Implement,
             &mut vec![],
@@ -263,7 +269,7 @@ fn live_opencode_documentation() -> Result<()> {
         json!(std::env::var("FACTORY_MIN_MEMORY")?.parse::<u64>()?);
     let root = tempfile::tempdir()?;
     let providers = registry(&entry)?;
-    let mut adapter = providers.entries()[0].install();
+    let mut adapter = providers.entries()[0].install(&metaphor_factory::spaces::Account::default());
     let invocation = adapter.prepare(&Request {
         role: Role::Implement,
         checkout: root.path(),
@@ -309,7 +315,8 @@ fn usage_limits_refuse_unmeasured_calls() -> Result<()> {
             store
                 .execute(
                     id,
-                    &mut providers.entries()[0].install(),
+                    &mut providers.entries()[0]
+                        .install(&metaphor_factory::spaces::Account::default()),
                     &request,
                     CALL_LIMIT,
                     &AtomicBool::new(false)
@@ -335,7 +342,12 @@ fn repository_files_are_never_cli_registrations_or_executables() -> Result<()> {
     providers.bind_cli(&config, root.path(), None)?;
     let mut unsafe_cli = registry(&fixture(&repo)?)?;
     assert!(unsafe_cli.bind_cli(&config, root.path(), None).is_err());
-    assert!(unsafe_cli.entries()[0].install().probe().is_err());
+    assert!(
+        unsafe_cli.entries()[0]
+            .install(&metaphor_factory::spaces::Account::default())
+            .probe()
+            .is_err()
+    );
     Ok(())
 }
 
@@ -390,7 +402,8 @@ esac
     let mut verified = registry(&entry)?;
     verified.bind_cli(&config, state, Some(&worker))?;
     let image = worker.open()?;
-    let adapter = verified.entries()[0].install_for_run(Some(&image));
+    let adapter = verified.entries()[0]
+        .install_for_run(&metaphor_factory::spaces::Account::default(), Some(&image));
     assert_eq!(adapter.permission_profile(false), "offline-container");
     assert_eq!(adapter.probe()?.version, "1.17.9");
     image.finish()?;
@@ -420,7 +433,8 @@ fn live_network_blocked_documentation() -> Result<()> {
     let entry = providers.entries().iter().find(|e| e.id == name).unwrap();
     let image = worker.open()?;
     let result = (|| -> Result<()> {
-        let mut adapter = entry.install_for_run(Some(&image));
+        let mut adapter =
+            entry.install_for_run(&metaphor_factory::spaces::Account::default(), Some(&image));
         assert_eq!(adapter.permission_profile(false), "offline-container");
         assert!(adapter.local_model());
         let root = tempfile::tempdir()?;
@@ -459,7 +473,8 @@ fn configured_reviewer_receives_only_the_patch_and_must_meet_the_schema() -> Res
     entry["roles"] = json!(["review"]);
     entry["cli"]["arguments"] = json!({"review":["valid-review","{model}","{review_schema}"]});
     let providers = registry(&entry)?;
-    let mut reviewer = providers.entries()[0].install();
+    let mut reviewer =
+        providers.entries()[0].install(&metaphor_factory::spaces::Account::default());
     let result = run(
         &mut reviewer,
         root.path(),

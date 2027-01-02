@@ -24,7 +24,7 @@ pub(crate) fn grant(
 ) -> anyhow::Result<()> {
     safety::require_operator()?;
     anyhow::ensure!(
-        matches!(provider, "codex" | "claude" | "generic"),
+        metaphor_factory::spaces::Account::valid_key(provider),
         "unknown provider account"
     );
     eprintln!(

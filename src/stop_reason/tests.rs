@@ -248,3 +248,12 @@ fn repair_summary_prefers_matching_anchors_and_fits_the_stop() {
         "{text}"
     );
 }
+
+#[test]
+fn administrator_problem_is_not_a_declined_touch() {
+    let policy = crate::history::Refused::Policy("administrator requirement".into());
+    let error = WorkflowError::Approval(crate::approval::ApprovalError::Presence(policy.into()));
+    let reason = Reason::classify(&error, None).unwrap();
+    assert_eq!(reason.code, "policy");
+    assert_eq!(reason.sentence, "administrator requirement");
+}

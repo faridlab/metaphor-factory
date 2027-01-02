@@ -88,6 +88,40 @@ pub(super) fn day(db: &Connection, now: i64) -> rusqlite::Result<(i64, i64)> {
     )
 }
 
+impl Store {
+    /// List the accounts that cannot start work now, with the deadline used at
+    /// dispatch and whether a check is required first.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable pause records.
+    pub fn paused_accounts(&self) -> rusqlite::Result<Vec<(String, i64, bool)>> {
+        let db = &self.connection;
+        let version = schema_version(db)?;
+        if version < crate::store::LIMITS_VERSION {
+            return Ok(Vec::new());
+        }
+        let waits = if version < WAIT_VERSION {
+            ""
+        } else {
+            "UNION SELECT provider FROM provider_waits WHERE ended_at IS NULL"
+        };
+        let keys = db
+            .prepare(&format!(
+                "SELECT provider FROM provider_pauses {waits} ORDER BY provider"
+            ))?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let now = clock(db)?;
+        let mut paused = Vec::new();
+        for key in keys {
+            if let Some((until, check)) = deadline(db, &key, now)? {
+                paused.push((key, until, check));
+            }
+        }
+        Ok(paused)
+    }
+}
+
 pub(super) fn deadline(
     db: &Connection,
     provider: &str,
@@ -169,19 +203,20 @@ fn open(
 
 pub(crate) fn limited_attempt(
     db: &Connection,
+    provider: &str,
     attempt: i64,
     role: Role,
     minimum: u32,
     reset: Reset,
 ) -> rusqlite::Result<()> {
-    let (provider, selection): (String, String) = db.query_row(
-        "SELECT p.adapter,json_object('provider',m.provider,'model',nullif(m.requested_model,'unknown'),
+    let selection: String = db.query_row(
+        "SELECT json_object('provider',m.provider,'model',nullif(m.requested_model,'unknown'),
          'accepted_tool_version',m.tool_version,'effort',nullif(m.effort,'unknown'),'role',?2)
-         FROM attempt_models m JOIN attempt_profiles p USING(attempt_id) WHERE m.attempt_id=?1",
+         FROM attempt_models m WHERE m.attempt_id=?1",
         (attempt, role.as_str()),
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| r.get(0),
     )?;
-    open(db, &provider, &selection, minimum, reset)
+    open(db, provider, &selection, minimum, reset)
 }
 
 pub(crate) fn unmetered(

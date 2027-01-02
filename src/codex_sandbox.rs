@@ -121,6 +121,11 @@ impl Codex {
             .filter(|path| path.is_absolute())
             .ok_or_else(|| IsolationError::Sandbox("cannot locate Claude sign-in".to_owned()))?;
         paths.push(("Claude sign-in", claude));
+        for folder in crate::spaces::probe_folders(state)
+            .map_err(|e| IsolationError::Sandbox(e.to_string()))?
+        {
+            paths.push(("provider sign-in", folder));
+        }
         if let Some(directory) = hidden.and_then(Path::parent) {
             paths.push(("private scenario directory", directory.to_owned()));
         }
@@ -282,8 +287,8 @@ mod tests {
             ..Codex::default()
         };
         let host = adapter.verified.as_ref().expect("fixture host");
-        assert_eq!(adapter.command().get_program(), executable);
-        assert_eq!(Codex::default().command().get_program(), EXECUTABLE);
+        assert_eq!(adapter.command()?.get_program(), executable);
+        assert_eq!(Codex::default().command()?.get_program(), EXECUTABLE);
         let request = Request {
             role: Role::Implement,
             checkout: Path::new("."),
@@ -340,7 +345,16 @@ mod tests {
     fn installed_codex_starts_and_denies_tmp_controller_tracker_and_claude() -> anyhow::Result<()> {
         // Keep the synthetic controller outside /tmp, even when TMPDIR points there.
         let root = tempfile::tempdir_in(std::env::current_dir()?)?;
-        let paths = ["state", "tracker", "claude"].map(|name| (name, root.path().join(name)));
+        let paths = [
+            "state",
+            "tracker",
+            "claude",
+            "other-codex",
+            "other-claude",
+            "other-anthropic",
+            "other-gh",
+        ]
+        .map(|name| (name, root.path().join(name)));
         for (_, path) in &paths {
             fs::create_dir(path)?;
         }

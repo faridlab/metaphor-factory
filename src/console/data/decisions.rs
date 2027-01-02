@@ -1,11 +1,17 @@
-use super::{Clock, Config, Decision, Identity, Path, Serialize, Store, Words, command};
+use super::{
+    Clock, Config, Decision, Identity, List, Path, Serialize, Store, Words,
+    options::{Context, Response},
+    status::{self, Reason},
+    steps::Checks,
+};
 
 pub(in crate::console) fn meaning(decision: &Decision) -> Words {
-    let code = if decision.technical_plan.is_some() {
+    let code = if decision.reason == "question" && decision.technical_plan.is_some() {
         "technical_plan"
     } else {
         decision.reason
     };
+    debug_assert!(metaphor_factory::queue::DECISION_REASONS.contains(&code));
     let sentence = match code {
         "technical_plan" => "Your decision on the technical plan",
         "approval" => "Your approval of the result",
@@ -27,38 +33,111 @@ pub(in crate::console) fn meaning(decision: &Decision) -> Words {
 #[derive(Serialize)]
 pub(super) struct OwnerDecision {
     #[serde(flatten)]
-    pub decision: Words,
-    pub risk: &'static str,
-    pub waiting_since: Option<String>,
-    pub command: String,
+    decision: Reason,
+    risk: &'static str,
+    waiting_since: Option<String>,
+    #[serde(flatten)]
+    pub response: Response,
 }
 
 impl OwnerDecision {
-    pub fn new(item: &Decision, path: &Path, clock: &Clock) -> Self {
-        let number = item.item.run.id.get();
-        Self {
-            decision: meaning(item),
+    pub fn new(context: &Context<'_>, clock: &Clock) -> anyhow::Result<Self> {
+        let item = context.item;
+        Ok(Self {
+            decision: Reason::new(
+                context.config,
+                context.store,
+                item.item.run.id,
+                meaning(item),
+            )?,
             risk: item.risk,
             waiting_since: item.waiting_since.as_deref().and_then(|s| clock.time(s)),
-            command: command(path, &format!("console show {number} --findings")),
-        }
+            response: context.response()?,
+        })
     }
+}
+
+#[derive(Serialize)]
+struct Source {
+    code: &'static str,
+    label: &'static str,
 }
 
 #[derive(Serialize)]
 struct Row {
     #[serde(flatten)]
     identity: Identity,
-    decision: &'static str,
-    sentence: &'static str,
+    kind: &'static str,
+    source: Source,
+    decision: Reason,
     risk: &'static str,
     waiting_since: Option<String>,
-    command: String,
+    deadline: Option<String>,
+    #[serde(flatten)]
+    response: Response,
+}
+
+fn row(
+    config: &Config,
+    path: &Path,
+    store: &Store,
+    clock: &Clock,
+    item: &Decision,
+) -> anyhow::Result<Row> {
+    let run = &item.item.run;
+    let audit = config.audit(store, run.id)?;
+    let action = crate::console::pages::data_command(store, &audit);
+    let passed = if matches!(
+        item.reason,
+        "approval" | "gate_failure" | "changes_required" | "dependency_review"
+    ) {
+        Checks::read(store, &audit, &store.events_after(run.id, 0)?, clock)?.passed
+    } else {
+        None
+    };
+    let context = Context {
+        config,
+        store,
+        path,
+        item,
+        audit: &audit,
+        action: &action,
+        passed,
+    };
+    let owner = OwnerDecision::new(&context, clock)?;
+    let (kind, code, label) = if item.reason == "limit" {
+        ("limit_hold", "now", "Factory now")
+    } else {
+        ("run_decision", "run", "One run")
+    };
+    Ok(Row {
+        identity: Identity::new(run, item.project.as_ref()),
+        kind,
+        source: Source { code, label },
+        deadline: None,
+        decision: owner.decision,
+        risk: owner.risk,
+        waiting_since: owner.waiting_since,
+        response: owner.response,
+    })
+}
+
+#[derive(Serialize)]
+struct Groups {
+    blocking: List<Row>,
+    suggestions: List<Row>,
+}
+
+#[derive(Serialize)]
+struct Other {
+    sentence: String,
 }
 
 #[derive(Serialize)]
 pub(super) struct Inbox {
-    decisions: Vec<Row>,
+    new_work: Option<status::Pause>,
+    other_work: Option<Other>,
+    groups: Groups,
 }
 
 pub(super) fn list(
@@ -67,19 +146,28 @@ pub(super) fn list(
     store: Option<&Store>,
     clock: &Clock,
 ) -> anyhow::Result<Inbox> {
-    let decisions = super::decisions(config, store)?
-        .iter()
-        .map(|item| {
-            let waiting = OwnerDecision::new(item, path, clock);
-            Row {
-                identity: Identity::new(&item.item.run, item.project.as_ref()),
-                decision: waiting.decision.code,
-                sentence: waiting.decision.sentence,
-                risk: waiting.risk,
-                waiting_since: waiting.waiting_since,
-                command: waiting.command,
-            }
-        })
-        .collect();
-    Ok(Inbox { decisions })
+    let floor = crate::console::now::collect(config, store)?;
+    let new_work = status::pause(config, floor.queue_stopped, &floor.decisions);
+    let moving = floor.moving.len();
+    let queued = floor.queued.len();
+    let other_work = (moving + queued > 0).then(|| Other {
+        sentence: format!("Moving runs: {moving}. Queued runs: {queued}."),
+    });
+    let blocking = if let Some(db) = store {
+        floor
+            .decisions
+            .iter()
+            .map(|item| row(config, path, db, clock, item))
+            .collect::<anyhow::Result<_>>()?
+    } else {
+        List::empty()
+    };
+    Ok(Inbox {
+        new_work,
+        other_work,
+        groups: Groups {
+            blocking,
+            suggestions: List::empty(),
+        },
+    })
 }

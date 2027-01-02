@@ -1,4 +1,5 @@
 //! Operator budgets over the existing attempt history.
+mod holds;
 pub mod wait;
 
 use std::collections::BTreeMap;
@@ -103,6 +104,7 @@ pub(crate) struct Total {
     pub(crate) cost: f64,
     pub(crate) missing_tokens: bool,
     pub(crate) missing_cost: bool,
+    calls: u64,
     pub(crate) priced: u64,
     pub(crate) metered: u64,
 }
@@ -116,6 +118,7 @@ impl Total {
         self.cost += other.cost;
         self.missing_tokens |= other.missing_tokens;
         self.missing_cost |= other.missing_cost;
+        self.calls += other.calls;
         self.priced += other.priced;
         self.metered += other.metered;
     }
@@ -285,6 +288,7 @@ fn accumulate(
                 total.attempts += 1;
             }
             // Distinguish a partial sum from a period with no reports at all.
+            total.calls += 1;
             total.priced += u64::from(cost.is_some() || reserved.is_some());
             total.metered += u64::from(input.is_some() || output.is_some() || reserved.is_some());
             if let Some(value) = reserved {
@@ -430,12 +434,25 @@ impl Store {
         &self,
         adapters: [Option<crate::model_policy::Provider>; 2],
     ) -> Result<(), StoreError> {
+        self.check_accounts(adapters.map(|a| {
+            (
+                a,
+                a.map_or("unknown", crate::model_policy::Provider::as_str),
+            )
+        }))
+    }
+
+    pub(crate) fn check_accounts(
+        &self,
+        adapters: [(Option<crate::model_policy::Provider>, &str); 2],
+    ) -> Result<(), StoreError> {
         let now = clock(&self.connection)?;
         // IDs using one adapter share the signed-in account and its rate limit.
         // Switching models or registry entries must never bypass a pause.
-        for adapter in adapters.into_iter().flatten() {
+        for (kind, account) in adapters {
+            let Some(adapter) = kind else { continue };
             check_usage(Some(adapter), &self.limits)?;
-            self.check_pause(adapter.as_str(), now)?;
+            self.check_pause(account, now)?;
         }
         Ok(())
     }
@@ -548,7 +565,7 @@ impl Store {
     ) -> Result<Transaction<'_>, StoreError> {
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let now = clock(&tx)?;
-        let account = adapter.adapter_name();
+        let account = adapter.account();
         self.check_pause(account, now)?;
         let global = (!self.limits.is_empty())
             .then(|| self.effective_limits(id))
@@ -690,6 +707,29 @@ impl Store {
             .collect()
     }
 
+    fn check_raise(
+        &self,
+        id: RunId,
+        scope: Scope,
+        metric: &str,
+        value: &str,
+    ) -> anyhow::Result<(RunStatus, String)> {
+        self.ensure_current(id)?;
+        let status = self.run(id)?.status;
+        anyhow::ensure!(
+            matches!(status, RunStatus::Registered | RunStatus::GateHeld),
+            "run is not available"
+        );
+        let previous = self
+            .effective_limits(id)?
+            .get_mut(&scope)
+            .and_then(|cap| cap.raise(metric, value))
+            .ok_or_else(|| {
+                anyhow::anyhow!("supply a higher value for a configured provider limit")
+            })?;
+        Ok((status, previous))
+    }
+
     /// Record an operator exception for one configured threshold on one run.
     ///
     /// # Errors
@@ -714,19 +754,7 @@ impl Store {
             scanner.check(name, text)?;
         }
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        self.ensure_current(id)?;
-        let status = self.run(id)?.status;
-        anyhow::ensure!(
-            matches!(status, RunStatus::Registered | RunStatus::GateHeld),
-            "run is not available"
-        );
-        let previous = self
-            .effective_limits(id)?
-            .get_mut(&scope)
-            .and_then(|cap| cap.raise(metric, value))
-            .ok_or_else(|| {
-                anyhow::anyhow!("supply a higher value for a configured provider limit")
-            })?;
+        let (status, previous) = self.check_raise(id, scope, metric, value)?;
         tx.execute(
             "INSERT INTO limit_raises(run_id,scope,metric,previous,value,operator,reason)
             VALUES(?1,?2,?3,?4,?5,?6,?7)",

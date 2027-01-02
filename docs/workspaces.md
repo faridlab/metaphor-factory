@@ -34,9 +34,9 @@ metaphor-factory workspace show studio
 metaphor-factory space connect studio/shop studio/api --reason "Shop calls the catalog API" --share-memory
 ```
 
-The first space uses the second. Repeating the command replaces both the reason and sharing permission. A link can only join spaces in one workspace. Review the [solution sharing settings](solutions.md) before allowing memory in either direction.
+The first space uses the second. Repeating the command replaces the reason and both sharing permissions. Repeat each flag you want to keep. A link can only join spaces in one workspace. Review the [solution sharing settings](solutions.md) before allowing memory in either direction.
 
-Select a project for each run using the target shown by Factory. With both workspaces populated, first configure an [isolated worker](continuation.md#isolated-workers) and use a compatible policy. The example assumes the registration returned run ID 1.
+Select a project for each run using the target shown by Factory. If the spaces belong to different workspaces or use different sign-in folders, first [choose sign-ins](#choose-sign-ins), configure an [isolated worker](continuation.md#isolated-workers) and use a compatible policy. The example assumes the registration returned run ID 1.
 
 ```sh
 metaphor-factory run register --tracker product --issue 1
@@ -48,13 +48,38 @@ A new enqueue must pass the same checks. An existing queue entry held as `isolat
 
 ## What is separated and what is not
 
-- **Code.** Factory rejects nested checkouts and shared Git storage across workspaces. Once two workspaces contain spaces, registered runs require an unattended worker. Gates run offline with only the worktree mounted. Before dispatch, Factory tests the Codex implementer's permission profile, including a private read probe against Git HEAD in every other existing registered checkout. This checks specific files on this machine. Factory refuses Codex review, planning and report roles, unverified generic command isolation, host tool servers and decision sources overlapping another workspace. Claude limits file tools through its own `--restricted` option. Factory checks availability of the option and relies on Claude to enforce it.
-- **Host programs.** With just one populated workspace, ordinary local runs can still read host files. Codex workspace write restrictions alone allow reads elsewhere. Operator-started previews, release checks, weekly checks and change set tests execute reviewed code on the host. An unregistered project has no workspace boundary. Register all projects that need protection and keep operator files and task inputs trusted.
+- **Code.** Factory rejects nested checkouts and shared Git storage across workspaces. A registered run requires an unattended worker when another space belongs to a different workspace or uses a different sign-in folder, even within one workspace. A broken folder reference still counts. A machine selection and an unset space both count as having no folder. A connection that shares the same folder does not by itself require a worker. Gates run offline with only the worktree mounted. Before dispatch, Factory tests the Codex implementer's permission profile, including a private read probe against Git HEAD in every other existing registered checkout. This checks specific files on this machine. For confined runs, Factory refuses `--with-metaphor-brief`, Codex review, planning and report roles, unverified generic command isolation, host tool servers and decision sources overlapping another workspace. Decision sources must also stay outside registered sign-in folders and cannot contain them. Claude limits file tools through its own `--restricted` option. Factory checks availability of the option and relies on Claude to enforce it.
+- **Host programs.** Local runs without confinement can still read host files. Codex workspace write restrictions alone allow reads elsewhere. Operator-started previews, release checks, weekly checks and change set tests execute reviewed code on the host. An unregistered project has no workspace boundary. Register all projects that need protection and keep operator files and task inputs trusted.
 - **Memory.** Cross-project solution suggestions require both the existing operator permissions and an explicit memory connection if either checkout is registered. Disconnecting revokes that connection for future dispatches. A connection grants no filesystem access.
-- **Sign-ins.** One provider account is shared by all entries using that adapter on the machine. Workspaces and spaces cannot isolate sign-ins. Use separate operator environments if account separation is essential.
+- **Sign-ins.** Factory selects a provider home by checkout. The sandbox test also checks markers in private sign-in directories, including the current one, and existing machine provider homes.
 - **Trackers.** A bound tracker must match both its name and canonical folder. An unbound space cannot use another workspace's tracker. The selected issue text can enter the prompt. Keep unrelated clients out of the tracker.
 - **Rules.** A space does not inherit rules from its workspace yet. Each space uses the rules of its own checkout and policy.
-- **Cost.** Factory counts spending by space and adds it up for each workspace. Spaces still share the provider account and account pauses.
+- **Cost.** Factory counts spending by space and adds it up for each workspace. Spaces using the same provider home share its pauses and waits.
+
+## Choose sign-ins
+
+An unregistered checkout always uses the machine account. Registered spaces default to the machine account only while one workspace contains spaces and nobody has selected or shared a sign-in. As soon as one space selects or shares a sign-in, or a second workspace contains spaces, every registered space needs an explicit choice. Set a folder, share a sign-in through a connection or use `--machine`. Factory refuses runs for spaces that still need a choice. Only one workspace can use the machine account. Empty workspaces do not count.
+
+Choose a permanent, separate folder outside Git checkouts, Factory state, `/tmp` and the machine provider homes. Use the absolute physical path. Factory rejects links, overlapping folders, other owners and group or other access. Create the top folder with mode `0700`. Each printed login command creates the private subfolders it needs.
+
+```sh
+umask 077
+mkdir -p -m 700 "$HOME/sign-ins/studio-api"
+folder="$(cd "$HOME/sign-ins/studio-api" && pwd -P)"
+metaphor-factory space sign-in studio/api "$folder"
+metaphor-factory space connect studio/shop studio/api --reason "Same development account" --share-memory --share-sign-in
+metaphor-factory space sign-in own/notes --machine
+```
+
+Run the login commands printed by the first sign-in command yourself. Factory stores the folder reference and never performs a login. Codex uses file credentials. Claude uses both `CLAUDE_CONFIG_DIR` and `ANTHROPIC_CONFIG_DIR`. Keep the exact spelling of the printed paths because Claude uses the folder text to choose its keychain item. A host generic CLI cannot use a private folder. A verified offline container can still run without a sign-in.
+
+GitHub is optional. For GitHub operations use HTTPS and the printed `gh auth login --insecure-storage` command. **This stores a readable token in the folder and protects it less than the system keychain.** Factory cannot establish which folder owns a keychain token. It requires an active github.com login from that folder's `gh/hosts.yml`. Keep that regular file private with mode `0600`. Pull requests and GitHub CI gates require this before provider dispatch.
+
+Sharing is directional. The source must have its own folder or an explicit machine selection. A consumer cannot have another source or its own selection. To stop sharing, repeat the connection without `--share-sign-in` or disconnect it. After disconnecting, the borrower needs a new choice while the source still has a selection. To clear a selection, run `metaphor-factory space sign-in studio/api --clear`. The response tells you which sign-in applies now or why runs are refused. An active run blocks changes, including changes to a sign-in it borrows. A queued run can wait for repair. Clearing, replacing or removing a registration leaves the folder and credentials in place. Revoke credentials yourself when retiring them.
+
+Use `metaphor-factory providers check --policy policy.json --space studio/shop` for a synthetic check that may spend tokens. Omitting `--space` uses the machine sign-in. In the overview, `sign_in.source` is `own`, `shared`, `machine` or `refused`. Check `space`, `folder`, `message` and `also_used_by` for the source and other users. This describes the selection. It cannot verify who owns a login or whether two folders hold different accounts. **If two folders hold the same account, Factory counts their limits and waiting times apart although the provider counts them together.** Operator budgets for each provider entry remain unchanged.
+
+The folder setting does not isolate managed Claude settings on the machine, SSH keys or agents, deployment tools, notification programs, unregistered projects or programs started by the operator. Keep host code trusted. Separate machine users may be necessary for those operations.
 
 ## Read the overview
 
@@ -74,6 +99,7 @@ A new enqueue must pass the same checks. An existing queue entry held as `isolat
     },
     "spaces": [{
       "name": "shop", "workspace": "studio", "folder": "/projects/shop",
+      "sign_in": {"source":"machine","space":"studio/shop","folder":null,"message":"Uses the machine sign-in.","also_used_by":[]},
       "folder_state": "ready", "message": null, "added_at": 1798848060,
       "target": {"workspace": "studio", "project": "shop"}, "tracker": "product",
       "runs_moving": 0, "decisions_waiting": 1,
@@ -129,4 +155,4 @@ metaphor-factory audit verify
 
 Factory saves one Git root commit when you add a space. It checks that the checkout still has that commit, even on another branch. Clones can have the same commit. This check cannot establish ownership. If the original checkout still has the commit, Factory treats the new folder as a copy. An empty or shallow checkout has no saved commit at registration. Use `--same-project` to confirm a move in that case. Factory cannot recognize such a checkout after a rename if you run it under another target. Record the move before you run it, or its history starts again from zero. A missing folder or a different repository there blocks the run. Register a new project occupying the former path as its own space so it starts with a fresh identity.
 
-Moving preserves the space name, project history, solutions, instruction confirmations and connections. Update any absolute paths in the operator sharing group to authorize the new location. Removal deletes the registration and its connections. Files, trackers, runs, solutions and protected history remain. Adding an ordinary checkout again at the same path restores its assignment. Removing a moved space requires `--forget-moved-history` because adding its current path again would lose the original identity. Remove every space before removing its workspace.
+Moving preserves the space name, project history, solutions, instruction confirmations and connections. Update any absolute paths in the operator sharing group to authorize the new location. Before removing a space, disconnect every space that borrows its sign-in. Removal deletes the registration and its remaining connections. The checkout becomes unregistered and uses the machine sign-in for future runs. Files, sign-in folders, trackers, runs, solutions and protected history remain. Adding an ordinary checkout again at the same path restores its assignment. Removing a moved space requires `--forget-moved-history` because adding its current path again would lose the original identity. Remove every space before removing its workspace.

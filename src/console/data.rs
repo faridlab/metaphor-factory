@@ -15,16 +15,27 @@ use text::{Clock, command, name, project};
 mod decisions;
 mod forecast;
 mod now;
+mod options;
 mod run;
+mod status;
 mod steps;
+mod stuck;
 pub(super) mod text;
 mod work;
 
 pub(super) enum Question {
     Decisions,
     Now,
-    Work(Option<String>),
+    Work(Option<String>, Option<Only>),
     Run(RunId),
+}
+
+#[derive(Clone, Copy, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+pub(crate) enum Only {
+    WaitingOnYou,
+    Held,
 }
 
 #[derive(clap::Subcommand)]
@@ -34,6 +45,8 @@ pub(crate) enum Query {
     Work {
         #[arg(long)]
         project: Option<String>,
+        #[arg(long, value_enum)]
+        only: Option<Only>,
     },
     Run {
         id: RunId,
@@ -49,7 +62,7 @@ pub(super) fn terminal(
     let question = match query {
         Query::Decisions => Question::Decisions,
         Query::Now => Question::Now,
-        Query::Work { project } => Question::Work(project),
+        Query::Work { project, only } => Question::Work(project, only),
         Query::Run { id } => Question::Run(id),
     };
     match config
@@ -124,14 +137,18 @@ pub(super) fn answer(
 
 fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<Value> {
     let clock = Clock::new()?;
-    let store = read(config)?;
+    let store = read(config)?.map(|s| s.with_limits(config.provider_limits.clone()));
     let store = store.as_ref();
     let data = match question {
         Question::Decisions => serde_json::to_value(decisions::list(config, path, store, &clock)?)?,
         Question::Now => serde_json::to_value(now::overview(config, path, store, &clock)?)?,
-        Question::Work(filter) => {
-            serde_json::to_value(work::board(config, store, filter.as_deref(), &clock)?)?
-        }
+        Question::Work(filter, only) => serde_json::to_value(work::board(
+            config,
+            store,
+            filter.as_deref(),
+            *only,
+            &clock,
+        )?)?,
         Question::Run(id) => serde_json::to_value(run::detail(
             config,
             path,
@@ -241,8 +258,12 @@ struct Cost {
 
 impl Cost {
     fn run(audit: &RunAudit) -> Self {
+        Self::calls(audit.attempts.iter())
+    }
+
+    fn calls<'a>(attempts: impl Iterator<Item = &'a AttemptAudit>) -> Self {
         let mut cost = Self::default();
-        for attempt in audit.attempts.iter().filter(|a| a.status != "not_started") {
+        for attempt in attempts.filter(|a| a.status != "not_started") {
             if let Some(price) = attempt.usage.as_ref().and_then(|u| u.cost.as_ref()) {
                 cost.priced += 1;
                 *cost.usd.get_or_insert(0.0) += price.amount;

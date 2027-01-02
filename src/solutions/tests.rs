@@ -418,7 +418,7 @@ fn connection_is_an_additional_permission_rechecked_at_dispatch() -> Result<()> 
             .is_err()
     );
     db.execute(
-        "INSERT INTO space_connections VALUES('group','two','one','uses API',0,0)",
+        "INSERT INTO space_connections(workspace,user_space,used_space,reason,share_memory,added_at) VALUES('group','two','one','uses API',0,0)",
         [],
     )?;
     assert_eq!(visible()?.len(), 0);

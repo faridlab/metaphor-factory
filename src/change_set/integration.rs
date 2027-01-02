@@ -34,15 +34,20 @@ pub(super) struct Observation {
     pub commit: String,
 }
 
-pub(super) fn observe(part: &Repository, facts: &Facts) -> Result<Observation> {
+pub(super) fn observe(
+    store: &crate::store::Store,
+    part: &Repository,
+    facts: &Facts,
+) -> Result<Observation> {
     // Fetch into a temporary repository. A read-only show must not update
     // even private references in the project or compete with delivery.
     let scratch = tempfile::tempdir()?;
     let run = RunId::new(facts.run)?;
+    let account = crate::spaces::Account::for_run(store, run)?;
     let (root, tip) = if part.integration.mode == Mode::LocalBranch {
         (
             part.root.as_path(),
-            git_steps::target(&part.root, &part.integration, run)?,
+            git_steps::target(&part.root, &part.integration, run, &account)?,
         )
     } else {
         let root = scratch.path();
@@ -70,7 +75,8 @@ pub(super) fn observe(part: &Repository, facts: &Facts) -> Result<Observation> {
             root,
             &part.integration,
             run,
-            part.integration.destination(&part.root)?,
+            part.integration.destination(&part.root, &account)?,
+            &account,
         )?;
         (root, tip)
     };
@@ -200,6 +206,7 @@ impl ChangeSets<'_> {
     }
 
     fn advance(&self, name: &str, publish: &Publish<'_>) -> Result<bool> {
+        crate::presence::check_requirement(self.settings)?;
         let state = self.load(name)?;
         let approved = self
             .verify(&state)
@@ -209,7 +216,7 @@ impl ChangeSets<'_> {
         for (part, facts) in state.plan.parts.iter().zip(state.reviews()?) {
             safety::check()?;
             let previous = self.last(name, &facts)?;
-            let seen = observe(part, &facts);
+            let seen = observe(self.store, part, &facts);
             ensure!(
                 self.verify(&self.load(name)?)? == approved,
                 "approval changed during integration"
@@ -292,7 +299,7 @@ impl ChangeSets<'_> {
             reconcile,
         };
         let result = publish(&permit, &part.policy);
-        let after = observe(part, facts);
+        let after = observe(self.store, part, facts);
         let published = result.is_ok() || self.receipt(facts).unwrap_or(false);
         let mut problem = result.as_ref().err().map(|e| format!("{e:#}"));
         let Ok(after) = after else {

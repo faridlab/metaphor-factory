@@ -7,16 +7,22 @@
   },
   "data": {
     "summary": {
-      "sentence": "2 runs are moving, 3 wait for you, 14 are queued and 1 is held.",
+      "sentence": "2 runs are moving, 3 are waiting on you, 14 are queued, 1 is held and 1 has failed.",
       "moving": 2,
       "waiting_on_you": 3,
       "queued": 14,
-      "held": 1
+      "held": 1,
+      "failed": 1
     },
     "spend_today": {
-      "usd": 6.42,
-      "calls_with_cost": 31,
-      "calls_without_cost": 4
+      "usd": 11.04,
+      "calls_with_cost": 48,
+      "calls_without_cost": 6
+    },
+    "new_work": {
+      "paused": true,
+      "code": "decisions_open",
+      "sentence": "3 decisions are open. The queue starts no new run until one is decided."
     },
     "moving": {
       "items": [
@@ -36,7 +42,7 @@
             "sentence": "Writing the change"
           },
           "role": "implementer",
-          "provider": "claude",
+          "provider": "claude-writer",
           "started_at": "2027-01-02T04:05:00Z",
           "in_step_seconds": 1260,
           "estimate": {
@@ -60,7 +66,17 @@
             "high_usd": 3.0,
             "runs_compared": 12
           },
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 44"
+          "stuck": {
+            "sentence": "The same test failed 3 times in this run.",
+            "since": "2027-01-02T04:09:00Z",
+            "tries": 3,
+            "cost": {
+              "usd": 0.74,
+              "calls_with_cost": 4,
+              "calls_without_cost": 0
+            }
+          },
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 44"
         },
         {
           "run_id": 43,
@@ -90,7 +106,8 @@
             "calls_without_cost": 3
           },
           "cost_estimate": null,
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 43"
+          "stuck": null,
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 43"
         }
       ],
       "total": 2
@@ -105,12 +122,12 @@
           "project": "invoices",
           "workspace": "harbour",
           "decision": {
-            "code": "exception",
-            "sentence": "Something unusual needs your decision"
+            "code": "changes_required",
+            "sentence": "The review requires changes: 2 findings are open."
           },
           "risk": "high",
           "waiting_since": "2027-01-02T04:26:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 41 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings"
         },
         {
           "run_id": 38,
@@ -123,9 +140,9 @@
             "code": "technical_plan",
             "sentence": "Decide the technical plan"
           },
-          "risk": "medium",
+          "risk": "low",
           "waiting_since": "2027-01-02T03:40:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 38"
         },
         {
           "run_id": 35,
@@ -138,9 +155,9 @@
             "code": "approval",
             "sentence": "Approve the reviewed change"
           },
-          "risk": null,
+          "risk": "low",
           "waiting_since": null,
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 35 --findings"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 35 --findings"
         }
       ],
       "total": 3
@@ -157,8 +174,8 @@
           "position": 1,
           "queued_at": "2027-01-02T04:30:00Z",
           "reason": {
-            "code": "no_free_slot",
-            "sentence": "Waits for a free place: 2 of 2 runs are moving."
+            "code": "decisions_open",
+            "sentence": "No new run starts while 3 decisions are open."
           }
         },
         {
@@ -189,10 +206,30 @@
           "workspace": "harbour",
           "reason": {
             "code": "limit",
-            "sentence": "The daily spending limit stopped the work."
+            "sentence": "The run's spending limit of $4.00 stopped the work.",
+            "binds": "The money limit counts only the known part, $4.02: 1 of 13 calls reported no cost."
           },
           "held_since": "2027-01-02T02:10:00Z",
-          "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml queue resume 40"
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 40 --findings"
+        }
+      ],
+      "total": 1
+    },
+    "failed": {
+      "items": [
+        {
+          "run_id": 42,
+          "tracker": "billing",
+          "issue": 217,
+          "title": "Void an unpaid invoice",
+          "project": "invoices",
+          "workspace": "harbour",
+          "reason": {
+            "code": "gate_failure",
+            "sentence": "The tests failed and no tries are left."
+          },
+          "failed_at": "2027-01-02T04:12:00Z",
+          "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 42 --findings"
         }
       ],
       "total": 1
@@ -215,6 +252,35 @@
         }
       ],
       "total": 2
-    }
+    },
+    "overlaps": {
+      "items": [
+        {
+          "files": 2,
+          "sentence": "Runs 44 and 41 change the same 2 files.",
+          "run_ids": [44, 41],
+          "advice": "Decide run 41 before run 44 joins the main line."
+        }
+      ],
+      "total": 1
+    },
+    "providers": [
+      {
+        "name": "claude",
+        "state": {
+          "code": "available",
+          "sentence": "Available"
+        },
+        "retry_at": null
+      },
+      {
+        "name": "codex",
+        "state": {
+          "code": "rate_limited",
+          "sentence": "Rate limited: it takes no new calls for now."
+        },
+        "retry_at": "2027-01-02T05:00:00Z"
+      }
+    ]
   }
 }

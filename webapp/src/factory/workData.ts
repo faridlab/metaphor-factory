@@ -1,4 +1,5 @@
 /** The answer of the `work` address, and the words the Work page makes from it. */
+import type { Said, Stuck } from "./api";
 
 export interface WorkRun {
   run_id: number;
@@ -12,10 +13,13 @@ export interface WorkRun {
   in_stage_seconds: number | null;
   updated_at: string | null;
   /** Set only when the Factory or a limit stopped the run. */
-  held: { code: string; sentence: string } | null;
+  held: Said | null;
   /** Set when the run waits for the owner. */
-  decision: { code: string; sentence: string } | null;
+  decision: Said | null;
   risk: "high" | "medium" | "low" | null;
+  stuck: Stuck | null;
+  /** A state the other fields do not say: failed, or what an approved run has ready. */
+  state: Said | null;
 }
 
 export interface WorkStage {
@@ -25,40 +29,40 @@ export interface WorkStage {
   total: number;
 }
 
+/** The board narrowed to the runs in one state. */
+export type Only = "waiting_on_you" | "held";
+
 export interface Work {
-  filter: { project: string | null };
+  filter: { project: string | null; only: Only | null };
   projects: { items: string[]; total: number };
   stages: WorkStage[];
+  /** Runs the board leaves out. */
+  not_shown: { cancelled: number; replaced: number } | null;
 }
 
-/** The address of the board, for all projects or one. */
-export function workAddress(project: string | null): string {
-  return project === null ? "work" : `work?project=${encodeURIComponent(project)}`;
-}
-
-export function runLabel(run: Pick<WorkRun, "tracker" | "issue">): string {
-  return `${run.tracker} #${run.issue}`;
-}
-
-/** Whole seconds as the two largest units: "12 min", "2 h 32 min", "3 d 4 h". */
-export function durationText(seconds: number | null): string {
-  if (seconds === null) return "not known";
-  if (seconds < 60) return "under a minute";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
-  const days = Math.floor(hours / 24);
-  return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`;
+/** The address of the board, for all projects or one, and for all runs or those in one state. */
+export function workAddress(project: string | null, only: Only | null = null): string {
+  const query = [
+    project === null ? null : `project=${encodeURIComponent(project)}`,
+    only === null ? null : `only=${only}`,
+  ].filter(Boolean);
+  return query.length ? `work?${query.join("&")}` : "work";
 }
 
 /** The line under the title. The totals count every run, also those the answer does not list. */
-export function workSummary(stages: WorkStage[], project: string | null): string {
+export function workSummary(
+  stages: WorkStage[],
+  project: string | null,
+  only: Only | null,
+): string {
   let open = 0;
-  let done = 0;
+  let approved = 0;
   for (const stage of stages) {
-    if (stage.code === "done") done += stage.total;
+    if (stage.code === "approved") approved += stage.total;
     else open += stage.total;
   }
-  return `${open} open, ${done} done${project === null ? "" : ` in ${project}`}.`;
+  const where = project === null ? "" : ` in ${project}`;
+  if (only === "waiting_on_you") return `${open} waiting on you${where}.`;
+  if (only === "held") return `${open} held${where}.`;
+  return `${open} open, ${approved} approved${where}.`;
 }

@@ -272,8 +272,8 @@ fn ids_have_separate_extra_budgets_but_share_account_pauses() -> anyhow::Result<
         {"id":"west","adapter":"codex","roles":["implement"],"limits":{"run":{"attempts":1}}}
     ]"#,
     )?;
-    let east = registry.entries()[0].install();
-    let west = registry.entries()[1].install();
+    let east = registry.entries()[0].install(&crate::spaces::Account::default());
+    let west = registry.entries()[1].install(&crate::spaces::Account::default());
     let db = &store.connection;
     db.execute_batch("INSERT INTO attempts(run_id,status,role) VALUES(1,'completed','implement');
         INSERT INTO attempt_models(attempt_id,provider,tool_version,requested_model,effort,prompt_version)
@@ -325,7 +325,7 @@ fn codex_limits_pause_every_entry_until_expiry() -> anyhow::Result<()> {
             let mut command = Command::new("printf");
             command.args(["%s", capture]);
             store.execute_prepared(
-                &mut entry.install(),
+                &mut entry.install(&crate::spaces::Account::default()),
                 Duration::from_secs(120),
                 &AtomicBool::new(false),
                 PreparedCall {

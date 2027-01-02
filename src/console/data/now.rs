@@ -7,9 +7,10 @@ use serde::Deserialize;
 
 use super::{
     Agent, Clock, Config, Cost, Identity, List, Path, Serialize, Store, Words, command,
-    decisions::OwnerDecision,
     forecast::{Forecast, forecast},
+    status::{self, Reason},
     steps,
+    stuck::{self, Stuck},
 };
 
 #[derive(Serialize)]
@@ -21,6 +22,10 @@ pub(super) struct Overview {
     queued: List<QueueEntry>,
     held: List<Paused>,
     shared_work: List<Shared>,
+    new_work: Option<status::Pause>,
+    failed: List<status::Failure>,
+    overlaps: List<Overlap>,
+    providers: Vec<status::Provider>,
 }
 
 #[derive(Serialize)]
@@ -30,21 +35,26 @@ struct Summary {
     waiting_on_you: usize,
     queued: usize,
     held: usize,
+    failed: usize,
 }
 
 impl Summary {
-    fn new(floor: &floor::Floor) -> Self {
+    fn new(floor: &floor::Floor, failed: usize) -> Self {
         let moving = floor.moving.len();
         let waiting_on_you = floor.decisions.len();
         let queued = floor.queued.len();
         let held = floor.held.len();
-        let sentence = floor.sentence();
+        let sentence = format!(
+            "{} · Failed in the last 24 hours: {failed}",
+            floor.sentence()
+        );
         Self {
             sentence,
             moving,
             waiting_on_you,
             queued,
             held,
+            failed,
         }
     }
 }
@@ -62,10 +72,17 @@ struct Moving {
     #[serde(flatten)]
     forecast: Forecast,
     cost: Cost,
+    stuck: Option<Stuck>,
     command: String,
 }
 
-fn moving(row: &floor::Moving, history: &Remaining, path: &Path, clock: &Clock) -> Moving {
+fn moving(
+    store: &Store,
+    row: &floor::Moving,
+    history: &Remaining,
+    path: &Path,
+    clock: &Clock,
+) -> anyhow::Result<Moving> {
     let audit = &row.audit;
     let run = &audit.run;
     let stage = work::moving_stage(audit, row.baseline);
@@ -84,9 +101,10 @@ fn moving(row: &floor::Moving, history: &Remaining, path: &Path, clock: &Clock) 
     } else {
         format!("console follow {number}")
     };
-    Moving {
+    Ok(Moving {
+        stuck: stuck::one(store, audit, clock)?,
         identity: Identity::new(run, row.project.as_ref()),
-        stage: stage.words(),
+        stage: status::stage(stage),
         step,
         agent: Agent::from_attempt(row.attempt()),
         started_at: steps::first(audit).and_then(|at| clock.time(at)),
@@ -94,14 +112,14 @@ fn moving(row: &floor::Moving, history: &Remaining, path: &Path, clock: &Clock) 
         forecast: forecast(history, run),
         cost: Cost::run(audit),
         command: command(path, &args),
-    }
+    })
 }
 
 #[derive(Serialize)]
 struct Owner {
     #[serde(flatten)]
     identity: Identity,
-    decision: Words,
+    decision: Reason,
     risk: &'static str,
     waiting_since: Option<String>,
     command: String,
@@ -113,14 +131,57 @@ struct QueueEntry {
     identity: Identity,
     position: usize,
     queued_at: Option<String>,
-    reason: Words,
+    reason: QueueReason,
+}
+
+#[derive(Serialize)]
+struct QueueReason {
+    code: &'static str,
+    sentence: String,
+}
+
+fn queued(
+    config: &Config,
+    floor: &floor::Floor,
+    pause: Option<&status::Pause>,
+) -> List<QueueEntry> {
+    let mut queued: Vec<_> = floor.queued.iter().collect();
+    queued.sort_by_key(|row| (row.turn, row.run.id.get()));
+    queued
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| QueueEntry {
+            identity: Identity::new(&row.run, row.project.as_ref()),
+            position: index + 1,
+            queued_at: None,
+            reason: if let Some(stop) = pause.filter(|_| floor.queue_stopped || row.decision_limit) {
+                QueueReason {
+                    code: stop.code,
+                    sentence: stop.sentence.clone(),
+                }
+            } else if row.decision_limit {
+                let limit = config.decision_limits.per_project;
+                QueueReason {
+                    code: "decisions_open",
+                    sentence: format!(
+                        "This project has reached its limit of {limit} open decisions. Hotfixes and repairs can still start."
+                    ),
+                }
+            } else {
+                QueueReason {
+                    code: row.reason.code,
+                    sentence: row.reason.sentence.into(),
+                }
+            },
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
 struct Paused {
     #[serde(flatten)]
     identity: Identity,
-    reason: Words,
+    reason: Reason,
     held_since: Option<String>,
     command: String,
 }
@@ -149,22 +210,44 @@ fn shared(config: &Config, floor: &floor::Floor) -> List<Shared> {
     floor
         .overlaps
         .iter()
-        .map(|row| {
-            let peer = match (row.other, row.pull) {
-                (Some(other), _) => format!("run {other}"),
-                (_, Some(pull)) => format!("open pull request {pull}"),
-                _ => "other work".into(),
-            };
-            let held_by_run_id = row
-                .other
-                .filter(|_| row.held && config.overlap.mode == Mode::Hold);
-            Shared {
-                code: "overlap",
-                sentence: format!("Run {} and {peer} {}.", row.id, row.area),
-                held_by_run_id,
-                waiting_run_ids: held_by_run_id.map(|_| row.id).into_iter().collect(),
-                since: None,
-            }
+        .filter(|row| row.held && row.other.is_some() && config.overlap.mode == Mode::Hold)
+        .map(|row| Shared {
+            code: "overlap",
+            sentence: description(row),
+            held_by_run_id: row.other,
+            waiting_run_ids: vec![row.id],
+            since: None,
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+struct Overlap {
+    files: Option<usize>,
+    sentence: String,
+    run_ids: Vec<i64>,
+    advice: Option<String>,
+}
+
+fn description(row: &floor::Overlap) -> String {
+    let peer = match (row.other, row.pull) {
+        (Some(other), _) => format!("run {other}"),
+        (_, Some(pull)) => format!("open pull request {pull}"),
+        _ => "other work".into(),
+    };
+    format!("Run {} and {peer} {}.", row.id, row.area)
+}
+
+fn overlaps(rows: &[floor::Overlap]) -> List<Overlap> {
+    rows.iter()
+        .map(|row| Overlap {
+            files: None,
+            sentence: description(row),
+            run_ids: std::iter::once(row.id).chain(row.other).collect(),
+            advice: row
+                .order
+                .as_deref()
+                .and_then(metaphor_factory::commands::console_text),
         })
         .collect()
 }
@@ -175,13 +258,18 @@ pub(super) fn overview(
     store: Option<&Store>,
     clock: &Clock,
 ) -> anyhow::Result<Overview> {
-    let (floor, history, report) = floor::overview(config, store)?;
-    let moving = if let Some(history) = history {
+    let (mut floor, history, report) = floor::overview(config, store)?;
+    if config.overlap.mode == Mode::Off
+        && let Some(db) = store
+    {
+        floor.overlaps = floor::overlaps(db, &floor.held)?;
+    }
+    let moving = if let (Some(history), Some(db)) = (history, store) {
         floor
             .moving
             .iter()
-            .map(|row| moving(row, &history, path, clock))
-            .collect()
+            .map(|row| moving(db, row, &history, path, clock))
+            .collect::<anyhow::Result<_>>()?
     } else {
         List::empty()
     };
@@ -194,47 +282,51 @@ pub(super) fn overview(
         priced: attempts - unpriced,
         unpriced,
     };
+    let db = || store.ok_or_else(|| anyhow::anyhow!("missing run records"));
     let waiting_on_you = floor
         .decisions
         .iter()
         .map(|item| {
-            let waiting = OwnerDecision::new(item, path, clock);
-            Owner {
-                identity: Identity::new(&item.item.run, item.project.as_ref()),
-                decision: waiting.decision,
-                risk: waiting.risk,
-                waiting_since: waiting.waiting_since,
-                command: waiting.command,
-            }
+            let run = &item.item.run;
+            let number = run.id.get();
+            let words = super::meaning(item);
+            let read = match words.code {
+                "technical_plan" => format!("console show {number}"),
+                "architecture_decision" | "product_plan" => format!("run report show {number}"),
+                _ => format!("console show {number} --findings"),
+            };
+            Ok(Owner {
+                identity: Identity::new(run, item.project.as_ref()),
+                decision: Reason::new(config, db()?, run.id, words)?,
+                risk: item.risk,
+                waiting_since: item.waiting_since.as_deref().and_then(|s| clock.time(s)),
+                command: command(path, &read),
+            })
         })
-        .collect();
-    let mut queued: Vec<_> = floor.queued.iter().collect();
-    queued.sort_by_key(|row| (row.turn, row.run.id.get()));
-    let queued = queued
-        .into_iter()
-        .enumerate()
-        .map(|(index, row)| QueueEntry {
-            identity: Identity::new(&row.run, row.project.as_ref()),
-            position: index + 1,
-            queued_at: None,
-            reason: row.reason,
-        })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
+    let new_work = status::pause(config, floor.queue_stopped, &floor.decisions);
+    let queued = queued(config, &floor, new_work.as_ref());
     let held = floor
         .held
         .iter()
         .map(|row| {
             let fallback = format!("console show {}", row.run.id.get());
-            Paused {
+            let args = row.action.as_deref().unwrap_or(&fallback);
+            Ok(Paused {
                 identity: Identity::new(&row.run, row.project.as_ref()),
-                reason: row.reason,
+                reason: Reason::new(config, db()?, row.run.id, row.reason)?,
                 held_since: row.since.as_deref().and_then(|at| clock.time(at)),
-                command: command(path, row.action.as_deref().unwrap_or(&fallback)),
-            }
+                command: command(path, args),
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
+    let failed = status::failed(config, store, path, clock)?;
     Ok(Overview {
-        summary: Summary::new(&floor),
+        summary: Summary::new(&floor, failed.total),
+        failed,
+        providers: status::providers(config, store, clock)?,
+        overlaps: overlaps(&floor.overlaps),
+        new_work,
         spend_today,
         moving,
         waiting_on_you,

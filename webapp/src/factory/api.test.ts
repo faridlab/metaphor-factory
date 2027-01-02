@@ -15,7 +15,7 @@ describe("the envelope reader", () => {
     const answer = await readFactory<Decisions>("decisions");
     expect(answer.readAt).toBe(fixture.read_at);
     expect(answer.person).toEqual({ name: null, role: null });
-    expect(answer.data.decisions[2].waiting_since).toBeNull();
+    expect(answer.data.groups.blocking.items[2].waiting_since).toBeNull();
     expect(fetch).toHaveBeenCalledWith(dataAddress("decisions"), expect.anything());
   });
 

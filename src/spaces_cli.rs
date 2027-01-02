@@ -77,6 +77,37 @@ pub(super) struct Add {
     operator: Option<String>,
 }
 
+#[derive(Args)]
+pub(super) struct SignIn {
+    key: String,
+    #[arg(required_unless_present_any=["clear","machine"],conflicts_with_all=["clear","machine"])]
+    folder: Option<String>,
+    #[arg(long, conflicts_with = "clear")]
+    machine: bool,
+    #[arg(long)]
+    clear: bool,
+    #[arg(long)]
+    operator: Option<String>,
+}
+
+impl SignIn {
+    fn apply(self, store: &Store, out: impl Write) -> Result<()> {
+        ensure!(
+            self.folder.as_deref() != Some("machine"),
+            "Use --machine for the machine account"
+        );
+        let value = if self.machine {
+            Some("machine")
+        } else {
+            self.folder.as_deref()
+        };
+        write_json(
+            out,
+            &spaces::set_sign_in(store, &self.key, value, &operator_name(self.operator)?)?,
+        )
+    }
+}
+
 #[derive(Subcommand)]
 pub(super) enum Space {
     Detect {
@@ -105,6 +136,7 @@ pub(super) enum Space {
         #[arg(long)]
         operator: Option<String>,
     },
+    SignIn(SignIn),
     Connect {
         from: String,
         to: String,
@@ -112,6 +144,8 @@ pub(super) enum Space {
         reason: String,
         #[arg(long)]
         share_memory: bool,
+        #[arg(long)]
+        share_sign_in: bool,
         #[arg(long)]
         operator: Option<String>,
     },
@@ -136,11 +170,30 @@ fn overview(config: &Config) -> Result<spaces::Overview> {
 }
 
 fn show_workspace(config: &Config, name: &str, out: impl Write) -> Result<()> {
+    show_connection(config, name, None, out)
+}
+
+fn show_connection(
+    config: &Config,
+    name: &str,
+    shared: Option<&str>,
+    out: impl Write,
+) -> Result<()> {
     let group = overview(config)?
         .workspaces
         .into_iter()
         .find(|w| w.name == name)
         .context("unknown workspace")?;
+    if let Some(space) = shared {
+        let source = group
+            .spaces
+            .iter()
+            .find(|s| s.name == space)
+            .context("unknown space")?;
+        let mut result = serde_json::to_value(&group)?;
+        result["sign_in_setup"] = source.sign_in.setup();
+        return write_json(out, &result);
+    }
     write_json(out, &group)
 }
 
@@ -217,24 +270,30 @@ fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> 
             )?;
             key
         }
+        Space::SignIn(args) => return args.apply(&open()?, out),
         Space::Remove {
             key,
             forget_moved_history,
             operator,
         } => {
-            spaces::remove(
+            let retained = spaces::remove(
                 &open()?,
                 &key,
                 forget_moved_history,
                 &operator_name(operator)?,
             )?;
-            return write_json(out, &json!({"action":"space-remove"}));
+            let mut result = json!({"action":"space-remove"});
+            if let Some(message) = retained {
+                result["retained"] = message.into();
+            }
+            return write_json(out, &result);
         }
         Space::Connect {
             from,
             to,
             reason,
             share_memory,
+            share_sign_in,
             operator,
         } => {
             spaces::connect(
@@ -243,13 +302,22 @@ fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> 
                 &to,
                 Some(&reason),
                 share_memory,
+                share_sign_in,
                 &operator_name(operator)?,
             )?;
-            let (workspace, _) = from.split_once('/').context("expected WORKSPACE/SPACE")?;
-            return show_workspace(config, workspace, out);
+            let (workspace, name) = from.split_once('/').context("expected WORKSPACE/SPACE")?;
+            return show_connection(config, workspace, share_sign_in.then_some(name), out);
         }
         Space::Disconnect { from, to, operator } => {
-            spaces::connect(&open()?, &from, &to, None, false, &operator_name(operator)?)?;
+            spaces::connect(
+                &open()?,
+                &from,
+                &to,
+                None,
+                false,
+                false,
+                &operator_name(operator)?,
+            )?;
             return write_json(out, &json!({"action":"space-disconnect"}));
         }
     };
@@ -679,16 +747,15 @@ pub(super) fn check_generic(
         .entries()
         .iter()
         .any(metaphor_factory::registry::Entry::unknown_isolation)
+        && let Some(store) = spaces::read(&config.database_path())?
+        && spaces::registrations(Some(&store))?
+            .iter()
+            .any(|s| s.root == folder)
+        && spaces::SignIns::load(&store)?.requires_confinement()
     {
-        let store = spaces::read(&config.database_path())?;
-        let all = spaces::registrations(store.as_ref())?;
-        if let Some(space) = all.iter().find(|s| s.root == folder)
-            && all.iter().any(|s| s.workspace != space.workspace)
-        {
-            policy
-                .verify_space(&config.providers, &config.agents)
-                .map_err(|error| IsolationError::Space(error.to_string()))?;
-        }
+        policy
+            .verify_space(&config.providers, &config.agents)
+            .map_err(|error| IsolationError::Space(error.to_string()))?;
     }
     Ok(())
 }
@@ -712,11 +779,12 @@ pub(super) fn guard(
     else {
         return Ok(());
     };
-    let confined = all.iter().any(|other| other.workspace != space.workspace);
+    let sign_ins = spaces::SignIns::load(store)?;
+    let confined = sign_ins.requires_confinement();
     if confined {
         ensure!(
             config.unattended_worker.is_some(),
-            "Configure unattended_worker to prevent commands from reading another workspace."
+            "Configure unattended_worker to protect other workspaces and separate sign-in folders."
         );
         ensure!(
             !spec.with_metaphor_brief,
@@ -724,6 +792,8 @@ pub(super) fn guard(
         );
         spaces::validate_location(&all, space, Some(space))?;
         policy.verify_space(&config.providers, &config.agents)?;
+    }
+    if confined || sign_ins.folders().next().is_some() {
         for name in policy.decision_sources() {
             let path = config.decision_sources[name]
                 .root
@@ -734,9 +804,15 @@ pub(super) fn guard(
                     && (other.root.starts_with(&path) || path.starts_with(&other.root))),
                 "decision_sources.{name} overlaps another workspace"
             );
+            ensure!(
+                !sign_ins
+                    .folders()
+                    .any(|folder| path.starts_with(folder) || folder.starts_with(&path)),
+                "decision_sources.{name} overlaps a sign-in folder"
+            );
         }
     }
-    if space.tracker.is_some() || confined {
+    if space.tracker.is_some() || all.iter().any(|other| other.workspace != space.workspace) {
         let (actual, path) = Tracker::Registered(tracker)
             .workspace_location()
             .context("cannot verify registered tracker")?;
