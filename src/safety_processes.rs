@@ -139,17 +139,22 @@ pub(crate) fn check_stopped(
     runner: Option<&str>,
     confirmed: bool,
 ) -> io::Result<()> {
-    let check = |label: &str, saved: Option<&str>, child| match saved
-        .and_then(|s| stopped(s, child))
-    {
+    check_process("runner", runner, false, confirmed)?;
+    check_groups(state, run, confirmed)
+}
+
+fn check_process(label: &str, saved: Option<&str>, child: bool, confirmed: bool) -> io::Result<()> {
+    match saved.and_then(|s| stopped(s, child)) {
         Some(true) => Ok(()),
         Some(false) => Err(io::Error::other(format!("earlier {label} is still alive"))),
         None if confirmed => Ok(()),
         None => Err(io::Error::other(format!(
             "cannot verify {label} PID, start time and group. Check processes and retry with --confirmed-stopped"
         ))),
-    };
-    check("runner", runner, false)?;
+    }
+}
+
+pub(crate) fn check_groups(state: &Path, run: RunId, confirmed: bool) -> io::Result<()> {
     let groups = state.join("groups");
     if !groups.try_exists()? {
         return Ok(());
@@ -166,7 +171,7 @@ pub(crate) fn check_stopped(
                 return Err(io::Error::other("invalid process group marker"));
             }
             let saved = fs::read_to_string(entry.path())?;
-            check("process group", Some(&saved), true)?;
+            check_process("process group", Some(&saved), true, confirmed)?;
             ended.push(entry.path());
         }
     }

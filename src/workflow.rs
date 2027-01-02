@@ -52,6 +52,7 @@ mod refactor_tests;
 #[cfg(test)]
 pub(crate) mod scripted;
 use definition::Kind;
+pub(crate) mod fallback;
 mod hidden;
 pub(crate) use hidden::populate as copy_revision;
 mod instructions;
@@ -251,6 +252,7 @@ impl PolicyDocument {
 pub(crate) use crate::prompts::digest;
 
 pub struct Policy {
+    choices: Option<fallback::Choices>,
     flow: definition::Program,
     document: PolicyDocument,
     agents: std::collections::BTreeMap<&'static str, crate::agent::Agent>,
@@ -402,6 +404,7 @@ impl Policy {
 
     fn bound(bytes: &[u8], document: PolicyDocument, flow: definition::Program) -> Self {
         let mut policy = Self {
+            choices: None,
             flow,
             document,
             agents: std::collections::BTreeMap::new(),
@@ -752,6 +755,13 @@ impl Policy {
             .insert("current".to_owned(), previous)
             .ok_or(WorkflowError::NoPreviousProviders)?;
         providers.insert("previous".to_owned(), current);
+        if providers.contains_key("fallback") {
+            Self::decode(&serde_json::to_vec(&document)?).map_err(|_| {
+                WorkflowError::Catalogue(
+                    "rollback conflicts with providers.fallback; revise the list first",
+                )
+            })?;
+        }
         Ok(document)
     }
 
@@ -839,6 +849,13 @@ pub struct Inputs<'a> {
 }
 
 impl Inputs<'_> {
+    fn with_task<'a>(&'a self, task: Option<&'a str>) -> Inputs<'a> {
+        Inputs {
+            task: task.unwrap_or(self.task),
+            ..*self
+        }
+    }
+
     fn dispatch_run(
         &self,
         store: &Store,
@@ -956,6 +973,10 @@ pub enum WorkflowError {
     ProviderRole(String, Role),
     #[error("a Claude implementer or Codex reviewer cannot be used with {0}")]
     RoleProfile(&'static str),
+    #[error("a substitute provider cannot preserve {0}")]
+    FallbackProfile(&'static str),
+    #[error("provider switched")]
+    ProviderSwitched,
     #[error(
         "review needs a different adapter unless allow_same_adapter is set and the models differ"
     )]
@@ -1099,6 +1120,7 @@ pub fn execute_queued(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dispatch {
     Resume(bool),
+    Substitute,
     Direct,
     Queue,
 }
@@ -1121,7 +1143,7 @@ fn execute_with_dispatch(
         .check_assignment(implementation, reviewer, input.worker.is_some())?;
     let _lease = store.lock_workflow(input.run)?;
     let _environment = input.orcargo.map(|_| store.lock_orcargo()).transpose()?;
-    let resuming = matches!(dispatch, Dispatch::Resume(_));
+    let resuming = matches!(dispatch, Dispatch::Resume(_) | Dispatch::Substitute);
     let item = input.dispatch_run(store, resuming)?;
     if input.policy.is_report() {
         let adapters = (implementation, reviewer);
@@ -1129,8 +1151,8 @@ fn execute_with_dispatch(
     }
     let writer = RepositoryWriter::acquire(input.source)?;
     let (claim, progress, archive) = match dispatch {
-        Dispatch::Resume(confirmed) => {
-            let mut restart = resume::check(store, input, item.status, confirmed)?;
+        Dispatch::Resume(_) | Dispatch::Substitute => {
+            let mut restart = resume::check_dispatch(store, input, item.status, dispatch)?;
             restart.take_over(store, input, tracker)?;
             if restart.reviewed {
                 return restart.publish(store, tracker, input, cancel);
@@ -1145,10 +1167,7 @@ fn execute_with_dispatch(
     };
     store.ensure_resources_released(input.run)?;
     let revision_task = task_with_previous_findings(store, input)?;
-    let revision_input = Inputs {
-        task: revision_task.as_deref().unwrap_or(input.task),
-        ..*input
-    };
+    let revision_input = input.with_task(revision_task.as_deref());
     crate::git::check_lfs(input.source, input.expected_base.as_str())
         .map_err(WorktreeError::from)?;
     let claim = match claim {
@@ -1178,10 +1197,7 @@ fn execute_with_dispatch(
             cancel,
             resuming,
         )?;
-        let revision_input = Inputs {
-            task: task.as_deref().unwrap_or(revision_input.task),
-            ..revision_input
-        };
+        let revision_input = revision_input.with_task(task.as_deref());
         if let Some(worker) = input.worker {
             pending = Some((worker, worker.record(input.state_dir, input.run)?));
         }
@@ -1207,6 +1223,11 @@ fn execute_with_dispatch(
             _ => run(cancel),
         }
     })();
+    let adapters: [&dyn Adapter; 2] = [implementation, reviewer];
+    let run = run.map_err(|e| input.after_failure(store, e, adapters, cancel, &mut pending));
+    if matches!(run, Err(WorkflowError::ProviderSwitched)) {
+        return run;
+    }
     finish_dispatch(store, tracker, input, &claim, cancel, pending, run)
 }
 
@@ -1319,6 +1340,7 @@ fn prepare_criteria(
     let approval = input.policy.approval.as_ref();
     if !review.require_criteria {
         if (resuming || input.policy.checks_instructions()) && input.worker.is_some() {
+            input.probe_writer(implementation, cancel)?;
             implementation.verify_worker_host(input.state_dir, tracker, cancel, approval)?;
         }
         return Ok(None);
@@ -1327,6 +1349,7 @@ fn prepare_criteria(
     if let Some(suite) = &input.policy.hidden {
         implementation.verify_hidden(input.state_dir, tracker, cancel, &suite.file, approval)?;
     } else if input.worker.is_some() {
+        input.probe_writer(implementation, cancel)?;
         implementation.verify_worker_host(input.state_dir, tracker, cancel, approval)?;
     }
     Ok(Some(task))
@@ -1482,7 +1505,7 @@ fn claim_for_dispatch(
 ) -> Result<crate::dit::Claim, WorkflowError> {
     safety::check()?;
     let binding = match dispatch {
-        Dispatch::Resume(_) => return Err(WorkflowError::AlreadyStarted),
+        Dispatch::Resume(_) | Dispatch::Substitute => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
             store.issue_binding(run)?
@@ -1948,7 +1971,8 @@ fn stages(
             Some((store, input.run, input.source)),
         )
     };
-    if !baseline && saved.is_none() {
+    let recheck = saved.is_some() && input.switched(store)?;
+    if recheck || (!baseline && saved.is_none()) {
         check_providers(implementation, reviewer)?;
     }
     let checkout = prepare_checkout(store, input, writer, saved.as_ref(), archive)?;

@@ -51,7 +51,8 @@ pub(crate) const FAULTS_VERSION: u32 = 41;
 pub(crate) const SOLUTIONS_VERSION: u32 = 43;
 pub(crate) const RECHECK_VERSION: u32 = 44;
 pub(crate) const PRESENCE_VERSION: u32 = 45;
-const SCHEMA_VERSION: u32 = PRESENCE_VERSION;
+pub(crate) const SWITCH_VERSION: u32 = 46;
+const SCHEMA_VERSION: u32 = SWITCH_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -441,7 +442,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 33] = [
+const ADDED_TABLES: [(u32, &str); 34] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -484,6 +485,7 @@ const ADDED_TABLES: [(u32, &str); 33] = [
         include_str!("integration/moved/schema.sql"),
     ),
     (PRESENCE_VERSION, include_str!("presence/schema.sql")),
+    (SWITCH_VERSION, include_str!("workflow/fallback/schema.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -1360,7 +1362,7 @@ impl Store {
             version,
             invocation,
         }: &PreparedCall<'_>,
-    ) -> Result<i64, StoreError> {
+    ) -> Result<(i64, bool), StoreError> {
         crate::safety::check().map_err(|_| ExecutionError::Cancelled)?;
 
         let tool_version = safe_identifier(version)
@@ -1434,8 +1436,9 @@ impl Store {
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
             append_event(&tx, attempt, "review_reservation", Some(&data))?;
         }
+        let switched = crate::workflow::fallback::mark_started(&tx, *id, role, provider, attempt)?;
         tx.commit()?;
-        Ok(attempt)
+        Ok((attempt, switched))
     }
 
     #[cfg(unix)]
@@ -1451,7 +1454,7 @@ impl Store {
             .local_model()
             .then(|| crate::workflow::slots::local_permit(self, call.id))
             .transpose()?;
-        let attempt = self.reserve_call(adapter, timeout, &redactor, None, &call)?;
+        let (attempt, switched) = self.reserve_call(adapter, timeout, &redactor, None, &call)?;
         let PreparedCall {
             id,
             request,
@@ -1473,7 +1476,8 @@ impl Store {
             agent: agent.map_or("", crate::agent::Agent::id),
         };
         let mut progress = Progress {
-            count: usize::from(agent.is_some())
+            count: usize::from(switched)
+                + usize::from(agent.is_some())
                 + templates.len()
                 + server.map_or(0, crate::extensions::Server::event_budget),
             ..Progress::default()

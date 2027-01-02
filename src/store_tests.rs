@@ -893,23 +893,48 @@ fn fault_upgrade_keeps_existing_audits_unchanged() -> anyhow::Result<()> {
 
 #[test]
 fn upgrade_preserves_unsigned_approvals() -> anyhow::Result<()> {
+    for version in [SOLUTIONS_VERSION, RECHECK_VERSION, PRESENCE_VERSION] {
+        check_approval_upgrade(version)?;
+    }
+    Ok(())
+}
+
+fn check_approval_upgrade(version: u32) -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("state.sqlite3");
     let store = Store::open_for_write(&path)?;
-    store.connection.execute_batch("DROP TABLE approval_proofs; DROP TABLE integration_rechecks;
+    if version < RECHECK_VERSION {
+        store
+            .connection
+            .execute_batch("DROP TABLE integration_rechecks")?;
+    }
+    if version < PRESENCE_VERSION {
+        store
+            .connection
+            .execute_batch("DROP TABLE approval_proofs")?;
+    }
+    store.connection.execute_batch("DROP TABLE provider_switches;
         INSERT INTO runs VALUES (1,'fixture',1,'approved');
         INSERT INTO attempts(id,run_id,status,role) VALUES (1,1,'completed','review');
         INSERT INTO approvals(run_id,attempt_id,revision,policy,operator) VALUES (1,1,'rev','policy','owner');")?;
     store
         .connection
-        .pragma_update(None, "user_version", SOLUTIONS_VERSION)?;
+        .pragma_update(None, "user_version", version)?;
     drop(store);
+    let id = RunId::new(1)?;
+    let previous = serde_json::to_value(Store::open_for_read(&path)?.audit(id)?)?;
     let upgraded = Store::open_for_write(&path)?;
     assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
-    let audit = serde_json::to_value(upgraded.audit(RunId::new(1)?)?)?;
+    let audit = serde_json::to_value(upgraded.audit(id)?)?;
+    assert_eq!(audit, previous);
+    assert_eq!(audit["run"]["id"], 1);
     assert_eq!(audit["approvals"][0]["revision"], "rev");
     assert_eq!(audit["approvals"][0]["method"], "unsigned");
-    for table in ["integration_rechecks", "approval_proofs"] {
+    for table in [
+        "integration_rechecks",
+        "approval_proofs",
+        "provider_switches",
+    ] {
         upgraded
             .connection
             .prepare(&format!("SELECT count(*) FROM {table}"))?;
@@ -924,7 +949,7 @@ fn upgrade_from_the_recheck_schema_adds_approval_proofs() -> anyhow::Result<()> 
     let store = Store::open_for_write(&path)?;
     store
         .connection
-        .execute_batch("DROP TABLE approval_proofs;")?;
+        .execute_batch("DROP TABLE approval_proofs; DROP TABLE provider_switches;")?;
     store
         .connection
         .pragma_update(None, "user_version", RECHECK_VERSION)?;
@@ -950,7 +975,7 @@ fn recheck_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
         .id;
     store
         .connection
-        .execute_batch("DROP TABLE integration_rechecks; DROP TABLE approval_proofs;")?;
+        .execute_batch("DROP TABLE integration_rechecks; DROP TABLE approval_proofs; DROP TABLE provider_switches;")?;
     store
         .connection
         .pragma_update(None, "user_version", SOLUTIONS_VERSION)?;
@@ -962,5 +987,27 @@ fn recheck_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
     upgraded
         .connection
         .prepare("SELECT outcome, final_revision FROM integration_rechecks")?;
+    Ok(())
+}
+
+#[test]
+fn switch_upgrade_keeps_old_audits_unchanged() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE provider_switches")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", PRESENCE_VERSION)?;
+    drop(store);
+    let before = serde_json::to_value(Store::open_for_read(&path)?.audit(id)?)?;
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(id)?)?);
     Ok(())
 }
