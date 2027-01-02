@@ -1,17 +1,18 @@
 //! Estimates are read-only descriptions of prior work. They never affect dispatch.
 mod history;
+pub mod rest;
 #[cfg(all(test, unix))]
 mod tests;
 #[cfg(unix)]
 mod warnings;
 
-use crate::store::Store;
 #[cfg(unix)]
 use crate::{
     limits::{self, Limits, Scope},
     registry::Registry,
     spend::money,
 };
+use crate::{run::RunStatus, store::Store};
 #[cfg(unix)]
 use history::Sample;
 use history::{History, MINIMUM};

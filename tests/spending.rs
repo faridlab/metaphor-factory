@@ -199,3 +199,32 @@ fn plan_survives_missing_configuration_database_and_bad_history() -> Result<()> 
     assert!(String::from_utf8_lossy(&output.stderr).contains("SQLite run store"));
     Ok(())
 }
+
+#[test]
+fn queue_and_show_keep_rows_when_a_policy_is_missing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = database(root)?;
+    let request = json!({"spec":{"target":{"workspace":"sample","project":"app","environment":"test"},
+      "policy":"missing.json","task":"task.md","base":"HEAD"},"tracker_path":"tracker","fingerprint":vec![0;32]});
+    db.execute_batch("INSERT INTO runs VALUES(1,'tasks',1,'registered'),(2,'tasks',2,'failed'),(3,'tasks',3,'needs_input')")?;
+    db.execute("INSERT INTO queue_entries(run_id,issue_id,request) SELECT id,CAST(issue AS TEXT),?1 FROM runs",[request.to_string()])?;
+    let items = read(root, &["queue", "list"])?;
+    assert_eq!(items.as_array().unwrap().len(), 3);
+    for (item, state) in
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(["not_started", "finished", "waiting"])
+    {
+        let rest = &item["remaining"];
+        assert_eq!(rest["state"], state);
+        assert!(rest["seconds"].is_null() && rest["reason"].is_string());
+    }
+    assert_eq!(
+        read(root, &["run", "show", "1"])?["remaining"],
+        items[0]["remaining"]
+    );
+    Ok(())
+}

@@ -13,6 +13,8 @@ pub(super) struct Record {
     pub id: i64,
     status: String,
     pub workflow: Option<String>,
+    pub pending: bool,
+    pub hold: Option<String>,
     report: Option<String>,
     pub project: Option<String>,
     pub calls: Vec<Call>,
@@ -247,9 +249,10 @@ impl History {
         let mut query = db.prepare(&format!(
             r#"SELECT r.id,r.status,
             json_extract(json_extract(c.inputs,'$."workflow definition"'),'$.id'),
-            json_extract(p.document,'$.workflow')
+            json_extract(p.document,'$.workflow'),
+            EXISTS(SELECT 1 FROM technical_plans t WHERE t.run_id=r.id AND t.decision='pending'),q.hold_reason
             FROM runs r LEFT JOIN run_checkpoints c ON c.run_id=r.id
-            LEFT JOIN {reports} p ON p.run_id=r.id"#
+            LEFT JOIN {reports} p ON p.run_id=r.id LEFT JOIN queue_entries q ON q.run_id=r.id"#
         ))?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
@@ -261,6 +264,8 @@ impl History {
                     status: row.get(1)?,
                     workflow: row.get(2)?,
                     report: row.get(3)?,
+                    pending: row.get(4)?,
+                    hold: row.get(5)?,
                     calls: Vec::new(),
                     project: None,
                     gates: Vec::new(),

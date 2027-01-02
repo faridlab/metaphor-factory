@@ -13,6 +13,8 @@ The allowlist excludes prompts, provider output, findings text, local checkout a
 
 ## Progress and usage
 
+See [spending and time estimates](spending.md) for local daily totals, budgets and ranges based on earlier runs.
+
 `run execute` and `run resume` print new steps on standard error while they work. Standard output still contains the JSON result. The display polls about every 200 ms. It shows gate starts, results and elapsed times, resource waits, pending slot cleanup, provider attempts and requests for approval. A round appears only when recorded. Attempt times use whole seconds. Gate times come from check receipts. Skipped and reused checks have no new run time. A slow or disconnected reader may miss lines.
 
 `console follow <run>` and `console execute` show the steps alongside the numbered event history, including the usual provider activity and usage rows. Attempt lines come from the attempts table and have no event ID. `console execute` replays earlier events for the run before showing new ones. Short progress lines include the configured gate names and omit provider activity, file paths from provider events, command output and stop details. If slot cleanup fails, a separate diagnostic on standard error gives the full error. `queue work` and report generation have no new standard error display.

@@ -43,6 +43,7 @@ mod prompt_cli;
 mod queue_cli;
 #[cfg(unix)]
 mod recovery_cli;
+mod remaining_cli;
 #[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
@@ -1046,26 +1047,7 @@ fn register(
 
 fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
-    let audit = config.audit(&store, id)?;
-    #[cfg(unix)]
-    {
-        let preview = store.preview(id)?;
-        let baseline = store.baseline_open(&audit.run)?;
-        if baseline || audit.stop.is_some() || preview.is_some() {
-            let mut details = serde_json::to_value(audit.run)?;
-            if baseline {
-                details["step"] = json!("baseline");
-            }
-            if let Some(stop) = audit.stop {
-                details["stop"] = serde_json::to_value(stop)?;
-            }
-            if let Some(view) = preview {
-                details["preview"] = serde_json::to_value(view)?;
-            }
-            return write_json(stdout, &details);
-        }
-    }
-    write_json(stdout, &audit.run)
+    write_json(stdout, &remaining_cli::show(config, &store, id)?)
 }
 
 fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyhow::Result<()> {

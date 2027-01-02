@@ -188,6 +188,67 @@ fn percentiles_limits_and_daily_balance() -> Result<()> {
 }
 
 #[test]
+fn remaining_subtracts_active_work_at_the_same_group() -> Result<()> {
+    let (_dir, store) = fixture(6)?;
+    let db = &store.connection;
+    db.execute("UPDATE runs SET status='implementing' WHERE id=6", [])?;
+    db.execute(
+        "UPDATE attempts SET status='running',finished_at=NULL WHERE id=24",
+        [],
+    )?;
+    let current = || -> Result<Value> {
+        let history = History::load(db)?;
+        Ok(history.remaining(6, RunStatus::Implementing, START + 155, None))
+    };
+    let second = current()?;
+    assert_eq!(second["step"]["number"], 2);
+    assert_eq!(second["seconds"]["low"], 3);
+    db.execute_batch(
+        "DELETE FROM attempt_models WHERE attempt_id=24;
+      DELETE FROM attempt_usage WHERE attempt_id=24; DELETE FROM attempts WHERE id=24;",
+    )?;
+    let parallel = current()?;
+    assert_eq!(parallel["step"]["number"], 1);
+    assert_eq!(parallel["step"]["active_seconds"], 15);
+    assert_eq!(parallel["seconds"]["low"], 8);
+    db.execute_batch(
+        "DELETE FROM attempt_models WHERE attempt_id>=22;
+      DELETE FROM attempt_usage WHERE attempt_id>=22; DELETE FROM attempts WHERE id>=22;
+      UPDATE attempts SET status='running',finished_at=NULL WHERE id=21;
+      INSERT INTO attempt_timeouts VALUES(21,4);",
+    )?;
+    let first = current()?;
+    assert_eq!(first["step"]["active_seconds"], 6);
+    assert_eq!(first["seconds"]["low"], 20);
+    assert!(first["basis"]["models"].get("review").is_none());
+    db.execute("UPDATE attempt_timeouts SET timeout_seconds=150", [])?;
+    assert!(current()?["reason"].as_str().unwrap().contains("slower"));
+    let history = History::load(db)?;
+    let released = history.remaining(6, RunStatus::Registered, START + 155, Some(&target()));
+    assert_eq!(released["state"], "not_started");
+    assert_eq!(released["seconds"]["low"], 29);
+    for (status, state) in [
+        (RunStatus::NeedsInput, "waiting"),
+        (RunStatus::GateHeld, "waiting"),
+        (RunStatus::TrackerHeld, "waiting"),
+        (RunStatus::Interrupted, "waiting"),
+        (RunStatus::ReportReady, "waiting"),
+        (RunStatus::ChangesRequired, "waiting"),
+        (RunStatus::AwaitingApproval, "waiting"),
+        (RunStatus::Approved, "finished"),
+        (RunStatus::Failed, "finished"),
+        (RunStatus::Recovered, "finished"),
+        (RunStatus::NotReproduced, "finished"),
+        (RunStatus::Cancelled, "finished"),
+    ] {
+        let rest = history.remaining(6, status, START + 155, None);
+        assert_eq!(rest["state"], state);
+        assert!(rest["seconds"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
 fn reports_use_saved_digest_and_both_agent_assignments() -> Result<()> {
     let (_dir, store) = fixture(5)?;
     let db = &store.connection;
@@ -226,5 +287,83 @@ fn latest_fifty_and_complete_costs_only() -> Result<()> {
     assert_eq!(value["cost_usd"]["runs"], 49);
     assert_eq!(value["cost_usd"]["complete"], true);
     assert_eq!(value["cost_usd"]["typical"], 0.32);
+    Ok(())
+}
+
+#[test]
+fn preview_and_remaining_do_not_change_the_audit_or_the_plan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?;
+    let id = store
+        .register(crate::run::TaskRef::new("tasks".into(), 1.try_into()?)?)?
+        .id;
+    let snapshot = store.audit(id)?;
+    let before = json!(snapshot);
+    let bytes = br#"{"version":1,"write_paths":["src"],"attempts":1,"timeout_seconds":20,
+      "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]}"#;
+    let registry = Registry::default();
+    let (plan, selection) = crate::workflow::definition::preview_with_target(
+        bytes,
+        None,
+        &[],
+        &registry,
+        &[],
+        (None, false),
+        (dir.path(), "HEAD"),
+    )?;
+    let target = selection.unwrap();
+    assert_eq!(plan, json!(crate::workflow::Policy::decode(bytes)?.plan()));
+    let estimate = target.estimate(Ok(&store), &Limits::new(), &registry);
+    assert_eq!(estimate["known"], false);
+    let remaining = rest::Remaining::load(&store).for_run(&snapshot.run, || Some(target));
+    assert_eq!(remaining["state"], "not_started");
+    assert_eq!(before, json!(store.audit(id)?));
+    Ok(())
+}
+
+#[test]
+fn open_gate_and_owner_plan_decision() -> Result<()> {
+    let (_dir, store) = fixture(6)?;
+    let db = &store.connection;
+    db.execute_batch("UPDATE runs SET status='checking' WHERE id=6;
+        INSERT INTO attempt_events(attempt_id,name,observed_at) VALUES(24,'gate_started',datetime(1000000160,'unixepoch'));
+        INSERT INTO event_details(event_id,summary) VALUES(last_insert_rowid(),'check');
+        INSERT INTO attempt_events(attempt_id,name,observed_at) VALUES(1,'gate_finished',datetime(1000000090,'unixepoch'));
+        INSERT INTO event_details(event_id,summary) VALUES(last_insert_rowid(),'previous (reused)');")?;
+    let history = History::load(db)?;
+    let running = history.remaining(6, RunStatus::Checking, START + 163, None);
+    assert_eq!(running["step"]["active_seconds"], 11);
+    assert_eq!(running["basis"]["runs"], 5);
+    assert!(running["reason"].as_str().unwrap().contains("slower"));
+    db.execute_batch("INSERT INTO technical_plans(run_id,attempt_id,base,policy,context_hash,document,digest,decision)
+        VALUES(6,24,'base','policy','context','{}','digest','pending');")?;
+    let held = History::load(db)?.remaining(6, RunStatus::GateHeld, START + 164, None);
+    assert_eq!(held["state"], "waiting");
+    assert!(held["reason"].as_str().unwrap().contains("plan"));
+    Ok(())
+}
+
+#[test]
+fn one_snapshot_spans_audits_while_another_connection_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state");
+    let writer = Store::open_for_write(&path)?;
+    let mode: String = writer
+        .connection
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+    assert_eq!(mode, "wal");
+    let id = writer
+        .register(crate::run::TaskRef::new("tasks".into(), 1.try_into()?)?)?
+        .id;
+    let reader = Store::open_for_read(&path)?;
+    reader.read_snapshot(|| {
+        assert_eq!(reader.audit(id)?.run.status.as_str(), "registered");
+        writer
+            .connection
+            .execute("UPDATE runs SET status='failed'", [])?;
+        assert_eq!(reader.audit(id)?.run.status.as_str(), "registered");
+        Ok(())
+    })?;
+    assert_eq!(reader.audit(id)?.run.status.as_str(), "failed");
     Ok(())
 }
