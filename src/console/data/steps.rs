@@ -20,13 +20,14 @@ const STOPPED: Words = Words::new("stopped", "Stopped");
 #[derive(Serialize)]
 pub(super) struct Step {
     #[serde(flatten)]
-    description: Words,
+    pub description: Words,
     state: Words,
     #[serde(flatten)]
     agent: Agent,
     started_at: Option<String>,
     duration_seconds: Option<i64>,
     attempts: usize,
+    pub stuck: Option<super::stuck::Stuck>,
 }
 
 pub(super) fn first(audit: &RunAudit) -> Option<&str> {
@@ -55,6 +56,7 @@ impl Step {
             started_at: None,
             duration_seconds: None,
             attempts: 0,
+            stuck: None,
         }
     }
 

@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::Value;
 
+#[path = "decide.rs"]
+mod decide;
+#[path = "paused.rs"]
+mod paused;
+
 const BIN: &str = env!("CARGO_BIN_EXE_metaphor-factory");
 
 fn read(response: &str, status: u16) -> Result<Value> {
@@ -45,7 +50,10 @@ fn empty_answers_and_errors_need_no_state() -> Result<()> {
         let reply = read(&response, 200)?;
         let data = &reply["data"];
         match path {
-            "decisions" => assert_eq!(data["decisions"], json!([])),
+            "decisions" => assert_eq!(
+                data["groups"],
+                json!({"blocking":{"items":[],"total":0},"suggestions":{"items":[],"total":0}})
+            ),
             "work" => {
                 assert_eq!(data["projects"]["total"], 0);
                 assert!(
@@ -214,6 +222,12 @@ fn records(root: &Path) -> Result<Connection> {
         root.join("factory.json"),
         r#"{"version":1,"state_dir":"state","overlap":{"mode":"hold"}}"#,
     )?;
+    let revision = decide::repository(root)?;
+    db.execute(
+        "UPDATE reviews SET worktree=?1,revision=?2",
+        [root.join("source").to_str().unwrap(), &revision],
+    )?;
+    db.execute("UPDATE finding_decisions SET revision=?1", [revision])?;
     Ok(db)
 }
 
@@ -263,39 +277,27 @@ fn execute_copy(root: &Path, args: &str) -> Result<()> {
         .strip_prefix("run cancel ")
         .map(|id| -> Result<_> { Ok(store.lock_workflow(id.parse()?)?) })
         .transpose()?;
-    // The limit command asks for a terminal. Use only the disposable database.
+    if args == "queue work" {
+        ensure!(!store.queue_stopped()? && !store.queue_worker_active()?);
+        ensure!(
+            store
+                .queued_requests()?
+                .iter()
+                .any(|request| request.resume_publication)
+        );
+        ensure!(
+            Command::new(BIN)
+                .args(["queue", "work", "--help"])
+                .output()?
+                .status
+                .success()
+        );
+        return Ok(());
+    }
     let output = Command::new("python3")
         .current_dir(copy.path())
-        .args([
-            "-c",
-            r"
-import os, pty, shlex, subprocess, sys
-args = shlex.split(sys.argv[2].replace('$OPERATOR','owner'))
-cmd = [sys.argv[1], '--config', 'factory.json', *args]
-if args[:2] == ['run', 'release-limit']:
-    for key in ('CODEX_THREAD_ID','CODEX_SANDBOX','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CI'):
-        os.environ.pop(key,None)
-    master, slave = pty.openpty()
-    os.write(master, (args[2]+'\n').encode())
-    subprocess.run(cmd,stdin=slave,stderr=slave,check=True,timeout=10)
-elif args[:2] == ['console','approve']:
-    proof = args[args.index('--plan' if '--plan' in args else '--revision')+1]
-    result = subprocess.run(cmd,input=proof+'\n',stderr=subprocess.PIPE,text=True,timeout=10)
-    assert result.returncode == 0 or 'could not run Git' in result.stderr, result.stderr
-elif args[:2] == ['console','follow']:
-    with subprocess.Popen(cmd,stdout=subprocess.PIPE) as child:
-        try:
-            import select
-            assert select.select([child.stdout],[],[],10)[0]
-            assert ('Run '+args[2]+' ').encode() in child.stdout.readline()
-        finally:
-            child.kill()
-else:
-    subprocess.run(cmd,check=True,timeout=10)
-",
-            BIN,
-            args,
-        ])
+        .args(["-c", include_str!("commands.py"), BIN, args])
+        .arg(root.join("source"))
         .env("USER", "owner")
         .output()?;
     ensure!(
@@ -315,7 +317,7 @@ fn commands(root: &Path, value: &Value) -> Result<()> {
         }
         Value::Object(fields) => {
             for (key, item) in fields {
-                if key == "command" {
+                if key == "command" && !item.is_null() {
                     let path = root.join("factory.json");
                     let prefix = format!(
                         "metaphor-factory --config {} ",
@@ -328,7 +330,13 @@ fn commands(root: &Path, value: &Value) -> Result<()> {
                             && !args.contains("--confirmed-stopped"),
                         "{args}"
                     );
-                    assert!(!args.replace("\"$OPERATOR\"", "").contains('$'));
+                    assert!(
+                        !args
+                            .replace("\"$OPERATOR\"", "")
+                            .replace("\"$REASON\"", "")
+                            .replace("\"$FINDING_SUMMARY\"", "")
+                            .contains('$')
+                    );
                     execute_copy(root, args)?;
                 } else {
                     commands(root, item)?;
@@ -414,8 +422,29 @@ mod shape {
     use super::{Path, Result, Value, fs, json};
     use std::collections::BTreeSet;
 
-    const DECISION_EXTRAS: [&str; 2] = ["sentence", "command"];
     const NULLABLE: &[&str] = &[
+        "new_work",
+        "other_work",
+        "filter.only",
+        "retry_at",
+        "files",
+        "advice",
+        "stuck",
+        "steps.items[].stuck.cost",
+        "moving.items[].stuck.cost",
+        "stages[].items[].stuck.cost",
+        "stages[].items[].state",
+        "options_note",
+        "deadline",
+        "run.decision.who.name",
+        "groups.blocking.items[].who.name",
+        "failed.items[].command",
+        "failed_at",
+        "findings.items[].options",
+        "decider",
+        "reply_to",
+        "topic",
+        "binds",
         "person.name",
         "person.role",
         "project",
@@ -493,9 +522,9 @@ mod shape {
                 "/stages/4/items/0/risk",
             ],
             "decisions" => &[
-                "/decisions/0/project",
-                "/decisions/0/workspace",
-                "/decisions/0/waiting_since",
+                "/groups/blocking/items/0/project",
+                "/groups/blocking/items/0/workspace",
+                "/groups/blocking/items/0/waiting_since",
             ],
             _ => unreachable!(),
         };
@@ -525,7 +554,7 @@ mod shape {
 
     pub(super) fn check(name: &str, actual: &Value) -> Result<()> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("webapp/src/factory/fixtures")
+            .join("tests/fixtures/console-data")
             .join(format!("{name}.json"));
         let fixture: Value = serde_json::from_slice(&fs::read(path)?)?;
         visit("", &[&fixture], actual);
@@ -536,7 +565,8 @@ mod shape {
         let field = path.rsplit('.').next().unwrap();
         if actual.is_null() {
             assert!(
-                NULLABLE.contains(&path)
+                (path.ends_with("options[].command") || path.ends_with("options[].reason"))
+                    || NULLABLE.contains(&path)
                     || NULLABLE.contains(&field)
                     || (field == "title" && path != "findings.items[].title"),
                 "{path}"
@@ -566,8 +596,12 @@ mod shape {
                     .iter()
                     .flat_map(|m| m.keys().map(String::as_str))
                     .collect();
-                if path == "decisions[]" {
-                    expected.extend(DECISION_EXTRAS);
+                if expected.contains("sentence") && expected.contains("code") {
+                    if map.get("code") == Some(&json!("limit")) {
+                        expected.insert("binds");
+                    } else {
+                        expected.remove("binds");
+                    }
                 }
                 assert_eq!(
                     expected,
@@ -585,7 +619,8 @@ mod shape {
                 }
             }
             _ => {
-                let extra = path.starts_with("decisions[].") && DECISION_EXTRAS.contains(&field);
+                let extra = matches!(field, "options_note" | "topic" | "advice" | "binds")
+                    || path == "filter.only";
                 assert!(
                     samples
                         .iter()
@@ -1208,8 +1243,11 @@ fn questions_and_plan_commands_use_the_recorded_state() -> Result<()> {
     let db = records(&root)?;
     db.execute_batch(
         "INSERT INTO runs VALUES(9,'demo',19,'needs_input');
-         INSERT INTO attempts(id,run_id,status,role) VALUES(7,5,'completed','plan');
-         UPDATE run_retention SET worktree='missing-checkout' WHERE run_id=5;",
+         INSERT INTO attempts(id,run_id,status,role) VALUES(7,5,'completed','plan');",
+    )?;
+    db.execute(
+        "UPDATE run_retention SET worktree=?1 WHERE run_id=5",
+        [root.join("source").to_str().unwrap()],
     )?;
     let questions = terminal(&root, &["run", "9"], true)?;
     assert!(
@@ -1226,7 +1264,7 @@ fn questions_and_plan_commands_use_the_recorded_state() -> Result<()> {
     db.execute(
         "INSERT INTO technical_plans(run_id,attempt_id,base,policy,context_hash,document,digest,decision)
            VALUES(5,7,?1,'policy','context','{}',?2,'pending')",
-        ["b".repeat(40),digest],
+        [decide::git(&root.join("source"), &["rev-parse","HEAD"])?,digest],
     )?;
     let plan = terminal(&root, &["run", "5"], true)?;
     assert!(plan["data"]["commands"].to_string().contains(" --plan "));
@@ -1278,12 +1316,12 @@ fn a_hotfix_is_first_and_passes_the_decision_limit() -> Result<()> {
     )?;
     assert_eq!(
         words(&queued()?),
-        expected([(7, "waiting_for_worker"), (3, "decision_limit")])
+        expected([(7, "waiting_for_worker"), (3, "decisions_open")])
     );
     db.execute_batch("UPDATE hotfixes SET cancelled='no longer needed'")?;
     assert_eq!(
         words(&queued()?),
-        expected([(3, "decision_limit"), (7, "decision_limit")])
+        expected([(3, "decisions_open"), (7, "decisions_open")])
     );
     Ok(())
 }

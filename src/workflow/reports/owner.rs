@@ -5,6 +5,13 @@ use super::{
 use anyhow::{Result, ensure};
 use rusqlite::OptionalExtension;
 
+fn architecture_options(report: &Value) -> Result<&[Value]> {
+    Ok(report["options"]
+        .as_array()
+        .ok_or(InvalidReport)?
+        .as_slice())
+}
+
 impl Store {
     /// Read the full private report including owner actions and re-checks.
     ///
@@ -38,6 +45,39 @@ impl Store {
         Ok(())
     }
 
+    fn architecture_decision(&self, run: RunId) -> Result<Value> {
+        self.ensure_current(run)?;
+        let report = self.local_report(run)?;
+        ensure!(
+            report["kind"] == "architecture" && report["decision"].is_null(),
+            "expected an undecided architecture report"
+        );
+        Ok(report)
+    }
+
+    /// Read the IDs and descriptions that can still be accepted.
+    ///
+    /// # Errors
+    /// Refuses stale, decided or non-architecture reports.
+    pub fn architecture_choices(&self, run: RunId) -> Result<Vec<(String, String)>> {
+        let report = self.architecture_decision(run)?;
+        let scanner = Scanner::new(self.state_dir()?, &[]);
+        // Rejecting a report needs no option, even for a legacy report without an array.
+        Ok(architecture_options(&report)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|option| {
+                let id = option["id"].as_str()?;
+                check_strings(&option["id"], scanner).ok()?;
+                let label = option["title"]
+                    .as_str()
+                    .or_else(|| option["description"].as_str())
+                    .unwrap_or(id);
+                Some((id.to_owned(), label.to_owned()))
+            })
+            .collect())
+    }
+
     /// Bind an owner decision to a single architecture report.
     ///
     /// # Errors
@@ -50,19 +90,10 @@ impl Store {
         reason: &str,
     ) -> Result<()> {
         let _lease = self.lock_workflow(run)?;
-        self.ensure_current(run)?;
-        let mut report = self.local_report(run)?;
-        ensure!(
-            report["kind"] == "architecture" && report["decision"].is_null(),
-            "expected an undecided architecture report"
-        );
+        let mut report = self.architecture_decision(run)?;
         if let Some(id) = choice {
             ensure!(
-                report["options"]
-                    .as_array()
-                    .ok_or(InvalidReport)?
-                    .iter()
-                    .any(|o| o["id"] == id),
+                architecture_options(&report)?.iter().any(|o| o["id"] == id),
                 "unknown option"
             );
         }

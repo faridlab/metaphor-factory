@@ -163,6 +163,52 @@ impl Store {
         Ok(())
     }
 
+    /// Read the pending request that exceeds policy.
+    ///
+    /// # Errors
+    /// Refuses stale conflicts or a run with resources still in use.
+    pub fn instruction_to_ignore(&self, run: RunId) -> anyhow::Result<String> {
+        self.ensure_current(run)?;
+        self.ensure_resources_released(run)?;
+        let (report, _) = self.instruction_action(run, None)?;
+        report
+            .question()
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("no pending conflict"))
+    }
+
+    fn instruction_action(
+        &self,
+        run: RunId,
+        expected: Option<&str>,
+    ) -> anyhow::Result<(Report, &'static str)> {
+        let report = self
+            .instruction_conflicts(run)?
+            .ok_or_else(|| anyhow::anyhow!("no instruction report"))?;
+        let was_pending = report.pending();
+        if was_pending {
+            ensure!(
+                self.run(run)?.status == RunStatus::NeedsInput && !self.cancel_requested(run)?,
+                "run is not waiting for this decision"
+            );
+        }
+        let id = expected
+            .or_else(|| report.question())
+            .ok_or_else(|| anyhow::anyhow!("unknown or decided instruction conflict"))?;
+        let row = report
+            .results
+            .iter()
+            .find(|row| row.id == id && row.decision.is_none())
+            .ok_or_else(|| anyhow::anyhow!("unknown or decided instruction conflict"))?;
+        let action = match row.kind {
+            Kind::AsksForMore => "ignore",
+            Kind::Contradiction if row.applies == Side::First => "keep_restriction",
+            Kind::Contradiction => "local",
+            Kind::Stricter => anyhow::bail!("a stricter rule needs no decision"),
+        };
+        Ok((report, action))
+    }
+
     /// Acknowledge which rule applies or ignore a request for more permissions.
     ///
     /// # Errors
@@ -188,27 +234,8 @@ impl Store {
             "invalid operator or reason"
         );
         Scanner::default().check("instruction decision", reason)?;
-        let mut report = self
-            .instruction_conflicts(run)?
-            .ok_or_else(|| anyhow::anyhow!("no instruction report"))?;
+        let (mut report, action) = self.instruction_action(run, Some(id))?;
         let was_pending = report.pending();
-        if was_pending {
-            ensure!(
-                self.run(run)?.status == RunStatus::NeedsInput && !self.cancel_requested(run)?,
-                "run is not waiting for this decision"
-            );
-        }
-        let row = report
-            .results
-            .iter()
-            .find(|row| row.id == id && row.decision.is_none())
-            .ok_or_else(|| anyhow::anyhow!("unknown or decided instruction conflict"))?;
-        let action = match row.kind {
-            Kind::AsksForMore => "ignore",
-            Kind::Contradiction if row.applies == Side::First => "keep_restriction",
-            Kind::Contradiction => "local",
-            Kind::Stricter => anyhow::bail!("a stricter rule needs no decision"),
-        };
         let project: String = tx.query_row(
             "SELECT project FROM instruction_reports WHERE run_id=?1",
             [run.get()],

@@ -1,0 +1,415 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "new_work": {
+      "paused": true,
+      "code": "decisions_open",
+      "sentence": "3 decisions are open. The queue starts no new run until one is decided."
+    },
+    "other_work": {
+      "sentence": "2 runs are moving. 14 queued runs do not start while 3 decisions are open."
+    },
+    "groups": {
+      "blocking": {
+        "items": [
+          {
+            "kind": "run_decision",
+            "source": {
+              "code": "run",
+              "label": "One run"
+            },
+            "run_id": 41,
+            "tracker": "billing",
+            "issue": 212,
+            "title": "Refund a partly paid invoice",
+            "project": "invoices",
+            "workspace": "harbour",
+            "decision": {
+              "code": "changes_required",
+              "sentence": "The review requires changes: 2 findings are open."
+            },
+            "question": "Can the change be approved with its 2 open findings, or is a finding wrong?",
+            "risk": "high",
+            "waiting_since": "2027-01-02T04:26:00Z",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "blocks": "The refund change cannot be approved or published.",
+            "options": [
+              {
+                "label": "Read the findings first",
+                "sentence": "Shows the findings and the replies. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings",
+                "recommended": true,
+                "reason": "The reviewers disagree and the finding is about money: read both sides before you decide."
+              },
+              {
+                "label": "Accept the risk: A refund can be larger than what was paid",
+                "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Reject as wrong: A refund can be larger than what was paid",
+                "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Accept the risk: No test for a refund in another currency",
+                "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Reject as wrong: No test for a refund in another currency",
+                "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Approve",
+                "sentence": "Not possible yet: 2 findings are open and the reviewers disagree. Decide each open finding first.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Cancel the run",
+                "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 41",
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "run_decision",
+            "source": {
+              "code": "run",
+              "label": "One run"
+            },
+            "run_id": 38,
+            "tracker": "booking",
+            "issue": 57,
+            "title": "Quote for mixed container sizes",
+            "project": "rate-quotes",
+            "workspace": "harbour",
+            "decision": {
+              "code": "technical_plan",
+              "sentence": "Decide the technical plan"
+            },
+            "question": "Should the work follow this technical plan?",
+            "risk": "low",
+            "waiting_since": "2027-01-02T03:40:00Z",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "blocks": "No code is written for this run until the plan is decided.",
+            "options": [
+              {
+                "label": "Read the plan first",
+                "sentence": "Shows the technical plan and what it touches. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 38",
+                "recommended": true,
+                "reason": "Read what the plan changes before you decide."
+              },
+              {
+                "label": "Approve the plan",
+                "sentence": "The work starts from this plan. The approval is recorded with your name.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console approve 38 --revision 5d20c8e6babbd4fe1b70ae358592d9a8f41d4aa7 --plan 3b9e1f0a6b9da7c3d8df1ce7422801174ac0ac49095c6995e29676d41ec6e625 --operator \"$OPERATOR\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Reject the plan",
+                "sentence": "Rejects the plan, which cancels the run. This cannot be undone.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console approve 38 --revision 5d20c8e6babbd4fe1b70ae358592d9a8f41d4aa7 --plan 3b9e1f0a6b9da7c3d8df1ce7422801174ac0ac49095c6995e29676d41ec6e625 --operator \"$OPERATOR\" --reject",
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "run_decision",
+            "source": {
+              "code": "run",
+              "label": "One run"
+            },
+            "run_id": 35,
+            "tracker": "shipping",
+            "issue": 9,
+            "title": null,
+            "project": null,
+            "workspace": null,
+            "decision": {
+              "code": "approval",
+              "sentence": "Approve the reviewed change"
+            },
+            "question": "Is the reviewed change approved?",
+            "risk": "low",
+            "waiting_since": null,
+            "who": null,
+            "deadline": null,
+            "blocks": null,
+            "options": [
+              {
+                "label": "Approve",
+                "sentence": "Records your approval of the tested revision a84f3d2. The run moves to Approved; it is not released.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run approve 35 --revision a84f3d2f8191fb8473b02830069ad9e367d2dab1 --operator \"$OPERATOR\"",
+                "recommended": true,
+                "reason": "The checks passed and the review has no open finding."
+              },
+              {
+                "label": "Read the review first",
+                "sentence": "Shows the findings of the review. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 35 --findings",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Cancel the run",
+                "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 35",
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "limit_hold",
+            "source": {
+              "code": "now",
+              "label": "Factory now"
+            },
+            "run_id": 40,
+            "tracker": "billing",
+            "issue": 215,
+            "title": "Export invoices as a file",
+            "project": "invoices",
+            "workspace": "harbour",
+            "decision": {
+              "code": "limit",
+              "sentence": "The run's spending limit of $4.00 stopped the work.",
+              "binds": "The money limit counts only the known part, $4.02: 1 of 13 calls reported no cost."
+            },
+            "question": "Should the run be allowed to spend more?",
+            "risk": "high",
+            "waiting_since": "2027-01-02T02:10:00Z",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "blocks": "The export of invoices is stopped.",
+            "options": [
+              {
+                "label": "Raise the limit to $8.00",
+                "sentence": "The run starts again from the approved base; the unfinished work is archived. It can spend up to the new limit. The command asks for the run number in your own terminal; it refuses piped input.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run raise-limit 40 --scope run --metric cost_usd --value 8 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": true,
+                "reason": "The known cost is just over the limit, so the work cannot finish under it."
+              },
+              {
+                "label": "Release the hold",
+                "sentence": "Releases the hold under the current limits. The run starts again from the approved base; the unfinished work is archived. The limit has not changed, so it may stop again at once. The command asks for the run number in your own terminal; it refuses piped input.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run release-limit 40",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Cancel the run",
+                "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 40",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it held",
+                "sentence": "Nothing runs and nothing more is spent. The run stays held until a person acts.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "release_approval",
+            "source": {
+              "code": "releases",
+              "label": "Releases"
+            },
+            "workspace": "harbour",
+            "project": "invoices",
+            "title": "Release 2.4 of invoices",
+            "question": "Does release 2.4 go to production?",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "blocks": "Release 2.4 is not in production.",
+            "options": [
+              {
+                "label": "Read the release first",
+                "sentence": "Checks the evidence again and shows what is in release 2.4.0. Changes nothing in the release.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json release show invoices",
+                "recommended": true,
+                "reason": "Whether this release changes the database is not known until a deployment reads it: see what is in it before you sign."
+              },
+              {
+                "label": "Approve the release",
+                "sentence": "Signs this exact release, at your terminal. It publishes and deploys nothing by itself, and there is no command that takes an approval back.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json release approve invoices --digest 9f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a60 --operator \"$OPERATOR\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it",
+                "sentence": "Nothing ships. The release stays prepared until someone approves it.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "access_ending",
+            "source": {
+              "code": "tools_access",
+              "label": "Tools and access"
+            },
+            "workspace": "harbour",
+            "project": "rate-quotes",
+            "title": "Access to the Git host ends tomorrow",
+            "question": "Should the access for rate-quotes be renewed?",
+            "who": null,
+            "deadline": "2027-01-03T08:00:00Z",
+            "blocks": "After the deadline, runs in rate-quotes cannot publish.",
+            "options": [
+              {
+                "label": "Renew the sign-in",
+                "sentence": "Cannot be done from here: signing in happens at the Git host.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Let it end",
+                "sentence": "Runs in rate-quotes cannot publish after the deadline, until someone signs in again.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "recovery_approval",
+            "source": {
+              "code": "production",
+              "label": "Production"
+            },
+            "workspace": "harbour",
+            "project": "invoices",
+            "title": "invoices is failing in production",
+            "question": "Should invoices go back from 2.3.1 to 2.3.0?",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "waiting_since": "2027-01-02T04:15:40Z",
+            "blocks": "Nothing is done about the failing service until this is approved or it is fixed another way.",
+            "options": [
+              {
+                "label": "Read the proposal first",
+                "sentence": "Shows the prepared step and what it rests on. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json recovery show 3",
+                "recommended": true,
+                "reason": "Which later fixes would be removed is not known: read the proposal before you sign."
+              },
+              {
+                "label": "Approve going back to 2.3.0",
+                "sentence": "Signs this one plan with Touch ID; the watcher then runs it. The database is kept. Which later fixes would be removed is not known. There is no second step for this incident.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json recovery approve 3 --plan 4be1d07a9c2f5e8813a6f0b2c7d94e15a8b3c60f1d2e7a94b5c8d01f6e3a2b79 --operator \"$OPERATOR\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Start a fix instead",
+                "sentence": "Puts a bug fix for this incident at the front of the queue. It gives no right to deploy, and the service keeps failing meanwhile.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json hotfix start 3",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it",
+                "sentence": "The service stays as it is and keeps failing. Nothing is done on its own.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          }
+        ],
+        "total": 7
+      },
+      "suggestions": {
+        "items": [
+          {
+            "kind": "suggestion",
+            "source": {
+              "code": "knowledge",
+              "label": "Knowledge"
+            },
+            "workspace": "harbour",
+            "project": "invoices",
+            "title": "Write down how totals are rounded",
+            "question": "Add the rounding rule to the project notes?",
+            "who": null,
+            "deadline": null,
+            "blocks": null,
+            "options": [
+              {
+                "label": "Add it to the notes",
+                "sentence": "Cannot be done from here: edit the project notes in the repository.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it",
+                "sentence": "Nothing changes.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          }
+        ],
+        "total": 1
+      }
+    }
+  }
+}
