@@ -235,9 +235,13 @@ export function whoText(who: Who | null | undefined): string | null {
   return parts.length ? `Who can decide: ${parts.join(", ")}` : null;
 }
 
-/** An option the program refuses has no command, and its sentence says so; leaving things as they are does not. */
+/**
+ * Whether the program refuses this option now. The service says so itself; an answer from a version that does
+ * not send the field yet is read the old way, by an option with no command whose sentence says it is not possible.
+ */
 const refused = (option: Option) =>
-  !option.command && /^(not possible|cannot be done)/i.test(option.sentence);
+  (option as Option & { refused?: boolean }).refused ??
+  (!option.command && /^(not possible|cannot be done)/i.test(option.sentence));
 
 /** The ways to decide: what each does, the command to copy when there is one, and the one recommended. */
 export function OptionList({
