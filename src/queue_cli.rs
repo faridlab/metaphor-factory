@@ -416,6 +416,15 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     write_json(stdout, &summary)
 }
 
+impl Status {
+    /// Whether a code health limit keeps this queued run from dispatch.
+    pub(crate) fn health_held(&self, id: i64) -> bool {
+        self.health
+            .iter()
+            .any(|report| report["run_id"] == id && report["held"] == true)
+    }
+}
+
 pub(crate) fn queue_counts(
     config: &Config,
     summary: &mut Status,
@@ -442,11 +451,7 @@ pub(crate) fn queue_counts(
                 item.hold_reason.as_deref(),
                 item.run.status,
             ) {
-                (false, None, _)
-                    if summary.health.iter().any(|report| {
-                        report["run_id"] == item.run.id.get() && report["held"] == true
-                    }) =>
-                {
+                (false, None, _) if summary.health_held(item.run.id.get()) => {
                     summary.held += 1;
                 }
                 (false, None, _) => summary.pending += 1,
