@@ -244,10 +244,7 @@ fn run_case(case: &'static str) -> Result<()> {
         return Ok(());
     }
     let ready = result?;
-    if matches!(case, "with-read" | "no-reads") {
-        let record = fs::read_to_string(root.join("artifacts/run-1/settle-files.json"))?;
-        assert_eq!(record.contains("scenario"), case == "with-read");
-    }
+    check_settling_access(&policy, root, case)?;
     let audit = store.audit(run)?;
     let totals = audit.finding_outcomes.unwrap();
     if case == "console" {
@@ -270,6 +267,21 @@ fn run_case(case: &'static str) -> Result<()> {
         );
         assert_eq!(audit.approvals.len(), 0);
         store.approve(run, ready.tested, "owner")?;
+    }
+    Ok(())
+}
+
+fn check_settling_access(policy: &Policy, root: &Path, case: &str) -> Result<()> {
+    let plan = serde_json::to_value(policy.plan())?;
+    let settling = &plan["review_access"]["reviewers"][1];
+    let path = root.join("artifacts/run-1/settle-files.json");
+    assert_eq!(settling["reviewer"], "settling call");
+    assert_eq!(settling["access"] == "reads_files", path.is_file());
+    if matches!(case, "with-read" | "no-reads") {
+        assert_eq!(
+            fs::read_to_string(path)?.contains("scenario"),
+            case == "with-read"
+        );
     }
     Ok(())
 }

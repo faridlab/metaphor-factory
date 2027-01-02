@@ -105,6 +105,7 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
         let repair = &provider.prompts.borrow()[2];
         assert!(repair.contains("Failed mandatory gate"));
         assert!(repair.contains(prompts::LOCKED_TESTS));
+        assert!(repair.contains("leave the code unchanged"));
         assert!(!repair.contains("You may correct a test"));
     } else if matches!(scripts, ["outside"]) {
         assert_eq!(provider.prompts.borrow().len(), 1);

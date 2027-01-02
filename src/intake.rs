@@ -75,6 +75,7 @@ impl Entry {
         directory: &Path,
         config: &Config,
         store: &Store,
+        warn: bool,
     ) -> anyhow::Result<(RunId, bool)> {
         let task = TaskRef::new(self.tracker, self.issue)?;
         if let Some(run) = store.known_intake_run(&task, &self.issue_id)? {
@@ -95,13 +96,18 @@ impl Entry {
             "task or policy bytes differ from the catalog checksums"
         );
         let fingerprint = prepared.fingerprint()?;
+        let warning = prepared.review_access_warning().filter(|_| warn);
         let request = Request::new(
             self.execution,
             fingerprint,
             tracker_path,
             SharedRequest::create(config)?,
         );
-        Ok(store.import_run(task, &issue, &serde_json::to_string(&request)?)?)
+        let (run, enqueued) = store.import_run(task, &issue, &serde_json::to_string(&request)?)?;
+        if enqueued && let Some(warning) = warning {
+            crate::workflow_cli::review_access_warning(&warning, Some(run));
+        }
+        Ok((run, enqueued))
     }
 }
 
@@ -123,7 +129,7 @@ pub(crate) fn import(
     for entry in catalog.entries {
         metaphor_factory::safety::check()?;
         let issue = entry.issue.get();
-        match entry.import(directory, config, store) {
+        match entry.import(directory, config, store, show_existing) {
             Ok((run, enqueued)) => {
                 if enqueued || show_existing {
                     write_json(

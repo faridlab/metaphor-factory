@@ -925,7 +925,7 @@ if test -f scenario && test "$(cat scenario)" = publish-retry; then
     if test "$1 $2" = "issue show"; then cat ../comments; fi
     if test "$5" = status=review && test ! -e retried; then touch retried; exit 1; fi
 fi
-if test -f scenario && test "$(cat scenario)" = questions && test "$3" = comment; then printf '%s\n' "$5" >>../comments; fi
+if test -f scenario && grep -Eq "^(questions|correction)$" scenario && test "$3" = comment; then printf '%s\n' "$5" >>../comments; fi
 if test -f scenario && test "$(cat scenario)" = hidden; then printf '%s\n' "$@" >>../dit-calls; fi
 if test -f fail-status && test "$5" = status=todo; then mv fail-status retried; exit 1; fi
 case "$1" in
@@ -1975,7 +1975,7 @@ elif grep -q broken answer.txt; then
     *) echo 'valid after gate' > answer.txt ;;
     esac
 else
-    for word in 'wrong answer' 'untrusted' 'existing tests' 'answer.txt'; do
+    for word in 'wrong answer' 'untrusted' 'tests in the approved base' 'answer.txt'; do
         printf '%s' "$prompt" | grep -q "$word"
     done
     if printf '%s' "$prompt" | grep -q 'minor note'; then exit 1; fi

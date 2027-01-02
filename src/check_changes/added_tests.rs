@@ -1,4 +1,4 @@
-//! Only a gate repair may correct tests added since the approved base.
+//! Gate and review repairs share one guard for tests added since the approved base.
 //! The normal assessments and their review receipts stay unchanged.
 
 use super::{
@@ -9,7 +9,7 @@ use super::{
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn assess_gate_repair(
+pub(crate) fn assess_repair_tests(
     root: &Path,
     base: &Revision,
     parent: &Revision,
@@ -20,8 +20,7 @@ pub(crate) fn assess_gate_repair(
     let mut candidates = BTreeMap::new();
     let mut removed = BTreeSet::new();
     let mut complete = true;
-    let repair = inspect_changes(root, parent, tested, |status, old, new, before, after| {
-        let path = Path::new(new);
+    let mut remember = |status: &str, old: &str, new: &str, before: &str, after: &str| {
         if status != "A"
             && let Some(language) = source_kind(old)
         {
@@ -37,7 +36,12 @@ pub(crate) fn assess_gate_repair(
                 names.retain(|name| !remaining.contains(name));
             }
             removed.extend(names);
-        } else if status == "M"
+        }
+    };
+    let repair = inspect_changes(root, parent, tested, |status, old, new, before, after| {
+        remember(status, old, new, before, after);
+        let path = Path::new(new);
+        if status == "M"
             && !protected.contains(path)
             && let Some(language) = test_language(path)
             && let Some(added) = correction(language, before, after)
@@ -46,10 +50,33 @@ pub(crate) fn assess_gate_repair(
         }
     })?;
     let mut corrected = BTreeSet::new();
+    if candidates.is_empty() {
+        return Ok((repair, corrected));
+    }
+    // A function may disappear a round before it reappears in a test.
+    // The last step was already inspected with the correction candidates.
+    let history = git::text(
+        root,
+        &[
+            "--no-replace-objects",
+            "rev-list",
+            "--reverse",
+            &format!("{}..{}", base.as_str(), tested.as_str()),
+        ],
+    )?;
+    let mut previous = base.clone();
+    for id in history.lines().take_while(|&id| id != tested.as_str()) {
+        let revision: Revision = id
+            .to_owned()
+            .try_into()
+            .map_err(|_| CheckChangesError::Change)?;
+        inspect_changes(root, &previous, &revision, &mut remember)?;
+        previous = revision;
+    }
     // Git can report a rename as a deletion and an unrelated modification.
     // Never let a missing base check become editable under another name.
     if complete
-        && !candidates.is_empty()
+        && previous == *parent
         && total
             .protected_paths()
             .all(|path| entry(root, tested, path).is_ok_and(|row| !row.is_empty()))
@@ -102,6 +129,14 @@ fn entry(root: &Path, revision: &Revision, path: &Path) -> Result<String, CheckC
     )?)
 }
 
+pub(crate) fn in_revision(
+    root: &Path,
+    revision: &Revision,
+    path: &Path,
+) -> Result<bool, CheckChangesError> {
+    Ok(!entry(root, revision, path)?.is_empty())
+}
+
 fn same_file(
     root: &Path,
     base: &Revision,
@@ -109,7 +144,7 @@ fn same_file(
     tested: &Revision,
     path: &Path,
 ) -> Result<bool, CheckChangesError> {
-    if !entry(root, base, path)?.is_empty() {
+    if in_revision(root, base, path)? {
         return Ok(false);
     }
     let old = entry(root, parent, path)?;
@@ -228,6 +263,7 @@ enum Check<'a> {
     Test(&'a str),
     Module(&'a str),
     Assertion,
+    Exact,
 }
 
 // Keep duplicate declarations, including identically named tests in different suites.
@@ -236,6 +272,18 @@ fn checks<'a>(language: Kind, tokens: &[&'a str]) -> Option<BTreeMap<Check<'a>, 
     let mut annotated = false;
     for (index, &token) in tokens.iter().enumerate() {
         let tail = &tokens[index..];
+        if matches!(
+            (language, tail),
+            (
+                Kind::Rust,
+                ["assert_eq" | "assert_ne", "!", "(" | "{" | "[", ..]
+            ) | (
+                Kind::TypeScript,
+                [".", "toBe" | "toEqual" | "toStrictEqual", "(", ..]
+            ) | (Kind::Php, ["assertSame" | "assertEquals", "(", ..])
+        ) {
+            *counts.entry(Check::Exact).or_insert(0) += 1;
+        }
         let key = match language {
             Kind::Rust => match tail {
                 ["#", "[", "test", "]", ..] | ["#", "[", _, ":", ":", "test", ..] => {

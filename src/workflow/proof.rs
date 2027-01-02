@@ -288,10 +288,11 @@ pub(super) fn valid_paths(paths: &[PathBuf], allowed: &[PathBuf]) -> bool {
 }
 
 pub(super) fn allowed_staging(
-    root: &Path,
+    round: &Round<'_>,
     tests: &[PathBuf],
     adding: bool,
-) -> Result<bool, WorkflowError> {
+) -> Result<Option<PathBuf>, WorkflowError> {
+    let root = round.checkout.path();
     let paths = git::text(
         root,
         &[
@@ -304,18 +305,19 @@ pub(super) fn allowed_staging(
         ],
     )
     .map_err(WorktreeError::from)?;
+    let mut refused = Vec::new();
     let mut fields = paths.split_terminator('\0');
     while let Some(status) = fields.next() {
         let path = Path::new(fields.next().ok_or(WorkflowError::Policy)?);
         if adding {
             if status != "A" || !root.join(path).symlink_metadata()?.is_file() {
-                return Ok(false);
+                return Ok(Some(path.to_owned()));
             }
         } else if tests.iter().any(|test| path.starts_with(test)) {
-            return Ok(false);
+            refused.push(path.to_owned());
         }
     }
-    Ok(true)
+    Ok(super::repair::preferred(round, refused.iter())?)
 }
 
 pub(super) fn valid_tests(

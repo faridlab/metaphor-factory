@@ -316,6 +316,9 @@ fn baseline_plan_is_opt_in_and_preserves_the_policy_digest() -> Result<()> {
             "gate_isolation": "trusted_local",
             "gate_guarantee": "Gates run on the host with the operator's file and network access. Environment filtering does not sandbox code.",
             "timeout_seconds": 30, "implementation_attempts": 1,
+            "review_access": {"warnings": [], "reviewers": [{"reviewer":"main reviewer",
+                "provider":"claude","access":"patch_only",
+                "detail":"The reviewer receives the patch and has no file tools."}]},
             "steps": [
                 {"id":"implement","kind":"implement","name":"Implement with Codex","depends_on":null},
                 {"id":"gate-0","kind":"native_gate","name":"fixture","depends_on":"implement",
