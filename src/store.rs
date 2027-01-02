@@ -58,7 +58,8 @@ pub(crate) const WATCH_VERSION: u32 = 49;
 pub(crate) const STEPS_VERSION: u32 = 50;
 pub(crate) const WAIT_VERSION: u32 = 51;
 pub(crate) const SETTLE_VERSION: u32 = 52;
-pub(crate) const SCHEMA_VERSION: u32 = SETTLE_VERSION;
+pub(crate) const TEAM_VERSION: u32 = 55;
+pub(crate) const SCHEMA_VERSION: u32 = TEAM_VERSION;
 pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
@@ -449,7 +450,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 40] = [
+const ADDED_TABLES: &[(u32, &str)] = &[
     (6, QUEUE_SCHEMA),
     (REVIEW_FINDINGS_VERSION, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -499,6 +500,7 @@ const ADDED_TABLES: [(u32, &str); 40] = [
     (STEPS_VERSION, include_str!("store/steps.sql")),
     (WAIT_VERSION, include_str!("limits/wait.sql")),
     (SETTLE_VERSION, include_str!("outcomes.sql")),
+    (TEAM_VERSION, include_str!("team.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -1155,7 +1157,7 @@ impl Store {
                  ALTER TABLE run_coordination ADD COLUMN completion_revision TEXT;",
             )?;
         }
-        for (introduced, schema) in ADDED_TABLES {
+        for &(introduced, schema) in ADDED_TABLES {
             // Early slot and dependency stores also used version 15.
             // Replay the provider tables without replacing existing data.
             if version < introduced || (version == LIMITS_VERSION && introduced == version) {

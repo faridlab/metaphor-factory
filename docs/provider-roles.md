@@ -4,6 +4,8 @@ Factory defaults to Codex for implementation and Claude Code for review. Each bu
 
 **Before adding either new role to a registry, run the installation checks and live probes below and see them pass.** The project has not yet run the live probes for Claude Code 2.1.358 and codex-cli 0.180.0. Help text, startup events and offline fixtures alone cannot establish the write boundary or model support for the schema.
 
+Use `agent duties` to inspect the [team roles and handovers](teamwork.md). The tester is Factory itself and uses no provider.
+
 ## Permission boundaries
 
 | Role | Enforcement and inputs | Can run commands? | Network | Settings, hooks and MCP |

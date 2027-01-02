@@ -47,7 +47,14 @@ if test "$tool" = codex; then
                 fi
             fi;;
     esac
-    echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}'
+    output='"Done"'
+    if test -f "$root/writer.json"; then
+        case "$prompt" in
+            *'Correct the incomplete handover'*) output=$(cat "$root/return.json");;
+            *) output=$(cat "$root/writer.json");;
+        esac
+    fi
+    printf '{"type":"item.completed","item":{"type":"agent_message","text":%s}}\n' "$output"
     if test "$mode" = failing || test -f "$root/proposal.patch"; then
         echo '{"type":"turn.completed"}'
     else
@@ -63,5 +70,9 @@ else
             findings='[{"file":"seats.py","line":'"$line"',"severity":"major","category":"correctness","summary":"Upper endpoint excluded","failure_scenario":"Seat 100 is rejected","suggested_fix":"Include the endpoint"}]';;
     esac
     usage='{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":4}'
-    printf '{"type":"result","subtype":"success","is_error":false,"usage":%s,"total_cost_usd":0.0125,"structured_output":{"summary":"Reviewed","findings":%s}}\n' "$usage" "$findings"
+    criteria=''
+    if test -f "$root/criteria.json"; then
+        criteria=',"criteria":'$(cat "$root/criteria.json")
+    fi
+    printf '{"type":"result","subtype":"success","is_error":false,"usage":%s,"total_cost_usd":0.0125,"structured_output":{"summary":"Reviewed","findings":%s%s}}\n' "$usage" "$findings" "$criteria"
 fi

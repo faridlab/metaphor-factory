@@ -82,6 +82,9 @@ mod routing_tests;
 mod scope;
 mod solutions;
 mod steps;
+mod team;
+#[cfg(test)]
+mod team_tests;
 pub use resume::resume;
 mod review_copy;
 mod review_passes;
@@ -155,6 +158,7 @@ struct PolicyDocument {
     attempts: u8,
     #[serde(default)]
     remediation: Remediation,
+    team: Option<team::Settings>,
     context: Option<ContextPolicy>,
     #[serde(default)]
     gate_isolation: GateIsolation,
@@ -347,6 +351,7 @@ impl Policy {
             return Err(WorkflowError::SecretExceptions);
         }
         document.remediation.validate()?;
+        team::validate(&document)?;
         if document.version != 1
             || document
                 .extensions
@@ -823,6 +828,7 @@ impl Policy {
             &self.document.gates,
             &self.document.parallel,
         )
+        .with_team(self.document.team.as_ref().map(team::Settings::plan))
         .with_selection(self.document.selection_plan())
         .with_isolation(self.document.gate_isolation, None)
         .with_remediation(
@@ -2600,18 +2606,31 @@ impl Round<'_> {
         step: &mut resume::Progress,
     ) -> Result<(Changes, RecordedAttempt), WorkflowError> {
         let policy = &self.input.policy.document;
-        let report = self.scoped_report(adapter, prompt, step)?;
-        let parent = &step.parent;
-        let (question, assumptions) = questions::parse(self.input, report.output())?;
         let subject = policy
             .commit_subject
             .as_deref()
             .unwrap_or("Apply scoped Factory task");
-        self.input.scanner().check("commit subject", subject)?;
-        let empty = self.stage_change(&policy.write_paths, parent, question.is_some())?;
-        if let Some(question) = question {
-            return Err(self.record_question(&report, parent, &question)?.hold());
-        }
+        let repairing = matches!(step.repair, Some((resume::Repair::Review, _)));
+        let request = self.input.policy.team_request(prompt, repairing)?;
+        let original = request.as_ref().unwrap_or(prompt);
+        let mut correction = None;
+        let (report, assumptions, empty) = loop {
+            let report =
+                self.scoped_report(adapter, correction.as_ref().unwrap_or(original), step)?;
+            let (question, assumptions) = questions::parse(self.input, report.output())?;
+            self.input.scanner().check("commit subject", subject)?;
+            let empty = self.stage_change(&policy.write_paths, &step.parent, question.is_some())?;
+            if let Some(question) = question {
+                return Err(self
+                    .record_question(&report, &step.parent, &question)?
+                    .hold());
+            }
+            correction = self.check_handover(original, step, &report)?;
+            if correction.is_none() {
+                break (report, assumptions, empty);
+            }
+        };
+        let parent = &step.parent;
         self.history.assumptions.extend(assumptions);
         let changes = self
             .checkout
@@ -2932,6 +2951,7 @@ impl Round<'_> {
         let measurement = health.for_review();
         let note = crate::health::Job::review_note(measurement.as_ref());
         let plan = review_passes::Plan {
+            team: implementation.1.and_then(|step| step.team.as_ref()),
             health: note.as_ref(),
             handoff: &handoff,
             gates: records,
@@ -2958,13 +2978,12 @@ impl Round<'_> {
     fn finish_review(
         &self,
         receipt: &ReviewInput<'_>,
-        mut review: Findings,
+        (mut review, more): (Findings, bool),
         outcomes: &mut crate::outcomes::Ledger,
         directory: &Path,
         reading: Option<&crate::explanation::Reading>,
     ) -> Result<(ReviewReady, bool), WorkflowError> {
         let input = self.input;
-        let more = self.history.should_repair(&review, input.policy);
         // Only the owner decides size exceptions. Never send one back for repair.
         if !more
             && let Some(finding) = self.size_finding(receipt.handoff.details().tested.as_str())?

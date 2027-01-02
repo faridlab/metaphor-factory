@@ -1,0 +1,44 @@
+[
+  {
+    "name": "current",
+    "provider": "perfect",
+    "review": {
+      "require_criteria": true
+    },
+    "parallel": {
+      "max": 2,
+      "reviewers": [
+        "quality",
+        "security"
+      ]
+    },
+    "remediation": {
+      "review_rounds": 1,
+      "settle_calls": 2
+    }
+  },
+  {
+    "name": "team",
+    "provider": "perfect",
+    "review": {
+      "require_criteria": true
+    },
+    "parallel": {
+      "max": 2,
+      "reviewers": [
+        "quality",
+        "security"
+      ]
+    },
+    "remediation": {
+      "review_rounds": 1,
+      "settle_calls": 2
+    },
+    "team": {
+      "handover_returns": 1,
+      "topics": {
+        "security": "security"
+      }
+    }
+  }
+]

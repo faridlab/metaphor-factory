@@ -142,6 +142,9 @@ impl Policy {
                                     .prompts
                                     .extend(&project, prompts::REFACTOR, &[])?;
                         }
+                        if let Some(request) = self.team_request(&project, false)? {
+                            project = request;
+                        }
                         self.preview_solutions(&mut project, root, task, state)?;
                         ("implementation prompt", project.prompt)
                     }

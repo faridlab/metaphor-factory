@@ -24,6 +24,9 @@ pub struct RunEntry {
 #[derive(Serialize)]
 pub struct RunAudit {
     #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<crate::team::Counts>,
+    #[cfg(unix)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub provider_switches: Vec<ProviderSwitch>,
     #[cfg(unix)]
@@ -987,6 +990,8 @@ impl Store {
         let db = self.connection.unchecked_transaction()?;
         let version = schema_version(&db)?;
         let mut report = RunAudit {
+            #[cfg(unix)]
+            team: crate::team::counts(&db, version, id)?,
             #[cfg(unix)]
             stop: None,
             provider_switches: crate::workflow::fallback::audit(&db, version, id)?,

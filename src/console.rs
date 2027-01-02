@@ -350,6 +350,14 @@ fn show_planning(
     audit: &metaphor_factory::audit::RunAudit,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
+    if let Some(team) = &audit.team {
+        writeln!(
+            out,
+            "Team  {}  open disagreements {}",
+            serde_json::to_string(&team.by_kind)?,
+            team.open_disagreements
+        )?;
+    }
     if let Some(size) = &audit.change_size {
         writeln!(
             out,

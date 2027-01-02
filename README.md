@@ -35,6 +35,8 @@ Set optional [provider limits](docs/local-audit.md#provider-limits) in the opera
 
 `run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures. Use [protected history](docs/protected-history.md) to verify sensitive actions across runs or export the hash chain.
 
+Enable [team handovers](docs/teamwork.md) to return incomplete reports before commit and track how reviewers resolve disagreements. Read the private conversation with `run messages RUN`.
+
 Use the [local benchmark](docs/benchmark.md) to compare two prompts or provider profiles on repeated tasks before changing a default.
 
 ## Resolve a project and environment
