@@ -32,6 +32,7 @@ impl Adapter for Provider {
         _: &Tracker<'_>,
         _: &AtomicBool,
         file: &Path,
+        _: Option<&metaphor_factory::presence::Settings>,
     ) -> Result<(), metaphor_factory::isolation::IsolationError> {
         assert!(file.is_absolute() && file.is_file());
         Ok(())

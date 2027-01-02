@@ -10,6 +10,7 @@ use metaphor_factory::approval::Findings;
 use metaphor_factory::dit::Tracker;
 use metaphor_factory::gates::GateRecord;
 use metaphor_factory::handoff::Handoff;
+use metaphor_factory::presence::confirm_text;
 use metaphor_factory::provider::Adapter;
 use metaphor_factory::review::{Finding, Severity};
 use metaphor_factory::run::{RunId, RunStatus};
@@ -121,7 +122,7 @@ fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
         let store = Store::open_for_read(&database)?;
         show_overlap(config, &store, None, out)?;
         for id in store.recent_runs(12)? {
-            let audit = store.audit(id)?;
+            let audit = config.audit(&store, id)?;
             let run = audit.run;
             let status = if run.status == RunStatus::GateHeld
                 && audit
@@ -395,7 +396,7 @@ fn show_preview(store: &Store, id: RunId, out: &mut impl Write) -> anyhow::Resul
 
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
-    let audit = store.audit(id)?;
+    let audit = config.audit(&store, id)?;
     writeln!(
         out,
         "Run {}  {}  DIT {} #{}",
@@ -926,11 +927,14 @@ fn latest_round_patch(artifacts: &Path) -> io::Result<Option<(u8, PathBuf)>> {
 }
 
 fn confirm(config: &Config, args: &super::ApproveArgs, out: &mut impl Write) -> anyhow::Result<()> {
+    if args.plan.is_none() && config.approval.is_some() {
+        metaphor_factory::safety::require_operator()?;
+    }
     let id = args.id;
     let revision = args.revision.as_str();
     let operator = args.operator.as_str();
     let store = Store::open_for_read(&config.database_path())?;
-    let audit = store.audit(id)?;
+    let audit = config.audit(&store, id)?;
     if let Some(digest) = &args.plan {
         let plan = audit
             .technical_plan
@@ -968,16 +972,12 @@ fn confirm(config: &Config, args: &super::ApproveArgs, out: &mut impl Write) -> 
         printable(&review.environment),
         printable(operator)
     )?;
+    if config.approval.is_some() {
+        out.flush()?;
+        return Ok(());
+    }
     writeln!(out, "Type the tested revision to confirm: {revision}")?;
     confirm_text(revision, out)
-}
-
-fn confirm_text(expected: &str, out: &mut impl Write) -> anyhow::Result<()> {
-    out.flush()?;
-    let mut answer = String::new();
-    io::BufReader::new(io::stdin().lock().take(128)).read_line(&mut answer)?;
-    anyhow::ensure!(answer.trim_end() == expected, "approval was not confirmed");
-    Ok(())
 }
 
 fn execute(args: &ExecuteArgs, config: &Config, out: impl Write) -> anyhow::Result<()> {
@@ -1005,7 +1005,7 @@ fn watch(
     loop {
         // Once the worker is done, drain all committed pages before exiting.
         let finished = done.load(Ordering::Acquire);
-        let status = store.audit(id)?.run.status;
+        let status = config.audit(&store, id)?.run.status;
         if previous != Some(status) {
             writeln!(out, "Run {}  {}", id.get(), status.as_str())?;
             previous = Some(status);
@@ -1027,8 +1027,8 @@ fn watch(
             if matches!(
                 event.name.as_str(),
                 "provider_completed" | "provider_failed"
-            ) && let Some(attempt) = store
-                .audit(id)?
+            ) && let Some(attempt) = config
+                .audit(&store, id)?
                 .attempts
                 .iter()
                 .find(|entry| entry.id == event.attempt)

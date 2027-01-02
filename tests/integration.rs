@@ -1172,3 +1172,6 @@ mod explanation;
 
 #[path = "integration/ci.rs"]
 mod ci;
+
+#[path = "integration/presence.rs"]
+mod presence;

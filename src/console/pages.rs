@@ -145,9 +145,9 @@ fn content(
             let store = read()?.ok_or(StoreError::NotFound(id.get()))?;
             detail(h, config, path, &store, id, after)?;
         }
-        Page::Start => dashboard(h, read()?.as_ref())?,
+        Page::Start => dashboard(h, config, read()?.as_ref())?,
         Page::Queue => queue(h, config, path)?,
-        Page::Runs(before) => runs(h, read()?.as_ref(), before)?,
+        Page::Runs(before) => runs(h, config, read()?.as_ref(), before)?,
         Page::Agents => agents(h, config, path),
     }
     Ok(())
@@ -179,10 +179,10 @@ fn label(name: &str) -> String {
     name.replace('_', " ")
 }
 
-fn decisions(h: &mut Html, store: Option<&Store>) -> Result<BTreeSet<i64>> {
+fn decisions(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<BTreeSet<i64>> {
     h.heading("Owner decisions");
     let decisions = store
-        .map(Store::queue_decisions)
+        .map(|store| store.queue_decisions_with_presence(config.approval.as_ref()))
         .transpose()?
         .unwrap_or_default();
     let mut waiting = BTreeSet::new();
@@ -243,9 +243,9 @@ fn section(status: RunStatus, entry: &RunEntry) -> Section {
     }
 }
 
-fn dashboard(h: &mut Html, store: Option<&Store>) -> Result<()> {
+fn dashboard(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
     const PREVIEW: usize = 12;
-    let waiting = decisions(h, store)?;
+    let waiting = decisions(h, config, store)?;
     let mut recent = Vec::new();
     let mut running = Vec::new();
     let mut blocked = Vec::new();
@@ -263,7 +263,7 @@ fn dashboard(h: &mut Html, store: Option<&Store>) -> Result<()> {
                     _ => {}
                 }
             }
-            let run = store.audit(entry.id)?.run;
+            let run = config.audit(store, entry.id)?.run;
             match section(run.status, &entry) {
                 Section::Running => running.push((run, entry)),
                 Section::Blocked if blocked.len() < PREVIEW => blocked.push((run, entry)),
@@ -314,7 +314,7 @@ fn run_table(h: &mut Html, title: &str, rows: &[(Run, RunEntry)], empty: &str) {
     h.end_table();
 }
 
-fn runs(h: &mut Html, store: Option<&Store>, before: Option<RunId>) -> Result<()> {
+fn runs(h: &mut Html, config: &Config, store: Option<&Store>, before: Option<RunId>) -> Result<()> {
     let Some(store) = store else {
         h.note("Use run register to link a DIT issue.");
         return Ok(());
@@ -324,7 +324,7 @@ fn runs(h: &mut Html, store: Option<&Store>, before: Option<RunId>) -> Result<()
     entries.truncate(50);
     let mut rows = Vec::new();
     for entry in entries {
-        rows.push((store.audit(entry.id)?.run, entry));
+        rows.push((config.audit(store, entry.id)?.run, entry));
     }
     run_table(
         h,
@@ -374,7 +374,7 @@ fn projects(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> 
         if !latest.is_empty() {
             h.table(&["Latest run / DIT", "Workspace", "Project", "Status"]);
             for ((workspace, project), id) in &latest {
-                let run = store.audit(*id)?.run;
+                let run = config.audit(store, *id)?.run;
                 h.run_row(&run, &[workspace, project, &label(run.status.as_str())]);
             }
             h.end_table();
@@ -544,7 +544,7 @@ fn detail(
     id: RunId,
     after: i64,
 ) -> Result<()> {
-    let audit = store.audit(id)?;
+    let audit = config.audit(store, id)?;
     let task = &audit.run.task;
     h.note(format_args!(
         "{} · DIT {} #{}",

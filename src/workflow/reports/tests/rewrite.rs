@@ -71,7 +71,7 @@ fn rewrite_reports_changed_output_missing_behaviour_and_undecided_drop() -> Resu
         .id;
     assert!(
         store
-            .approve_removal(id, removal, hash, &case.base, "owner")
+            .approve_removal(id, removal, hash, &case.base, "owner", None)
             .is_err()
     );
     Ok(())
@@ -147,7 +147,7 @@ fn slice_rechecks_losses_and_reopens_stale_proof() -> Result<()> {
     store.approve_rewrite(case.id, hash, "owner", &[], &["legacy".into()])?;
     store.check_rewrite(&input)?;
     store.bind_rewrite(&input)?;
-    let criteria = store.rewrite_criteria(run)?;
+    let criteria = store.rewrite_criteria(run, None)?;
     let criterion = crate::acceptance::criterion_id("Print ready");
     assert_eq!(criteria[&criterion], "Print ready");
     store.connection.execute(
@@ -193,6 +193,26 @@ fn slice_rechecks_losses_and_reopens_stale_proof() -> Result<()> {
     assert_eq!(store.rewrite_progress(case.id)?["open"], 1);
     crate::git::output(&case.source, &["merge", "--ff-only", revision.trim()])?;
     assert_eq!(store.rewrite_progress(case.id)?["proven"], 1);
+
+    store.connection.execute(
+        "INSERT INTO approvals(run_id,attempt_id,revision,policy,operator)
+         SELECT run_id,attempt_id,revision,policy,'owner' FROM reviews WHERE run_id=?1",
+        [run.get()],
+    )?;
+    let removal = store
+        .register(TaskRef::new("fixture".into(), 3.try_into()?)?)?
+        .id;
+    let base = Revision::try_from(revision.trim().to_owned())?;
+    assert!(crate::safety::current().is_none());
+    let required = serde_json::from_value(json!({"presence":"terminal","enrolment":"keys"}))?;
+    assert!(
+        store
+            .approve_removal(case.id, removal, hash, &base, "owner", Some(&required))
+            .is_err()
+    );
+    store.approve_removal(case.id, removal, hash, &base, "owner", None)?;
+    assert!(store.rewrite_criteria(removal, Some(&required)).is_err());
+    store.rewrite_criteria(removal, None)?;
     Ok(())
 }
 
@@ -283,7 +303,7 @@ fn change_requires_an_explicit_decision_and_proof_of_the_replacement() -> Result
         .id;
     store.bind_rewrite(&slice_input(&case, run, &policy))?;
     assert_eq!(
-        store.rewrite_criteria(run)?,
+        store.rewrite_criteria(run, None)?,
         crate::acceptance::extract("", &["Print waiting".into()])
     );
     assert_eq!(store.rewrite_progress(case.id)?["open"], 2);
@@ -317,10 +337,10 @@ fn removal_needs_explicit_approval_for_one_separate_run() -> Result<()> {
     assert!(store.check_rewrite(&input).is_err());
     assert!(
         store
-            .approve_removal(case.id, run, hash, &case.base, " ")
+            .approve_removal(case.id, run, hash, &case.base, " ", None)
             .is_err()
     );
-    store.approve_removal(case.id, run, hash, &case.base, "operator")?;
+    store.approve_removal(case.id, run, hash, &case.base, "operator", None)?;
     let progress = store.rewrite_progress(case.id)?;
     assert_eq!(progress["removals"][0]["operator"], "operator");
     assert_eq!(progress["removals"][0]["run"], run.get());

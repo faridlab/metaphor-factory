@@ -165,6 +165,7 @@ impl<'a> Observation<'a> {
                 "provider_started"
             }
             Event::Progress => "provider_progress",
+            Event::Reconnecting => crate::provider::Activity::Waiting.name(),
             Event::Activity { kind, path: file } => {
                 path = file.as_deref();
                 kind.name()
@@ -177,7 +178,7 @@ impl<'a> Observation<'a> {
                 usage = report.as_ref();
                 "rate_limited"
             }
-            Event::Failed { usage: report } => {
+            Event::Failed { usage: report } | Event::Disconnected { usage: report } => {
                 usage = report.as_ref();
                 "provider_failed"
             }
@@ -609,7 +610,7 @@ impl Pipe {
                     observe(Observation::from_event(&event))?;
                     stream.apply(event)?;
                     if matches!(stream, Stream::Failed { .. }) {
-                        return Err(ProviderError::Failed.into());
+                        return Err(stream.failure().into());
                     }
                 }
                 self.line.clear();

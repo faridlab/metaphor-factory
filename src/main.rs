@@ -28,6 +28,8 @@ mod notify_cli;
 #[cfg(unix)]
 mod policy_cli;
 #[cfg(unix)]
+mod presence_cli;
+#[cfg(unix)]
 mod preview_cli;
 #[cfg(unix)]
 mod prompt_cli;
@@ -106,6 +108,12 @@ enum Command {
     Workflow {
         #[command(subcommand)]
         action: workflow_cli::Action,
+    },
+    /// Manage operator presence for run approvals.
+    #[cfg(unix)]
+    Approval {
+        #[command(subcommand)]
+        action: presence_cli::Action,
     },
     /// Manage private app previews for reviewed runs.
     #[cfg(unix)]
@@ -575,6 +583,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
         #[cfg(unix)]
+        Command::Approval { action } => presence_cli::run(&action, &config()?, stdout),
+        #[cfg(unix)]
         Command::Preview { action } => preview_cli::run(action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Prompt { action } => prompt_cli::run(&action, &cli.config, stdout),
@@ -644,7 +654,10 @@ fn solution(
     stdout: impl Write,
 ) -> anyhow::Result<()> {
     let store = metaphor_factory::store::Store::open_for_write(&config.database_path())?;
-    write_json(console::Terminal(stdout), &args.run(&store)?)
+    write_json(
+        console::Terminal(stdout),
+        &args.run(&store, config.approval.as_ref())?,
+    )
 }
 
 #[cfg(unix)]
@@ -868,6 +881,7 @@ fn access_check(
             config.state_dir(),
             &metaphor_factory::dit::Tracker::Registered(name),
             &cancel,
+            config.approval.as_ref(),
         )?;
     }
     let needed = ["dedicated worktree", "scratch home"];
@@ -955,7 +969,7 @@ fn register(
 
 fn show_run(config: &Config, id: RunId, stdout: impl Write) -> anyhow::Result<()> {
     let store = Store::open_for_read(&config.database_path())?;
-    let run = store.audit(id)?.run;
+    let run = config.audit(&store, id)?.run;
     #[cfg(unix)]
     if let Some(view) = store.preview(id)? {
         let mut details = serde_json::to_value(run)?;
@@ -997,7 +1011,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         }
         RunCommand::Audit { id } => {
             let store = Store::open_for_read(&config.database_path())?;
-            write_json(stdout, &store.audit(id)?)
+            write_json(stdout, &config.audit(&store, id)?)
         }
         #[cfg(unix)]
         RunCommand::Questions { id } => instruction_cli::questions(id, config, stdout),
@@ -1025,7 +1039,7 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
             let store = Store::open_for_write(&config.database_path())?
                 .with_limits(config.provider_limits.clone());
             store.raise_limit(id, scope, &metric, &value, &operator, &reason)?;
-            write_json(stdout, &store.audit(id)?.limit_raises)
+            write_json(stdout, &config.audit(&store, id)?.limit_raises)
         }
         #[cfg(unix)]
         RunCommand::ReleaseLimit { id } => {
@@ -1051,12 +1065,13 @@ fn run_command(command: RunCommand, config: &Config, stdout: impl Write) -> anyh
         #[cfg(unix)]
         RunCommand::NextSlice { id, base } => {
             let store = Store::open_for_write(&config.database_path())?;
-            registered(&store.next_slice(id, &base.try_into()?)?, stdout)
+            let next = store.next_slice(id, &base.try_into()?, config.approval.as_ref())?;
+            registered(&next, stdout)
         }
         #[cfg(unix)]
         RunCommand::StopSeries { id } => {
             let store = Store::open_for_write(&config.database_path())?;
-            write_json(stdout, &store.stop_series(id)?)
+            write_json(stdout, &store.stop_series(id, config.approval.as_ref())?)
         }
         #[cfg(unix)]
         RunCommand::Approve(args) => approve(args, config, stdout),
@@ -1160,7 +1175,7 @@ fn execute_workflow(
             write_json(
                 stdout,
                 &json!({"run_id":args.id,"status":"report_ready","revision":result.tested,
-                "report":store.audit(args.id)?.report}),
+                "report":config.audit(&store, args.id)?.report}),
             )
         }
         Ok(result) => write_json(stdout, &result),
@@ -1173,15 +1188,15 @@ fn execute_workflow(
                 )
             ) =>
         {
-            write_json(stdout, &question_hold(&store, args.id)?)
+            write_json(stdout, &question_hold(config, &store, args.id)?)
         }
         Err(error) => Err(error),
     }
 }
 
 #[cfg(unix)]
-fn question_hold(store: &Store, id: RunId) -> anyhow::Result<serde_json::Value> {
-    let audit = store.audit(id)?;
+fn question_hold(config: &Config, store: &Store, id: RunId) -> anyhow::Result<serde_json::Value> {
+    let audit = config.audit(store, id)?;
     if let Some(report) = audit
         .instruction_conflicts
         .filter(context::rules::Report::pending)
@@ -1249,6 +1264,10 @@ fn answer(args: AnswerArgs, config: &Config, stdout: impl Write) -> anyhow::Resu
 
 #[cfg(unix)]
 fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    let settings = config.approval.as_ref();
+    if settings.is_some() && args.plan.is_none() {
+        metaphor_factory::safety::require_operator()?;
+    }
     let ApproveArgs {
         id,
         revision,
@@ -1290,8 +1309,8 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
         } else {
             None
         };
-        let (approval, publication) =
-            store.approve_for_tracker_with_reading(id, revision, operator, shared, reading)?;
+        let (approval, publication) = store
+            .approve_for_tracker_with_reading(id, revision, operator, shared, reading, settings)?;
         if !publication.published {
             let tracker = match &target {
                 Some(queue_cli::ApprovalTarget::Local(path)) => Tracker::Checkout(path),
@@ -1300,12 +1319,16 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
             };
             metaphor_factory::safety::check()?;
             tracker.publish_run_approval(
-                &store,
                 task.issue(),
                 &publication.issue,
                 &publication.key,
                 &approval,
                 complete_issue,
+                metaphor_factory::presence::Check {
+                    store: &store,
+                    run: id,
+                    settings,
+                },
             )?;
             if complete_issue {
                 store.record_fault_fix(id)?;
@@ -1318,7 +1341,7 @@ fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Re
             !queue_cli::is_shared(&store, id)?,
             "shared queue approval requires --complete-issue"
         );
-        store.approve_with_reading(id, revision, operator, reading)?
+        store.approve_with_reading(id, revision, operator, reading, settings)?
     };
     write_json(stdout, &approval)
 }
@@ -1359,8 +1382,13 @@ fn publish_integration(
         worker: config.unattended_worker.as_ref(),
         operator,
     };
-    let result =
-        store.integrate_with_options(id, document, &integration_artifacts(config, id), options);
+    let result = store.integrate_with_options(
+        id,
+        document,
+        &integration_artifacts(config, id),
+        options,
+        config.approval.as_ref(),
+    );
     if matches!(
         result,
         Err(metaphor_factory::integration::IntegrationError::Conflict)
@@ -1376,7 +1404,16 @@ fn publish_integration(
         let complete = policy.complete_on_merge
             && matches!(pr.state, PullRequestState::Merged)
             && !store.more_slices(id)?;
-        tracker.publish_integration(task.issue(), &receipt, complete)?;
+        tracker.publish_integration(
+            task.issue(),
+            &receipt,
+            complete,
+            metaphor_factory::presence::Check {
+                store,
+                run: id,
+                settings: config.approval.as_ref(),
+            },
+        )?;
         if complete {
             store.record_fault_fix(id)?;
         }
