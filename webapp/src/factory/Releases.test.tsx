@@ -52,11 +52,11 @@ afterEach(() => {
 });
 
 describe("Releases", () => {
-  it("says what it is for and puts the release that waits first, sent to Needs you", async () => {
+  it("sums up the release and puts the one that waits first, sent to Needs you", async () => {
     open(fixture);
     await read();
     expect(
-      screen.getByText("What is about to go out, what has gone out, and is it safe?"),
+      screen.getByText("invoices 2.4.0 is prepared with 3 changes: 6 of 6 gates passed."),
     ).toBeTruthy();
     const look = region("Needs a look");
     expect(look.getByText("invoices 2.4.0 waits for your approval.")).toBeTruthy();
@@ -78,13 +78,20 @@ describe("Releases", () => {
     expect(card.queryByText(/Cannot go back automatically/)).toBeNull();
     expect(card.getByText(/^Checked when a deployment starts/)).toBeTruthy();
     expect(card.getByText(/Opening this page does not check them again/)).toBeTruthy();
-    expect(card.getByRole("link", { name: "Run 33" }).getAttribute("href")).toBe("/app/run?id=33");
-    expect(card.getByText("Title not known")).toBeTruthy();
-    expect(card.getByText(/^Run not known · billing #203/)).toBeTruthy();
     expect(card.getByText("Upgrade from the previous package")).toBeTruthy();
+    expect(card.getByRole("heading", { name: "6 of 6 gates passed" })).toBeTruthy();
     expect(card.getByText("Approve the release")).toBeTruthy();
     expect(card.getByText("Approve the production deployment")).toBeTruthy();
+    expect(card.getAllByText("Not signed")).toHaveLength(2);
     expect(card.getByText("Includes every hotfix now running")).toBeTruthy();
+    expect(card.getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
+    const contents = region("In invoices 2.4.0");
+    expect(contents.getByRole("link", { name: "Run 33" }).getAttribute("href")).toBe(
+      "/app/run?id=33",
+    );
+    expect(contents.getByText(/^Title not known/)).toBeTruthy();
+    expect(contents.getByText(/^Run not known · billing #203/)).toBeTruthy();
+    expect(contents.getByText(/Incident 2: title not known/)).toBeTruthy();
   });
 
   it("offers no second place to decide and no command that changes anything", async () => {
@@ -209,11 +216,25 @@ describe("Releases", () => {
     await read();
     const past = region("Past releases");
     expect(past.getByText("and 6 more")).toBeTruthy();
-    expect(past.getByText(/approved not known by not known/)).toBeTruthy();
+    expect(past.getByText("10 releases")).toBeTruthy();
+    expect(past.getByText("Approved by not known")).toBeTruthy();
+    expect(past.getByText("Where it went is not known")).toBeTruthy();
     const weekly = region("Weekly checks");
     expect(weekly.getByText("Not run")).toBeTruthy();
     expect(weekly.getByText(/Commit not known · time of check not recorded/)).toBeTruthy();
+    expect(weekly.getByText("Browser walk")).toBeTruthy();
     expect(region("Deployments").getAllByText(/checked when a deployment starts/)).toHaveLength(2);
+  });
+
+  it("counts only the listed gates when the list is cut short, and names a failed one", async () => {
+    const [gate] = release.gates.items;
+    const outcome = { code: "failed", sentence: "Failed" };
+    open(withRelease({ gates: { items: [{ ...gate, outcome }], total: 4 } }));
+    await read();
+    const card = region("Prepared: invoices 2.4.0");
+    expect(card.getByRole("heading", { name: "0 of 1 listed gates passed" })).toBeTruthy();
+    expect(card.getByText("Failed")).toBeTruthy();
+    expect(card.getByText("and 3 more")).toBeTruthy();
   });
 
   it("says when nothing is recorded yet", async () => {
@@ -228,6 +249,9 @@ describe("Releases", () => {
     open(changed({ prepared: none, deployments: none, weekly: null }));
     await read();
     expect(screen.getByText("No release is prepared.")).toBeTruthy();
+    expect(
+      screen.getByText("What is about to go out, what has gone out, and is it safe?"),
+    ).toBeTruthy();
     expect(screen.getByText("Nothing has been deployed.")).toBeTruthy();
     expect(screen.getByText("No weekly checks are recorded.")).toBeTruthy();
     expect(screen.getByText("Nothing here needs a look.")).toBeTruthy();

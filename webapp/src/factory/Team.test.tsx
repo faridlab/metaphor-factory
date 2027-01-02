@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
@@ -9,7 +9,7 @@ import fixture from "./fixtures/team.json";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
 
-function open(body: unknown, status = 200) {
+function open(body: unknown, at = "/app/team", status = 200) {
   const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", fetch);
   setUpShell();
@@ -19,7 +19,7 @@ function open(body: unknown, status = 200) {
       <QueryClientProvider client={client}>
         <AuthProvider>
           <RouterProvider
-            router={buildRouter(createMemoryHistory({ initialEntries: ["/app/team"] })) as never}
+            router={buildRouter(createMemoryHistory({ initialEntries: [at] })) as never}
           />
         </AuthProvider>
       </QueryClientProvider>
@@ -49,61 +49,113 @@ describe("Team and rules", () => {
     expect(looks.getByText(/substitute is doing the implementing/)).toBeTruthy();
     expect(looks.getByText(/has no named agent/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "4 roles" })).toBeTruthy();
+    expect(screen.getByText("4 roles. Agents ask you before 9 of 13 actions.")).toBeTruthy();
     expect(screen.getByText(/^Policies used in the last 30 days/)).toBeTruthy();
     expect(screen.queryByText(/members/i)).toBeNull();
   });
 
-  it("shows each role with its access, limits and what is not known", async () => {
+  it("lists the roles by policy, with the limits and what wins", async () => {
     open(fixture);
     await read();
-    const substitute = region("Implementer, plain policy");
+    const team = region("Team");
+    expect(team.getByRole("heading", { name: "plain policy · invoices" })).toBeTruthy();
+    expect(
+      team.getByRole("heading", { name: "planned policy · invoices, rate-quotes" }),
+    ).toBeTruthy();
+    expect(team.getAllByRole("listitem")).toHaveLength(4);
+    expect(team.getAllByText("Substitute in use")).toHaveLength(1);
+    expect(team.queryByText(/idle|working/i)).toBeNull();
+    expect(region("Limits for every run").getByText("Money per day: $25.00")).toBeTruthy();
+    expect(region("When two settings disagree").getAllByRole("listitem")).toHaveLength(5);
+  });
+
+  it("opens one role from the list and keeps the choice in the address", async () => {
+    open(fixture);
+    await read();
+    fireEvent.click(screen.getByRole("link", { name: "Reviewer and planner, planned policy" }));
+    const reviewer = within(
+      await screen.findByRole("region", { name: "Reviewer and planner, planned policy" }),
+    );
+    expect(reviewer.getByText("not known")).toBeTruthy();
+    expect(region("What it may touch").getByText(/No tools/)).toBeTruthy();
+    expect(region("Instructions").getByText(/default instructions/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Implementer · plain" }));
+    const substitute = within(
+      await screen.findByRole("region", { name: "Implementer, plain policy" }),
+    );
     expect(substitute.getByText("Substitute in use")).toBeTruthy();
     expect(substitute.getByText(/^claude-writer \(writer-large\)\. Edits files only/)).toBeTruthy();
     expect(substitute.getByText(/30 min per call; tries per call: 2/)).toBeTruthy();
-    const reviewer = region("Reviewer and planner, planned policy");
-    expect(reviewer.getByText("not known")).toBeTruthy();
-    expect(reviewer.getByText(/No tools/)).toBeTruthy();
-    expect(region("Limits for every run").getByText("Money per day: $25.00")).toBeTruthy();
+  });
+
+  it("says who may change a named agent's instructions", async () => {
+    open(fixture, "/app/team?section=role&role=planned%3Aimplement");
+    await screen.findByRole("region", { name: "Implementer, planned policy" });
+    const instructions = region("Instructions");
+    expect(instructions.getByText("backend-engineer, version 1")).toBeTruthy();
+    expect(instructions.getByText("agents/engineering/backend-engineer.json")).toBeTruthy();
+    expect(instructions.getByText(/No separate approval is recorded/)).toBeTruthy();
   });
 
   it("gives one answer per action, with owner-only actions as locked text", async () => {
-    open(fixture);
+    // Other pages link here as `section=actions`.
+    open(fixture, "/app/team?section=actions");
     await read();
-    await section(/Without asking/);
-    const rows = screen.getAllByRole("row").slice(1);
-    expect(rows).toHaveLength(fixture.data.actions.total);
-    const production = within(
-      screen.getByRole("rowheader", { name: "Release to production, or go back" })
-        .parentElement as HTMLElement,
-    );
+    const actions = region("What agents may do alone");
+    expect(actions.getAllByRole("listitem")).toHaveLength(fixture.data.actions.total);
+    const row = (name: string) => within(actions.getByRole("listitem", { name }));
+    const production = row("Release to production, or go back");
     expect(production.getByText("Always asks you")).toBeTruthy();
     expect(production.getByText(/Wins over any recovery rule/)).toBeTruthy();
-    const sensitive = within(
-      screen.getByRole("rowheader", {
-        name: "Every change needs your approval. Agents cannot dismiss findings that look sensitive, such as money or sign-in.",
-      }).parentElement as HTMLElement,
+    const sensitive = row(
+      "Every change needs your approval. Agents cannot dismiss findings that look sensitive, such as money or sign-in.",
     );
     expect(sensitive.getByText("Always asks you").querySelector("svg")).toBeTruthy();
     expect(sensitive.getByText(/so it can miss one/)).toBeTruthy();
-    expect(screen.getAllByText("The Factory does not do this")).toHaveLength(2);
-    expect(screen.getByText(/the plan is estimated above 150 lines/)).toBeTruthy();
+    expect(actions.getAllByText("The Factory does not do this")).toHaveLength(2);
+    expect(actions.getByText(/the plan is estimated above 150 lines/)).toBeTruthy();
   });
 
-  it("says which rules are checked and which are only advice", async () => {
+  it("leaves an action that a policy decides out of the count", async () => {
+    const [first] = fixture.data.actions.items;
+    const undecided = {
+      ...first,
+      code: "edit_files",
+      action: "Edit project files",
+      locked: false,
+      answer: { code: "by_policy", sentence: "The policy decides" },
+      decided_by: { ...first.decided_by, key: "write_paths", file: null },
+    };
+    open({
+      ...fixture,
+      data: { ...fixture.data, actions: { items: [first, undecided], total: 2 } },
+    });
+    await read();
+    const actions = region("What agents may do alone");
+    expect(actions.getByText("Agents ask you before 1 of 1 actions")).toBeTruthy();
+    const row = actions.getByRole("listitem", { name: "Edit project files" });
+    expect(row.textContent).toContain("The policy decides");
+    expect(row.textContent).toMatch(/write_paths$/);
+  });
+
+  it("says which rules are checked and which are only advice, and filters them", async () => {
     open(fixture);
     await read();
-    await section(/Rules/);
+    await section(/^Rules/);
     const rules = region("Rules");
     expect(rules.getAllByText("Enforced by a check")).toHaveLength(7);
     expect(rules.getAllByText("Advice to agents, can be ignored")).toHaveLength(3);
     expect(rules.getByText("Written guidance in rate-quotes/CLAUDE.md")).toBeTruthy();
     expect(rules.queryByText(/broken|blocked \d+ times/)).toBeNull();
+    fireEvent.click(rules.getByRole("button", { name: /^Advice/ }));
+    await waitFor(() => expect(rules.queryByText("Enforced by a check")).toBeNull());
+    expect(rules.getAllByText("Advice to agents, can be ignored")).toHaveLength(3);
   });
 
   it("offers no switch and no second place to decide", async () => {
     open(fixture);
     await read();
-    for (const name of [/Roles/, /Without asking/, /Rules/]) {
+    for (const name of [/^Team/, /^Rules/, /^Role/]) {
       await section(name);
       for (const role of ["switch", "checkbox", "radio", "textbox", "combobox"]) {
         expect(screen.queryByRole(role)).toBeNull();
@@ -118,8 +170,9 @@ describe("Team and rules", () => {
     more.data.looks.total = 5;
     open(more);
     await read();
-    expect(screen.getByText("and 3 more", { selector: "section p" })).toBeTruthy();
+    expect(region("Needs a look").getByText("and 3 more")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "6 roles" })).toBeTruthy();
+    expect(region("Team").getByText("and 2 more")).toBeTruthy();
   });
 
   it("says when nothing is recorded yet", async () => {
@@ -139,9 +192,10 @@ describe("Team and rules", () => {
     await read();
     expect(screen.getByText("Nothing in the setup needs a look.")).toBeTruthy();
     expect(screen.getByText("No roles are recorded yet")).toBeTruthy();
-    await section(/Without asking/);
     expect(screen.getByText("No actions are recorded yet")).toBeTruthy();
-    await section(/Rules/);
+    await section(/^Role/);
+    expect(screen.getByText("No roles are recorded yet")).toBeTruthy();
+    await section(/^Rules/);
     expect(screen.getByText("No rules are recorded yet")).toBeTruthy();
   });
 
@@ -177,7 +231,11 @@ describe("Team and rules", () => {
   });
 
   it("says calmly that this version does not send the page yet, when the service answers 404", async () => {
-    open({ version: 1, error: { code: "not_found", message: "There is no such address." } }, 404);
+    open(
+      { version: 1, error: { code: "not_found", message: "There is no such address." } },
+      "/app/team",
+      404,
+    );
     expect(await screen.findByText("Not available in this version yet")).toBeTruthy();
     expect(screen.queryByText("This was deleted or never existed")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();

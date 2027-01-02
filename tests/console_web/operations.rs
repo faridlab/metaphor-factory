@@ -143,6 +143,13 @@ fn recorded_operations_are_read_only() -> Result<()> {
                 commands(root, &reply)?;
             }
             "now" => assert_eq!(data["summary"]["waiting_on_you"], 2),
+            "team" => {
+                // Without a recorded policy the answer is open, not a refusal.
+                let rows = data["actions"]["items"].as_array().unwrap();
+                let edit = rows.iter().find(|a| a["code"] == "edit_files").unwrap();
+                assert_eq!(edit["answer"]["code"], "by_policy");
+                assert_eq!(edit["action"], "Edit project files");
+            }
             _ => {}
         }
         if page == "production" {

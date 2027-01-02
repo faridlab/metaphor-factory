@@ -583,7 +583,7 @@ mod shape {
             for action in actual["data"]["actions"]["items"].as_array().unwrap() {
                 assert!(matches!(
                     action["answer"]["code"].as_str(),
-                    Some("always_owner" | "asks_when" | "no_ask" | "not_done")
+                    Some("always_owner" | "asks_when" | "no_ask" | "by_policy" | "not_done")
                 ));
             }
         }

@@ -1,0 +1,490 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "headline": "The Reviewer scores 5 points lower since its instructions changed on Thursday; on 120 cases that may be chance. The other scored roles held or improved.",
+    "looks": {
+      "items": [
+        {
+          "code": "lower_score",
+          "sentence": "Reviewer v7 scores 5 points under v6",
+          "detail": "106 against 112 of 120 cases, each run once: may be chance.",
+          "section": "versions",
+          "needs_you": true,
+          "recommendation": {
+            "label": "Go back to v6",
+            "reason": "3 cases that v6 passed now fail. Lost: shorter, cheaper reviews."
+          },
+          "note": null
+        },
+        {
+          "code": "proposed_case",
+          "sentence": "Today's incident is proposed as a case",
+          "detail": "From the incident on invoices; the change passed review.",
+          "section": "scores",
+          "needs_you": true,
+          "recommendation": {
+            "label": "Add as case",
+            "reason": "The Reviewer can then be tested on it."
+          },
+          "note": null
+        },
+        {
+          "code": "to_grade",
+          "sentence": "2 findings are left to grade",
+          "detail": "4 of 6 done.",
+          "section": "grading",
+          "needs_you": false,
+          "recommendation": null,
+          "note": "Each Good or Bad becomes a case. Nothing is suggested before you grade."
+        }
+      ],
+      "total": 3
+    },
+    "roles": {
+      "items": [
+        {
+          "code": "reviewer",
+          "name": "Reviewer",
+          "provider": "claude",
+          "version": 7,
+          "passed": 106,
+          "cases": 120,
+          "scored_at": "2026-12-31T09:00:00Z",
+          "previous_version": 6,
+          "previous_passed": 112,
+          "beyond_chance": false
+        },
+        {
+          "code": "implementer",
+          "name": "Implementer",
+          "provider": "codex",
+          "version": 4,
+          "passed": 91,
+          "cases": 100,
+          "scored_at": "2026-12-29T09:00:00Z",
+          "previous_version": 3,
+          "previous_passed": 89,
+          "beyond_chance": false
+        },
+        {
+          "code": "backend-engineer",
+          "name": "Backend engineer",
+          "provider": "codex",
+          "version": 1,
+          "passed": 47,
+          "cases": 50,
+          "scored_at": "2026-12-30T09:00:00Z",
+          "previous_version": null,
+          "previous_passed": null,
+          "beyond_chance": null
+        },
+        {
+          "code": "reviewer-planner",
+          "name": "Reviewer and planner",
+          "provider": "claude",
+          "version": 2,
+          "passed": 46,
+          "cases": 50,
+          "scored_at": "2026-12-22T09:00:00Z",
+          "previous_version": 1,
+          "previous_passed": 46,
+          "beyond_chance": false
+        }
+      ],
+      "total": 4
+    },
+    "not_scored": [
+      {
+        "name": "Planner",
+        "sentence": "No cases yet, so its score is not known."
+      },
+      {
+        "name": "People",
+        "sentence": "Their work is not scored."
+      }
+    ],
+    "focus": {
+      "role": "reviewer",
+      "version": 7,
+      "previous_version": 6,
+      "model": "review-large",
+      "scored_at": "2026-12-31T09:00:00Z",
+      "runs_per_case": 1,
+      "chance": "5 points on 120 cases: may be chance. Normal variation is not known.",
+      "metrics": [
+        {
+          "code": "real_findings",
+          "label": "Findings that were real",
+          "detail": "20 of 22 graded",
+          "unit": "percent",
+          "value": 91,
+          "previous": 94,
+          "better": "higher",
+          "beyond_chance": false
+        },
+        {
+          "code": "missed_bugs",
+          "label": "Bugs it missed",
+          "detail": "4 of 58 known",
+          "unit": "percent",
+          "value": 7,
+          "previous": 3,
+          "better": "lower",
+          "beyond_chance": false
+        },
+        {
+          "code": "time",
+          "label": "Time per review",
+          "detail": null,
+          "unit": "seconds",
+          "value": 540,
+          "previous": 660,
+          "better": "lower",
+          "beyond_chance": false
+        },
+        {
+          "code": "cost",
+          "label": "Cost per review",
+          "detail": null,
+          "unit": "usd",
+          "value": 1.9,
+          "previous": 2.3,
+          "better": "lower",
+          "beyond_chance": false
+        }
+      ],
+      "sample": "16 reviews since 31 Dec. Counts this small: may be chance.",
+      "failures": {
+        "items": [
+          {
+            "case": 118,
+            "name": "A migration with no way back",
+            "expected": "A blocking finding",
+            "got": "Approved"
+          },
+          {
+            "case": 96,
+            "name": "A test that asserts nothing",
+            "expected": "A finding",
+            "got": "A style note"
+          }
+        ],
+        "total": 14
+      },
+      "rerun": {
+        "cost_per_case_usd": 1.9,
+        "options": [
+          {
+            "label": "14 failed cases, 3 times each",
+            "sentence": "About $80.",
+            "command": null,
+            "recommended": true,
+            "reason": "It shows whether they fail every time, at about a third of the price of all cases."
+          },
+          {
+            "label": "All 120 cases once",
+            "sentence": "About $228, and hours.",
+            "command": null,
+            "recommended": false,
+            "reason": null
+          }
+        ]
+      },
+      "sources": {
+        "since": "2026-11-20T00:00:00Z",
+        "total": 120,
+        "items": [
+          {
+            "code": "bugs_after_merge",
+            "label": "Bugs found after a merge",
+            "count": 52
+          },
+          {
+            "code": "graded_findings",
+            "label": "Findings you graded",
+            "count": 38
+          },
+          {
+            "code": "practice",
+            "label": "Practice changes",
+            "count": 24
+          },
+          {
+            "code": "incidents",
+            "label": "Incidents in production",
+            "count": 6
+          }
+        ]
+      },
+      "proposed_case": {
+        "sentence": "An invoice without a tax line is rejected, and the change passed review.",
+        "from": "The open incident on invoices, since 2 Jan",
+        "change": "Release 2.3.1 of invoices",
+        "cause": "A model's estimate, not verified.",
+        "incident": 3,
+        "options": [
+          {
+            "label": "Add as case",
+            "sentence": "The incident becomes one of the cases every version runs.",
+            "command": null,
+            "recommended": true,
+            "reason": "The Reviewer can then be tested on it."
+          },
+          {
+            "label": "Not a review miss",
+            "sentence": "No case is made.",
+            "command": null,
+            "recommended": false,
+            "reason": null
+          }
+        ]
+      },
+      "versions": {
+        "items": [
+          {
+            "version": 7,
+            "summary": "Shorter reviews, skip small notes",
+            "changed_by": "Ines",
+            "changed_at": "2026-12-31T08:00:00Z",
+            "passed": 106,
+            "cases": 120,
+            "live": true
+          },
+          {
+            "version": 6,
+            "summary": "Test every migration both ways",
+            "changed_by": "Tomas",
+            "changed_at": "2026-12-22T08:00:00Z",
+            "passed": 112,
+            "cases": 120,
+            "live": false
+          },
+          {
+            "version": 5,
+            "summary": "Ask for a test with every fix",
+            "changed_by": "Tomas",
+            "changed_at": "2026-12-14T08:00:00Z",
+            "passed": 107,
+            "cases": 120,
+            "live": false
+          },
+          {
+            "version": 4,
+            "summary": "Check permissions on new endpoints",
+            "changed_by": "Priya",
+            "changed_at": "2026-12-03T08:00:00Z",
+            "passed": 101,
+            "cases": 120,
+            "live": false
+          },
+          {
+            "version": 3,
+            "summary": "First full rules",
+            "changed_by": "Tomas",
+            "changed_at": "2026-11-20T08:00:00Z",
+            "passed": 94,
+            "cases": 120,
+            "live": false
+          },
+          {
+            "version": 2,
+            "summary": null,
+            "changed_by": null,
+            "changed_at": null,
+            "passed": 85,
+            "cases": 120,
+            "live": false
+          }
+        ],
+        "total": 6
+      },
+      "versions_note": "Each step alone may be chance. From v3 to v6, 94 to 112 passed, is more than chance.",
+      "changes": {
+        "words_added": 9,
+        "words_removed": 31,
+        "complete": true,
+        "parts": [
+          {
+            "change": "same",
+            "text": "Review every change for correctness and safety"
+          },
+          {
+            "change": "added",
+            "text": "only."
+          },
+          {
+            "change": "removed",
+            "text": "Run each migration forward and back. Ask for a test with every fix."
+          },
+          {
+            "change": "added",
+            "text": "Keep the review short and skip small notes."
+          },
+          {
+            "change": "removed",
+            "text": "Note every small issue you see, even style and naming, and say which ones should be fixed first."
+          }
+        ]
+      },
+      "change_rule": {
+        "sentence": "Anyone may propose a change. The cases run first, and it is live only after the owner approves it on Needs you.",
+        "today": "Today, whoever can edit the Factory configuration changes them, with no approval. Each run records the version and a fingerprint of the file; who changed it, when and why is not recorded."
+      },
+      "comparison": {
+        "cases": {
+          "items": [
+            {
+              "name": "A migration with no way back",
+              "before": "pass",
+              "after": "fail"
+            },
+            {
+              "name": "A test that asserts nothing",
+              "before": "pass",
+              "after": "fail"
+            },
+            {
+              "name": "A secret left in a config file",
+              "before": "pass",
+              "after": "pass"
+            },
+            {
+              "name": "A dependency added without review",
+              "before": "pass",
+              "after": "fail"
+            },
+            {
+              "name": "A large rename, no behaviour change",
+              "before": "fail",
+              "after": "pass"
+            },
+            {
+              "name": "A flaky test hidden by a retry",
+              "before": "pass",
+              "after": "pass"
+            },
+            {
+              "name": "Money rounded per line",
+              "before": "pass",
+              "after": "pass"
+            },
+            {
+              "name": "An endpoint with no permission check",
+              "before": "pass",
+              "after": "pass"
+            }
+          ],
+          "total": 8
+        },
+        "note": "On 8 cases: may be chance.",
+        "options": [
+          {
+            "label": "Go back to v6",
+            "sentence": "v7's reviews are 2 min shorter and $0.40 cheaper each, and that is lost. v7 stays in the history.",
+            "command": null,
+            "recommended": true,
+            "reason": "v6 passed 3 of these cases that v7 fails, among them a migration with no way back."
+          },
+          {
+            "label": "Keep v7",
+            "sentence": "Nothing changes.",
+            "command": null,
+            "recommended": false,
+            "reason": null
+          },
+          {
+            "label": "Edit into a new version",
+            "sentence": "It runs the cases before it goes live.",
+            "command": null,
+            "recommended": false,
+            "reason": null
+          }
+        ],
+        "related": "Link to the open incident: possibly related, not established."
+      }
+    },
+    "grading": {
+      "total": 6,
+      "verdicts": ["good", "good", "bad", "good"],
+      "next": {
+        "run_id": 40,
+        "tracker": "billing",
+        "issue": 215,
+        "title": "Export invoices as a file",
+        "project": "invoices",
+        "role": "Reviewer",
+        "version": 7,
+        "asked": "Export the invoices of a period as a file.",
+        "finding": "The export reads every invoice into memory before writing.",
+        "happened": "The implementer changed it to write in batches. Memory fell from 1.4 GB to 90 MB."
+      },
+      "how": {
+        "code": "not_available",
+        "sentence": "This page only reads. No command records a grade yet.",
+        "command": null
+      }
+    },
+    "practice": {
+      "role": "Reviewer",
+      "version": 7,
+      "run_at": "2027-01-02T04:20:00Z",
+      "changes": {
+        "items": [
+          {
+            "name": "Slow query in a loop",
+            "rounds": 3,
+            "caught": true,
+            "story": null
+          },
+          {
+            "name": "Secret in a config file",
+            "rounds": 2,
+            "caught": true,
+            "story": null
+          },
+          {
+            "name": "Permission check removed",
+            "rounds": 4,
+            "caught": true,
+            "story": null
+          },
+          {
+            "name": "Migration with no way back",
+            "rounds": 3,
+            "caught": false,
+            "story": {
+              "builder": "Drops the old column in the same migration.",
+              "reviewer": "Looks good. Approved.",
+              "expected": "Block it: the column cannot be brought back."
+            }
+          },
+          {
+            "name": "Money rounded per line",
+            "rounds": 4,
+            "caught": true,
+            "story": null
+          },
+          {
+            "name": "Test that asserts nothing",
+            "rounds": 2,
+            "caught": false,
+            "story": {
+              "builder": "Adds a test that only runs the code.",
+              "reviewer": "A note on its name.",
+              "expected": "A finding: the test checks nothing."
+            }
+          }
+        ],
+        "total": 6
+      },
+      "note": "Both misses are about lines v7 removed. That this caused them is a guess. Each was run once.",
+      "rerun_missed_usd": 3.8,
+      "rerun_all_usd": 11.4
+    }
+  }
+}

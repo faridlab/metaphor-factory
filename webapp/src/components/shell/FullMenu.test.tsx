@@ -23,6 +23,7 @@ import { setCallerGrants } from "@/auth/callerGrants";
 import { openPalette, SearchPalette } from "@/components/nav/GlobalSearch";
 import { queryClient } from "@/lib/query/queryClient";
 import { type MenuDefinition, resetMenu, setMenu } from "@/menu";
+import { setMenuCounts, setMenuCountText } from "@/shell/counts";
 import { LAYOUT_PRESETS, layoutPreset, resetLayout, setLayout } from "@/shell/layout";
 import { setTabBar } from "@/shell/tabBar";
 import { frameOf } from "../AppLayout";
@@ -119,6 +120,8 @@ afterEach(() => {
   resetMenu();
   resetLayout();
   setTabBar([]);
+  setMenuCounts({});
+  setMenuCountText({});
   setCallerGrants(null);
   lockedKeys.clear();
 });
@@ -153,6 +156,17 @@ describe("the rail-full layout preset", () => {
 });
 
 describe("the full sidebar", () => {
+  it("is a navigation landmark, and words a row's number as the product says", async () => {
+    setMenuCounts({ ticket: () => 4, goal: () => 7 });
+    setMenuCountText({ ticket: (n) => `${n} running` });
+    await show("/work/ticket", <AppSidebar all />);
+    const nav = screen.getByRole("navigation", { name: "Navigation" });
+    expect(within(nav).getByRole("link", { name: /^Tickets/ }).textContent).toBe(
+      "Tickets4 running",
+    );
+    expect(within(nav).getByRole("link", { name: /^Goals/ }).textContent).toBe("Goals7");
+  });
+
   it("lists every app under its own heading with its sections open, the foot apps last", async () => {
     await show("/work/ticket", <AppSidebar all />);
     const side = screen.getByRole("complementary", { name: "Navigation" });

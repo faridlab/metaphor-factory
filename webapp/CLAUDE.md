@@ -6,7 +6,11 @@
 > `4e24fa9174bc5d904eedccb2d2364dc3dc2198d4`, without its GitHub workflows. This repository is public, so the names
 > of people and products and one private path were replaced in comments, documents and test data; no code changed.
 > Besides that, the Factory's own additions are the package name, the `dev:page` and `build:page` scripts and the
-> `!page` entry of `biome.json`. Change the rest only to take over a newer skeleton, and keep product names out.
+> `!page` entry of `biome.json`. Two shared shell changes are carried here ahead of the skeleton and are dropped
+> when the skeleton has them: the wording of a sidebar count (`src/shell/counts.ts`, used by
+> `src/components/shell/AppSidebar.tsx`) and the navigation landmark of the full menu. The narrow side menu of the
+> Factory page is styled in `src/factory/menu.module.css` against the shell's markup until the skeleton offers it
+> as a layout preset. Change the rest only to take over a newer skeleton, and keep product names out.
 > "This repo" below means the skeleton.
 
 Behavior rules for working in this repo. Lean and prescriptive. Read it fully
