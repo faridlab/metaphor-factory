@@ -42,7 +42,9 @@ pub fn failed_command(
         refusal(&db, &entry, classify(error))
     };
     if let Err(problem) = record() {
-        eprintln!("warning: could not record command failure: {problem}");
+        crate::commands::diagnostic(format!(
+            "warning: could not record command failure: {problem}"
+        ));
     }
 }
 
@@ -78,6 +80,21 @@ pub(crate) fn approval(db: &Connection, approval: &Approval, changed: usize) -> 
             .decision("approved")
             .details(data),
     )
+}
+
+pub(crate) fn dismissed(
+    db: &Connection,
+    run: RunId,
+    policy: &str,
+    item: &crate::review::Dismissal,
+) -> Result<()> {
+    let mut event = Entry::run("finding-dismissed", run)
+        .revision(&item.revision)
+        .policy(policy)
+        .details(json!(item));
+    event.actor = "factory";
+    event.reason = "verified-citations";
+    append(db, &event)
 }
 
 pub(crate) fn finding(
@@ -256,7 +273,7 @@ pub fn stopped(state: &Path, manual: bool) {
         Ok(())
     };
     if let Err(error) = record() {
-        eprintln!("warning: could not record emergency stop: {error}");
+        crate::commands::diagnostic(format!("warning: could not record emergency stop: {error}"));
     }
 }
 
@@ -420,7 +437,7 @@ impl Configuration {
 pub(crate) fn pause(db: &Connection, id: RunId, reason: Option<&str>) -> Result<()> {
     let previous: Option<String> = db
         .query_row(
-            "SELECT hold_reason FROM queue_entries WHERE run_id=? AND dispatched=0",
+            "SELECT hold_reason FROM queue_entries WHERE run_id=?",
             [id.get()],
             |row| row.get(0),
         )

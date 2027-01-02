@@ -151,6 +151,8 @@ A hidden scenario mismatch, a failed browser check or a repairable native check 
 
 To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
 
+Set `remediation.settle_calls` to 1, 2 or 3 to let a fresh review call [check small blockers](docs/local-audit.md#settling-small-findings) against the tested code. The default is zero. This works even with no repair rounds. Sensitive findings stay visible through approval. Use `console show RUN --findings` to inspect dismissals and their evidence. Only the owner can approve, and the owner can still refuse the run.
+
 Use `run audit` for attempt numbers and rounds, and `console show` for the revisions and gate receipts. See [repair evidence and stopping rules](docs/local-audit.md#gate-repairs).
 
 For a Metaphor workspace with a configured `metaphor.done.json`, set `"metaphor_done": true` in the policy. Factory runs `metaphor done` from the workspace after independent review and the DIT transition to `review`. The check uses the detached checkout and approved base. Factory records the result in `completion.json` and requires a pass for the tested revision before approval.
@@ -371,7 +373,9 @@ A DIT blocker keeps its run queued until the issue is ready. If the policy, task
 
 Use `queue status` to see whether a worker is active for this local state directory and how many runs are running, pending, paused, held, or awaiting a decision.
 
-Use `queue pause "$RUN"` to hold a queued run before dispatch. Its pause persists across restarts and catalog imports. Use `queue resume "$RUN"` to make the same approved run eligible again. Use `run cancel "$RUN"` from any terminal with the same state directory to stop one active run. Supply `--operator NAME` to identify the requester explicitly. Otherwise Factory records `USER`. The worker checks SQLite while supervising providers and gates. Follow `cancelling` with `console follow "$RUN"`. A confirmed stop returns the issue to `todo` and releases its claim. If the worker is gone or cleanup fails, check the process group and follow [restart recovery](docs/recovery.md).
+For a [provider wait](docs/local-audit.md#waiting-for-a-provider), `queue status` also shows when checks resume and how much of the daily allowance remains. After adding credits, use `queue check-limit PROVIDER --operator NAME` to allow one early check.
+
+Use `queue pause "$RUN"` to hold a queued run before dispatch or keep a run held after a provider limit. Its pause persists across restarts and catalog imports. Use `queue resume "$RUN"` to make the same approved run eligible again. Use `run cancel "$RUN"` from any terminal with the same state directory to stop one active run. Supply `--operator NAME` to identify the requester explicitly. Otherwise Factory records `USER`. The worker checks SQLite while supervising providers and gates. Follow `cancelling` with `console follow "$RUN"`. A confirmed stop returns the issue to `todo` and releases its claim. If the worker is gone or cleanup fails, check the process group and follow [restart recovery](docs/recovery.md).
 
 `queue stop` drains active jobs and prevents new dispatches across restarts, including scheduled passes. `queue stop --now` also requests cancellation of all active queued runs. Use `queue start` to clear the stop, then run a worker or wait for the next scheduled pass. Individual pauses stay in effect.
 

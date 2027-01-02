@@ -68,6 +68,7 @@ pub struct Monitor {
     pub approval: Option<crate::presence::Settings>,
     pub watchdog: Watchdog,
     pub limits: crate::limits::Limits,
+    pub limit_checks: crate::limits::wait::Checks,
     pub retention_days: u32,
     pub database: PathBuf,
 }

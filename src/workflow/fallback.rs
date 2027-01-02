@@ -269,7 +269,9 @@ fn eligible(
 ) -> Option<Failure> {
     let roles = [(Role::Implement, adapters[0]), (Role::Review, adapters[1])];
     let (role, outage, deadline) = match error {
-        WorkflowError::Store(StoreError::Paused { provider, until }) => {
+        WorkflowError::Store(StoreError::Paused {
+            provider, until, ..
+        }) => {
             let (role, adapter) = roles
                 .into_iter()
                 .find(|(_, a)| a.outage().is_some() && a.adapter_name() == provider)
@@ -496,13 +498,13 @@ impl Store {
         }
         tx.commit().map_err(StoreError::from)?;
         for change in changes {
-            eprintln!(
+            crate::commands::diagnostic(format!(
                 "{}: {} -> {} ({})",
                 change.role.as_str(),
                 change.from,
                 change.to,
                 change.reason
-            );
+            ));
         }
         Ok(true)
     }
@@ -663,5 +665,53 @@ impl Inputs<'_> {
             return Err(error);
         }
         Ok(true)
+    }
+}
+
+impl Inputs<'_> {
+    /// A resumed claim can switch only from inside the workflow, after ownership
+    /// is verified. Leave that path alone when an approved replacement exists.
+    ///
+    /// # Errors
+    /// Returns the pause when the account still cannot answer.
+    pub fn check_resume_wait(
+        &self,
+        store: &Store,
+        entries: [&Entry; 2],
+        checker: &crate::limits::wait::Checker<'_>,
+    ) -> anyhow::Result<()> {
+        let (Some(choices), Some(providers)) =
+            (&self.policy.choices, &self.policy.document.providers)
+        else {
+            return Ok(());
+        };
+        let Some(settings) = &providers.fallback else {
+            return Ok(());
+        };
+        let now = crate::limits::clock(&store.connection)?;
+        for (entry, role) in entries.into_iter().zip([Role::Implement, Role::Review]) {
+            let account = entry.adapter.as_str();
+            if !store.check_due(account, Some(self.run))? {
+                continue;
+            }
+            if let Err(error @ StoreError::Paused { .. }) = store.check_pause(account, now) {
+                let adapters = entries.map(Entry::install);
+                let failure = WorkflowError::Store(error);
+                if let Some(reason) = eligible(
+                    &failure,
+                    [&adapters[0], &adapters[1]],
+                    now,
+                    settings.rate_limit_wait_seconds,
+                ) && choices
+                    .choose(providers, &reason, &authors(store, self.run, choices)?)
+                    .is_ok_and(|changes| !changes.is_empty())
+                {
+                    continue;
+                }
+                checker.inline(store, self.run, entry, self.policy.model(role), role)?;
+                store.check_pause(account, crate::limits::clock(&store.connection)?)?;
+            }
+        }
+        Ok(())
     }
 }

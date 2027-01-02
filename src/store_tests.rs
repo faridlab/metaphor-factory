@@ -473,9 +473,14 @@ fn bounded_pages_preserve_the_terminal_event_and_gate_names() -> anyhow::Result<
         progress.record(
             &store,
             1,
-            dir.path(),
+            &Request {
+                role: Role::Implement,
+                checkout: dir.path(),
+                prompt: "",
+            },
             &redactor,
             supervisor::Observation {
+                reset: None,
                 name,
                 path,
                 model: None,
@@ -1270,5 +1275,90 @@ fn watch_upgrade_preserves_audit_and_does_not_enable_watching() -> anyhow::Resul
     assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
     assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
     assert!(upgraded.watch_summary()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn upgrade_preserves_initial_wait_and_attempt_cursors() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store.connection.execute_batch(
+        "DROP TABLE initial_steps; DROP TABLE event_results;
+         INSERT INTO initial_waits(run_id,position,summary) VALUES(1,1,'busy');
+         INSERT INTO attempts(run_id,status,role) VALUES(1,'completed','implement');
+         INSERT INTO attempt_events(id,attempt_id,name) VALUES(7,1,'provider_completed');",
+    )?;
+    store
+        .connection
+        .pragma_update(None, "user_version", WATCH_VERSION)?;
+    drop(store);
+    let old = Store::open_for_read(&path)?;
+    let events = old.events_after(run, 0)?;
+    assert_eq!(events[0].name, "resource_wait");
+    assert_eq!(events[1].id, 8);
+    drop(old);
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(
+        serde_json::to_value(events)?,
+        serde_json::to_value(upgraded.events_after(run, 0)?)?
+    );
+    upgraded.gate_event(run, "gate_started", "tests")?;
+    let tail = upgraded.events_after(run, 8)?;
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].id, 9);
+    assert_eq!(upgraded.progress_cursor(run, None)?, (9, 1, false));
+    upgraded.set_status(run, RunStatus::Implementing)?;
+    upgraded.gate_event(run, "baseline_started", "tests")?;
+    assert!(upgraded.baseline_open(&upgraded.run(run)?)?);
+    upgraded.gate_checkpoint(
+        run,
+        "baseline_finished",
+        "tests",
+        StepResult {
+            result: Some("passed"),
+            duration_ms: Some(125),
+        },
+        None,
+    )?;
+    assert!(!upgraded.baseline_open(&upgraded.run(run)?)?);
+    let steps = upgraded.events_after(run, 9)?;
+    assert_eq!(steps[0].stage, "baseline");
+    assert_eq!(steps[1].result.as_deref(), Some("passed"));
+    assert_eq!(steps[1].summary.as_deref(), Some("tests"));
+    assert_eq!(steps[1].duration_ms, Some(125));
+    Ok(())
+}
+
+#[test]
+fn outcome_upgrade_preserves_an_older_read_only_audit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let run = store
+        .register(TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    store
+        .connection
+        .execute_batch("DROP TABLE finding_outcomes")?;
+    store
+        .connection
+        .pragma_update(None, "user_version", WAIT_VERSION)?;
+    drop(store);
+    let old = Store::open_for_read(&path)?;
+    let before = serde_json::to_value(old.audit(run)?)?;
+    assert!(before.get("finding_outcomes").is_none());
+    assert!(old.finding_details(run)?.open.is_empty());
+    drop(old);
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(before, serde_json::to_value(upgraded.audit(run)?)?);
+    upgraded
+        .connection
+        .prepare("SELECT document FROM finding_outcomes")?;
     Ok(())
 }

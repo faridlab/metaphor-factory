@@ -26,6 +26,9 @@ mod support;
 #[path = "fixtures/hidden.rs"]
 mod hidden;
 
+#[path = "fixtures/settle.rs"]
+mod settle;
+
 struct FixtureProvider<'a> {
     script: &'static str,
     cancel_on_start: Option<&'a AtomicBool>,
@@ -1270,8 +1273,11 @@ fn trace_build_permits(root: &Path) -> Result<()> {
            WHEN NEW.name='rust-build' BEGIN INSERT INTO build_trace VALUES ('take'); END;
          CREATE TRIGGER release_build AFTER DELETE ON gate_resources
            WHEN OLD.name='rust-build' BEGIN INSERT INTO build_trace VALUES ('release'); END;
+         CREATE TRIGGER initial_gate_event AFTER INSERT ON initial_steps
+           WHEN NEW.name IN ('baseline_started','baseline_finished')
+           BEGIN INSERT INTO build_trace VALUES (NEW.name); END;
          CREATE TRIGGER gate_event AFTER INSERT ON attempt_events
-           WHEN NEW.name IN ('gate_started','gate_finished')
+           WHEN NEW.name IN ('gate_started','gate_finished','baseline_started','baseline_finished')
            BEGIN INSERT INTO build_trace VALUES (NEW.name); END;",
     )?;
     Ok(())
@@ -1294,6 +1300,8 @@ fn check_container_rounds(root: &Path, artifacts: &Path) -> Result<()> {
         steps,
         [
             "take",
+            "baseline_started",
+            "baseline_finished",
             "release",
             "take",
             "gate_started",

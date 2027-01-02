@@ -51,7 +51,26 @@ fn register(code: &str, task: &TaskRef, factory: fn(&str) -> String) -> String {
     format!("{correction}, then register a new run with `{register}`.")
 }
 
+fn automatic(factory: fn(&str) -> String) -> String {
+    format!(
+        "Factory checks the provider if needed and continues this run automatically. See `{}`.",
+        factory("queue status")
+    )
+}
+
 impl Store {
+    pub(crate) fn failure_action(
+        &self,
+        code: &str,
+        task: &TaskRef,
+        run: RunId,
+    ) -> Result<String, StoreError> {
+        if code == "provider_limit" && self.automatic_hold(run)? {
+            return Ok(automatic(crate::commands::tracker));
+        }
+        Ok(failure_action(code, task, run))
+    }
+
     pub(super) fn next_step(
         &self,
         audit: &RunAudit,
@@ -81,7 +100,15 @@ impl Store {
             RunStatus::GateHeld
                 if audit.limit_hold.is_some() && audit.cancel_requested_at.is_none() =>
             {
-                release_limit(id, factory)
+                if self.automatic_hold(run.id)? {
+                    if self.queue_item_paused(run.id)? {
+                        factory(&format!("queue resume {id}"))
+                    } else {
+                        automatic(factory)
+                    }
+                } else {
+                    release_limit(id, factory)
+                }
             }
             RunStatus::NeedsInput => factory(&format!("run questions {id}")),
             RunStatus::GateHeld => self.gate_action(audit, version, code)?,
@@ -90,6 +117,14 @@ impl Store {
             }
             _ => register(code, &run.task, factory),
         })
+    }
+
+    fn queue_item_paused(&self, id: RunId) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT hold_reason IS 'operator_paused' FROM queue_entries WHERE run_id=?1",
+            [id.get()],
+            |r| r.get(0),
+        )?)
     }
 
     fn gate_action(

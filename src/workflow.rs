@@ -81,6 +81,7 @@ mod routing;
 mod routing_tests;
 mod scope;
 mod solutions;
+mod steps;
 pub use resume::resume;
 mod review_copy;
 mod review_passes;
@@ -88,6 +89,9 @@ mod review_repair;
 mod review_team;
 #[cfg(test)]
 mod review_tests;
+pub(crate) mod settle;
+#[cfg(test)]
+mod settle_tests;
 pub mod slices;
 pub(crate) mod slots;
 pub use slots::ResourceLimits;
@@ -100,6 +104,8 @@ struct Remediation {
     gate_attempts: u8,
     #[serde(default)]
     review_rounds: u8,
+    #[serde(default)]
+    settle_calls: u8,
 }
 
 impl Remediation {
@@ -340,12 +346,7 @@ impl Policy {
         {
             return Err(WorkflowError::SecretExceptions);
         }
-        if document.remediation.gate_attempts > 5 {
-            return Err(WorkflowError::RepairLimit);
-        }
-        if document.remediation.review_rounds > 3 {
-            return Err(WorkflowError::ReviewLimit);
-        }
+        document.remediation.validate()?;
         if document.version != 1
             || document
                 .extensions
@@ -827,6 +828,7 @@ impl Policy {
         .with_remediation(
             self.document.remediation.gate_attempts,
             self.document.remediation.review_rounds,
+            self.document.remediation.settle_calls,
         )
         .with_context(
             self.document.context.as_ref(),
@@ -1177,9 +1179,10 @@ fn execute_with_dispatch(
     let revision_input = input.with_task(revision_task.as_deref());
     crate::git::check_lfs(input.source, input.expected_base.as_str())
         .map_err(WorktreeError::from)?;
+    let providers = [implementation.provider(), reviewer.provider()];
     let claim = match claim {
         Some(claim) => claim,
-        None => claim_for_dispatch(store, tracker, input.run, item.task.issue(), dispatch)?,
+        None => claim_for_dispatch(store, tracker, &item, dispatch, providers)?,
     };
     let start = StageStart {
         writer,
@@ -1260,10 +1263,8 @@ fn finish_dispatch(
         store.stop_workflow(input, RunStatus::Interrupted, &error)?;
         return Err(error);
     }
-    if let Err(WorkflowError::Store(error @ StoreError::Paused { .. })) = &run {
-        store
-            .record_limit_hold(input.run, &error.to_string())
-            .map_err(StoreError::from)?;
+    if let Err(WorkflowError::Store(error @ StoreError::Paused { provider, .. })) = &run {
+        store.hold_for_provider(input.run, provider, &error.to_string())?;
     }
     let task = store.run(input.run)?.task;
     let (status, result, reason) =
@@ -1414,7 +1415,7 @@ fn publish_result(
                 Ok(None) => return Err(WorkflowError::ProviderSwitched),
                 Err(cause) => return Ok((RunStatus::Failed, Err(cause.into()), None)),
             };
-            next_step = crate::stop_reason::failure_action(failure.code, task, input.run);
+            next_step = store.failure_action(failure.code, task, input.run)?;
             Disposition::Failed {
                 code: failure.code,
                 reason: &failure.sentence,
@@ -1544,18 +1545,21 @@ fn error_status(error: &WorkflowError) -> RunStatus {
 fn claim_for_dispatch(
     store: &Store,
     tracker: &Tracker<'_>,
-    run: RunId,
-    issue: std::num::NonZeroU32,
+    item: &crate::run::Run,
     dispatch: Dispatch,
+    providers: [Option<crate::model_policy::Provider>; 2],
 ) -> Result<crate::dit::Claim, WorkflowError> {
     safety::check()?;
+    let run = item.id;
+    let issue = item.task.issue();
     let binding = match dispatch {
         Dispatch::Resume(_) | Dispatch::Substitute => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
+            store.check_providers_available(providers)?;
             store.issue_binding(run)?
         }
-        Dispatch::Queue => Some(store.dispatch_queued(run)?),
+        Dispatch::Queue => Some(store.dispatch_queued_for(run, providers)?),
     };
     match tracker.begin_bound(issue, binding.as_deref()) {
         Ok(claim) => Ok(claim),
@@ -1826,25 +1830,27 @@ fn check_completion(
 ) -> Result<(), WorkflowError> {
     safety::check()?;
     let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
-    store.gate_event(input.run, "gate_started", "Metaphor completion")?;
-    let result = completion::check(
-        tracker,
-        issue,
-        input.workspace_root,
-        tested.0,
-        (input.expected_base, tested.1),
-        (
-            input.environment,
-            &input.policy.document.completion_environment_variables,
-        ),
-        (
-            Duration::from_secs(input.policy.document.timeout_seconds),
-            cancel,
-            input.scanner(),
-        ),
-    );
-    store.gate_event(input.run, "gate_finished", "Metaphor completion")?;
-    let mut record = result?;
+    let mut record = steps::Step::new(store, input.run, input.expected_base, tested.1).check(
+        "Metaphor completion",
+        || {
+            completion::check(
+                tracker,
+                issue,
+                input.workspace_root,
+                tested.0,
+                (input.expected_base, tested.1),
+                (
+                    input.environment,
+                    &input.policy.document.completion_environment_variables,
+                ),
+                (
+                    Duration::from_secs(input.policy.document.timeout_seconds),
+                    cancel,
+                    input.scanner(),
+                ),
+            )
+        },
+    )?;
     let artifact = input
         .state_dir
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
@@ -1887,6 +1893,7 @@ fn task_with_previous_findings(
         return Err(WorkflowError::Input);
     }
     let mut previous_review: Findings = serde_json::from_slice(&bytes)?;
+    let choices = std::mem::take(&mut previous_review.owner_choices);
     previous_review.findings.retain(
         |item| !matches!(item, crate::review::Finding::Structured(row) if row.id == "change-size"),
     );
@@ -1904,10 +1911,16 @@ fn task_with_previous_findings(
             serde_json::to_string(&previous_review.findings)?,
         )
     };
-    let task = format!(
+    let mut task = format!(
         "{}\n\nPrevious review findings from run {previous} ({label}):\n{findings}",
         input.task,
     );
+    if !choices.is_empty() {
+        task.push('\n');
+        task.push_str(&serde_json::to_string(
+            &serde_json::json!({"owner_choices": choices}),
+        )?);
+    }
     if task.len() > MAX_INPUT_BYTES {
         return Err(WorkflowError::Input);
     }
@@ -2763,10 +2776,10 @@ impl Round<'_> {
                 )
                 .map_err(GateError::from)?;
             }
-            self.store
-                .gate_event(input.run, "gate_started", &gate.event_name(None))?;
+            let step = steps::Step::new(self.store, input.run, self.checkout.base(), revision);
+            step.start(&gate.event_name(None))?;
             let result = self.execute_gate(gate, revision);
-            self.finish_gate(gate, artifact, checkpoint, result)
+            self.finish_gate(step, gate, artifact, checkpoint, result)
         };
         let record = if self.slot.is_some() || !gate.resources().is_empty() {
             input.policy.resource_limits.run(
@@ -2909,12 +2922,13 @@ impl Round<'_> {
             dependencies,
             self.proposal.as_ref(),
         )?;
+        let outcomes = crate::outcomes::Ledger::load(&store.connection, input.run)?;
+        let body = settle::with_dismissals(input, &outcomes, body)?;
         let (mut review, offset) = self.prepare_review(changes, &body)?;
         write_record(&directory.join("review-context.json"), &review.snapshot)?;
         store.ensure_current(input.run)?;
         store.set_status(input.run, RunStatus::Reviewing)?;
-        reviewer.require_criteria(input.policy.requires_criteria());
-        reviewer.require_resolutions(self.history.following_up());
+        let factory_count = checks.findings.len();
         let measurement = health.for_review();
         let note = crate::health::Job::review_note(measurement.as_ref());
         let plan = review_passes::Plan {
@@ -2923,39 +2937,13 @@ impl Round<'_> {
             gates: records,
             patch,
         };
-        let result = self.review_passes(reviewer, &mut review, offset, &plan, &mut checks);
-        reviewer.require_criteria(false);
-        reviewer.require_resolutions(false);
-        let reports = result?;
-        self.check_owner()?;
-        let receipt = ReviewInput {
-            checkout: checkout.path(),
-            policy: &input.policy.digest,
-            handoff: &handoff,
-            gates: records,
-            result: &reports.attempt,
-            blocking_severity: input.policy.document.review.blocking_severity,
-            reviewed_context: &review.snapshot.instructions,
-        };
-        if let Some(record) = &reading {
-            record.check_paths(&receipt, &mut checks.findings)?;
-        }
-        let evaluated = store.evaluate_review(
-            input.run,
-            &receipt,
-            checks,
-            input.scanner(),
-            reports.groups,
-            reports.report,
-        );
-        if let Err(ApprovalError::Secret(error)) = &evaluated {
-            error.incident(&directory, changes.tested.as_str())?;
-        }
-        let (mut ready, more) = self.finish_review(
-            &receipt,
-            self.attribute(evaluated?, reports.sources, reports.attempt.id)?,
-            &reports.open,
-            &directory,
+        let reports = self.normal_passes(reviewer, &mut review, offset, &plan, &mut checks)?;
+        let (mut ready, more) = self.complete_review(
+            reviewer,
+            &plan,
+            &review.snapshot,
+            (checks, factory_count, outcomes),
+            reports,
             reading.as_ref(),
         )?;
         if !more {
@@ -2971,23 +2959,18 @@ impl Round<'_> {
         &self,
         receipt: &ReviewInput<'_>,
         mut review: Findings,
-        open: &BTreeSet<String>,
+        outcomes: &mut crate::outcomes::Ledger,
         directory: &Path,
         reading: Option<&crate::explanation::Reading>,
     ) -> Result<(ReviewReady, bool), WorkflowError> {
         let input = self.input;
-        let resolutions = self
-            .history
-            .reconcile(&mut review, open, receipt.blocking_severity)?;
-        if !resolutions.is_empty() {
-            write_record(&directory.join("resolutions.json"), &resolutions)?;
-        }
         let more = self.history.should_repair(&review, input.policy);
         // Only the owner decides size exceptions. Never send one back for repair.
         if !more
             && let Some(finding) = self.size_finding(receipt.handoff.details().tested.as_str())?
         {
             review.findings.push(finding);
+            settle::classify(receipt, &mut review, self.sensitive_paths(), outcomes);
             review.count_blocking(receipt.blocking_severity)?;
         }
         let stage = if more {
@@ -3010,6 +2993,7 @@ impl Round<'_> {
             receipt,
             &review,
             crate::approval::ReviewOptions {
+                outcomes,
                 requires_pull_request: input.policy.requires_pull_request(),
                 stage,
                 reading,

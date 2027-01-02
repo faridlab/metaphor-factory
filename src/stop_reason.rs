@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub(crate) mod gate;
 mod next;
 mod provider;
+#[cfg(test)]
 pub(crate) use next::failure_action;
 #[cfg(test)]
 mod tests;

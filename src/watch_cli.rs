@@ -49,6 +49,7 @@ pub(crate) fn run(action: &Action, path: &Path, stdout: impl Write) -> Result<()
                 approval: config.approval,
                 watchdog: config.watchdog,
                 limits: config.provider_limits,
+                limit_checks: config.limit_checks,
                 retention_days: config.retention_days.unwrap_or(30),
                 database,
             }

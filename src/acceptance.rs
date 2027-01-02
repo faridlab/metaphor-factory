@@ -386,7 +386,7 @@ impl Store {
     }
 }
 
-fn reviewed_lines(
+pub(crate) fn reviewed_lines(
     input: &ReviewInput<'_>,
     file: &str,
     group: Option<&str>,

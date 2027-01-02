@@ -55,8 +55,12 @@ pub(crate) const SWITCH_VERSION: u32 = 46;
 pub(crate) const STOP_VERSION: u32 = 47;
 pub(crate) const HISTORY_VERSION: u32 = 48;
 pub(crate) const WATCH_VERSION: u32 = 49;
+pub(crate) const STEPS_VERSION: u32 = 50;
+pub(crate) const WAIT_VERSION: u32 = 51;
+pub(crate) const SETTLE_VERSION: u32 = 52;
 pub(crate) const RECOVERY_VERSION: u32 = 53;
 pub(crate) const SCHEMA_VERSION: u32 = RECOVERY_VERSION;
+pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -446,9 +450,9 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 38] = [
+const ADDED_TABLES: [(u32, &str); 41] = [
     (6, QUEUE_SCHEMA),
-    (7, REVIEW_FINDINGS_SCHEMA),
+    (REVIEW_FINDINGS_VERSION, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
     (9, FINDING_DECISIONS_SCHEMA),
     (CHECKS_VERSION, CHECKS_SCHEMA),
@@ -493,6 +497,9 @@ const ADDED_TABLES: [(u32, &str); 38] = [
     (STOP_VERSION, include_str!("store/stops.sql")),
     (HISTORY_VERSION, include_str!("history/schema.sql")),
     (WATCH_VERSION, include_str!("watch/schema.sql")),
+    (STEPS_VERSION, include_str!("store/steps.sql")),
+    (WAIT_VERSION, include_str!("limits/wait.sql")),
+    (SETTLE_VERSION, include_str!("outcomes.sql")),
     (RECOVERY_VERSION, include_str!("recovery/schema.sql")),
 ];
 
@@ -563,8 +570,12 @@ pub enum StoreError {
     #[error(transparent)]
     Limit(Box<crate::limits::Reached>),
     #[cfg(unix)]
-    #[error("{provider} rate limited, deferred until Unix time {until}")]
-    Paused { provider: String, until: i64 },
+    #[error("{provider} rate limited. {next_step}")]
+    Paused {
+        provider: String,
+        until: i64,
+        next_step: &'static str,
+    },
     #[cfg(unix)]
     #[error("provider execution: {0}")]
     Execution(#[from] ExecutionError),
@@ -676,6 +687,7 @@ pub(crate) struct RoundMarker {
 pub(crate) enum AttemptKind {
     Compatibility,
     Solutions(Vec<crate::solutions::Receipt>),
+    Settle(Vec<String>),
     Role,
     Plan,
     Report,
@@ -770,6 +782,16 @@ pub(crate) fn append_event(
     name: &'static str,
     summary: Option<&str>,
 ) -> rusqlite::Result<()> {
+    insert_event(db, attempt, name, summary).map(|_| ())
+}
+
+#[cfg(unix)]
+fn insert_event(
+    db: &Connection,
+    attempt: i64,
+    name: &'static str,
+    summary: Option<&str>,
+) -> rusqlite::Result<Option<i64>> {
     // Reserve the last slot for the approval transition and leave room for
     // gate pairs even if provider output exhausted its own budget.
     let inserted = db.execute(
@@ -777,15 +799,17 @@ pub(crate) fn append_event(
          SELECT ?1, ?2 WHERE (SELECT count(*) FROM attempt_events WHERE attempt_id = ?1) < 767",
         params![attempt, name],
     )?;
-    if inserted != 0
-        && let Some(summary) = summary
-    {
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let id = db.last_insert_rowid();
+    if let Some(summary) = summary {
         db.execute(
             "INSERT INTO event_details(event_id,summary) VALUES (?1,?2)",
-            params![db.last_insert_rowid(), summary],
+            params![id, summary],
         )?;
     }
-    Ok(())
+    Ok(Some(id))
 }
 
 #[cfg(unix)]
@@ -834,6 +858,7 @@ fn record_markers(
 #[derive(Default)]
 struct Progress {
     rate_limited: bool,
+    pending_limit: Option<crate::provider::Role>,
     previous: Option<(&'static str, Option<String>)>,
     count: usize,
 }
@@ -859,7 +884,7 @@ impl Progress {
                 .map_err(|error| ExecutionError::Record(Box::new(error)))?;
             return Err(crate::provider::ProviderError::ReviewOperation.into());
         }
-        self.record(store, attempt, request.checkout, redactor, event)
+        self.record(store, attempt, request, redactor, event)
             .map_err(|error| ExecutionError::Record(Box::new(error)))
     }
 
@@ -867,7 +892,7 @@ impl Progress {
         &mut self,
         store: &Store,
         attempt: i64,
-        checkout: &Path,
+        request: &Request<'_>,
         redactor: &Redactor,
         event: supervisor::Observation<'_>,
     ) -> rusqlite::Result<()> {
@@ -883,13 +908,17 @@ impl Progress {
         }
         let summary = event
             .path
-            .and_then(|path| file_summary(checkout, path, redactor));
+            .and_then(|path| file_summary(request.checkout, path, redactor));
         let current = (event.name, summary);
-        if self.previous.as_ref() == Some(&current) && event.usage.is_none() {
+        let duplicate = self.previous.as_ref() == Some(&current) && event.usage.is_none();
+        if duplicate && event.reset.is_none() {
             return Ok(());
         }
         let tx = store.connection.unchecked_transaction()?;
-        append_event(&tx, attempt, event.name, current.1.as_deref())?;
+        if !duplicate {
+            append_event(&tx, attempt, event.name, current.1.as_deref())?;
+        }
+        // A rejection notice starts the short pause. Only a failed call opens a wait.
         if event.name == "rate_limited" && !self.rate_limited {
             let provider: String = tx.query_row(
                 "SELECT adapter FROM attempt_profiles WHERE attempt_id=?1",
@@ -898,6 +927,11 @@ impl Progress {
             )?;
             crate::limits::backoff(&tx, &provider, crate::limits::clock(&tx)?, event.at_least)?;
             self.rate_limited = true;
+            self.pending_limit = Some(request.role);
+        }
+        if let (Some(reset), Some(role)) = (event.reset, self.pending_limit) {
+            crate::limits::wait::limited_attempt(&tx, attempt, role, event.at_least, reset)?;
+            self.pending_limit = None;
         }
         // Save the report before waiting for process exit or cancellation.
         if let Some(usage) = event.usage {
@@ -925,9 +959,16 @@ impl Progress {
         }
         tx.commit()?;
         self.previous = Some(current);
-        self.count += 1;
+        self.count += usize::from(!duplicate);
         Ok(())
     }
+}
+
+#[cfg(unix)]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct StepResult {
+    pub result: Option<&'static str>,
+    pub duration_ms: Option<i64>,
 }
 
 impl Store {
@@ -938,7 +979,7 @@ impl Store {
         name: &'static str,
         gate: &str,
     ) -> Result<(), StoreError> {
-        self.gate_checkpoint(run, name, gate, None)
+        self.gate_checkpoint(run, name, gate, StepResult::default(), None)
     }
 
     #[cfg(unix)]
@@ -947,13 +988,14 @@ impl Store {
         run: RunId,
         name: &'static str,
         gate: &str,
+        outcome: StepResult,
         receipt: Option<(&str, &str)>,
     ) -> Result<(), StoreError> {
         crate::safety::event();
         let summary = safe_summary(gate, &Redactor::for_process());
-        // Gates on the approved base run before the first provider attempt.
-        let Some(attempt) = self
-            .connection
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let Some(attempt) = tx
             .query_row(
                 "SELECT id FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
                 [run.get()],
@@ -961,18 +1003,41 @@ impl Store {
             )
             .optional()?
         else {
-            // Before the first attempt, a cleanup hold is a wait for operator recovery.
-            if matches!(name, "resource_wait" | "slot_cleanup_pending") {
-                self.connection.execute(
+            let position: Option<i64> = tx
+                .query_row(
                     "INSERT INTO initial_waits(run_id,position,summary)
-                     SELECT ?1, count(*)+1, ?2 FROM initial_waits WHERE run_id=?1 HAVING count(*) < 256",
+                 SELECT ?1, count(*)+1, ?2 FROM initial_waits WHERE run_id=?1 HAVING count(*) < 256
+                 RETURNING position",
                     params![run.get(), summary],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(position) = position
+                && name != "resource_wait"
+            {
+                tx.execute(
+                    "INSERT INTO initial_steps(run_id,position,name,result,duration_ms)
+                     VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        run.get(),
+                        position,
+                        name,
+                        outcome.result,
+                        outcome.duration_ms
+                    ],
                 )?;
             }
+            tx.commit()?;
             return Ok(());
         };
-        let tx = self.connection.unchecked_transaction()?;
-        append_event(&tx, attempt, name, summary.as_deref())?;
+        if let Some(event) = insert_event(&tx, attempt, name, summary.as_deref())?
+            && (outcome.result.is_some() || outcome.duration_ms.is_some())
+        {
+            tx.execute(
+                "INSERT INTO event_results(event_id,result,duration_ms) VALUES(?1,?2,?3)",
+                params![event, outcome.result, outcome.duration_ms],
+            )?;
+        }
         if let Some((key, hash)) = receipt {
             tx.execute(
                 "UPDATE run_checkpoints SET receipts=json_set(receipts,?2,?3) WHERE run_id=?1",
@@ -1198,7 +1263,7 @@ impl Store {
         let mut events = self
             .connection
             .prepare("SELECT name FROM attempt_events WHERE attempt_id = ?1
-                      AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested') ORDER BY id")?;
+                      AND name NOT IN ('gate_started', 'gate_finished', 'baseline_started', 'baseline_finished', 'resource_acquired', 'approval_requested') ORDER BY id")?;
         let mut rows = attempts.query([id.get()])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
@@ -1394,7 +1459,9 @@ impl Store {
         let compatibility = matches!(kind, AttemptKind::Compatibility);
         let role = match kind {
             AttemptKind::Compatibility => "compatibility",
-            AttemptKind::Role | AttemptKind::Solutions(_) => request.role.as_str(),
+            AttemptKind::Role | AttemptKind::Solutions(_) | AttemptKind::Settle(_) => {
+                request.role.as_str()
+            }
             AttemptKind::Plan => "plan",
             AttemptKind::Report => "report",
         };
@@ -1426,6 +1493,9 @@ impl Store {
             agent.map(crate::agent::Agent::identity).as_ref(),
             review_pass.as_deref(),
         )?;
+        if let AttemptKind::Settle(ids) = kind {
+            crate::outcomes::reserve(&tx, attempt, ids)?;
+        }
         if let AttemptKind::Solutions(items) = kind {
             crate::solutions::verify(self, project, items).map_err(|_| StoreError::Solution)?;
             if invocation.is_ok() {
@@ -1517,7 +1587,9 @@ impl Store {
                     invocation,
                     timeout,
                     cancel,
-                    selection.filter(|_| matches!(kind, AttemptKind::Compatibility)),
+                    selection
+                        .filter(|_| matches!(kind, AttemptKind::Compatibility))
+                        .map(supervisor::Diagnostic::Compatibility),
                     &mut started,
                     |event| progress.observe(self, attempt, request, &redactor, event),
                 )
@@ -1532,14 +1604,7 @@ impl Store {
         {
             outcome = Err(ExecutionError::Cancelled);
         }
-        self.finish_attempt(
-            id,
-            attempt,
-            adapter,
-            started,
-            progress.rate_limited,
-            &outcome,
-        )?;
+        self.finish_attempt(id, attempt, adapter, started, &progress, &outcome)?;
         Ok(RecordedAttempt {
             id: attempt,
             completion: outcome?,
@@ -1553,7 +1618,7 @@ impl Store {
         attempt: i64,
         adapter: &dyn Adapter,
         started: bool,
-        rate_limited: bool,
+        progress: &Progress,
         outcome: &Result<Completion, ExecutionError>,
     ) -> Result<(), StoreError> {
         let provider = adapter.adapter_name();
@@ -1583,21 +1648,30 @@ impl Store {
         if started && !owner_stop && metered {
             self.note_missing_usage(&finished, id, attempt, adapter.extra_limits())?;
         }
-        if outcome.is_ok() && !rate_limited {
+        if outcome.is_ok() && !progress.rate_limited {
             finished.execute(
                 "DELETE FROM provider_pauses WHERE provider=?1 AND until_time<=unixepoch()",
                 [provider],
             )?;
         }
-        finished.commit()?;
-        if rate_limited
+        let limited = progress.rate_limited
             && outcome.as_ref().is_err_and(|error| {
                 !matches!(
                     error,
                     ExecutionError::Cleanup { .. } | ExecutionError::Cancelled
                 )
-            })
-        {
+            });
+        if limited && let Some(role) = progress.pending_limit {
+            crate::limits::wait::limited_attempt(
+                &finished,
+                attempt,
+                role,
+                0,
+                crate::limits::wait::Reset::default(),
+            )?;
+        }
+        finished.commit()?;
+        if limited {
             self.check_pause(provider, crate::limits::clock(&self.connection)?)?;
         }
         Ok(())

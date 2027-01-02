@@ -88,6 +88,16 @@ impl Entry {
     }
 
     #[must_use]
+    pub fn install_for_report<'a>(
+        &'a self,
+        checker: &'a crate::limits::wait::Checker<'a>,
+    ) -> Registered<'a> {
+        let mut adapter = self.install();
+        adapter.report_checks = Some(checker);
+        adapter
+    }
+
+    #[must_use]
     pub fn install_for_run(&self, worker: Option<&crate::isolation::Worker>) -> Registered<'_> {
         let inner = match self.adapter {
             Provider::Codex => {
@@ -109,6 +119,7 @@ impl Entry {
             entry: self,
             inner,
             observation: crate::outage::Observation::default(),
+            report_checks: None,
         }
     }
 }
@@ -228,9 +239,23 @@ pub struct Registered<'a> {
     entry: &'a Entry,
     inner: Installed<'a>,
     observation: crate::outage::Observation,
+    report_checks: Option<&'a crate::limits::wait::Checker<'a>>,
 }
 
 impl Registered<'_> {
+    pub(crate) fn disable_tools(&mut self) {
+        match &mut self.inner {
+            Installed::Codex(adapter) => {
+                // The reviewer already disables the shell and enforces its review schema.
+                if adapter.supports_role(Role::Implement) {
+                    adapter.require_report(true);
+                }
+            }
+            Installed::Claude(adapter) => adapter.deny_tools = true,
+            Installed::Generic(adapter) => adapter.deny_tools = true,
+        }
+    }
+
     #[must_use]
     pub fn unknown_events(&self) -> u64 {
         match &self.inner {
@@ -265,6 +290,21 @@ impl Registered<'_> {
 }
 
 impl Adapter for Registered<'_> {
+    fn check_report_limit(
+        &self,
+        store: &crate::store::Store,
+        run: crate::run::RunId,
+        selection: Option<&ModelSelection>,
+        role: Role,
+    ) -> std::io::Result<()> {
+        if let Some(checker) = self.report_checks {
+            checker
+                .inline(store, run, self.entry, selection, role)
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    }
+
     fn outage(&self) -> Option<crate::outage::Outage> {
         self.observation.reason.get()
     }
@@ -326,6 +366,7 @@ impl Adapter for Registered<'_> {
         Ok(Self {
             entry: self.entry,
             observation: crate::outage::Observation::default(),
+            report_checks: None,
             inner,
         })
     }
@@ -348,6 +389,10 @@ impl Adapter for Registered<'_> {
 
     fn require_resolutions(&mut self, enabled: bool) {
         self.adapter_mut().require_resolutions(enabled);
+    }
+
+    fn require_verdicts(&mut self, enabled: bool) {
+        self.adapter_mut().require_verdicts(enabled);
     }
 
     fn verify_worker_host(

@@ -76,6 +76,7 @@ impl PolicyDocument {
             || self.bugfix.is_some()
             || self.refactor.is_some()
             || self.remediation.enabled()
+            || self.remediation.settle_calls > 0
             || !self.secret_exceptions.is_empty()
             || self.metaphor_done
             || self.dependency_review.is_some()
@@ -224,6 +225,7 @@ impl Session<'_> {
         {
             Err(InvalidReport)
         } else {
+            adapter.check_report_limit(self.store, self.run, self.policy.model(role), role)?;
             self.store
                 .execute_round(
                     self.run,
@@ -334,14 +336,24 @@ pub(super) fn dispatch(
     }
     let binding = store.issue_binding(run)?;
     let ready = tracker.ready_issue(issue, binding.as_deref(), None)?;
-    if dispatch == Dispatch::Queue && store.dispatch_queued(run)? != ready.issue_id() {
-        return Err(DitError::IssueIdentity.into());
+    let providers = [author.provider(), critic.provider()];
+    if dispatch == Dispatch::Queue {
+        if store.dispatch_queued_for(run, providers)? != ready.issue_id() {
+            return Err(DitError::IssueIdentity.into());
+        }
+    } else {
+        store.check_providers_available(providers)?;
     }
     store.bind_issue(run, ready.issue_id())?;
     store.ensure_current(run)?;
     let _watch = crate::supervisor::watch_run(store, run, cancel)?;
     let result = generate(store, input, author, critic, cancel, tracker);
-    if let Err(error) = &result {
+    if let Err(failure @ WorkflowError::Store(error @ StoreError::Paused { provider, .. })) =
+        &result
+    {
+        store.hold_for_provider(run, provider, &error.to_string())?;
+        store.stop_workflow(input, RunStatus::GateHeld, failure)?;
+    } else if let Err(error) = &result {
         store.stop_workflow(
             input,
             if error.unconfirmed_stop() {
@@ -453,6 +465,8 @@ fn generate(
         worktree: source.to_owned(),
         handoff,
         review: Findings {
+            dismissed: Vec::new(),
+            owner_choices: std::collections::BTreeMap::new(),
             same_adapter_review: None,
             summary: format!("Local report ready. Use run report show {}", run.get()),
             findings: Vec::new(),

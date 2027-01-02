@@ -226,6 +226,19 @@ impl Call<'_> {
         let entry = self.monitor.providers.lookup(&selection.provider)?;
         ensure!(entry.adapter != Provider::Generic, "unsupported provider");
         entry.resolve_model(&mut selection)?;
+        crate::limits::wait::Checker {
+            registry: &self.monitor.providers,
+            worker: None,
+            settings: self.monitor.limit_checks,
+            cancel: self.cancel,
+        }
+        .inline(
+            self.store,
+            run,
+            entry,
+            Some(&selection),
+            entry.assigned_role(),
+        )?;
         let mut adapter = entry.install();
         adapter.require_report(true);
         ensure!(

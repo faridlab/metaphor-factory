@@ -217,11 +217,15 @@ fn advance(store: &Store, id: RunId, path: &std::path::Path, config: &Config) ->
         None => Tracker::Registered(task.tracker()),
     };
     let cancel = execution::cancellation(true)?;
+    let checker = config.checker(&cancel);
     store.continue_product(
         id,
         &policy,
         &tracker,
-        (&mut author.install(), &mut critic.install()),
+        (
+            &mut author.install_for_report(&checker),
+            &mut critic.install_for_report(&checker),
+        ),
         &cancel,
     )
 }
@@ -294,12 +298,13 @@ fn recheck(
     let mut policy = Policy::decode_with_workflows(&read_input(policy)?, &config.workflows)?;
     let [_, review] = policy.resolve_with_agents(&config.providers, &config.agents)?;
     let cancel = execution::cancellation(true)?;
+    let checker = config.checker(&cancel);
     let fixed = store.recheck_report(
         id,
         finding,
         &revision.try_into()?,
         &policy,
-        &mut review.install(),
+        &mut review.install_for_report(&checker),
         &cancel,
     )?;
     let mut summary = config.audit(store, id)?.report.unwrap_or_default();

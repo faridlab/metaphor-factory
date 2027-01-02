@@ -54,6 +54,8 @@ pub mod model_policy;
 pub mod notify;
 pub mod outage;
 #[cfg(unix)]
+pub mod outcomes;
+#[cfg(unix)]
 pub mod overlap;
 #[cfg(unix)]
 pub mod plan;

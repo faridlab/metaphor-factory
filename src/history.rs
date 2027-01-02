@@ -22,8 +22,9 @@ use actions::observe;
 pub use actions::{Configuration, deployment_name, enrol, failed_command, run_start, stopped};
 #[cfg(unix)]
 pub(crate) use actions::{
-    Delivery, approval, comment, control, delivery, deploy, finding, pause, publish, reconcile,
-    recovery, release, report, restart, resume, return_issue, solution, switch, tracker, watch_off,
+    Delivery, approval, comment, control, delivery, deploy, dismissed, finding, pause, publish,
+    reconcile, recovery, release, report, restart, resume, return_issue, solution, switch, tracker,
+    watch_off,
 };
 #[cfg(unix)]
 pub(crate) use reader::same_comment;
@@ -164,6 +165,13 @@ pub(crate) struct Entry {
     data: Option<Value>,
     project: Option<String>,
     removal: Option<String>,
+}
+
+#[cfg(unix)]
+pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
+    let mut entry = Entry::run("limit-release", id);
+    entry.actor = "factory";
+    append(db, &entry)
 }
 
 impl Entry {
@@ -468,7 +476,7 @@ fn preserve<T, E: From<F>, F: std::fmt::Display>(
         if result.is_ok() {
             return Err(error.into());
         }
-        eprintln!("warning: could not record action result: {error}");
+        crate::commands::diagnostic(format!("warning: could not record action result: {error}"));
     }
     result
 }

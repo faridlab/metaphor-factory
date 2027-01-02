@@ -225,7 +225,9 @@ impl Store {
             let pending_plan = audit.technical_plan.filter(|plan| {
                 plan.decision == "pending" && audit.run.status == RunStatus::GateHeld
             });
-            let hold_reason: Option<String> = if pending_plan.is_some()
+            let queue_hold: Option<String> = row.get(2)?;
+            let paused = queue_hold.as_deref() == Some("operator_paused");
+            let hold_reason = if pending_plan.is_some()
                 || audit
                     .questions
                     .last()
@@ -233,7 +235,7 @@ impl Store {
             {
                 Some("question".into())
             } else {
-                audit.limit_hold.clone().or(row.get(2)?)
+                audit.limit_hold.clone().or(queue_hold)
             };
             let held_revision: Option<String> = row.get(8)?;
             let reason = if held_revision.is_some() {
@@ -244,7 +246,12 @@ impl Store {
                 "publication"
             } else {
                 match (hold_reason.as_deref(), audit.run.status) {
-                    (_, RunStatus::GateHeld) if audit.limit_hold.is_some() => "limit",
+                    (_, RunStatus::GateHeld) if audit.limit_hold.is_some() => {
+                        if (paused && self.automatic_hold(id)?) || self.releasable(id)? {
+                            continue;
+                        }
+                        "limit"
+                    }
                     (_, RunStatus::GateHeld) if self.gate_decision_pending(id)? => "gate_failure",
                     (Some("question"), _) => "question",
                     (Some("exception"), _) => "exception",
@@ -755,7 +762,11 @@ impl Store {
                     dispatched,
                     current,
                     pending_failure,
-                    hold_reason: audit.limit_hold.or(hold_reason),
+                    hold_reason: if hold_reason.as_deref() == Some("operator_paused") {
+                        hold_reason
+                    } else {
+                        audit.limit_hold.or(hold_reason)
+                    },
                     tested_revision: audit.review.map(|review| review.revision),
                     dit_publication: audit.dit_publication,
                 })
@@ -802,13 +813,18 @@ impl Store {
                 WHEN ?2 IS NOT NULL THEN ?2
                 WHEN hold_reason IN ('operator_paused','question','exception') THEN NULL
                 ELSE hold_reason END
-             WHERE run_id = ?1 AND dispatched = 0",
+             WHERE run_id = ?1 AND (dispatched = 0 OR
+                ((?2 IS NULL OR ?2='operator_paused') AND (hold_reason IS NULL OR hold_reason='operator_paused')
+                AND EXISTS(SELECT 1 FROM limit_waits w JOIN runs r ON r.id=w.run_id
+                WHERE w.run_id=?1 AND w.reason IS NOT NULL AND r.status='gate_held')))",
             params![run.get(), reason],
         )?;
         if updated == 0 {
             return Err(StoreError::QueuePauseUnavailable(run.get()));
         }
-        self.record_wait(run, reason)?;
+        if !self.automatic_hold(run)? {
+            self.record_wait(run, reason)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -835,9 +851,20 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn dispatch_queued(&self, run: RunId) -> Result<String, StoreError> {
-        let reserved = self
-            .connection
+        self.dispatch_queued_for(run, [None, None])
+    }
+
+    pub(crate) fn dispatch_queued_for(
+        &self,
+        run: RunId,
+        providers: [Option<crate::model_policy::Provider>; 2],
+    ) -> Result<String, StoreError> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        // Another job can hit a limit while this one prepares its checkout.
+        self.check_providers_available(providers)?;
+        let reserved = tx
             .query_row(
                 "UPDATE queue_entries SET dispatched = 1, hold_reason = NULL
              WHERE run_id = ?1 AND dispatched = 0 AND COALESCE(hold_reason, '') NOT IN ('operator_paused','question','exception')
@@ -848,6 +875,8 @@ impl Store {
             )
             .optional()?;
         if let Some(issue) = reserved {
+            tx.execute("DELETE FROM limit_waits WHERE run_id=?1", [run.get()])?;
+            tx.commit()?;
             return Ok(issue);
         }
         if self.queue_stopped()? {

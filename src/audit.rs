@@ -1,5 +1,8 @@
 //! Read a run's allowlisted audit and resource metadata.
 
+#[cfg(unix)]
+mod progress;
+
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension};
@@ -93,6 +96,9 @@ pub struct RunAudit {
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub finding_decisions: Vec<crate::finding_decisions::Decision>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finding_outcomes: Option<crate::outcomes::Totals>,
     pub predecessor_run: Option<i64>,
     pub dit_publication: Option<PublicationStatus>,
     pub token_usage: Option<TokenUsage>,
@@ -317,7 +323,7 @@ fn read_rounds(
             JOIN attempt_events e ON e.attempt_id=a.id
             LEFT JOIN event_details d ON d.event_id=e.id
             WHERE e.name IN ('round_revision','round_reviewed') OR e.name GLOB 'round_[1-9]'
-               OR (e.name='gate_finished' AND a.role='implement')
+               OR (e.name IN ('gate_finished','baseline_finished') AND a.role='implement')
             GROUP BY s.first
          )
          SELECT first, next, started_at, finished,
@@ -400,6 +406,10 @@ pub struct AuditEvent {
     pub attempt: i64,
     pub name: String,
     pub observed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Default, Serialize)]
@@ -779,7 +789,7 @@ fn read_attempts(db: &Connection, id: RunId, version: u32) -> rusqlite::Result<V
         "SELECT a.id, {role}, a.status, a.started_at, a.finished_at,
                 MAX(0, unixepoch(a.finished_at) - unixepoch(a.started_at)),
                 (SELECT COUNT(*) FROM attempt_events e WHERE e.attempt_id = a.id
-                 AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested')),
+                 AND name NOT IN ('gate_started', 'gate_finished', 'baseline_started', 'baseline_finished', 'resource_acquired', 'approval_requested')),
                 (SELECT CAST(substr(e.name, 7) AS INTEGER) FROM attempt_events e
                  WHERE e.attempt_id = a.id AND e.name GLOB 'round_[1-9]' ORDER BY e.id LIMIT 1),
                 {metadata}, {project}, {agent}, {templates}, {usage}
@@ -1023,6 +1033,8 @@ impl Store {
             integration_rechecks: crate::integration::moved::audit(&db, version, id)?,
             #[cfg(unix)]
             finding_decisions: Vec::new(),
+            #[cfg(unix)]
+            finding_outcomes: crate::outcomes::totals(&db, version, id)?,
             predecessor_run: None,
             dit_publication: None,
             token_usage: None,
@@ -1184,26 +1196,42 @@ impl Store {
         } else {
             ("NULL, 1, NULL", "")
         };
-        // Initial waits precede every attempt for this run. Their count is fixed
-        // once the first attempt starts, so existing event cursors stay stable.
-        let (initial, offset) = if version >= crate::store::SLOT_VERSION {
+        // Initial positions are fixed once the first attempt starts.
+        let (initial, results, results_join) = if version >= crate::store::STEPS_VERSION {
             (
-                "SELECT position, 0, 'resource_wait', observed_at, NULL, summary, 1, NULL
-              FROM initial_waits WHERE run_id=?1 AND position>?2 UNION ALL",
-                "(SELECT count(*) FROM initial_waits WHERE run_id=?1)",
+                "SELECT position, 0, coalesce(s.name,'resource_wait'), w.observed_at,
+                        NULL, w.summary, 1, NULL, s.result, s.duration_ms
+                 FROM initial_waits w LEFT JOIN initial_steps s USING(run_id,position)
+                 WHERE run_id=?1 AND position>?2 UNION ALL",
+                "r.result, r.duration_ms",
+                "LEFT JOIN event_results r ON r.event_id=e.id",
+            )
+        } else if version >= crate::store::SLOT_VERSION {
+            (
+                "SELECT position, 0, 'resource_wait', observed_at, NULL, summary, 1, NULL, NULL, NULL
+                 FROM initial_waits WHERE run_id=?1 AND position>?2 UNION ALL",
+                "NULL, NULL", "",
             )
         } else {
-            ("", "0")
+            ("", "NULL, NULL", "")
+        };
+        let offset = if version >= crate::store::SLOT_VERSION {
+            "(SELECT count(*) FROM initial_waits WHERE run_id=?1)"
+        } else {
+            "0"
         };
         let mut query = self.connection.prepare(&format!(
-            "{initial} SELECT e.id + {offset}, e.attempt_id, e.name, e.observed_at, {role}, {detail}
-             FROM attempt_events e JOIN attempts a ON a.id = e.attempt_id {join}
+            "{initial} SELECT e.id + {offset}, e.attempt_id, e.name, e.observed_at, {role}, {detail}, {results}
+             FROM attempt_events e JOIN attempts a ON a.id = e.attempt_id {join} {results_join}
              WHERE a.run_id = ?1 AND e.id > ?2 - {offset} ORDER BY 1 LIMIT 64"
         ))?;
         let rows = query.query_map((id.get(), after), |row| {
             let name: String = row.get(2)?;
             let stage = match name.as_str() {
-                "gate_started" | "gate_finished" | "resource_wait" => "checking".into(),
+                "baseline_started" | "baseline_finished" => "baseline".into(),
+                "gate_started" | "gate_finished" | "resource_wait" | "resource_acquired" => {
+                    "checking".into()
+                }
                 "slot_cleanup_pending" => "cleanup".into(),
                 "approval_requested" => "approval".into(),
                 _ => row
@@ -1230,6 +1258,8 @@ impl Store {
                 attempt: row.get(1)?,
                 name,
                 observed_at: row.get(3)?,
+                result: row.get(8)?,
+                duration_ms: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

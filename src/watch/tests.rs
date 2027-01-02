@@ -266,6 +266,7 @@ fn restarts_before_first_round_keep_one_stopped_alarm_and_gap() -> anyhow::Resul
         providers: crate::registry::Registry::default(),
         watchdog: crate::safety::Watchdog::default(),
         limits: BTreeMap::new(),
+        limit_checks: crate::limits::wait::Checks::default(),
         retention_days: 30,
         database: dir.path().join("factory.sqlite3"),
     };

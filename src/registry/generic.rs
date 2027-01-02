@@ -200,6 +200,7 @@ impl Definition {
 }
 
 pub(super) struct Generic<'a> {
+    pub(super) deny_tools: bool,
     entry: &'a Entry,
     config: &'a Definition,
     execution: ProviderExecution,
@@ -207,8 +208,7 @@ pub(super) struct Generic<'a> {
     pending: Cell<Option<tempfile::NamedTempFile>>,
     review_dir: Cell<Option<tempfile::TempDir>>,
     role: Cell<Option<Role>>,
-    criteria: bool,
-    resolutions: bool,
+    required: crate::claude::Required,
 }
 
 impl<'a> Generic<'a> {
@@ -217,12 +217,12 @@ impl<'a> Generic<'a> {
             entry,
             config,
             execution: ProviderExecution::Host,
+            deny_tools: false,
             decoder: Decoder::default(),
             pending: Cell::default(),
             review_dir: Cell::default(),
             role: Cell::default(),
-            criteria: false,
-            resolutions: false,
+            required: crate::claude::Required::default(),
         }
     }
 
@@ -268,10 +268,14 @@ impl Adapter for Generic<'_> {
         self.config.output == Output::Final
     }
     fn require_criteria(&mut self, enabled: bool) {
-        self.criteria = enabled;
+        self.required.criteria = enabled;
     }
     fn require_resolutions(&mut self, enabled: bool) {
-        self.resolutions = enabled;
+        self.required.resolutions = enabled;
+    }
+
+    fn require_verdicts(&mut self, enabled: bool) {
+        self.required.verdicts = enabled;
     }
 
     fn probe(&self) -> Result<Capabilities, ProviderError> {
@@ -365,8 +369,9 @@ impl Adapter for Generic<'_> {
                         .ok_or(ProviderError::InvalidField("endpoint"))?,
                 ),
                 "{review_schema}" => cmd.arg(crate::claude::review_schema(
-                    self.criteria,
-                    self.resolutions,
+                    self.required.criteria,
+                    self.required.resolutions,
+                    self.required.verdicts,
                 )?),
                 "{prompt_file}" => {
                     let mut prompt = tempfile::NamedTempFile::new().map_err(private_file)?;
@@ -427,7 +432,7 @@ impl Adapter for Generic<'_> {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event = match &self.config.events {
-            Some(mapping) => mapping.decode(&mut self.decoder, line)?,
+            Some(mapping) => mapping.decode(&mut self.decoder, line, self.deny_tools)?,
             None => Some(Event::Completed {
                 output: line.to_owned(),
                 usage: None,
@@ -437,11 +442,12 @@ impl Adapter for Generic<'_> {
             if output.trim().is_empty() {
                 return Err(ProviderError::InvalidField("output"));
             }
-            if self.role.get() == Some(Role::Review) {
+            if self.role.get() == Some(Role::Review) && !self.required.verdicts {
                 let review: crate::review::ReviewOutput = serde_json::from_str(output)
                     .map_err(|_| ProviderError::InvalidField("review"))?;
-                if review.criteria.is_some() != self.criteria
-                    || review.resolutions.is_some() != self.resolutions
+                if review.verdicts.is_some()
+                    || review.criteria.is_some() != self.required.criteria
+                    || review.resolutions.is_some() != self.required.resolutions
                 {
                     return Err(ProviderError::InvalidField("review fields"));
                 }

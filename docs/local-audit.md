@@ -13,6 +13,12 @@ The allowlist excludes prompts, provider output, findings text, local checkout a
 
 ## Progress and usage
 
+`run execute` and `run resume` print new steps on standard error while they work. Standard output still contains the JSON result. The display polls about every 200 ms. It shows gate starts, results and elapsed times, resource waits, pending slot cleanup, provider attempts and requests for approval. A round appears only when recorded. Attempt times use whole seconds. Gate times come from check receipts. Skipped and reused checks have no new run time. A slow or disconnected reader may miss lines.
+
+`console follow <run>` and `console execute` show the steps alongside the numbered event history, including the usual provider activity and usage rows. Attempt lines come from the attempts table and have no event ID. `console execute` replays earlier events for the run before showing new ones. Short progress lines include the configured gate names and omit provider activity, file paths from provider events, command output and stop details. If slot cleanup fails, a separate diagnostic on standard error gives the full error. `queue work` and report generation have no new standard error display.
+
+`baseline_started` and `baseline_finished` mark checks on the approved base. During these checks `run show` adds `"step":"baseline"` to an implementing run and the console shows `implementing (baseline)`. Recovery still uses the recorded status. Attempt zero covers up to 256 steps before the first provider attempt.
+
 Run `console follow <run> --after <id>` with the last displayed event ID to resume. IDs are shared across runs, so gaps are normal. Each attempt keeps up to 768 events with summaries of at most 256 bytes. The runner combines consecutive identical provider updates and stops recording routine progress after 253 entries to leave space for completion and checks. Gate and approval events remain in the timeline when a workflow resumes. They do not change the original attempt counts. Treat progress as untrusted status information. Use the review and gate receipts to verify outcomes.
 
 Run `console usage` to total the fields providers reported across attempts, including failures and cancellations. The groups cover runs, tracker and issue numbers, projects, providers and UTC weeks starting on Monday. Match the project ID to the one in `run audit`. It hashes the source root, so moving the repository changes the ID. A total can be partial when providers omit fields. Each field stays null until a provider supplies it. Claude Code’s USD cost is an estimate. Factory does not infer quota.
@@ -57,11 +63,28 @@ The value is an absolute ceiling. Usage still counts toward everyone else's tota
 
 Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
 
-A provider rate limit during a role or compatibility check pauses every entry using that adapter. The pause starts at 5 seconds and doubles on repeat rejections, up to 300 seconds. A Codex plan or model usage limit, exhausted workspace credits, a workspace spend cap or exhausted API quota starts at 300 seconds.
+### Waiting for a provider
 
-Codex can report these limits, HTTP 429 or a stream rate limit as plain text in an error or failed turn. Unknown wording stays a failed attempt. Only a [recognized stream delay](provider-fallback.md#rate-limits) in seconds can raise the minimum pause, up to 300 seconds. Codex prints plan clocks in its own local time without a zone. A container may use a different zone, and midnight or daylight saving changes can make the time ambiguous.
+A rate limit ending a role or compatibility call closes the account for all entries using that adapter. An [approved substitute](provider-fallback.md#rate-limits) can take over. Other queued runs wait without spending an attempt. The short pause still doubles from 5 to 300 seconds. Plan, model, workspace and quota exhaustion start at 300 seconds.
 
-A successful call after expiry resets the backoff. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
+| What happened | When Factory checks |
+| --- | --- |
+| A plausible reset was reported | At the reset, at most six hours away |
+| No reset, minimum pause of 300 seconds | After five minutes |
+| Other limit without a reset, including 429 | After one minute |
+| Check failed and the previous reset is still ahead | Use that reset unless the provider supplies a new one, at most six hours from now |
+| No future reset after a failed check, or real work hit another limit within an hour of success | Double the delay up to one hour |
+| Daily allowance spent | Next local midnight, once the short pause has expired |
+
+Checks respect the pause. A notice followed by a successful call starts only a short pause. Queued runs continue when it expires.
+
+The 35-day reset cutoff applies only to scheduling. A [Codex plan clock](provider-fallback.md#rate-limits) can guide scheduling when `TZ` is unset. Only a successful check reopens the account. A queue worker checks only for waiting work. It restarts eligible held runs from the approved base and leaves other holds intact. A direct run needs `run release-limit` if held. Direct execution or resume can perform a due check inline.
+
+The optional `factory.json` setting `"limit_checks": {"per_day": 24, "timeout_seconds": 60}` shows the defaults. Allow 1 to 96 checks per adapter account per local day and 10 to 300 seconds each. Each check uses the compatibility prompt in an empty folder. Codex and Claude run with tools disabled. Generic adapters use their configured preflight and worker. Configure their CLI to disable tools. A reported tool operation fails the check. It may cost tokens or money. Factory can limit the number, tools and time of calls. It cannot cap the size of one call. Checks have their own budget outside `provider_limits` and run attempts.
+
+Use `queue status` for the reason, start, reset, next check, outcome, waiting runs, daily count and reported tokens. Missing usage makes totals incomplete. Fix a missing installation, sign-in or version mismatch locally. These probes spend no check. Factory tries the limited selection first, then newer waiting selections if it cannot start locally.
+
+Use `queue pause "$RUN"` to keep a held run back and `queue resume "$RUN"` to let it continue. After buying credits, confirm `queue check-limit PROVIDER --operator NAME` in a terminal using the provider shown in status. This grants one early check even above budget. The command itself makes no call. A queue stop or emergency stop also stops checks.
 
 ## Execution boundaries
 
@@ -296,6 +319,55 @@ The implementer receives only blockers as untrusted data. Unproven required acce
 Factory returns the last complete review to the owner with `changes_required` if the blocker count fails to decrease, a finding survives two repairs, or the limit is reached with blockers remaining. An unchanged or repeated patch, an invalid resolution list or a provider budget hold stops the workflow before approval. Intermediate reviews cannot be approved.
 
 For these runs, `run audit` lists `rounds` in execution order with elapsed seconds, provider attempt IDs, revision, blocking count and a map of finding IDs to severities. A null blocking count means no complete review was recorded for that round. Private review receipts stay under each `round-N`, including `resolutions.json` for follow-up reviews. The run root exposes the final review for the console and integration.
+
+## Settling small findings
+
+For one repair and up to two independent checks in a run, use `"remediation": {"review_rounds": 1, "settle_calls": 2}`. Both limits default to zero and accept 0 to 3. **Set `review_rounds` above zero to let the implementer repair real findings without the owner.** With zero repair rounds the second agent can still disprove a finding.
+
+Factory runs at most one final check per round with the configured review adapter. The usual call, cost and time limits apply. Restarting does not restore spent calls. Failure, refusal or timeout follows the usual review failure rules.
+
+### What the agent can decide
+
+Only blocking minor or nit findings raised by a reviewer and anchored to a file in the tested revision qualify. Factory excludes its own checks, criteria, size exceptions and reviews using the implementation adapter.
+
+The agent receives the task, eligible findings and patch as untrusted data. It gets no implementation report or explanation. In context mode it can also read the filtered copy. Factory skips the call if the prompt is too large.
+
+- **Defect.** Uncertain cases stay open. The implementer can repair them within the round limit.
+- **Owner choice.** A business decision that code cannot answer stays open and blocks approval. The owner sees the consequence and reason. Factory leaves it out of repair prompts and stopping counts for this run. A successor task includes the finding and reason.
+- **Dismissal.** The agent must give a reason and one to four exact single-line code quotes. At least one must come from the reported file.
+
+A malformed reply or a missing, repeated or unknown ID leaves the batch open. New findings stay open too. Gates, criteria and size rules still apply.
+
+### What the evidence proves
+
+Factory checks the relative path, line and text against the tested Git blob, ignoring outer whitespace. Each line must have been visible on the new side of the patch or in a file the agent opened. Quotes need at least eight non-space characters.
+
+A simple line scan rejects comment lines, blocks delimited by `/* … */` or `<!-- … -->`, and strings between triple quotes. It can misread language-specific syntax and refuses ambiguous delimiters. **Factory verifies that the cited code exists. The reasoning can still be wrong.**
+
+Later reviewers see dismissals separately. They can report the issue again without resolving the dismissal. Factory looks for each quote in the same file after each repair. A missing quote or renewed finding reopens the issue without another judgment.
+
+### Sensitive findings
+
+Sensitive findings cannot be dismissed. Even with settling off, Factory checks the category, summary, consequence, suggested fix, file path and 20 lines on either side of the reported line. It checks the whole file when no line is given and the changed paths when no file is given. Protected names and operator `routing.sensitive_paths` count too.
+
+A sensitive verdict adds protection for the rest of the run. For a sensitive finding with a file, a reviewer's fix also requires a change to that file's Git blob since the preceding review.
+
+Factory looks for these words and stems, ignoring case and recognizing camel case, hyphens and underscores.
+
+- Sign-in and access include sign in, signin, log in, login, auth, session, permission, tenant, cookie, privilege and access control.
+- Money includes money, payment, price, amount, invoice, refund, balance, billing, currency, discount, payout, debit, credit, ledger, wallet and tax. Tax must start with a capital T or have no letter before it, so `salesTax` matches and `syntax` does not.
+- Data includes delet, eras, migrat, data loss, personal, privacy, backup, restore, truncat, overwrit, corrupt, wipe, purge, unlink, remove file, remove dir, rmtree, drop table, drop column, lose data, lost data, email and phone. The category `data` also counts.
+- Security includes security, secret, token, password, passwd, credential, redact, mask, crypt, inject, signature, API key, apikey, private key, CSRF, XSS, sanitiz, certificate, vulnerab, exploit, leak, bearer and JWT.
+
+Word lists miss risks and can flag harmless code. A false positive leaves the finding for review after a repair or for the owner.
+
+### Reading the results
+
+Each raised finding counts once as fixed, dismissed, accepted, rejected, open or not checked again. The last group covers earlier open findings without a later review of that ID after a fresh start. Only an explicit fix counts as fixed. Reuse advice is excluded.
+
+- `console show RUN` shows totals, open consequences and reasons, and how sensitive findings ended. Add `--findings` for dismissal reasons and citations.
+- The web run page shows totals. `run audit RUN` records counts and sensitive IDs, severities and statuses without reviewer text.
+- Both approval commands print totals and sensitive findings to standard error before approval. The owner can refuse a run even when every finding was dismissed.
 
 ## Secret checks
 

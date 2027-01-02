@@ -166,6 +166,7 @@ fn local_days_follow_daylight_saving_and_split_midnight_calls() -> anyhow::Resul
         let db = &store.connection;
         let start: i64 = db.query_row("SELECT unixepoch(?1)", [midnight], |row| row.get(0))?;
         let tomorrow = start + hours * 3600;
+        assert_eq!(wait::day(db, start)?, (start, tomorrow));
         db.execute(
             "INSERT INTO attempts(run_id,status,started_at)
              VALUES (1,'running',datetime(?1-5,'unixepoch'))",
@@ -354,7 +355,22 @@ fn codex_limits_pause_every_entry_until_expiry() -> anyhow::Result<()> {
             let Err(StoreError::Paused { until, .. }) = call(&registry.entries()[index]) else {
                 anyhow::bail!("expected a shared pause");
             };
-            assert!((before + wait..=clock(db)? + wait).contains(&until));
+            let (since, next, reset): (i64, i64, Option<i64>) = db.query_row(
+                "SELECT since,next_check,reset_at FROM provider_waits",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let pause: i64 = db.query_row(
+                "SELECT until_time FROM provider_pauses WHERE provider='codex'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!((before + wait..=clock(db)? + wait).contains(&pause));
+            assert_eq!(until, next.max(reset.unwrap_or_default()));
+            assert_eq!(
+                next,
+                pause.max(reset.map_or(since + wait.max(60), |at| at.min(since + 21600)))
+            );
             let seconds: i64 = db.query_row(
                 "SELECT seconds FROM provider_pauses WHERE provider='codex'",
                 [],
@@ -365,6 +381,14 @@ fn codex_limits_pause_every_entry_until_expiry() -> anyhow::Result<()> {
                 assert!(matches!(call(entry), Err(StoreError::Paused { .. })));
             }
             assert_eq!(store.attempts(id)?.len(), index + 1);
+            assert!(matches!(
+                store.check_pause("codex", until),
+                Err(StoreError::Paused { .. })
+            ));
+            db.execute(
+                "UPDATE provider_waits SET next_check=unixepoch(), ended_at=unixepoch()-3600",
+                [],
+            )?;
             store.check_pause("codex", until)?;
             db.execute("UPDATE provider_pauses SET until_time=unixepoch()", [])?;
         }

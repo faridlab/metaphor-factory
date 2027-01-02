@@ -47,16 +47,18 @@ impl GateRun<'_> {
         plan: &Assessment,
         artifact: &Path,
     ) -> Result<GateRecord, WorkflowError> {
-        self.store.gate_event(self.run, "gate_started", NAME)?;
-        let result =
+        let step = crate::workflow::steps::Step::new(
+            self.store,
+            self.run,
+            &self.changes.base,
+            &self.changes.tested,
+        );
+        let mut record =
             self.policy
                 .resource_limits
                 .run(self.store, self.run, &[], self.cancel, || {
-                    self.execute(plan)
-                });
-        let finished = self.store.gate_event(self.run, "gate_finished", NAME);
-        let mut record = result?;
-        finished?;
+                    step.check(NAME, || self.execute(plan))
+                })?;
         record.persist(artifact)?;
         if record.cancelled() {
             return Err(WorkflowError::Cancelled);

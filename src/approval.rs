@@ -34,6 +34,7 @@ pub(crate) enum ReviewStage {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ReviewOptions<'a> {
+    pub outcomes: &'a crate::outcomes::Ledger,
     pub requires_pull_request: bool,
     pub stage: ReviewStage,
     pub reading: Option<&'a Reading>,
@@ -196,13 +197,17 @@ impl Store {
         if report.resolutions.is_some() {
             return Err(ApprovalError::Evidence);
         }
-        let review =
+        let mut review =
             self.evaluate_review(run, input, checks, scanner, GroupEvidence::new(), report)?;
+        let mut outcomes = crate::outcomes::Ledger::load(&self.connection, run)?;
+        crate::workflow::settle::classify(input, &mut review, &[], &mut outcomes);
+        review.count_blocking(input.blocking_severity)?;
         self.save_review(
             run,
             input,
             &review,
             ReviewOptions {
+                outcomes: &outcomes,
                 requires_pull_request: false,
                 stage: ReviewStage::Only,
                 reading: None,
@@ -273,6 +278,8 @@ impl Store {
             findings.push(Finding::Structured(finding));
         }
         let mut review = Findings {
+            dismissed: Vec::new(),
+            owner_choices: std::collections::BTreeMap::new(),
             same_adapter_review: crate::audit::same_adapter_review(
                 &self.connection,
                 input.result.id,
@@ -295,6 +302,7 @@ impl Store {
         write_details: impl FnOnce(&[u8]) -> Result<(), ApprovalError>,
     ) -> Result<(), ApprovalError> {
         let ReviewOptions {
+            outcomes,
             requires_pull_request,
             stage,
             reading,
@@ -373,6 +381,7 @@ impl Store {
             crate::store::append_event(&tx, attempt, "review_finding", Some(&summary))?;
         }
         record_findings(&tx, attempt, review)?;
+        outcomes.save(&tx, run, input, review)?;
         tx.commit()?;
         Ok(())
     }
@@ -723,6 +732,9 @@ pub(crate) fn checked_review(
     // Check decoded strings too. JSON escapes can split a credential in the wire format.
     scanner.check("review-details.json", text)?;
     let mut report: ReviewOutput = serde_json::from_str(text)?;
+    if report.verdicts.is_some() {
+        return Err(ApprovalError::Evidence);
+    }
     scanner.check("review-details.json", &report.summary)?;
     for row in report.resolutions.iter().flatten() {
         scanner.check("review-details.json", &row.id)?;

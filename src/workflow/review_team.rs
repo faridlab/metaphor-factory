@@ -208,6 +208,7 @@ impl Round<'_> {
         }
         let mut pass = combined.ok_or(WorkflowError::ReviewMismatch)?;
         pass.report.findings = joined.findings;
+        pass.report.variants = joined.variants;
         pass.sources = joined.sources;
         Ok(pass)
     }
@@ -216,11 +217,10 @@ impl Round<'_> {
         &self,
         mut review: Findings,
         sources: Vec<Vec<String>>,
-        attempt: i64,
-    ) -> Result<Findings, WorkflowError> {
+    ) -> Result<(Findings, Option<String>), WorkflowError> {
         let names = &self.input.policy.document.parallel.reviewers;
         if names.is_empty() {
-            return Ok(review);
+            return Ok((review, None));
         }
         let mut unique: BTreeMap<_, _> = names.iter().map(|name| (name.as_str(), 0_u32)).collect();
         // evaluate_review appends provider findings after all runner checks.
@@ -236,14 +236,7 @@ impl Round<'_> {
             }
             row.reviewers = reporters;
         }
-        crate::store::append_event(
-            &self.store.connection,
-            attempt,
-            "unique_findings",
-            Some(&serde_json::to_string(&unique)?),
-        )
-        .map_err(StoreError::from)?;
-        Ok(review)
+        Ok((review, Some(serde_json::to_string(&unique)?)))
     }
 }
 
@@ -270,6 +263,7 @@ fn merge(report: &mut ReviewOutput, other: ReviewOutput) {
 
 #[derive(Default)]
 struct Joined {
+    variants: Vec<RecordedFinding>,
     positions: BTreeMap<String, usize>,
     findings: Vec<ReportedFinding>,
     sources: Vec<Vec<String>>,
@@ -284,6 +278,7 @@ impl Joined {
             if let Some(&index) = self.positions.get(&row.id) {
                 let saved = &mut self.findings[index];
                 saved.severity = saved.severity.max(row.details.severity);
+                self.variants.push(row);
                 for name in names {
                     if !self.sources[index].contains(&name) {
                         self.sources[index].push(name);
@@ -308,6 +303,7 @@ pub(super) fn merge_groups(
 ) {
     let mut joined = Joined::default();
     for (report, labels) in reports.into_iter().zip(sources) {
+        result.report.variants.extend(report.variants);
         joined.add(report.findings.into_iter().zip(labels));
     }
     joined.add(
@@ -318,6 +314,7 @@ pub(super) fn merge_groups(
     for labels in &mut joined.sources {
         labels.sort_by_key(|label| names.iter().position(|name| name == label));
     }
+    result.report.variants.extend(joined.variants);
     result.report.findings = joined.findings;
     result.sources = joined.sources;
 }
