@@ -264,6 +264,12 @@ impl Registrations {
         Ok(())
     }
 
+    pub(crate) fn tool_servers(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.servers
+            .iter()
+            .map(|server| (server.name.as_str(), server.tools.len()))
+    }
+
     pub(crate) fn resolve(
         &self,
         skills: &[String],

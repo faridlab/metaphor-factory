@@ -196,6 +196,15 @@ impl Registry {
         }
     }
 
+    /// Each space, as "workspace/space", whose own or borrowed sign-in was
+    /// recorded, with how it resolves now. A space left at the default is not listed.
+    pub fn recorded(&self) -> impl Iterator<Item = (&str, SignIn)> {
+        self.rows
+            .iter()
+            .filter(|(_, row)| row.reference.is_some() || row.shared.is_some())
+            .map(|(key, _)| (key.as_str(), self.describe(key)))
+    }
+
     pub(super) fn descriptions(&self) -> BTreeMap<String, SignIn> {
         let mut users: BTreeMap<Option<PathBuf>, Vec<String>> = BTreeMap::new();
         let mut result = BTreeMap::new();

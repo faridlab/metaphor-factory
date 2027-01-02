@@ -48,6 +48,11 @@
           "service": "Git host",
           "workspace": "harbour",
           "project": "rate-quotes",
+          "source": {
+            "code": "own",
+            "sentence": "Uses a private sign-in folder."
+          },
+          "paused": null,
           "given_by": "owner",
           "given_at": "2026-12-04T08:00:00Z",
           "ends_at": "2027-01-03T08:00:00Z",
@@ -129,6 +134,11 @@
           "service": "Ticket tracker",
           "workspace": "harbour",
           "project": null,
+          "source": {
+            "code": "machine",
+            "sentence": "Uses the machine sign-in."
+          },
+          "paused": null,
           "given_by": "owner",
           "given_at": "2026-12-27T08:00:00Z",
           "ends_at": "2027-01-26T08:00:00Z",
@@ -168,6 +178,11 @@
           "service": "Production deploy",
           "workspace": "harbour",
           "project": "invoices",
+          "source": {
+            "code": "own",
+            "sentence": "Uses a private sign-in folder."
+          },
+          "paused": null,
           "given_by": "owner",
           "given_at": "2026-12-12T08:00:00Z",
           "ends_at": "2027-01-11T08:00:00Z",
@@ -195,6 +210,14 @@
           "service": "Error tracker",
           "workspace": "harbour",
           "project": null,
+          "source": {
+            "code": "shared",
+            "sentence": "Uses the sign-in of harbour/invoices."
+          },
+          "paused": {
+            "sentence": "The provider asked for a short pause.",
+            "until": "2027-01-02T05:00:00Z"
+          },
           "given_by": null,
           "given_at": null,
           "ends_at": null,

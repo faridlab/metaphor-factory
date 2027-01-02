@@ -14,6 +14,7 @@ use text::{Clock, command, name, project};
 
 mod decisions;
 mod forecast;
+mod knowledge;
 mod now;
 mod options;
 mod production;
@@ -25,7 +26,9 @@ pub(crate) mod steps;
 mod stuck;
 mod team;
 pub(crate) mod text;
+mod tools;
 mod work;
+mod workspaces;
 
 pub(crate) enum Question {
     Decisions,
@@ -36,6 +39,9 @@ pub(crate) enum Question {
     Now,
     Work(Option<String>, Option<Only>),
     Run(RunId),
+    Workspaces,
+    Tools,
+    Knowledge,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum, Serialize)]
@@ -63,6 +69,9 @@ pub(crate) enum Query {
     Run {
         id: RunId,
     },
+    Workspaces,
+    Tools,
+    Knowledge,
 }
 
 pub(super) fn terminal(
@@ -80,6 +89,9 @@ pub(super) fn terminal(
         Query::Now => Question::Now,
         Query::Work { project, only } => Question::Work(project, only),
         Query::Run { id } => Question::Run(id),
+        Query::Workspaces => Question::Workspaces,
+        Query::Tools => Question::Tools,
+        Query::Knowledge => Question::Knowledge,
     };
     match config
         .ok_or(Problem::UNAVAILABLE)
@@ -93,7 +105,8 @@ pub(super) fn terminal(
     }
 }
 
-#[derive(Clone, Copy, Serialize, Debug)]
+#[derive(Clone, Copy, Serialize, Debug, thiserror::Error)]
+#[error("{message}")]
 pub(crate) struct Problem {
     pub code: &'static str,
     pub message: &'static str,
@@ -118,6 +131,9 @@ impl Problem {
         json!({"version":1,"error":self})
     }
     pub fn from_error(error: &anyhow::Error) -> Self {
+        if let Some(problem) = error.downcast_ref::<Self>() {
+            return *problem;
+        }
         match error.downcast_ref::<StoreError>() {
             Some(StoreError::NotFound(_)) => Self::NOT_FOUND,
             Some(StoreError::Version(1..)) => Self::NEWER,
@@ -179,6 +195,16 @@ fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<
             *id,
             &clock,
         )?)?,
+        Question::Workspaces => {
+            serde_json::to_value(workspaces::overview(config, path, store, &clock)?)?
+        }
+        // With nothing recorded the page is answered as one that is not sent.
+        Question::Tools => serde_json::to_value(
+            tools::read(config, path, store, &clock)?.ok_or(Problem::NOT_FOUND)?,
+        )?,
+        Question::Knowledge => serde_json::to_value(
+            knowledge::read(config, store, &clock)?.ok_or(Problem::NOT_FOUND)?,
+        )?,
     };
     envelope(&clock, &data)
 }

@@ -1,6 +1,7 @@
 /**
  * The answer of the `tools` data address: which access the Factory holds and when it ends, how much a build may do
  * without asking, and what was held back. It never carries a secret or a sign-in value, only facts about them.
+ * Null means the program does not record it.
  */
 import type { Said } from "./api";
 import type { List } from "./team.types";
@@ -36,6 +37,10 @@ export interface SignIn {
   workspace: string;
   /** Null: every project of the workspace. */
   project: string | null;
+  /** Where the sign-in comes from: own, shared, machine or refused. */
+  source: Said;
+  /** Set while the provider is paused for this sign-in. */
+  paused: { sentence: string; until: string | null } | null;
   given_by: string | null;
   given_at: string | null;
   /** Null: the end is not known. */
@@ -43,7 +48,7 @@ export interface SignIn {
   /** How often it has been used; null when uses are not counted. */
   uses: number | null;
   /** What stops when it ends. */
-  on_end: string;
+  on_end: string | null;
   may: { action: string; allowed: boolean }[];
   /** The roles whose work it was used for; null when that is not recorded. */
   used_by: List<{ role: string; provider: string | null; uses: number | null }> | null;
@@ -113,7 +118,7 @@ export interface Tool {
   state: "on" | "off" | "locked";
   /** What it can change; null when that is not recorded. */
   access: "read" | "read_write" | "write" | null;
-  asks: boolean;
+  asks: boolean | null;
   warning: string | null;
 }
 
@@ -208,10 +213,10 @@ export interface AccessRequest {
 }
 
 export interface Tools {
-  looks: List<Look>;
+  looks: List<Look> | null;
   sign_ins: List<SignIn>;
   role_access: List<RoleAccess>;
-  access_mode: AccessMode;
+  access_mode: AccessMode | null;
   role_tools: List<RoleTools>;
   connections: List<Connection>;
   tool_servers: List<ToolServer>;
@@ -221,7 +226,7 @@ export interface Tools {
     reviewed: number | null;
     outputs: List<HeldOutput>;
     instructions: List<PlantedInstruction>;
-  };
+  } | null;
   requests: {
     waiting: List<AccessRequest>;
     /** What every request must say. */
@@ -230,5 +235,5 @@ export interface Tools {
     ending_early: string;
     /** Requests in the last 30 days; null when none are recorded yet. */
     last_30_days: number | null;
-  };
+  } | null;
 }

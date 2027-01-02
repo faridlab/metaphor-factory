@@ -3,18 +3,26 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { CountTabs } from "@/components/desk/CountTabs";
-import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
 import { Page } from "@/components/page/Page";
 import { CardSkeleton } from "@/components/page/Skeletons";
 import { EmptyState, StatusPill } from "@/components/primitives";
 import { formatDateTime } from "@/lib/format";
-import { FactoryError, type Option, readFactory } from "./api";
-import { EVERY, NOT_KNOWN, RunLink, timeText } from "./common";
+import { type Option, readFactory } from "./api";
+import {
+  NOT_KNOWN,
+  PageLoadError,
+  pageEvery,
+  RunLink,
+  runNumbers,
+  timeText,
+  words,
+} from "./common";
 import s from "./knowledge.module.css";
 import type {
   Gaps,
+  Handover,
   Knowledge as KnowledgeData,
   List,
   Lookup,
@@ -28,8 +36,18 @@ import type {
 const SECTIONS = ["sources", "memories", "claims", "start"] as const;
 type Section = (typeof SECTIONS)[number];
 
-/** The service has no such address: this version does not send the page's data yet. */
-const notSent = (error: unknown) => error instanceof FactoryError && error.status === 404;
+const NOT_RECORDED = "The Factory does not record this yet.";
+
+const NOT_YET = "not yet";
+
+const NOTHING: List<Waiting> = { items: [], total: 0 };
+
+/** In place of a whole section the program records nothing for. */
+const Missing = ({ title }: { title: string }) => (
+  <Card title={title} aria-label={title}>
+    <p className={s.quiet}>{NOT_RECORDED}</p>
+  </Card>
+);
 
 function More({ list }: { list: List<unknown> }) {
   const rest = list.total - list.items.length;
@@ -112,7 +130,7 @@ function SourceItem({ source }: { source: Source }) {
   const read = source.read_at ? `Read ${formatDateTime(source.read_at)}` : `Last read ${NOT_KNOWN}`;
   const freshness =
     source.stale === null
-      ? `whether it changed since is ${NOT_KNOWN}`
+      ? null
       : source.stale
         ? `out of date, changed ${source.changes_since_read === null ? "since" : plural(source.changes_since_read, "time")}`
         : "up to date";
@@ -120,23 +138,43 @@ function SourceItem({ source }: { source: Source }) {
     <li className={s.line}>
       <div className={s.grow}>
         <p className={s.name}>{source.name}</p>
-        <p className={s.small}>{source.holds ?? `Contents ${NOT_KNOWN}`}</p>
+        <p className={s.small}>
+          {[source.project, source.holds ?? `Contents ${NOT_KNOWN}`].filter(Boolean).join(" · ")}
+        </p>
         <p className={source.stale ? s.warn : s.small}>
-          {read} · {freshness}
+          {[read, freshness].filter(Boolean).join(" · ")}
         </p>
       </div>
-      <StatusPill status={source.on ? "On" : "Off"} tone={source.on ? "info" : "neutral"} />
+      {source.on === null ? null : (
+        <StatusPill status={source.on ? "On" : "Off"} tone={source.on ? "info" : "neutral"} />
+      )}
     </li>
   );
 }
 
-function Sources({ sources, waiting }: { sources: List<Source>; waiting: List<Waiting> }) {
+function Sources({
+  sources,
+  waiting,
+  oneProject,
+}: {
+  sources: List<Source>;
+  waiting: List<Waiting>;
+  oneProject: boolean;
+}) {
   const current = sources.items.filter((source) => source.stale === false).length;
+  const known = sources.items.some((source) => source.stale !== null);
+  const count = plural(sources.total, "source");
   return (
     <Card
-      title="What agents read"
-      description={`${current} of ${plural(sources.total, "source")} known to be up to date · this project only`}
-      aria-label="What agents read"
+      title="What agents were given"
+      description={[
+        `${count} given`,
+        known ? `${current} known to be up to date` : null,
+        oneProject ? "this project only" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+      aria-label="What agents were given"
     >
       {sources.total === 0 ? <EmptyState compact title="No sources are recorded yet" /> : null}
       <ul className={s.rows}>
@@ -145,23 +183,50 @@ function Sources({ sources, waiting }: { sources: List<Source>; waiting: List<Wa
         ))}
       </ul>
       <More list={sources} />
-      <p className={s.note}>
-        Switching a source off is decided on Needs you, which names who loses it. It can be switched
-        on again.
-      </p>
+      {sources.items.some((source) => source.on !== null) ? (
+        <p className={s.note}>
+          Switching a source off is decided on Needs you, which names who loses it. It can be
+          switched on again.
+        </p>
+      ) : null}
       <Asked waiting={waiting} about="sources" />
     </Card>
   );
 }
 
-function LookupCard({ lookup }: { lookup: Lookup | null }) {
-  if (!lookup) {
-    return (
-      <Card title="What it looked up" aria-label="What it looked up">
-        <EmptyState compact title="No lookup is recorded yet" />
-      </Card>
-    );
-  }
+function Handovers({ notes }: { notes: List<Handover> }) {
+  return (
+    <Card title="Hand-over notes" aria-label="Hand-over notes">
+      {notes.total === 0 ? <EmptyState compact title="No hand-over note is recorded yet" /> : null}
+      <ul className={s.rows}>
+        {notes.items.map((note, index) => (
+          // Two notes of a run can read the same, so the place in the list tells them apart.
+          // biome-ignore lint/suspicious/noArrayIndexKey: the list is only read
+          <li key={index} className={s.line}>
+            <div className={s.grow}>
+              <p className={s.name}>
+                <RunLink id={note.run_id}>{runNumbers(note)}</RunLink>
+              </p>
+              <p className={s.small}>
+                {[
+                  `${words(note.from)} to ${words(note.to)}`,
+                  note.at ? formatDateTime(note.at) : null,
+                  note.project,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <p>{note.summary}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <More list={notes} />
+    </Card>
+  );
+}
+
+function LookupCard({ lookup }: { lookup: Lookup }) {
   const { passages, answer } = lookup;
   const used = passages.items.filter((passage) => passage.used).length;
   return (
@@ -218,15 +283,24 @@ const MEMORY_TONES = {
   old: "neutral",
   in_doubt: "warn",
   suggestion: "warn",
+  unreadable: "bad",
 } as const;
+
+/** Who put it down. A person's own record needs no one's acceptance to not be a guess. */
+function writer(memory: Memory): string {
+  if (memory.accepted_by) return `confirmed by ${memory.accepted_by}`;
+  if (memory.learned_by === "person") return `written by ${memory.agent ?? "a person"}`;
+  return `guessed by ${memory.agent ?? NOT_KNOWN}`;
+}
+
+const guessed = (memory: Memory) => !memory.accepted_by && memory.learned_by === "agent";
 
 function origin(memory: Memory): string {
   return [
+    memory.project,
     memory.run_id === null ? null : `Run ${memory.run_id}`,
     timeText(memory.learned_at),
-    memory.accepted_by
-      ? `confirmed by ${memory.accepted_by}`
-      : `${memory.learned_by === "agent" ? "guessed" : "written"} by ${memory.agent ?? NOT_KNOWN}`,
+    writer(memory),
     memory.times_used === null ? `use ${NOT_KNOWN}` : `used ${plural(memory.times_used, "time")}`,
   ]
     .filter(Boolean)
@@ -277,11 +351,11 @@ function Memories({
               <p>{memory.text}</p>
               <p className={s.small}>{origin(memory)}</p>
               {memory.note ? <p className={s.warn}>{memory.note}</p> : null}
-              {memory.accepted_by ? null : (
+              {guessed(memory) ? (
                 <p className={s.warn}>
                   No person has accepted it: agents see it marked as a guess.
                 </p>
-              )}
+              ) : null}
             </div>
             <div className={s.side}>
               <StatusPill status={memory.status.sentence} tone={MEMORY_TONES[memory.status.code]} />
@@ -323,9 +397,7 @@ function MemoryMap({ memory }: { memory: Memory }) {
       </ul>
       <p className={s.centre}>
         <strong>{memory.text}</strong>
-        <span className={s.small}>
-          Memory · {memory.accepted_by ? `confirmed by ${memory.accepted_by}` : "a guess"}
-        </span>
+        <span className={s.small}>Memory · {guessed(memory) ? "a guess" : writer(memory)}</span>
       </p>
       <ul className={s.nodes} aria-label="Used by">
         {(usedBy ?? []).map((user) => (
@@ -344,12 +416,14 @@ function MemoryMap({ memory }: { memory: Memory }) {
         ) : null}
       </ul>
       {usedBy === null ? <p className={s.quiet}>Who uses it is {NOT_KNOWN}.</p> : null}
-      <div className={s.panel}>
-        <p className={s.name}>Keep it or forget it?</p>
-        <p className={s.small}>A forgotten memory is kept for 30 days and can be restored.</p>
-        <Recommended options={memory.options} />
-        <ToNeedsYou />
-      </div>
+      {memory.options.length ? (
+        <div className={s.panel}>
+          <p className={s.name}>Keep it or forget it?</p>
+          <p className={s.small}>A forgotten memory is kept for 30 days and can be restored.</p>
+          <Recommended options={memory.options} />
+          <ToNeedsYou />
+        </div>
+      ) : null}
     </Card>
   );
 }
@@ -360,14 +434,7 @@ const VERDICTS = {
   no_source: { label: "No source", tone: "warn" },
 } as const;
 
-function Claims({ report, waiting }: { report: Report | null; waiting: List<Waiting> }) {
-  if (!report) {
-    return (
-      <Card title="Claims checked against sources" aria-label="Claims checked against sources">
-        <EmptyState compact title="No report has been checked yet" />
-      </Card>
-    );
-  }
+function Claims({ report, waiting }: { report: Report; waiting: List<Waiting> }) {
   const { claims } = report;
   const verdicts = Object.keys(VERDICTS) as (keyof typeof VERDICTS)[];
   const count = (verdict: string) => claims.items.filter((c) => c.verdict === verdict).length;
@@ -420,22 +487,19 @@ function Claims({ report, waiting }: { report: Report | null; waiting: List<Wait
   );
 }
 
-function GapsCard({ gaps, waiting }: { gaps: Gaps | null; waiting: List<Waiting> }) {
+function GapsCard({ gaps, waiting }: { gaps: Gaps; waiting: List<Waiting> }) {
   return (
     <Card
       title="Questions with no answer"
       description={
-        gaps?.since
+        gaps.since
           ? `Since ${formatDateTime(gaps.since)} · agents looked and found nothing good enough`
           : "Agents looked and found nothing good enough"
       }
       aria-label="Questions with no answer"
     >
-      {!gaps || gaps.questions.total === 0 ? (
-        <EmptyState
-          compact
-          title={gaps ? "Every question found an answer" : "Lookups are not recorded yet"}
-        />
+      {gaps.questions.total === 0 ? (
+        <EmptyState compact title="Every question found an answer" />
       ) : (
         <>
           <p>
@@ -483,14 +547,7 @@ function OpenPlace({ to, name }: { to: Start["reading"]["items"][number]["opens"
   );
 }
 
-function StartHere({ start }: { start: Start | null }) {
-  if (!start) {
-    return (
-      <Card aria-label="Start here">
-        <EmptyState compact title="No start page is written for this project yet" />
-      </Card>
-    );
-  }
+function StartHere({ start }: { start: Start }) {
   return (
     <>
       <div className={s.three}>
@@ -595,18 +652,19 @@ function tabs(data: KnowledgeData) {
     {
       value: "claims" as const,
       label: "Claims and gaps",
-      count: wrong ? `${wrong} wrong` : undefined,
+      count: wrong ? `${wrong} wrong` : data.report || data.gaps ? undefined : NOT_YET,
     },
-    { value: "start" as const, label: "Start here" },
+    { value: "start" as const, label: "Start here", count: data.start ? undefined : NOT_YET },
   ];
 }
 
 function subtitle(data: KnowledgeData, section: Section): string {
-  const { project } = data.scope;
+  const project = data.scope?.project;
   if (section === "start") {
-    return `New to ${project}? What to read, what you may do, and who to ask.`;
+    return `New ${project ? `to ${project}` : "here"}? What to read, what you may do, and who to ask.`;
   }
-  return `Project ${project} only. Agents read ${plural(data.sources.total, "source")} and keep ${plural(data.memories.total, "memory", "memories")}.`;
+  const where = project ? `Project ${project} only` : "Across the recorded work";
+  return `${where}. Agents were given ${plural(data.sources.total, "source")} and keep ${plural(data.memories.total, "memory", "memories")}.`;
 }
 
 export function Knowledge() {
@@ -623,10 +681,10 @@ export function Knowledge() {
   const { data, error, refetch } = useQuery({
     queryKey: ["factory", "knowledge"],
     queryFn: ({ signal }) => readFactory<KnowledgeData>("knowledge", signal),
-    // A service that does not send this page's data is not asked again.
-    refetchInterval: (query) => (!query.state.data && notSent(query.state.error) ? false : EVERY),
+    refetchInterval: pageEvery,
   });
   const knowledge = data?.data;
+  const waiting = knowledge?.waiting ?? NOTHING;
   const picked =
     knowledge?.memories.items.find((memory) => memory.code === search.memory) ??
     knowledge?.memories.items[0];
@@ -646,22 +704,14 @@ export function Knowledge() {
         </Callout>
       ) : null}
       {error && !data ? (
-        notSent(error) ? (
-          <Card role="status">
-            <EmptyState
-              compact
-              title="Not available in this version yet"
-              body="This version of the Factory does not send the data for this page. Nothing is wrong with your work."
-            />
-          </Card>
-        ) : (
-          <LoadError error={error} what="knowledge" onRetry={() => void refetch()} />
-        )
+        <PageLoadError error={error} what="knowledge" onRetry={() => void refetch()} />
       ) : null}
       {!data && !error ? <CardSkeleton label="Reading the knowledge" /> : null}
       {knowledge ? (
         <>
-          {section === "start" ? null : <WaitingStrip waiting={knowledge.waiting} />}
+          {section === "start" || !knowledge.waiting ? null : (
+            <WaitingStrip waiting={knowledge.waiting} />
+          )}
           <CountTabs<Section>
             label="Sections"
             value={section}
@@ -671,8 +721,13 @@ export function Knowledge() {
           />
           {section === "sources" ? (
             <div className={s.columns}>
-              <Sources sources={knowledge.sources} waiting={knowledge.waiting} />
-              <LookupCard lookup={knowledge.lookup} />
+              <Sources
+                sources={knowledge.sources}
+                waiting={waiting}
+                oneProject={knowledge.scope !== null}
+              />
+              {knowledge.lookup ? <LookupCard lookup={knowledge.lookup} /> : null}
+              <Handovers notes={knowledge.handovers} />
             </div>
           ) : null}
           {section === "memories" ? (
@@ -681,18 +736,27 @@ export function Knowledge() {
                 memories={knowledge.memories}
                 picked={picked}
                 onPick={(memory) => open({ section, memory })}
-                waiting={knowledge.waiting}
+                waiting={waiting}
               />
               {picked ? <MemoryMap memory={picked} /> : null}
             </div>
           ) : null}
-          {section === "claims" ? (
+          {section === "claims" && (knowledge.report || knowledge.gaps) ? (
             <div className={s.columns}>
-              <Claims report={knowledge.report} waiting={knowledge.waiting} />
-              <GapsCard gaps={knowledge.gaps} waiting={knowledge.waiting} />
+              {knowledge.report ? <Claims report={knowledge.report} waiting={waiting} /> : null}
+              {knowledge.gaps ? <GapsCard gaps={knowledge.gaps} waiting={waiting} /> : null}
             </div>
           ) : null}
-          {section === "start" ? <StartHere start={knowledge.start} /> : null}
+          {section === "claims" && !knowledge.report && !knowledge.gaps ? (
+            <Missing title="Claims and gaps" />
+          ) : null}
+          {section === "start" ? (
+            knowledge.start ? (
+              <StartHere start={knowledge.start} />
+            ) : (
+              <Missing title="Start here" />
+            )
+          ) : null}
         </>
       ) : null}
       {data ? <p className={s.quiet}>Read {formatDateTime(data.readAt)}.</p> : null}

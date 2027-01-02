@@ -12,6 +12,9 @@ metaphor-factory console data spend
 metaphor-factory console data team
 metaphor-factory console data releases
 metaphor-factory console data production
+metaphor-factory console data workspaces
+metaphor-factory console data tools
+metaphor-factory console data knowledge
 ```
 
 Use the global `--config FILE` option to select a configuration. The command writes one JSON object to standard output.
@@ -29,6 +32,9 @@ the embedded app. Its data addresses are relative to the same dashboard.
 | `api/v1/spend` | Calls today and this month, reported cost and provider limits |
 | `api/v1/releases` | Prepared and past releases, deployments and weekly checks |
 | `api/v1/production` | Watcher, services and recent incidents |
+| `api/v1/workspaces` | Registered workspaces and spaces with their counts and today's reported spend |
+| `api/v1/tools` | Recorded sign-ins and pauses, role tools, trackers and tool servers |
+| `api/v1/knowledge` | Files given to agents, recorded solutions and hand-over notes |
 | `api/v1/team` | Recent policies, roles, permissions and approval rules |
 | `api/v1/now` | Moving, waiting, queued and held runs, shared work and today's reported spend |
 | `api/v1/work` | Projects and six stages of work |
@@ -234,6 +240,66 @@ Each list shows up to 100 items and its full count.
 - Follow-ups separate the incident ticket, estimate run and any hotfix follow-up.
   Ticket and run numbers need saved links. Commands inspect the run or incident.
   Tracker state and URL are null. Factory does not contact the tracker for this view.
+
+## Workspaces
+
+The answer lists every registered workspace with its spaces and connections, as `workspace show`
+records them. With nothing registered the lists are empty and the counts are zero. It carries names,
+counts, amounts and the registry's own entries, and no text written by a run. It holds folder paths
+and client labels, so treat it as private. A value that must not be shown reads `[withheld]`. The
+sign-in folder is never included.
+
+- `runs_moving` and `decisions_waiting` count the same runs as `api/v1/now` and `api/v1/decisions`.
+  `decisions_waiting` counts runs only: a recovery approval or a stopped watcher belongs to no run, so the sum
+  over all spaces can be lower than the number of items on Needs you. That difference is right.
+  Work that no registered space can be given is under `unassigned`.
+- `spend_today` counts calls and reported cost as described above.
+- `folder_state` says whether the folder still holds the same repository. Reading it runs Git in
+  each registered folder.
+- `paused` lists providers that the live view reports as paused or waiting for a check.
+- `reaches` is null. Factory does not work out which changes reach another space.
+- `add` and `change` are terminal commands. Set their shell variables before running them.
+
+## Tools and access
+
+The answer carries only what the records and the configuration state. It never includes a sign-in folder,
+an account name, email or identifier, or any key or token. With no recorded sign-in, role tools,
+tracker or tool server, the address answers 404 `not_found` and the page says it is not available.
+
+- `sign_ins` has one row for each provider and each space whose own, borrowed or machine sign-in was
+  recorded. A space left at the default has no row. `source` says where the sign-in comes from and
+  `paused` when the provider asked to wait. Who gave it, when it ends, its uses and what it may do are
+  not recorded, so those fields are null or empty.
+- `role_tools` follows the roles of `api/v1/team`, one entry for each role and policy. Whether a tool
+  asks first is not recorded.
+- `connections` lists the trackers recorded for spaces. Factory does not contact them, so `connected`
+  and `open_items` are null.
+- `tool_servers` lists the servers registered in the configuration. `state` is null because each run
+  decides whether it gets one. `writes` is zero: Factory refuses a tool that is not marked as reading.
+- `role_access` is empty. `looks`, `access_mode`, `held` and `requests` are null: Factory does not
+  record them yet.
+
+## Knowledge
+
+The answer carries only what the records hold. With no saved context, solution record or hand-over note,
+the address answers 404 `not_found` and the page says it is not available.
+
+- Every entry names its `project` as a registered space or a workspace and project, or null when no
+  record says. `scope` names one project only if every entry belongs to it.
+- `sources` lists the instruction files, decision records and project files listed in the saved contexts
+  of the newest 200 runs. Only paths are taken, never file contents. A saved context over 1 MiB is
+  skipped. One read takes at most 32 MiB of contexts, newest runs first, so older runs can be left out. `read_at` is when the latest such
+  context was saved. Factory does not check whether a file changed since, and nothing switches a file
+  off, so `stale`, `changes_since_read` and `on` are null. There is no recorded code index.
+- `memories` lists [solution records](solutions.md) that were not withdrawn, including ones private to
+  their checkout. An operator writes them, and no acceptance step is recorded. A record is `in_doubt`
+  when a production error or the operator's fault list names its run. Factory runs no Git here, so it
+  does not check whether the recorded commit can still be reached.
+- `handovers` lists the hand-over messages of the newest 200 runs. Their evidence is not read.
+- A damaged record does not hide the others. A solution whose text cannot be read has the status
+  `unreadable`. A record whose source run cannot be read is `in_doubt`, without its run number. A
+  damaged context file, and a hand-over note of a run that cannot be read, are left out.
+- `waiting`, `lookup`, `report`, `gaps` and `start` are null. Factory does not record them.
 
 ## Decisions and the live view
 

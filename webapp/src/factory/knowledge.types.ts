@@ -28,13 +28,16 @@ export interface Waiting {
 export interface Source {
   code: string;
   name: string;
+  /** "workspace/project", or null when the record does not say. */
+  project: string | null;
   /** What is in it, as words: "38 pages". Null when not counted. */
   holds: string | null;
   read_at: string | null;
   /** Null when it is not known whether the source changed since it was read. */
   stale: boolean | null;
   changes_since_read: number | null;
-  on: boolean;
+  /** Null when nothing switches the source on or off. */
+  on: boolean | null;
 }
 
 export interface Passage {
@@ -63,7 +66,11 @@ export interface Lookup {
 export interface Memory {
   code: string;
   text: string;
-  status: { code: "confirmed" | "old" | "in_doubt" | "suggestion"; sentence: string };
+  project: string | null;
+  status: {
+    code: "confirmed" | "old" | "in_doubt" | "suggestion" | "unreadable";
+    sentence: string;
+  };
   learned_by: "agent" | "person";
   agent: string | null;
   learned_at: string | null;
@@ -79,6 +86,18 @@ export interface Memory {
   check: Said | null;
   note: string | null;
   options: Option[];
+}
+
+/** What one role told another when it passed work on. */
+export interface Handover {
+  run_id: number;
+  tracker: string;
+  issue: number;
+  project: string | null;
+  from: string;
+  to: string;
+  at: string | null;
+  summary: string;
 }
 
 export interface Claim {
@@ -120,11 +139,14 @@ export interface Start {
 }
 
 export interface Knowledge {
-  scope: { workspace: string; project: string };
-  waiting: List<Waiting>;
+  /** Null when the entries belong to more than one project, or it is not recorded. */
+  scope: { workspace: string; project: string } | null;
+  /** Null when nothing records what waits on the owner from here. */
+  waiting: List<Waiting> | null;
   sources: List<Source>;
   lookup: Lookup | null;
   memories: List<Memory> & { new_this_week: number | null };
+  handovers: List<Handover>;
   report: Report | null;
   gaps: Gaps | null;
   start: Start | null;

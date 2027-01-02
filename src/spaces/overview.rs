@@ -186,6 +186,28 @@ pub(super) fn idle(store: &Store, space: &Registration) -> Result<()> {
     Ok(())
 }
 
+/// The registered space, as "workspace/space", that the records give each run.
+/// Runs with missing or contradictory evidence are left out.
+///
+/// # Errors
+/// Returns an error if the records cannot be inspected.
+pub fn run_owners(store: &Store) -> Result<BTreeMap<i64, String>> {
+    if super::schema_version(&store.connection)? < super::SPACES_VERSION {
+        return Ok(BTreeMap::new());
+    }
+    let spaces: BTreeMap<String, String> = registrations(Some(store))?
+        .into_iter()
+        .map(|space| (space.identity.clone(), space.key()))
+        .collect();
+    Ok(assignments(&store.connection)?
+        .into_iter()
+        .filter_map(|run| {
+            let key = spaces.get(&run.identity?)?;
+            Some((run.id.get(), key.clone()))
+        })
+        .collect())
+}
+
 fn collect_counts(
     store: &Store,
     settings: Option<&Settings>,

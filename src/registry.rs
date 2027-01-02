@@ -178,6 +178,11 @@ impl<'de> Deserialize<'de> for Registry {
 }
 
 impl Registry {
+    /// Each registered tool server's name and how many tools it may pass on.
+    pub fn tool_servers(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.extensions.tool_servers()
+    }
+
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries

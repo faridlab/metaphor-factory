@@ -5,10 +5,16 @@ use serde_json::Value;
 mod accounts;
 #[path = "decide.rs"]
 mod decide;
+#[path = "knowledge.rs"]
+mod knowledge;
 #[path = "operations.rs"]
 mod operations;
 #[path = "paused.rs"]
 mod paused;
+#[path = "tools.rs"]
+mod tools;
+#[path = "workspaces.rs"]
+mod workspaces;
 
 const BIN: &str = env!("CARGO_BIN_EXE_metaphor-factory");
 
@@ -484,6 +490,44 @@ mod shape {
         "created_at",
         "recorded_at",
         "queued_at",
+        "reaches",
+        "scope",
+        "waiting",
+        "lookup",
+        "report",
+        "gaps",
+        "start",
+        "sources.items[].stale",
+        "sources.items[].changes_since_read",
+        "sources.items[].on",
+        "memories.items[].agent",
+        "memories.items[].learned_at",
+        "memories.items[].accepted_by",
+        "memories.items[].run_id",
+        "memories.items[].tracker",
+        "memories.items[].issue",
+        "memories.items[].check",
+        "memories.items[].note",
+        "workspaces.items[].client",
+        "workspaces.items[].spaces.items[].tracker",
+        "add[].reason",
+        "looks",
+        "access_mode",
+        "held",
+        "requests",
+        "sign_ins.items[].given_by",
+        "sign_ins.items[].given_at",
+        "sign_ins.items[].ends_at",
+        "sign_ins.items[].uses",
+        "sign_ins.items[].on_end",
+        "sign_ins.items[].used_by",
+        "sign_ins.items[].paused",
+        "role_tools.items[].groups[].tools[].access",
+        "role_tools.items[].groups[].tools[].asks",
+        "role_tools.items[].groups[].tools[].warning",
+        "connections.items[].connected",
+        "connections.items[].open_items",
+        "tool_servers.items[].state",
         "duration_seconds",
         "in_stage_seconds",
         "in_step_seconds",
@@ -501,6 +545,9 @@ mod shape {
             "now" => &["moving", "queued", "waiting_on_you", "held", "shared_work"],
             "work" => &["projects"],
             "decisions" => &[],
+            "workspaces" => &["workspaces", "paused"],
+            "tools" => &["sign_ins", "role_tools", "connections", "tool_servers"],
+            "knowledge" => &["sources", "memories", "handovers"],
             _ => unreachable!(),
         };
         for &key in collections {
@@ -534,6 +581,24 @@ mod shape {
                 "/groups/blocking/items/0/project",
                 "/groups/blocking/items/0/workspace",
                 "/groups/blocking/items/0/waiting_since",
+            ],
+            "workspaces" => &[
+                "/workspaces/items/0/client",
+                "/workspaces/items/0/spaces/items/0/tracker",
+                "/workspaces/items/0/spaces/items/0/spend_today/usd",
+                "/workspaces/items/0/connections/items/0/disconnect/command",
+                "/paused/items/0/retry_at",
+            ],
+            "tools" => &[
+                "/sign_ins/items/0/source/sentence",
+                "/role_tools/items/0/groups/0/tools/0/access",
+                "/connections/items/0/name",
+                "/tool_servers/items/0/name",
+            ],
+            "knowledge" => &[
+                "/sources/items/0/read_at",
+                "/memories/items/0/learned_at",
+                "/handovers/items/0/at",
             ],
             _ => unreachable!(),
         };

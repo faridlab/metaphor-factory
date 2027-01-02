@@ -226,18 +226,21 @@
         "label": "Look at a folder first",
         "sentence": "Shows the name, workspace and tracker the Factory proposes for a folder. Adds nothing.",
         "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space detect \"$FOLDER\"",
+        "refused": false,
         "recommended": true,
         "reason": "You see what would be recorded before anything is."
       },
       {
         "label": "Add a space",
         "sentence": "Registers the folder in a workspace. Creates no file, branch or run.",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space add \"$FOLDER\" --workspace \"$WORKSPACE\""
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space add \"$FOLDER\" --workspace \"$WORKSPACE\"",
+        "refused": false
       },
       {
         "label": "Add a client workspace",
         "sentence": "Creates an empty workspace with a client label.",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json workspace add \"$WORKSPACE\" --client \"$CLIENT\""
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json workspace add \"$WORKSPACE\" --client \"$CLIENT\"",
+        "refused": false
       }
     ],
     "change": [

@@ -12,14 +12,19 @@ pub(crate) fn command(path: &Path, args: &str) -> String {
                 .canonicalize()
                 .ok()
                 .map(|dir| dir.join(file));
-            let value = resolved.as_deref().unwrap_or(&absolute).to_str()?;
-            (super::super::printable(value) == value
-                && console_text(value.trim_start_matches('/')).is_some()
-                && value.split('/').all(|part| console_text(part).is_some()))
-            .then(|| quote(value))
+            shown_path(resolved.as_deref().unwrap_or(&absolute)).map(quote)
         })
         .unwrap_or_else(|| "\"$FACTORY_CONFIG\"".into());
     format!("metaphor-factory --config {quoted} {args}")
+}
+
+/// An absolute local path, unless some part of it must not be shown.
+pub(super) fn shown_path(path: &Path) -> Option<&str> {
+    let value = path.to_str()?;
+    (super::super::printable(value) == value
+        && console_text(value.trim_start_matches('/')).is_some()
+        && value.split('/').all(|part| console_text(part).is_some()))
+    .then_some(value)
 }
 
 pub(in crate::console) fn name(value: &str) -> String {
