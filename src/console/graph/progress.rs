@@ -3,6 +3,7 @@ use metaphor_factory::{
 };
 
 use super::{Diagram, Html, Node, identity};
+use crate::console::status;
 
 pub(in crate::console) fn run(h: &mut Html, store: &Store, audit: &RunAudit) {
     let Ok(saved) = store.workflow_snapshot(audit) else {
@@ -45,6 +46,10 @@ impl Diagram {
         let next = || self.steps.iter().position(|s| s.state == "Pending");
         let mut reason = None;
         let cursor = match status {
+            Approved if status::invalid(audit) && !saved.integrated => {
+                reason = Some("approval is not valid");
+                find("human_approval")
+            }
             Approved => find("integrate").or(Some(self.steps.len())),
             AwaitingApproval => {
                 reason = Some("owner approval required");
@@ -102,7 +107,7 @@ impl Diagram {
         } else if let Some(message) = reason {
             h.note(format_args!(
                 "Held at {} · {message}",
-                status.as_str().replace('_', " ")
+                status::label(audit).replace('_', " ")
             ));
         }
     }
@@ -118,6 +123,8 @@ impl Diagram {
             node.state = "Pending";
             if status == RunStatus::ReportReady {
                 node.state = "Finished";
+            } else if saved.integrated && node.kind == "human_approval" && status::invalid(audit) {
+                node.state = "Not valid";
             } else if let Some(mode) = &node.baseline {
                 if let Some(result) = audit
                     .baseline

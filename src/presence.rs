@@ -1,8 +1,8 @@
-//! Operator enrolment and verification of run approvals.
+//! Operator enrolment and verification of approval proofs.
 mod helper;
 mod proof;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     collections::BTreeMap,
@@ -46,6 +46,9 @@ pub struct Settings {
     pub(crate) enrolment: PathBuf,
     key_file: Option<PathBuf>,
     helper: Option<PathBuf>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) test_signer: Option<std::sync::Arc<dyn Signer + Send + Sync>>,
 }
 
 #[derive(Deserialize, Serialize)]

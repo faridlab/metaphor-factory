@@ -62,13 +62,21 @@ Database decisions and their entries commit or roll back together. Identical ret
 | `solution-share`, `solution-withdraw` | Confirmed audience change and withdrawal |
 | `clean`, `details-removed` | File removal with a count of paths, and one record per batch of expired documents |
 
+Release approval, production deployment approval, manual way back and settlement
+record a start only after confirmation. The private start details include the
+operator when supplied. With operator presence configured, private result details
+include the confirmation method and key fingerprint (null for terminal input).
+Production start reports the confirmation it consumed. The chain stores no
+signature bytes. Keep the proof files with the receipts and use `release show`
+or `deploy show` to check them against the current enrolment.
+
 An emergency stop writes the flag first and attempts worker cleanup before accessing history. It tries to record the stop even when cleanup reports an error. A locked database cannot delay worker shutdown. A manual stop warns if history cannot be written, including before a database exists. Automatic stops can occur within another transaction. Factory records a missing stop when it next sees the flag at execution or confirmed restart. Only the confirmed restart records the start and then clears the flag. A queue start cannot clear it.
 
 Ordinary registration, claim maintenance, provider calls, gates and review progress remain in the run records outside the chain. Each new dismissal adds one chain entry in the review transaction. Carrying it forward adds none. Reports, previews, weekly checks, release preparation and verification have separate evidence. Stop reasons are run records too, because they grant no authority. Viewing a record, previewing a share or cleanup, and listing deployments due for practice grant no authority. These operations do not add chain entries. The chain does not monitor file edits between runs, direct tracker or Git changes, or actions outside Factory.
 
 ## Refusals and failures
 
-After a sensitive command fails and its transaction closes, Factory tries to record a separate entry. A typed refusal, including a missing terminal or mismatched confirmation, uses `refused` and a fixed reason. Other errors use `failed` and `command-error`. An unapproved delivery is an `integrate` refusal. Release and deployment evidence checks precede `started`, so a wrong digest uses only the refusal budget. Ordinary `run execute` failures stay in the run records. Error messages never enter the chain. A recording failure warns on standard error and preserves the original command error.
+After a sensitive command fails and its transaction closes, Factory tries to record a separate entry. A refusal, including a missing terminal, declined touch or mismatched confirmation, uses `refused` and a fixed reason. Other errors use `failed` and `command-error`. An unapproved delivery is an `integrate` refusal. Release and deployment evidence checks precede `started`, so a wrong digest uses only the refusal budget. Ordinary `run execute` failures stay in the run records. Error messages never enter the chain. A recording failure warns on standard error and preserves the original command error.
 
 At most ten such entries per action fit in a rolling 24 hours. Further attempts increment an **unprotected** counter with a first-seen time. Verification shows outstanding counts. The next accepted operation for that action, or a refusal after room opens, first writes `refusals:COUNT` with reason `limit-reached` and clears the counter atomically. A failed outcome paired with a start is exempt.
 

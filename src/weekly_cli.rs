@@ -45,6 +45,7 @@ fn operator<'a>(config: &'a Config, path: &'a Path) -> Operator<'a> {
         limits: &config.resource_limits,
         worker: config.unattended_worker.as_ref(),
         workflows: &config.workflows,
+        approval: config.approval.as_ref(),
         notifications: config.notifications.as_ref(),
         retention_days: config.retention_days,
     }

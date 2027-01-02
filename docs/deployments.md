@@ -120,10 +120,13 @@ have gone back. Factory verifies the old version without repeating recovery.
 
 If the result says `needs a decision` and includes a command, inspect the
 change, backup time and failed checks. To accept the proposed restore, use
-the **deployment** digest from the command and repeat it at the terminal.
+the **deployment** digest from the command. Confirm the database restore.
+With [operator presence](approval-presence.md), supply `--operator` for both
+`back` and `settle` on test and production targets. Without that section you can
+omit the option and the original digest prompts still apply.
 
 ```sh
-metaphor-factory deploy back staging --digest "$DEPLOYMENT_DIGEST"
+metaphor-factory deploy back staging --digest "$DEPLOYMENT_DIGEST" --operator "$USER"
 ```
 
 A release hold blocks updates. Manual deployment rollback remains available
@@ -147,7 +150,11 @@ metaphor-factory deploy start primary --release "$RELEASE_DIGEST"
 ```
 
 Approval, start and any restore each require a human at an interactive
-terminal. Review the target and versions, then type the requested digest.
+terminal. With `approval` configured, review the target, kind, versions and
+short digest. Confirm approval by Touch ID or by typing the approval digest.
+Factory verifies the operator hash and proof against the current release,
+host binding, environment and running version before the start prompt.
+Start still requires typing the **release** digest and has no signature of its own.
 The local approval uses a private per-target HMAC key. It binds the target,
 release, running version, settings and programs. It is consumed before
 backup, even if a later step fails. Repeat approval for a new attempt.
@@ -177,6 +184,18 @@ Run it at your preferred interval. Nothing starts automatically.
 Keep `state_dir/deployments/TARGET` private and intact. It holds digest-named
 snapshots, the current receipt, approvals and the latest practice result.
 Receipts omit raw messages, login names, stack paths and check output.
+With `approval` configured, keep the private approval and proof files too.
+They contain operator names. Start moves `approval.json` to
+`used-approve-deployment-DIGEST.json`. Manual recovery writes
+`approve-way-back-DIGEST.json` or `settle-deployment-DIGEST.json` before
+acting. These files are evidence only. A retry requires fresh confirmation.
+
+The record's `confirmations` list retains each operation, confirmed digest,
+method, key and signing time. `deploy show` checks these against the private
+files and current enrolment. Read the top-level `confirmations` for verification
+and any problems, and `approval` for a pending production approval. A missing
+proof or retired key does not change the record digest.
+
 Preserve the original settings and programs. Confirm that the earlier
 processes have stopped and run `deploy show`. It can recheck the history and
 run read-only probes. It never initiates a stack change.
@@ -192,13 +211,14 @@ After manual recovery, an operator can close a pending deployment on a test
 or production target. Use the current deployment digest from `deploy show`.
 
 ```sh
-metaphor-factory deploy settle staging --digest "$DEPLOYMENT_DIGEST" \
+metaphor-factory deploy settle staging --digest "$DEPLOYMENT_DIGEST" --operator "$USER" \
   --reason "Restored the previous version and checked the data"
 ```
 
 Keep the reason to one nonempty line of up to 512 bytes without paths,
 names or secrets. Factory scans it for secrets. Review the observed version
-and repeat the digest at the terminal. Settlement requires no unfinished
+and reason. Confirm by Touch ID if required, otherwise repeat the digest
+at the terminal. Settlement requires no unfinished
 Orcargo attempt and healthy named services on one version. It also works
 after a program or setting changed, and makes no stack change. Factory keeps the prior receipt and
 records its digest, the reason, observed version and time. The `settled`

@@ -406,7 +406,33 @@ fn receipt(
         Some("approved" | "verified" | "settled" | "practised") => true,
         _ => result.is_ok() && target.is_none(),
     };
-    let details = data.map(|v| json!({"receipt":v["digest"],"state":state,"key":v["key"]}));
+    let details = data.map(|v| {
+        let mut fields = json!({"receipt":v["digest"],"state":state,"key":v["key"]});
+        let confirmation = match action {
+            "release-approval" | "deployment-approval" => Some(&v["confirmation"]),
+            "deployment-back" | "deployment-settle" | "deployment-start" => {
+                v["record"]["confirmations"]
+                    .as_array()
+                    .and_then(|items| items.last())
+                    .filter(|item| {
+                        matches!(
+                            (action, item["operation"].as_str()),
+                            ("deployment-back", Some("approve-way-back"))
+                                | ("deployment-settle", Some("settle-deployment"))
+                                | ("deployment-start", Some("approve-deployment"))
+                        )
+                    })
+            }
+            _ => None,
+        };
+        if let Some(item) = confirmation
+            && item["method"].is_string()
+        {
+            fields["method"] = item["method"].clone();
+            fields["key"] = item["key"].clone();
+        }
+        fields
+    });
     super::preserve(result, finish(db, &event, success, details))
 }
 
@@ -596,7 +622,7 @@ pub(crate) fn deploy(
 ) -> anyhow::Result<Value> {
     let name =
         deployment_name(action).ok_or_else(|| anyhow::anyhow!("missing deployment action"))?;
-    let (revision, private) = match action {
+    let (revision, mut private) = match action {
         Deployment::Approve {
             operator, release, ..
         } => (Some(release), json!({"operator":operator})),
@@ -605,6 +631,9 @@ pub(crate) fn deploy(
         Deployment::Back { digest, .. } => (Some(digest), Value::Null),
         _ => (None, Value::Null),
     };
+    if let Some(owner) = action.recovery_operator() {
+        private["operator"] = json!(owner.trim());
+    }
     receipt(
         store,
         name,

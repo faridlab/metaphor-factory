@@ -1,0 +1,33 @@
+/*
+ * The Factory's look: the skeleton's tokens with the design's dark colours. Card corners (16px) and buttons with
+ * fully rounded ends are the skeleton's own. The design's typeface, Geist, is not in the skeleton; its Inter stays.
+ */
+:root {
+  --bb-action-height: 32px;
+}
+
+:root[data-mantine-color-scheme="dark"] {
+  /* page, card and inner ground */
+  --bb-bg: #0a0a0a;
+  --bb-ground: #0a0a0a;
+  --bb-surface: #1c1c1c;
+  --bb-surface-sunken: #141414;
+  --bb-sidebar: #141414;
+
+  /* lines */
+  --bb-border: #2e2e2e;
+  --bb-rule: #2e2e2e;
+
+  /* text */
+  --bb-ink: #fafafa;
+  --bb-text: #a1a1a1;
+  --bb-muted: #a1a1a1;
+
+  /* states */
+  --bb-good: #4ade80;
+  --bb-good-fill: #4ade80;
+  --bb-warn: #fbbf24;
+  --bb-warn-fill: #fbbf24;
+  --bb-bad: #f87171;
+  --bb-bad-fill: #f87171;
+}
