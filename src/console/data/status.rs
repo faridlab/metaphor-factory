@@ -75,9 +75,9 @@ pub(super) fn pause(config: &Config, stopped: bool, items: &[Decision]) -> Optio
 
 #[derive(Serialize)]
 pub(super) struct Provider {
-    name: String,
-    state: Words,
-    retry_at: Option<String>,
+    pub(super) name: String,
+    pub(super) state: Words,
+    pub(super) retry_at: Option<String>,
 }
 
 pub(super) fn providers(

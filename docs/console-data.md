@@ -12,6 +12,7 @@ metaphor-factory console data spend
 metaphor-factory console data team
 metaphor-factory console data releases
 metaphor-factory console data production
+metaphor-factory console data workspaces
 ```
 
 Use the global `--config FILE` option to select a configuration. The command writes one JSON object to standard output.
@@ -29,6 +30,7 @@ the embedded app. Its data addresses are relative to the same dashboard.
 | `api/v1/spend` | Calls today and this month, reported cost and provider limits |
 | `api/v1/releases` | Prepared and past releases, deployments and weekly checks |
 | `api/v1/production` | Watcher, services and recent incidents |
+| `api/v1/workspaces` | Registered workspaces and spaces with their counts and today's reported spend |
 | `api/v1/team` | Recent policies, roles, permissions and approval rules |
 | `api/v1/now` | Moving, waiting, queued and held runs, shared work and today's reported spend |
 | `api/v1/work` | Projects and six stages of work |
@@ -230,6 +232,23 @@ Each list shows up to 100 items and its full count.
 - Follow-ups separate the incident ticket, estimate run and any hotfix follow-up.
   Ticket and run numbers need saved links. Commands inspect the run or incident.
   Tracker state and URL are null. Factory does not contact the tracker for this view.
+
+## Workspaces
+
+The answer lists every registered workspace with its spaces and connections, as `workspace show`
+records them. With nothing registered the lists are empty and the counts are zero. It carries names,
+counts, amounts and the registry's own entries, and no text written by a run. It holds folder paths
+and client labels, so treat it as private. A value that must not be shown reads `[withheld]`. The
+sign-in folder is never included.
+
+- `runs_moving` and `decisions_waiting` count the same runs as `api/v1/now` and `api/v1/decisions`.
+  Work that no registered space can be given is under `unassigned`.
+- `spend_today` counts calls and reported cost as described above.
+- `folder_state` says whether the folder still holds the same repository. Reading it runs Git in
+  each registered folder.
+- `paused` lists providers that the live view reports as paused or waiting for a check.
+- `reaches` is null. Factory does not work out which changes reach another space.
+- `add` and `change` are terminal commands. Set their shell variables before running them.
 
 ## Decisions and the live view
 

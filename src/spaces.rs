@@ -23,7 +23,7 @@ mod usage;
 
 pub use checkout::{check_root, check_tracker, guard_target, validate_location};
 pub(crate) use checkout::{identity, private_files};
-pub use overview::{Counts, Link, Overview, Separation, Space, Workspace, overview};
+pub use overview::{Counts, Link, Overview, Separation, Space, Workspace, overview, run_owners};
 pub use usage::{Sources, SpendToday};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

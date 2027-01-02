@@ -26,6 +26,7 @@ mod stuck;
 mod team;
 pub(super) mod text;
 mod work;
+mod workspaces;
 
 pub(super) enum Question {
     Decisions,
@@ -36,6 +37,7 @@ pub(super) enum Question {
     Now,
     Work(Option<String>, Option<Only>),
     Run(RunId),
+    Workspaces,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum, Serialize)]
@@ -63,6 +65,7 @@ pub(crate) enum Query {
     Run {
         id: RunId,
     },
+    Workspaces,
 }
 
 pub(super) fn terminal(
@@ -80,6 +83,7 @@ pub(super) fn terminal(
         Query::Now => Question::Now,
         Query::Work { project, only } => Question::Work(project, only),
         Query::Run { id } => Question::Run(id),
+        Query::Workspaces => Question::Workspaces,
     };
     match config
         .ok_or(Problem::UNAVAILABLE)
@@ -176,6 +180,9 @@ fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<
             *id,
             &clock,
         )?)?,
+        Question::Workspaces => {
+            serde_json::to_value(workspaces::overview(config, path, store, &clock)?)?
+        }
     };
     envelope(&clock, &data)
 }

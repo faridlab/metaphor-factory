@@ -9,6 +9,8 @@ mod decide;
 mod operations;
 #[path = "paused.rs"]
 mod paused;
+#[path = "workspaces.rs"]
+mod workspaces;
 
 const BIN: &str = env!("CARGO_BIN_EXE_metaphor-factory");
 
@@ -484,6 +486,10 @@ mod shape {
         "created_at",
         "recorded_at",
         "queued_at",
+        "reaches",
+        "workspaces.items[].client",
+        "workspaces.items[].spaces.items[].tracker",
+        "add[].reason",
         "duration_seconds",
         "in_stage_seconds",
         "in_step_seconds",
@@ -501,6 +507,7 @@ mod shape {
             "now" => &["moving", "queued", "waiting_on_you", "held", "shared_work"],
             "work" => &["projects"],
             "decisions" => &[],
+            "workspaces" => &["workspaces", "paused"],
             _ => unreachable!(),
         };
         for &key in collections {
@@ -534,6 +541,13 @@ mod shape {
                 "/groups/blocking/items/0/project",
                 "/groups/blocking/items/0/workspace",
                 "/groups/blocking/items/0/waiting_since",
+            ],
+            "workspaces" => &[
+                "/workspaces/items/0/client",
+                "/workspaces/items/0/spaces/items/0/tracker",
+                "/workspaces/items/0/spaces/items/0/spend_today/usd",
+                "/workspaces/items/0/connections/items/0/disconnect/command",
+                "/paused/items/0/retry_at",
             ],
             _ => unreachable!(),
         };
