@@ -21,36 +21,42 @@ use crate::{
 
 const MIB: usize = 1024 * 1024;
 
-#[derive(Clone, Copy)]
-pub(super) enum Budget {
-    Operator,
-    Run,
-}
+mod changed;
 
-struct Limits {
-    files: usize,
-    source_bytes: usize,
-    metadata_bytes: usize,
-    seconds: u64,
+#[derive(Clone, Copy)]
+pub(super) struct Budget {
+    pub(super) files: usize,
+    pub(super) source_bytes: usize,
+    pub(super) tree_bytes: Option<u64>,
+    pub(super) metadata_bytes: usize,
+    pub(super) seconds: u64,
+    pub(super) operator: bool,
 }
 
 impl Budget {
-    fn limits(self) -> Limits {
-        match self {
-            Self::Operator => Limits {
-                files: 20_000,
-                source_bytes: 8 * MIB,
-                metadata_bytes: 32 * MIB,
-                seconds: 120,
-            },
-            Self::Run => Limits {
-                files: 512,
-                source_bytes: 2 * CONTEXT_LIMIT,
-                metadata_bytes: MIB,
-                seconds: 2,
-            },
-        }
-    }
+    pub(super) const OPERATOR: Self = Self {
+        files: 20_000,
+        source_bytes: 8 * MIB,
+        tree_bytes: None,
+        metadata_bytes: 32 * MIB,
+        seconds: 120,
+        operator: true,
+    };
+    pub(super) const RUN: Self = Self {
+        files: 512,
+        source_bytes: 2 * CONTEXT_LIMIT,
+        tree_bytes: None,
+        metadata_bytes: MIB,
+        seconds: 2,
+        operator: false,
+    };
+    pub(super) const CHANGED: Self = Self {
+        files: 20_000,
+        tree_bytes: Some(64 * MIB as u64),
+        metadata_bytes: 8 * MIB,
+        seconds: 20,
+        ..Self::RUN
+    };
 }
 
 pub(super) struct Tree {
@@ -93,7 +99,7 @@ impl Tree {
 
 pub(super) struct Scan<'a> {
     root: &'a Path,
-    limits: Limits,
+    limits: Budget,
     started: Instant,
     timings: bool,
 }
@@ -102,10 +108,9 @@ impl<'a> Scan<'a> {
     pub(super) fn new(root: &'a Path, budget: Budget) -> Self {
         Self {
             root,
-            limits: budget.limits(),
+            limits: budget,
             started: Instant::now(),
-            timings: matches!(budget, Budget::Operator)
-                && std::env::var_os("FACTORY_HEALTH_TIMINGS").is_some(),
+            timings: budget.operator && std::env::var_os("FACTORY_HEALTH_TIMINGS").is_some(),
         }
     }
 
@@ -219,6 +224,13 @@ impl<'a> Scan<'a> {
                 file.size
             );
         }
+        if let Some(limit) = self.limits.tree_bytes {
+            let bytes: u64 = files.iter().map(|file| file.size as u64).sum();
+            ensure!(
+                bytes <= limit,
+                "health tree source limit {limit} bytes, found {bytes} bytes of eligible source"
+            );
+        }
         self.timing(start, "revision and tree");
         Ok(Tree {
             revision: revision.to_owned(),
@@ -226,7 +238,7 @@ impl<'a> Scan<'a> {
         })
     }
 
-    pub(super) fn read(&self, tree: &Tree) -> Result<Measurement> {
+    fn history(&self, tree: &Tree) -> Result<History> {
         let start = Instant::now();
         let mut args = History::arguments(&tree.revision).to_vec();
         args.splice(
@@ -244,8 +256,17 @@ impl<'a> Scan<'a> {
             names.contains(path)
         });
         self.timing(start, "history");
+        Ok(history)
+    }
+
+    pub(super) fn read(&self, tree: &Tree) -> Result<Measurement> {
+        let history = self.history(tree)?;
         let start = Instant::now();
-        let sources = self.sources(&tree.files, &history)?;
+        let mut sources = Sources::default();
+        self.blobs(
+            tree.files.iter().map(|file| ((), file)),
+            |(), path, text| sources.add(path, text, &history),
+        )?;
         drop(history);
         self.timing(start, "blob stream and parsing");
         let mut evidence = sources.evidence;
@@ -296,19 +317,22 @@ impl<'a> Scan<'a> {
         copies::groups(functions, || self.remaining().map(|_| ()))
     }
 
-    // A single duplex cat-file process per revision. Git returns frames in
-    // request order. Keep at most one incomplete frame and one read buffer.
-    fn sources(&self, files: &[Blob], history: &History) -> Result<Sources> {
-        let mut sources = Sources::default();
-        if files.is_empty() {
-            return Ok(sources);
-        }
+    // Keep each request's destination beside its blob. Even an unsafe frame
+    // consumes its place in the batch without reaching the visitor.
+    fn blobs<'b, T: Copy>(
+        &self,
+        files: impl Iterator<Item = (T, &'b Blob)> + Clone,
+        mut visit: impl FnMut(T, &str, &str) -> Result<()>,
+    ) -> Result<()> {
         let mut input = Vec::new();
-        for file in files {
+        for (_, file) in files.clone() {
             input.extend_from_slice(file.oid.as_bytes());
             input.push(b'\n');
         }
-        let mut pending = files.iter();
+        if input.is_empty() {
+            return Ok(());
+        }
+        let mut pending = files;
         let mut next = pending.next();
         let mut data = Vec::new();
         self.stream(
@@ -317,7 +341,7 @@ impl<'a> Scan<'a> {
             |chunk| {
                 data.extend_from_slice(chunk);
                 let mut used = 0;
-                while let Some(file) = next {
+                while let Some((destination, file)) = next {
                     let header = format!("{} blob {}\n", file.oid, file.size);
                     let end = used + header.len() + file.size;
                     if end >= data.len() {
@@ -328,7 +352,7 @@ impl<'a> Scan<'a> {
                         "invalid Git blob frame"
                     );
                     if let Ok(text) = selection::safe_text(&data[used + header.len()..end]) {
-                        sources.add(&file.path, text, history)?;
+                        visit(destination, &file.path, text)?;
                     }
                     used = end + 1;
                     next = pending.next();
@@ -345,7 +369,7 @@ impl<'a> Scan<'a> {
             next.is_none() && data.is_empty(),
             "incomplete Git blob stream"
         );
-        Ok(sources)
+        Ok(())
     }
 }
 
@@ -385,8 +409,20 @@ impl Memory {
     }
 }
 
+fn prefix(text: &str) -> &str {
+    &text[..text.floor_char_boundary(DOCUMENT_LIMIT.min(text.len()))]
+}
+
+fn references<'a>(path: &str, text: &'a str) -> Option<Vec<&'a str>> {
+    (source_kind(path) == Some(Kind::TypeScript)
+        && ![".d.ts", ".d.cts", ".d.mts"]
+            .iter()
+            .any(|suffix| path.ends_with(suffix)))
+    .then(|| imports(text))
+}
+
 impl Sources {
-    fn add(&mut self, path: &str, text: &str, history: &History) -> Result<()> {
+    fn record(&mut self, path: &str, history: &History, paths: Option<&[&str]>) -> Result<()> {
         self.memory.reserve(512 + 4 * path.len())?;
         let count = history.mask(path).count_ones() as usize;
         self.changes.insert(path.into(), count);
@@ -396,24 +432,26 @@ impl Sources {
                 .or_default()
                 .push(Finding::new(vec![Site::file(path)], count));
         }
+        if let Some(paths) = paths {
+            self.memory
+                .reserve(paths.iter().map(|s| 128 + path.len() + s.len()).sum())?;
+            self.imports.insert(
+                path.into(),
+                paths.iter().copied().map(str::to_owned).collect(),
+            );
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, path: &str, text: &str, history: &History) -> Result<()> {
+        let prefix = prefix(text);
+        self.record(path, history, references(path, prefix).as_deref())?;
         let lines = text.lines().count();
         if lines > LONG_FILE {
             self.evidence
                 .entry(LongFiles)
                 .or_default()
                 .push(Finding::new(vec![Site::file(path)], lines));
-        }
-        let prefix = &text[..text.floor_char_boundary(DOCUMENT_LIMIT.min(text.len()))];
-        if source_kind(path) == Some(Kind::TypeScript)
-            && ![".d.ts", ".d.cts", ".d.mts"]
-                .iter()
-                .any(|suffix| path.ends_with(suffix))
-        {
-            let paths = imports(prefix);
-            self.memory
-                .reserve(paths.iter().map(|s| 128 + path.len() + s.len()).sum())?;
-            self.imports
-                .insert(path.into(), paths.into_iter().map(str::to_owned).collect());
         }
         for f in reuse::functions(path, prefix) {
             let length = (f.end - f.line + 1) as usize;
@@ -441,7 +479,7 @@ mod tests {
 
     #[test]
     fn more_than_four_thousand_matches_form_one_group() -> Result<()> {
-        let scan = Scan::new(Path::new("."), Budget::Operator);
+        let scan = Scan::new(Path::new("."), Budget::OPERATOR);
         let functions = (0..92)
             .map(|i| reuse::Function {
                 kind: Kind::Rust,
@@ -461,7 +499,7 @@ mod tests {
 
     #[test]
     fn similarity_chains_form_one_group_in_either_order() -> Result<()> {
-        let scan = Scan::new(Path::new("."), Budget::Operator);
+        let scan = Scan::new(Path::new("."), Budget::OPERATOR);
         // A and C share 80% of windows. Each shares 90% with B.
         let functions = |order: [usize; 3]| {
             order
