@@ -1,5 +1,6 @@
 import {
   IconActivity,
+  IconBriefcase,
   IconBuildingFactory2,
   IconCoin,
   IconInbox,
@@ -53,7 +54,10 @@ export const MENU: MenuDefinition = {
         },
         {
           label: "Set up",
-          items: [{ key: "team", label: "Team and rules", to: "/team", icon: IconUsers }],
+          items: [
+            { key: "workspaces", label: "Workspaces", to: "/workspaces", icon: IconBriefcase },
+            { key: "team", label: "Team and rules", to: "/team", icon: IconUsers },
+          ],
         },
       ],
     },

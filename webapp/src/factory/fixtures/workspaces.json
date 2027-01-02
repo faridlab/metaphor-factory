@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "workspaces": {
+      "items": [
+        {
+          "name": "harbour",
+          "client": "Example freight company",
+          "runs_moving": 2,
+          "decisions_waiting": 6,
+          "spend_today": {
+            "usd": 10.4,
+            "calls_with_cost": 45,
+            "calls_without_cost": 6
+          },
+          "spaces": {
+            "items": [
+              {
+                "name": "invoices",
+                "folder": "/work/harbour/invoices",
+                "folder_state": {
+                  "code": "ready",
+                  "sentence": "Ready"
+                },
+                "tracker": "billing",
+                "runs_moving": 1,
+                "decisions_waiting": 4,
+                "spend_today": {
+                  "usd": 10.08,
+                  "calls_with_cost": 43,
+                  "calls_without_cost": 3
+                },
+                "sign_in": {
+                  "source": "machine",
+                  "space": "harbour/invoices",
+                  "message": "Uses the machine sign-in.",
+                  "also_used_by": ["harbour/rate-quotes"]
+                }
+              },
+              {
+                "name": "rate-quotes",
+                "folder": "/work/harbour/rate-quotes",
+                "folder_state": {
+                  "code": "ready",
+                  "sentence": "Ready"
+                },
+                "tracker": "booking",
+                "runs_moving": 1,
+                "decisions_waiting": 2,
+                "spend_today": {
+                  "usd": 0.32,
+                  "calls_with_cost": 2,
+                  "calls_without_cost": 3
+                },
+                "sign_in": {
+                  "source": "machine",
+                  "space": "harbour/rate-quotes",
+                  "message": "Uses the machine sign-in.",
+                  "also_used_by": ["harbour/invoices"]
+                }
+              }
+            ],
+            "total": 2
+          },
+          "connections": {
+            "items": [
+              {
+                "from": "rate-quotes",
+                "to": "invoices",
+                "reason": "Quotes call the invoices API",
+                "shares_memory": false,
+                "shares_sign_in": false,
+                "disconnect": {
+                  "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space disconnect harbour/rate-quotes harbour/invoices"
+                }
+              }
+            ],
+            "total": 1
+          }
+        },
+        {
+          "name": "orchard",
+          "client": "Example grocer",
+          "runs_moving": 0,
+          "decisions_waiting": 0,
+          "spend_today": {
+            "usd": 0,
+            "calls_with_cost": 0,
+            "calls_without_cost": 0
+          },
+          "spaces": {
+            "items": [
+              {
+                "name": "shop-web",
+                "folder": "/work/orchard/shop-web",
+                "folder_state": {
+                  "code": "ready",
+                  "sentence": "Ready"
+                },
+                "tracker": null,
+                "runs_moving": 0,
+                "decisions_waiting": 0,
+                "spend_today": {
+                  "usd": 0,
+                  "calls_with_cost": 0,
+                  "calls_without_cost": 0
+                },
+                "sign_in": {
+                  "source": "own",
+                  "space": "orchard/shop-web",
+                  "message": "Uses the sign-in folder chosen for this space.",
+                  "also_used_by": []
+                }
+              }
+            ],
+            "total": 1
+          },
+          "connections": {
+            "items": [],
+            "total": 0
+          }
+        },
+        {
+          "name": "personal",
+          "client": null,
+          "runs_moving": 0,
+          "decisions_waiting": 0,
+          "spend_today": {
+            "usd": 0,
+            "calls_with_cost": 0,
+            "calls_without_cost": 0
+          },
+          "spaces": {
+            "items": [
+              {
+                "name": "notes",
+                "folder": "/work/personal/notes",
+                "folder_state": {
+                  "code": "ready",
+                  "sentence": "Ready"
+                },
+                "tracker": null,
+                "runs_moving": 0,
+                "decisions_waiting": 0,
+                "spend_today": {
+                  "usd": 0,
+                  "calls_with_cost": 0,
+                  "calls_without_cost": 0
+                },
+                "sign_in": {
+                  "source": "own",
+                  "space": "personal/notes",
+                  "message": "Uses the sign-in folder chosen for this space.",
+                  "also_used_by": []
+                }
+              }
+            ],
+            "total": 1
+          },
+          "connections": {
+            "items": [],
+            "total": 0
+          }
+        }
+      ],
+      "total": 3
+    },
+    "unassigned": {
+      "runs_moving": 0,
+      "decisions_waiting": 1,
+      "spend_today": {
+        "usd": 0.64,
+        "calls_with_cost": 3,
+        "calls_without_cost": 0
+      }
+    },
+    "separation": {
+      "code": "confined_runs_only",
+      "memory": "by_connection",
+      "sign_ins": "by_space_or_explicit_connection",
+      "rules": "not_inherited_from_workspace",
+      "cost": "counted_per_space_account_shared"
+    },
+    "paused": {
+      "items": [
+        {
+          "name": "codex",
+          "sentence": "Rate limited: it takes no new calls for now.",
+          "retry_at": "2027-01-02T05:00:00Z"
+        }
+      ],
+      "total": 1
+    },
+    "reaches": {
+      "items": [
+        {
+          "workspace": "harbour",
+          "changed": "invoices",
+          "used_by": ["rate-quotes"],
+          "kind": "incident",
+          "incident": 3,
+          "title": "invoices is failing in production",
+          "detail": "The change released in 2.3.1 may reject invoices that have no tax line.",
+          "affected": null
+        },
+        {
+          "workspace": "harbour",
+          "changed": "invoices",
+          "used_by": ["rate-quotes"],
+          "kind": "release",
+          "incident": null,
+          "title": "Release 2.4 of invoices waits for your approval",
+          "detail": null,
+          "affected": null
+        }
+      ],
+      "total": 2
+    },
+    "add": [
+      {
+        "label": "Look at a folder first",
+        "sentence": "Shows the name, workspace and tracker the Factory proposes for a folder. Adds nothing.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space detect \"$FOLDER\"",
+        "recommended": true,
+        "reason": "You see what would be recorded before anything is."
+      },
+      {
+        "label": "Add a space",
+        "sentence": "Registers the folder in a workspace. Creates no file, branch or run.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space add \"$FOLDER\" --workspace \"$WORKSPACE\""
+      },
+      {
+        "label": "Add a client workspace",
+        "sentence": "Creates an empty workspace with a client label.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json workspace add \"$WORKSPACE\" --client \"$CLIENT\""
+      }
+    ],
+    "change": [
+      {
+        "code": "connect",
+        "label": "Connect two spaces",
+        "sentence": "The first space uses the second. Both must be in one workspace. Memory stays unshared unless you add --share-memory.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space connect \"$SPACE\" \"$USES\" --reason \"$REASON\""
+      },
+      {
+        "code": "move",
+        "label": "Record a moved folder",
+        "sentence": "Keeps the space's history. Not possible while a run is moving or queued.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space move \"$SPACE\" \"$FOLDER\""
+      },
+      {
+        "code": "remove",
+        "label": "Remove a space",
+        "sentence": "Forgets the space and its connections. Files, tracker, runs and history stay. Not possible while a run is moving or queued.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json space remove \"$SPACE\""
+      }
+    ]
+  }
+}

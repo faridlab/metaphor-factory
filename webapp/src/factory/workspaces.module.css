@@ -1,0 +1,222 @@
+.quiet,
+.small,
+.warn {
+  margin: 0;
+  color: var(--bb-muted);
+}
+
+.small,
+.warn {
+  font-size: 12px;
+}
+
+.warn {
+  color: var(--bb-warn);
+}
+
+/* The list of workspaces is the long card, so it gets the wider column where there are two. */
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+@media (min-width: 1200px) {
+  .columns {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  }
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.waiting {
+  margin: 0 0 12px;
+  color: var(--bb-text);
+}
+
+.workspaces,
+.list,
+.stack,
+.points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspaces,
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.workspaces {
+  margin-bottom: 10px;
+}
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 12px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.head h3,
+.space h4,
+.title,
+.over {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.head p,
+.panel p,
+.fold p,
+.link p {
+  margin: 2px 0 0;
+}
+
+.mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.grow {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.space {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 10px;
+}
+
+.figures {
+  display: grid;
+  flex: 0 1 300px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.figure dt {
+  font-size: 11px;
+  color: var(--bb-muted);
+}
+
+.figure dd {
+  margin: 0;
+  font-weight: 500;
+  color: var(--bb-ink);
+}
+
+.figure dd[data-mark] {
+  color: var(--bb-warn);
+}
+
+.panel {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bb-surface-sunken);
+}
+
+.panel + .panel,
+.boundaries + .panel {
+  margin-top: 10px;
+}
+
+.stack > .panel {
+  margin-top: 0;
+}
+
+.boundaries {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.boundaries > .panel {
+  margin-top: 0;
+}
+
+.points {
+  margin-top: 6px;
+}
+
+.points li {
+  position: relative;
+  padding-left: 14px;
+}
+
+.points li + li {
+  margin-top: 4px;
+}
+
+.points li::before {
+  position: absolute;
+  top: 0.55em;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bb-muted);
+  content: "";
+}
+
+.points[data-kind="apart"] li::before {
+  background: var(--bb-good);
+}
+
+.points[data-kind="shared"] li::before {
+  background: var(--bb-warn);
+}
+
+.fold {
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.fold summary {
+  cursor: pointer;
+  color: var(--bb-muted);
+}
