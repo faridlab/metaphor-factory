@@ -95,7 +95,7 @@ impl Response {
     }
 }
 
-fn argument(value: &str) -> Option<String> {
+pub(super) fn argument(value: &str) -> Option<String> {
     (!value.trim().is_empty()
         && !value.starts_with('-')
         && !value.contains("--confirmed-stopped")

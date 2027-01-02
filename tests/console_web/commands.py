@@ -47,7 +47,7 @@ def flag(key):
 
 last_run = one("SELECT max(id) FROM runs")
 action = args[1]
-run = args[3] if action in ("finding", "report") else args[2]
+run = args[3] if action in ("finding", "report") else next(iter(args[2:]), None)
 if action in ("approve", "finding", "answer"):
     checkout(run)
 if action == "finding":

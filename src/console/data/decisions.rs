@@ -124,7 +124,7 @@ fn row(
 
 #[derive(Serialize)]
 struct Groups {
-    blocking: List<Row>,
+    blocking: List<super::Value>,
     suggestions: List<Row>,
 }
 
@@ -153,15 +153,26 @@ pub(super) fn list(
     let other_work = (moving + queued > 0).then(|| Other {
         sentence: format!("Moving runs: {moving}. Queued runs: {queued}."),
     });
-    let blocking = if let Some(db) = store {
-        floor
-            .decisions
-            .iter()
-            .map(|item| row(config, path, db, clock, item))
-            .collect::<anyhow::Result<_>>()?
-    } else {
-        List::empty()
-    };
+    let mut rows = super::production::waiting(config, store, clock)?;
+    let services = !rows.is_empty();
+    if let Some(db) = store {
+        for item in &floor.decisions {
+            rows.push((
+                false,
+                serde_json::to_value(row(config, path, db, clock, item)?)?,
+            ));
+        }
+    }
+    if services {
+        rows.sort_by(|(a, left), (b, right)| {
+            b.cmp(a).then_with(|| {
+                left["waiting_since"]
+                    .as_str()
+                    .cmp(&right["waiting_since"].as_str())
+            })
+        });
+    }
+    let blocking = List::bounded(rows.into_iter().map(|(_, item)| item).collect());
     Ok(Inbox {
         new_work,
         other_work,

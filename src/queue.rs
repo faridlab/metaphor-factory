@@ -1,4 +1,6 @@
 //! Durable local dispatch entries. Review and approval remain properties of runs.
+mod policies;
+pub use policies::PolicyUse;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -102,6 +104,21 @@ fn decision_attempts(version: u32) -> &'static str {
       JOIN runs r ON r.id = a.run_id AND r.status = 'gate_held'
       WHERE NOT EXISTS (SELECT 1 FROM finding_decisions d WHERE d.attempt_id = a.id)
         AND a.id = (SELECT MAX(id) FROM attempts WHERE run_id = a.run_id))"
+}
+
+// The admission check for a new hotfix and the read-only views use the same runs.
+pub(crate) fn unfinished(version: u32) -> String {
+    let mut filter = String::from("r.status NOT IN ('failed','cancelled','not_reproduced','approved','recovered','report_ready')
+        AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.run_id=r.id
+            AND a.attempt_id=(SELECT max(id) FROM attempts WHERE run_id=r.id))
+        AND NOT EXISTS(SELECT 1 FROM run_coordination c WHERE c.predecessor=r.id)");
+    if version >= crate::store::HOTFIX_VERSION {
+        filter.push_str(
+            " AND NOT EXISTS(SELECT 1 FROM hotfix_runs x JOIN hotfixes h ON h.run=x.root
+            WHERE x.id=r.id AND h.cancelled IS NOT NULL)",
+        );
+    }
+    filter
 }
 
 pub(crate) const TARGET_COLUMNS: &str = "CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.workspace') ELSE x.workspace END,

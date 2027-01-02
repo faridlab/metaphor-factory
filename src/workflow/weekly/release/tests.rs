@@ -664,3 +664,39 @@ fn rejected_prompts(
     fs::write(artifact, original)?;
     Ok(())
 }
+
+#[test]
+fn recorded_release_does_not_trust_a_changed_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    setup(root)?;
+    let prepared = prepare(root)?;
+    let folder = root.join("state/releases/demo");
+    let file = Path::new(prepared["record"]["directory"].as_str().unwrap());
+    fs::write(folder.join("foreign"), b"ignored")?;
+    let settings: Settings = serde_json::from_slice(&fs::read(root.join("factory.json"))?)?;
+    let store = crate::store::Store::open_for_read(&root.join("state/factory.sqlite3"))?;
+    let read_page = || settings.recorded(&folder, "demo", Some(&store), None);
+    assert!(read_page()?["latest"]["approval"].is_null());
+    run(
+        root,
+        &Action::Approve {
+            repository: "demo".into(),
+            digest: prepared["digest"].as_str().unwrap().into(),
+            operator: "owner".into(),
+        },
+    )?;
+    let mut approval = read_page()?["latest"]["approval"].clone();
+    assert!(approval.is_object());
+    let key = root.join("state/secret-scan.key");
+    let before = fs::read(&key).ok();
+    approval["operator"] = json!(format!("ghp_{}", "a".repeat(32)));
+    fs::write(file.join("approval.json"), approval.to_string())?;
+    assert!(read_page().is_err());
+    assert_eq!(before, fs::read(&key).ok());
+    fs::remove_file(file.join("approval.json"))?;
+    assert!(read_page()?["latest"]["approval"].is_null());
+    fs::write(file.join("record.json"), b"{}")?;
+    assert!(read_page().is_err());
+    Ok(())
+}

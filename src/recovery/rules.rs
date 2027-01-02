@@ -160,7 +160,7 @@ impl Rule {
         })
     }
 
-    fn active(db: &Connection, name: &str) -> Result<Option<Self>> {
+    pub(super) fn active(db: &Connection, name: &str) -> Result<Option<Self>> {
         db.query_row(
             "SELECT id FROM recovery_rules WHERE target=?1 AND withdrawn IS NULL",
             [name],

@@ -177,6 +177,10 @@ fn unchanged(source: &Path, base: &Revision) -> Result<(), WorkflowError> {
     Ok(())
 }
 
+pub(super) const ARCHITECTURE_PAIR: [&str; 2] = ["lead-architect", "architecture-critic"];
+pub(super) const SECURITY_PAIR: [&str; 2] = ["security-engineer", "finding-critic"];
+pub(super) const PRODUCT_PAIR: [&str; 2] = ["product-analyst", "domain-expert"];
+
 struct Session<'a> {
     store: &'a Store,
     run: RunId,

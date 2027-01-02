@@ -181,7 +181,12 @@ fn method<'a>(controls: &'a Controls<'_>, production: bool) -> Result<&'a presen
         .context(Refused::Evidence("configure approval or recover manually"))
 }
 
-fn proposal(store: &Store, controls: &Controls<'_>, id: i64, expected: &str) -> Result<Plan> {
+pub(super) fn proposal(
+    store: &Store,
+    controls: &Controls<'_>,
+    id: i64,
+    expected: &str,
+) -> Result<Plan> {
     let db = &store.connection;
     let row = Row::load(db, id)?.context("no recovery proposal")?;
     ensure!(

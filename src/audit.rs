@@ -1004,18 +1004,39 @@ impl Store {
         id: RunId,
         #[cfg(unix)] settings: Option<&crate::presence::Settings>,
     ) -> Result<RunAudit, StoreError> {
-        let db = self.connection.unchecked_transaction()?;
-        let version = schema_version(&db)?;
+        let db = &self.connection;
+        let snapshot = db
+            .is_autocommit()
+            .then(|| db.unchecked_transaction())
+            .transpose()?;
+        let result = self.audit_records(
+            id,
+            #[cfg(unix)]
+            settings,
+        )?;
+        if let Some(tx) = snapshot {
+            tx.commit()?;
+        }
+        Ok(result)
+    }
+
+    fn audit_records(
+        &self,
+        id: RunId,
+        #[cfg(unix)] settings: Option<&crate::presence::Settings>,
+    ) -> Result<RunAudit, StoreError> {
+        let db = &self.connection;
+        let version = schema_version(db)?;
         let mut report = RunAudit {
             #[cfg(unix)]
-            team: crate::team::counts(&db, version, id)?,
+            team: crate::team::counts(db, version, id)?,
             #[cfg(unix)]
             stop: None,
-            provider_switches: crate::workflow::fallback::audit(&db, version, id)?,
+            provider_switches: crate::workflow::fallback::audit(db, version, id)?,
             #[cfg(unix)]
             route: self.saved_route(id)?,
             #[cfg(unix)]
-            faults: crate::faults::run_links(&db, version, id.get())?,
+            faults: crate::faults::run_links(db, version, id.get())?,
             version: 1,
             run: self.run(id)?,
             p0_override_at: None,
@@ -1029,8 +1050,8 @@ impl Store {
             limit_raises: Vec::new(),
             attempts: Vec::new(),
             rounds: Vec::new(),
-            baseline: read_baseline(&db, id, version)?,
-            gate_decisions: gate_decisions(&db, id, version)?,
+            baseline: read_baseline(db, id, version)?,
+            gate_decisions: gate_decisions(db, id, version)?,
             technical_plan: self.technical_plan(id)?,
             health: None,
             #[cfg(unix)]
@@ -1052,11 +1073,11 @@ impl Store {
             review: None,
             approvals: Vec::new(),
             #[cfg(unix)]
-            integration_rechecks: crate::integration::moved::audit(&db, version, id)?,
+            integration_rechecks: crate::integration::moved::audit(db, version, id)?,
             #[cfg(unix)]
             finding_decisions: Vec::new(),
             #[cfg(unix)]
-            finding_outcomes: crate::outcomes::totals(&db, version, id)?,
+            finding_outcomes: crate::outcomes::totals(db, version, id)?,
             predecessor_run: None,
             dit_publication: None,
             token_usage: None,
@@ -1064,14 +1085,14 @@ impl Store {
             remaining_quota: None,
         };
         if version >= 2 {
-            report.read_usage(&db, version)?;
+            report.read_usage(db, version)?;
         }
-        report.rounds = read_rounds(&db, id, version, &report.attempts)?;
+        report.rounds = read_rounds(db, id, version, &report.attempts)?;
         if version >= 3 {
-            report.review = read_review(&db, id, version)?;
-            report.read_criteria(&db, version)?;
+            report.review = read_review(db, id, version)?;
+            report.read_criteria(db, version)?;
             report.approvals = read_approvals(
-                &db,
+                db,
                 id,
                 #[cfg(unix)]
                 version,
@@ -1079,26 +1100,25 @@ impl Store {
                 settings,
             )?;
         }
-        report.read_coordination(&db, version)?;
+        report.read_coordination(db, version)?;
         #[cfg(unix)]
         if version >= 9 {
             if let Some(review) = &mut report.review {
                 review.blocking_findings = crate::finding_decisions::unresolved(
-                    &db,
+                    db,
                     review.attempt,
                     &review.revision,
                     &review.policy,
                     review.blocking_findings,
                 )?;
             }
-            report.finding_decisions = crate::finding_decisions::history(&db, id)?;
+            report.finding_decisions = crate::finding_decisions::history(db, id)?;
         }
         report.read_status(self, version)?;
         #[cfg(unix)]
         {
             report.stop = self.run_stop(&report, version, settings.is_some())?;
         }
-        db.commit()?;
         Ok(report)
     }
 

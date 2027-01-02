@@ -16,15 +16,23 @@ mod decisions;
 mod forecast;
 mod now;
 mod options;
+mod production;
+mod releases;
 mod run;
+mod spend;
 mod status;
 mod steps;
 mod stuck;
+mod team;
 pub(super) mod text;
 mod work;
 
 pub(super) enum Question {
     Decisions,
+    Production,
+    Releases,
+    Spend,
+    Team,
     Now,
     Work(Option<String>, Option<Only>),
     Run(RunId),
@@ -41,6 +49,10 @@ pub(crate) enum Only {
 #[derive(clap::Subcommand)]
 pub(crate) enum Query {
     Decisions,
+    Production,
+    Releases,
+    Spend,
+    Team,
     Now,
     Work {
         #[arg(long)]
@@ -61,6 +73,10 @@ pub(super) fn terminal(
 ) -> anyhow::Result<()> {
     let question = match query {
         Query::Decisions => Question::Decisions,
+        Query::Production => Question::Production,
+        Query::Releases => Question::Releases,
+        Query::Spend => Question::Spend,
+        Query::Team => Question::Team,
         Query::Now => Question::Now,
         Query::Work { project, only } => Question::Work(project, only),
         Query::Run { id } => Question::Run(id),
@@ -139,24 +155,40 @@ fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<
     let clock = Clock::new()?;
     let store = read(config)?.map(|s| s.with_limits(config.provider_limits.clone()));
     let store = store.as_ref();
-    let data = match question {
-        Question::Decisions => serde_json::to_value(decisions::list(config, path, store, &clock)?)?,
-        Question::Now => serde_json::to_value(now::overview(config, path, store, &clock)?)?,
-        Question::Work(filter, only) => serde_json::to_value(work::board(
-            config,
-            store,
-            filter.as_deref(),
-            *only,
-            &clock,
-        )?)?,
-        Question::Run(id) => serde_json::to_value(run::detail(
-            config,
-            path,
-            store.ok_or(StoreError::NotFound(id.get()))?,
-            *id,
-            &clock,
-        )?)?,
+    let collect_data = || -> anyhow::Result<Value> {
+        Ok(match question {
+            Question::Decisions => {
+                serde_json::to_value(decisions::list(config, path, store, &clock)?)?
+            }
+            Question::Production => production::read(config, path, store, &clock)?,
+            Question::Releases => releases::read(config, path, store, &clock)?,
+            Question::Spend => spend::read(config, store)?,
+            Question::Team => team::read(config, path, store, &clock)?,
+            Question::Now => serde_json::to_value(now::overview(config, path, store, &clock)?)?,
+            Question::Work(filter, only) => serde_json::to_value(work::board(
+                config,
+                store,
+                filter.as_deref(),
+                *only,
+                &clock,
+            )?)?,
+            Question::Run(id) => serde_json::to_value(run::detail(
+                config,
+                path,
+                store.ok_or(StoreError::NotFound(id.get()))?,
+                *id,
+                &clock,
+            )?)?,
+        })
     };
+    let data = match (question, store) {
+        (Question::Decisions | Question::Now, Some(db)) => db.read_snapshot(collect_data)?,
+        _ => collect_data()?,
+    };
+    envelope(&clock, &data)
+}
+
+fn envelope(clock: &Clock, data: &Value) -> anyhow::Result<Value> {
     Ok(
         json!({"version":1,"read_at":clock.read_at()?,"person":{"name":null,"role":null},"data":data}),
     )
@@ -169,6 +201,12 @@ struct List<T> {
 }
 
 impl<T> List<T> {
+    fn bounded(mut items: Vec<T>) -> Self {
+        let total = items.len();
+        items.truncate(100);
+        Self { items, total }
+    }
+
     fn empty() -> Self {
         Self {
             items: Vec::new(),
@@ -230,19 +268,24 @@ pub(super) struct Agent {
 
 impl Agent {
     pub fn from_attempt(attempt: Option<&AttemptAudit>) -> Self {
-        let role = match attempt.and_then(|a| a.role.as_deref()) {
+        let role = Self::label(attempt.and_then(|a| a.role.as_deref()));
+        Self {
+            role,
+            provider: attempt
+                .and_then(|a| a.provider.as_deref())
+                .map(metaphor_factory::commands::provider_label)
+                .and_then(metaphor_factory::commands::console_text),
+        }
+    }
+
+    fn label(value: Option<&str>) -> Option<&'static str> {
+        match value {
             Some("implement") => Some("implementer"),
             Some("review") => Some("reviewer"),
             Some("plan") => Some("planner"),
             Some("compatibility") => Some("compatibility"),
             Some("report") => Some("report"),
             _ => None,
-        };
-        Self {
-            role,
-            provider: attempt
-                .and_then(|a| a.provider.as_deref())
-                .and_then(metaphor_factory::commands::console_text),
         }
     }
 }

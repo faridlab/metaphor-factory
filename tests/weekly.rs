@@ -125,6 +125,20 @@ fn full_check_pins_main_bisects_and_only_proposes_proved_rows() -> Result<()> {
     assert_eq!(plan, weekly(root, &["plan"])?);
     assert!(!root.join("state").exists());
     let first = weekly(root, &["run"])?;
+    let data = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+        .current_dir(root)
+        .args(["console", "data", "releases"])
+        .output()?;
+    assert!(data.status.success());
+    let reply: Value = serde_json::from_slice(&data.stdout)?;
+    let saved = &reply["data"]["weekly"];
+    assert_eq!(saved["repositories"]["items"][0]["status"]["code"], "green");
+    let weekday: String = rusqlite::Connection::open_in_memory()?.query_row(
+        "SELECT strftime('%w',?1)",
+        [saved["week_of"].as_str().unwrap()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(weekday, "1");
     assert_eq!(first["repositories"]["one"]["status"], "green");
     assert_eq!(first["repositories"]["two"]["status"], "did not run");
     assert!(

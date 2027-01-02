@@ -326,6 +326,14 @@ fn terminal_approval_is_bound_to_one_proposal_and_spent_once() -> Result<()> {
     let proposal = state(&site);
     assert_eq!(proposal["state"], "proposed");
     assert_eq!(proposal["plan"]["step"], "restart");
+    let inbox = site.view(&["console", "data", "decisions"]);
+    let text = inbox.to_string();
+    assert!(text.contains(&format!(
+        "recovery approve 1 --plan {}",
+        proposal["digest"].as_str().unwrap()
+    )));
+    let page = site.view(&["console", "data", "production"]);
+    assert_eq!(page["data"]["watcher"]["state"]["code"], "watching");
     let mut command = [
         "recovery",
         "approve",
@@ -335,9 +343,12 @@ fn terminal_approval_is_bound_to_one_proposal_and_spent_once() -> Result<()> {
         "--operator",
         "owner",
     ];
+    refused_copy(&site, &command)?;
     let refusal = site.command(&command).stdin(Stdio::null()).output()?;
     assert!(!refusal.status.success());
     assert!(String::from_utf8(refusal.stderr)?.contains("terminal"));
+    assert_eq!(state(&site)["state"], "proposed");
+    assert_eq!(site.file("restarted"), "");
     let wrong = "0".repeat(64);
     command[4] = &wrong;
     assert!(!terminal(&site, &command)?.success());
@@ -366,5 +377,74 @@ fn terminal_approval_is_bound_to_one_proposal_and_spent_once() -> Result<()> {
         1
     );
     assert_eq!(site.view(&["audit", "verify"])["state"], "intact");
+    Ok(())
+}
+
+fn refused_copy(site: &Site, command: &[&str]) -> Result<()> {
+    let copy = tempfile::tempdir()?;
+    let root = copy.path();
+    fs::create_dir(root.join("state"))?;
+    fs::copy(site.root.join("factory.json"), root.join("factory.json"))?;
+    let path = root.join("state/factory.sqlite3");
+    rusqlite::Connection::open(site.root.join("state/factory.sqlite3"))?
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()])?;
+    let db = rusqlite::Connection::open(path)?;
+    let snapshot = || -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+        let mut saved = Vec::new();
+        for table in ["recoveries", "recovery_events", "runs"] {
+            let mut query = db.prepare(&format!("SELECT * FROM {table} ORDER BY 1"))?;
+            let columns = query.column_count();
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                saved.push(
+                    (0..columns)
+                        .map(|i| row.get(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                );
+            }
+        }
+        Ok(saved)
+    };
+    let before = snapshot()?;
+    let result = site
+        .command(command)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("terminal"));
+    assert_eq!(snapshot()?, before);
+    assert!(!root.join("state/deployments").exists());
+    assert!(!root.join("restarted").exists());
+    Ok(())
+}
+
+#[test]
+fn stale_watcher_can_be_restarted_on_a_copy() -> Result<()> {
+    let mut site = Site::new("normal")?;
+    site.launch()?;
+    site.stop(Signal::SIGTERM)?;
+    let original = site.root.join("original-state");
+    fs::rename(site.root.join("state"), &original)?;
+    fs::create_dir(site.root.join("state"))?;
+    let path = site.root.join("state/factory.sqlite3");
+    rusqlite::Connection::open(original.join("factory.sqlite3"))?
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()])?;
+    rusqlite::Connection::open(path)?.execute_batch("UPDATE watcher SET beat=1,off_at=NULL")?;
+    let answer = site.view(&["console", "data", "decisions"]);
+    let stopped = &answer["data"]["groups"]["blocking"]["items"][0];
+    assert_eq!(stopped["kind"], "watcher_stopped");
+    assert_eq!(
+        stopped["options"][0]["command"],
+        "metaphor-factory --config factory.json watch run"
+    );
+    site.launch()?;
+    assert!(
+        !site
+            .view(&["console", "data", "decisions"])
+            .to_string()
+            .contains("watcher_stopped")
+    );
+    site.stop(Signal::SIGTERM)?;
     Ok(())
 }

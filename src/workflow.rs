@@ -40,6 +40,7 @@ mod agents;
 mod baseline_reuse;
 pub(crate) mod browser;
 mod comparison;
+mod roster;
 pub use comparison::compare_fixture;
 mod bugfix;
 #[cfg(test)]
