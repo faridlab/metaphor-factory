@@ -19,6 +19,12 @@ use crate::model_policy::{ModelSelection, Provider};
 use crate::review::ReviewOutput;
 
 const EXECUTABLE: &str = "claude";
+pub(crate) const PROVIDER_ENV: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+];
 const PLAN_SCHEMA: &str = r#"{
     "type":"object","additionalProperties":false,
     "required":["approach","files","reused_code","risks","test_plan","open_questions","estimated_lines"],
@@ -711,15 +717,7 @@ fn activity(block: &Value) -> Option<Event> {
 }
 
 fn command(executable: Option<&str>) -> Command {
-    provider_process(
-        executable.unwrap_or(EXECUTABLE),
-        &[
-            "CLAUDE_CONFIG_DIR",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-        ],
-    )
+    provider_process(executable.unwrap_or(EXECUTABLE), PROVIDER_ENV)
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ pub mod morse;
 
 use crate::{
     gate_diagnostics::{GateCheck, Output, Redactor, StdoutKind},
-    gate_environment::GateEnvironment,
+    gate_environment::{GateEnvironment, forbidden_sensitive_name, valid_name},
     git::{self, GitError},
     handoff::{Evidence, EvidenceSource, GateOutcome, Revision},
     isolation::{GateLimits, IsolationError, MountAccess, Worker},
@@ -80,6 +80,8 @@ pub struct Gate {
     reuse_on_resume: bool,
     #[serde(default)]
     environment_variables: GateEnvironment,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    allow_sensitive: Vec<String>,
     #[serde(default)]
     resources: Vec<String>,
 }
@@ -444,6 +446,12 @@ pub enum GateError {
     MorsePolicy,
     #[error("gate environment variables must be distinct shell variable names")]
     EnvironmentVariables,
+    #[error("gate {gate:?} cannot allow sensitive variable {name:?} because {reason}")]
+    SensitiveEnvironmentVariable {
+        gate: String,
+        name: String,
+        reason: &'static str,
+    },
     #[error("gate resources must be distinct resource names")]
     Resources,
     #[error("Orcargo configuration is unavailable: {}", .0.display())]
@@ -494,6 +502,7 @@ impl Gate {
             baseline: None,
             reuse_on_resume: false,
             environment_variables: GateEnvironment::default(),
+            allow_sensitive: Vec::new(),
             resources: Vec::new(),
         }
     }
@@ -508,7 +517,7 @@ impl Gate {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<PrivateResult, GateError> {
-        let mut prepared = self.prepare(root, worker, None)?;
+        let mut prepared = self.prepare(root, worker, None, &[])?;
         if prepared.container.is_none() {
             for key in [
                 "HOME",
@@ -534,7 +543,12 @@ impl Gate {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<PrivateResult, GateError> {
-        Self::capture_private(self.prepare(root, worker, None)?, stdin, timeout, cancel)
+        Self::capture_private(
+            self.prepare(root, worker, None, &[])?,
+            stdin,
+            timeout,
+            cancel,
+        )
     }
 
     fn capture_private(
@@ -709,6 +723,33 @@ impl Gate {
         &self.environment_variables
     }
 
+    pub(crate) fn allow_sensitive(&self) -> &[String] {
+        &self.allow_sensitive
+    }
+
+    fn validate_sensitive(&self) -> Result<(), GateError> {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in &self.allow_sensitive {
+            let reason = if !valid_name(name) {
+                "it is not a shell variable name"
+            } else if !seen.insert(name) {
+                "it appears more than once in allow_sensitive"
+            } else if !self.environment_variables.names().contains(name) {
+                "it is missing from environment_variables"
+            } else if forbidden_sensitive_name(name) {
+                "it is a reserved credential or configuration name"
+            } else {
+                continue;
+            };
+            return Err(GateError::SensitiveEnvironmentVariable {
+                gate: self.name.clone(),
+                name: name.clone(),
+                reason,
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_definition(&self) -> Result<(), GateError> {
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err(GateError::MissingName);
@@ -721,6 +762,7 @@ impl Gate {
         {
             return Err(GateError::Resources);
         }
+        self.validate_sensitive()?;
         if !self.environment_variables.valid() {
             return Err(GateError::EnvironmentVariables);
         }
@@ -911,16 +953,13 @@ impl Gate {
             Operation::Native { .. } => StdoutKind::Diagnostic,
             Operation::Orcargo { .. } => StdoutKind::OrcargoReport,
         };
+        self.validate_sensitive()?;
         let PreparedGate {
             command,
             container,
             environment_variables,
-        } = self.prepare(root, worker, slot)?;
-        scanner.check("gate command", &command.get_program().to_string_lossy())?;
-        for argument in command.get_args() {
-            scanner.check("gate command", &argument.to_string_lossy())?;
-        }
-        let check = GateCheck::run(command, stdout, timeout, cancel, scanner);
+        } = self.prepare(root, worker, slot, &self.allow_sensitive)?;
+        let check = self.capture_check(command, stdout, timeout, cancel, scanner)?;
         if let Err(error @ ExecutionError::Cleanup { .. }) = check.status {
             return Err(error.into());
         }
@@ -973,6 +1012,27 @@ impl Gate {
             record.limits = Some(worker.limits());
         }
         Ok(record)
+    }
+
+    fn capture_check<'a>(
+        &self,
+        command: Command,
+        stdout: StdoutKind,
+        timeout: Duration,
+        cancel: &AtomicBool,
+        scanner: Scanner<'a>,
+    ) -> Result<GateCheck<'a>, GateError> {
+        for argument in std::iter::once(command.get_program()).chain(command.get_args()) {
+            scanner.check("gate command", &argument.to_string_lossy())?;
+        }
+        Ok(GateCheck::run_with_sensitive(
+            command,
+            stdout,
+            timeout,
+            cancel,
+            scanner,
+            &self.allow_sensitive,
+        ))
     }
 
     fn check_result(
@@ -1029,6 +1089,7 @@ impl Gate {
         root: &Path,
         worker: Option<&'a Worker>,
         slot: Option<&crate::workflow::slots::Slot>,
+        allow_sensitive: &[String],
     ) -> Result<PreparedGate<'a>, GateError> {
         let mut command = self.command(root)?;
         let container = worker
@@ -1038,10 +1099,9 @@ impl Gate {
             self.verify_worker()?;
             command = worker.command(&command, Some(root), MountAccess::Gate(name))?;
             Vec::new()
-        } else if let Some(slot) = slot {
-            self.environment_variables.apply_slot(&mut command, slot)
         } else {
-            self.environment_variables.apply(&mut command)
+            self.environment_variables
+                .apply_host(&mut command, slot, allow_sensitive)
         };
         Ok(PreparedGate {
             command,

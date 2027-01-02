@@ -4,6 +4,7 @@ use crate::secret_scan::{ScanError, Scanner};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{self, Read};
+use std::process::Command;
 
 const REPORT_LIMIT: usize = 1024 * 1024;
 const EDGE: usize = 24 * 1024;
@@ -221,12 +222,45 @@ pub(crate) struct Redactor {
 
 impl Redactor {
     pub(crate) fn for_process() -> Self {
-        let values = std::env::vars_os()
-            .filter(|(name, _)| sensitive(&name.to_string_lossy()))
+        Self {
+            values: Self::process_values(&[]).collect(),
+        }
+    }
+
+    fn process_values(except: &[String]) -> impl Iterator<Item = String> + '_ {
+        std::env::vars_os()
+            .filter(move |(name, _)| {
+                let name = name.to_string_lossy();
+                sensitive(&name) && !except.iter().any(|key| key == name.as_ref())
+            })
             .filter_map(|(_, value)| value.into_string().ok())
             .flat_map(|value| value.lines().map(str::to_owned).collect::<Vec<_>>())
             .filter(|value| !value.is_empty())
+    }
+
+    fn for_gate(command: &Command, allow_sensitive: &[String]) -> Self {
+        if allow_sensitive.is_empty() {
+            return Self::for_process();
+        }
+        let mut values: Vec<_> = command
+            .get_envs()
+            .filter(|(name, _)| {
+                name.to_str()
+                    .is_some_and(|key| allow_sensitive.iter().any(|item| item == key))
+            })
+            .filter_map(|(_, value)| value)
+            // Output is retained line by line, including for a value that spans lines.
+            .flat_map(|value| {
+                value
+                    .to_string_lossy()
+                    .lines()
+                    .filter(|line| line.len() >= 8)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .chain(Self::process_values(allow_sensitive))
             .collect();
+        values.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
         Self { values }
     }
 
@@ -561,11 +595,22 @@ pub(crate) struct GateCheck<'a> {
 
 impl<'a> GateCheck<'a> {
     pub(crate) fn run(
-        command: std::process::Command,
+        command: Command,
         stdout_kind: StdoutKind,
         timeout: std::time::Duration,
         cancel: &std::sync::atomic::AtomicBool,
         scanner: Scanner<'a>,
+    ) -> Self {
+        Self::run_with_sensitive(command, stdout_kind, timeout, cancel, scanner, &[])
+    }
+
+    pub(crate) fn run_with_sensitive(
+        command: Command,
+        stdout_kind: StdoutKind,
+        timeout: std::time::Duration,
+        cancel: &std::sync::atomic::AtomicBool,
+        scanner: Scanner<'a>,
+        allow_sensitive: &[String],
     ) -> Self {
         use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -576,7 +621,7 @@ impl<'a> GateCheck<'a> {
                     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
                 })
         };
-        let redactor = Redactor::for_process();
+        let redactor = Redactor::for_gate(&command, allow_sensitive);
         let argv = redactor.command(&command);
         let started_at = timestamp();
         let start = Instant::now();
@@ -637,7 +682,20 @@ impl<'a> GateCheck<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::{EDGE, Output, ReadState, Redactor};
+
+    #[test]
+    fn gate_masks_only_value_lines_at_least_eight_bytes_long() {
+        let mut command = Command::new("fixture");
+        command.env("FIXTURE_TOKEN", "orchards\r\nsprouts\néééé\n");
+        let redactor = Redactor::for_gate(&command, &["FIXTURE_TOKEN".to_owned()]);
+        assert_eq!(
+            redactor.text("orchards\nsprouts\néééé\n"),
+            "[redacted]\nsprouts\n[redacted]\n"
+        );
+    }
 
     #[test]
     fn preserves_failure_names_locations_and_timings() {

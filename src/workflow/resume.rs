@@ -146,7 +146,10 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         .document
         .gates
         .iter()
-        .map(|g| g.environment_variables().fingerprint())
+        .map(|gate| {
+            gate.environment_variables()
+                .fingerprint(gate.allow_sensitive())
+        })
         .collect();
     let orcargo = input
         .orcargo
@@ -167,7 +170,7 @@ fn bindings(store: &Store, input: &Inputs<'_>) -> Result<serde_json::Value, Work
         "brief digest": input.brief.map(|s|digest(s.as_bytes())),
         "environment": input.environment,
         "gate environment": digest(&serde_json::to_vec(&env)?),
-        "completion environment": policy.document.completion_environment_variables.fingerprint(),
+        "completion environment": policy.document.completion_environment_variables.fingerprint(&[]),
         "worker image": input.worker.map(Worker::image_digest),
         "worker limits": input.worker.map(Worker::limits),
         "scenario digest": policy.scenario_digest(),
