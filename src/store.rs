@@ -52,7 +52,8 @@ pub(crate) const SOLUTIONS_VERSION: u32 = 43;
 pub(crate) const RECHECK_VERSION: u32 = 44;
 pub(crate) const PRESENCE_VERSION: u32 = 45;
 pub(crate) const SWITCH_VERSION: u32 = 46;
-const SCHEMA_VERSION: u32 = SWITCH_VERSION;
+pub(crate) const WATCH_VERSION: u32 = 49;
+const SCHEMA_VERSION: u32 = WATCH_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -442,7 +443,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 34] = [
+const ADDED_TABLES: [(u32, &str); 35] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -486,6 +487,7 @@ const ADDED_TABLES: [(u32, &str); 34] = [
     ),
     (PRESENCE_VERSION, include_str!("presence/schema.sql")),
     (SWITCH_VERSION, include_str!("workflow/fallback/schema.sql")),
+    (WATCH_VERSION, include_str!("watch/schema.sql")),
 ];
 
 #[derive(Debug, Error)]

@@ -20,6 +20,9 @@ pub(super) enum Kind {
     Stop,
     Integration,
     Queue,
+    WatchStopped(bool),
+    Blind(bool),
+    Incident(bool),
 }
 
 impl Kind {
@@ -34,7 +37,17 @@ impl Kind {
             Self::Stop => "emergency_stop",
             Self::Integration => "integration_failed",
             Self::Queue => "queue_failed",
+            Self::WatchStopped(_) => "watch_stopped",
+            Self::Blind(_) => "watch_blind",
+            Self::Incident(_) => "incident",
         }
+    }
+
+    pub(super) fn urgent(self) -> bool {
+        matches!(
+            self,
+            Self::Stop | Self::WatchStopped(true) | Self::Blind(true) | Self::Incident(true)
+        )
     }
 
     fn sentence(self) -> &'static str {
@@ -48,6 +61,9 @@ impl Kind {
             Self::Stop => "Emergency stop.",
             Self::Integration => "Integration failed.",
             Self::Queue => "Queue finished with failures.",
+            Self::WatchStopped(_) => "Watcher stopped.",
+            Self::Blind(_) => "Watcher is blind.",
+            Self::Incident(_) => "Incident open.",
         }
     }
 }
@@ -119,7 +135,7 @@ impl Store {
         tx.commit()
     }
 
-    pub(super) fn facts(&self) -> anyhow::Result<Facts> {
+    pub(super) fn facts(&self, now: i64) -> anyhow::Result<Facts> {
         let mut facts = Facts::new();
         let state = self.state_dir()?;
         if crate::safety::reason(state).is_some() {
@@ -187,6 +203,7 @@ impl Store {
         if let Some(id) = intake {
             global(&mut facts, Kind::Queue, &id.to_string());
         }
+        watch(db, &mut facts, now)?;
         Ok(facts)
     }
 }
@@ -279,6 +296,82 @@ fn add_run(facts: &mut Facts, row: &rusqlite::Row<'_>, run: i64) -> rusqlite::Re
         )
     {
         add(Kind::Queue, id.to_string());
+    }
+    Ok(())
+}
+
+fn watch(db: &Connection, facts: &mut Facts, now: i64) -> rusqlite::Result<()> {
+    use rusqlite::OptionalExtension;
+    let Some((beat, stopped)) = db
+        .query_row(
+            "SELECT beat,?1>beat+stale_after FROM watcher WHERE off_at IS NULL",
+            [now],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let mut production = false;
+    let mut targets = db
+        .prepare("SELECT name,production,json_extract(state,'$.blind_since') FROM watch_targets")?;
+    let mut rows = targets.query([])?;
+    while let Some(row) = rows.next()? {
+        let urgent: bool = row.get(1)?;
+        production |= urgent;
+        if let Some(since) = row.get::<_, Option<i64>>(2)? {
+            let name: String = row.get(0)?;
+            let kind = Kind::Blind(urgent);
+            facts.insert(
+                format!("watch_blind:{name}:{since}"),
+                Fact {
+                    kind,
+                    run: 0,
+                    text: format!(
+                        "{} {} metaphor-factory watch status",
+                        project(&name),
+                        kind.sentence()
+                    ),
+                },
+            );
+        }
+    }
+    if stopped {
+        let kind = Kind::WatchStopped(production);
+        facts.insert(
+            format!("watch_stopped:{beat}"),
+            Fact {
+                kind,
+                run: 0,
+                text: format!("{} metaphor-factory watch status", kind.sentence()),
+            },
+        );
+    }
+    let mut incidents = db.prepare(
+        "SELECT id,target,production,json_extract(details,'$.recovered_at') IS NOT NULL
+        FROM incidents WHERE closed_at IS NULL",
+    )?;
+    let mut rows = incidents.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        let kind = Kind::Incident(row.get(2)?);
+        let sentence = if row.get(3)? {
+            "Incident recovered."
+        } else {
+            kind.sentence()
+        };
+        facts.insert(
+            format!("incident:{id}"),
+            Fact {
+                kind,
+                run: 0,
+                text: format!(
+                    "{} {sentence} metaphor-factory watch show {id}",
+                    project(&name)
+                ),
+            },
+        );
     }
     Ok(())
 }

@@ -181,6 +181,10 @@ Run `metaphor-factory weekly` to preview checks for the repositories in the oper
 
 Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. The [health guide](docs/health.md) covers versioned measurements, weekly trends, repair proposals and optional per-project queue limits.
 
+### Service monitoring
+
+[Watch a deployment target](docs/watching.md) to detect sustained failures, open a backlog bug and notify the owner. Optional model estimates use redacted evidence. Monitoring never starts a recovery action.
+
 ### Production faults
 
 Use [fault imports](docs/faults.md) to preview sanitized error groups and likely changes. Only `faults SOURCE --create` publishes backlog bugs. The owner decides which bugs enter the queue.

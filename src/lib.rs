@@ -77,6 +77,8 @@ pub mod store;
 #[cfg(unix)]
 pub mod supervisor;
 #[cfg(unix)]
+pub mod watch;
+#[cfg(unix)]
 pub mod workflow;
 pub mod worktree;
 

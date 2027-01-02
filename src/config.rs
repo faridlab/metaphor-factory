@@ -27,6 +27,9 @@ pub(crate) struct Config {
     pub(crate) preview: Option<metaphor_factory::preview::Settings>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) watch: Option<metaphor_factory::watch::Settings>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) notifications: Option<metaphor_factory::notify::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -162,6 +165,12 @@ impl Config {
         #[cfg(unix)]
         if let Some(settings) = &config.preview {
             settings.validate(&path).map_err(ConfigError::Preview)?;
+        }
+        #[cfg(unix)]
+        if let Some(settings) = &config.watch {
+            settings
+                .validate(&path, &config.deployments)
+                .map_err(ConfigError::Cli)?;
         }
         #[cfg(unix)]
         if let Some(settings) = &config.notifications {

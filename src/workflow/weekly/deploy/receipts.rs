@@ -103,7 +103,7 @@ pub(super) struct Session<'a> {
     _lease: LocalLease,
 }
 
-fn folder(name: &str, state: &Path) -> Result<PathBuf> {
+pub(super) fn folder(name: &str, state: &Path) -> Result<PathBuf> {
     ensure!(
         model_policy::valid_id(name)
             && !state.components().any(|p| p == Component::ParentDir)
@@ -124,7 +124,7 @@ fn read(path: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-fn load(path: &Path, name: &str) -> Result<Option<Record>> {
+pub(super) fn load(path: &Path, name: &str) -> Result<Option<Record>> {
     if !path.try_exists()? {
         return Ok(None);
     }

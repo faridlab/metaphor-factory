@@ -7,6 +7,8 @@ outside Git and out of reach of providers and gates. Use one private state
 directory and one target name per stack. Do not run other stack changes
 during a deployment or recovery.
 
+For continuous read-only checks, see [watching services](watching.md). Adding the separate `watch` section changes the operator file. Do it before preparing a release.
+
 ## Configure a target
 
 Add this section alongside [releases](releases.md) **before preparing the

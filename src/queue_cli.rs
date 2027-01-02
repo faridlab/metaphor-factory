@@ -362,6 +362,8 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
 
 #[derive(Default, Serialize)]
 pub(crate) struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<serde_json::Value>,
     pub(crate) worker_active: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stopped: bool,
@@ -417,6 +419,7 @@ pub(crate) fn queue_counts(
         summary.decision_limit = config.decision_limits.blockers(&decisions);
         summary.stopped |= store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
+        summary.watch = store.watch_summary()?;
         let items = store.queue_items_with_presence(config.approval.as_ref())?;
         for item in items.iter().filter(|item| item.current) {
             match (

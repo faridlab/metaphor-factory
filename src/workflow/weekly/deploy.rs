@@ -15,6 +15,7 @@ use super::{
 use crate::secret_scan::Scanner;
 
 mod orcargo;
+pub(crate) mod probe;
 mod receipts;
 mod rollout;
 #[cfg(test)]
