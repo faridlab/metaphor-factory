@@ -6,6 +6,7 @@ import knowledgeFile from "./fixtures/knowledge.json";
 import intakeFile from "./fixtures/intake.json";
 import nowFile from "./fixtures/now.json";
 import productionFile from "./fixtures/production.json";
+import qualityFile from "./fixtures/quality.json";
 import releasesFile from "./fixtures/releases.json";
 import runFile from "./fixtures/run.json";
 import spendFile from "./fixtures/spend.json";
@@ -44,6 +45,7 @@ const files = [
   knowledgeFile,
   intakeFile,
   toolsFile,
+  qualityFile,
 ];
 
 /** Every object anywhere inside a value. */

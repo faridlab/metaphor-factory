@@ -3,6 +3,7 @@ import {
   IconBriefcase,
   IconBook,
   IconBuildingFactory2,
+  IconChecklist,
   IconCoin,
   IconInbox,
   IconKey,
@@ -57,6 +58,8 @@ export const MENU: MenuDefinition = {
           items: [
             { key: "cost", label: "Cost", to: "/cost", icon: IconCoin },
             { key: "knowledge", label: "Knowledge", to: "/knowledge", icon: IconBook },
+            { key: "quality", label: "Quality", to: "/quality", icon: IconChecklist },
+            { key: "cost", label: "Cost", to: "/cost", icon: IconCoin },
           ],
         },
         {

@@ -58,6 +58,7 @@ describe("the menu", () => {
       "Production",
       "Releases",
       "Improve",
+      "Quality",
       "Cost",
       "Knowledge",
       "Set up",
