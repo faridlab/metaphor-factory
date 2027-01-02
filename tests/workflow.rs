@@ -4003,3 +4003,6 @@ fn lift_after_answer(
     }
     Ok(())
 }
+
+#[path = "fixtures/plan_topics.rs"]
+mod plan_topics;

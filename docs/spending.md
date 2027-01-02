@@ -85,6 +85,8 @@ Before dispatch or after release for a fresh start, the range covers the full ru
 
 Factory measures work from the same step in earlier runs. It subtracts the current active time in that step. An open call counts up to its timeout. At least five longer examples must remain. A slow run can outlast its examples. Waiting and finished runs have no time range. Factory cannot predict when a person will respond.
 
+For [shared workspace budgets](workspaces.md#set-a-shared-workspace-limit), `metaphor-factory console usage` shows the current counters by registered name under `workspace_limits`.
+
 ## Set a daily budget
 
 Add the following setting to the operator's `factory.json` alongside `state_dir`.

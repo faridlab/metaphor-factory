@@ -222,7 +222,7 @@ pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Re
         View::Enqueue(args) => enqueue(args, config, stdout),
         View::Draft(args) => crate::intake::draft(args, config, stdout),
         View::Import { catalog } => {
-            let store = Store::open_for_write(&config.database_path())?;
+            let store = config.limited_store(Store::open_for_write(&config.database_path())?)?;
             let failures = crate::intake::import(&catalog, config, &store, stdout, true)?;
             anyhow::ensure!(
                 failures == 0,
@@ -516,8 +516,7 @@ pub(crate) fn resume(
     confirmed: bool,
     stdout: impl Write,
 ) -> anyhow::Result<()> {
-    let store =
-        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
+    let store = config.limited_store(Store::open_for_write(&config.database_path())?)?;
     store.check_schedule()?;
     let cancel = cancellation(false)?;
     let saved = store.saved_route(id)?;
@@ -680,8 +679,7 @@ fn work(
     priority: Option<(RunId, &str)>,
     mut stdout: impl Write,
 ) -> anyhow::Result<()> {
-    let store =
-        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
+    let store = config.limited_store(Store::open_for_write(&config.database_path())?)?;
     let _worker = store.lock_queue()?;
     let cancel = cancellation(true)?;
     let mut inspector = Inspector::new(&config.overlap, &cancel);
@@ -901,8 +899,7 @@ fn work_pass(
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let _scope = config.monitor();
                         safety::check()?;
-                        let store = Store::open_for_write(path)?
-                            .with_limits(config.provider_limits.clone());
+                        let store = config.limited_store(Store::open_for_write(path)?)?;
                         dispatch(
                             config,
                             &store,

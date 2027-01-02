@@ -15,6 +15,8 @@ pub struct Overview {
     pub version: u32,
     pub read_at: String,
     pub workspaces: Vec<Workspace>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown_limits: Vec<String>,
     pub separation: Separation,
     pub unassigned: Counts,
 }
@@ -36,6 +38,8 @@ pub struct Workspace {
     #[serde(flatten)]
     pub counts: Counts,
     pub limits: BudgetView,
+    #[serde(rename = "workspace_limits", skip_serializing_if = "Option::is_none")]
+    pub budget: Option<crate::limits::WorkspaceUsage>,
     pub spaces: Vec<Space>,
     pub connections: Vec<Link>,
 }
@@ -262,6 +266,7 @@ fn workspaces(db: &Connection, day: &str) -> Result<Vec<Workspace>> {
                 added_at: r.get(2)?,
                 counts: Summary::zero().counts(day),
                 limits: BudgetView::default(),
+                budget: None,
                 spaces: Vec::new(),
                 connections: Vec::new(),
             })
@@ -309,6 +314,7 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
             |r| r.get(0),
         )?,
         workspaces: Vec::new(),
+        unknown_limits: Vec::new(),
         unassigned: Summary::zero().counts(&day),
         separation: Separation {
             code: "not_required",
@@ -324,6 +330,8 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
     }
     let db = &store.connection;
     view.workspaces = workspaces(db, &day)?;
+    view.unknown_limits = store.unknown_limits()?;
+    let mut budgets = store.workspace_usage_at(db, now)?;
     let all = registrations(Some(store))?;
     let accounts = super::sign_in::Registry::load(store)?;
     if accounts.separated() {
@@ -371,6 +379,7 @@ pub fn overview(store: Option<&Store>, sources: Sources<'_>) -> Result<Overview>
         }
         group.counts = summary.counts(&day);
         group.limits = projects.limits(now, sources)?;
+        group.budget = budgets.remove(&group.name);
     }
     // Registrations can change while we read the run evidence.
     for remaining in counts.values() {

@@ -141,6 +141,12 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
     if let Some(warning) = plan["review_access"]["warnings"][0].as_str() {
         review_access_warning(warning, None);
     }
+    if let Some(warnings) = plan["planning_warnings"].as_array() {
+        for warning in warnings {
+            let event = serde_json::json!({"event":"planning_warning","warning":warning});
+            metaphor_factory::commands::diagnostic(event.to_string());
+        }
+    }
     let Some(target) = target else {
         return write_json(stdout, &plan);
     };

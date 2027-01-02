@@ -416,6 +416,10 @@ impl Adapter for Registered<'_> {
         self.adapter_mut().require_plan(enabled);
     }
 
+    fn require_plan_topics(&mut self, enabled: bool) {
+        self.adapter_mut().require_plan_topics(enabled);
+    }
+
     fn require_criteria(&mut self, enabled: bool) {
         self.adapter_mut().require_criteria(enabled);
     }

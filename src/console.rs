@@ -126,7 +126,14 @@ fn display(view: Option<View>, config: &Config, mut out: impl Write) -> anyhow::
         Some(View::Settings) => settings(config, &mut out),
         Some(View::Usage) => {
             let store = Store::open_for_read(&config.database_path())?;
-            super::write_json(out, &store.usage_totals()?)
+            let totals = store.usage_totals()?;
+            if config.workspace_limits.is_empty() {
+                return super::write_json(out, &totals);
+            }
+            let store = store.with_workspace_limits(config.workspace_limits.clone());
+            let mut result = serde_json::to_value(totals)?;
+            result["workspace_limits"] = serde_json::to_value(store.workspace_usage()?)?;
+            super::write_json(out, &result)
         }
         Some(View::Show { id, findings }) => show(config, id, findings, &mut out),
         Some(View::Plan { id }) => plan(config, id, &mut out),
@@ -340,6 +347,9 @@ fn show_plan(
     }
     // Re-encode string fields on one line each. Terminal escapes unsafe Unicode.
     let document: serde_json::Value = serde_json::from_str(&plan.document)?;
+    if let Some(evidence) = plan.topic_files() {
+        writeln!(out, "Plan topics  {}", printable(&evidence))?;
+    }
     writeln!(out, "Untrusted planner JSON")?;
     serde_json::to_writer_pretty(&mut *out, &document)?;
     writeln!(out)?;

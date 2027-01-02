@@ -367,8 +367,8 @@ pub(super) fn hold(audit: &RunAudit, queued: Option<&str>) -> Option<Words> {
 
 fn stopped_at(audit: &RunAudit, code: &str) -> Stage {
     match code {
-        "gate" | "gate_decision" | "secret" | "outside_paths" | "protected_change"
-        | "repair_own_file" | "repair_base_file" => Stage::Checks,
+        "plan_topic" | "gate" | "gate_decision" | "secret" | "outside_paths"
+        | "protected_change" | "repair_own_file" | "repair_base_file" => Stage::Checks,
         "review" | "review_independence" | "review_repeat" | "review_findings" => Stage::Review,
         "approval_refused" | "approval_missing" => Stage::Approval,
         _ => match audit.attempts.last() {
@@ -385,6 +385,10 @@ fn stopped_at(audit: &RunAudit, code: &str) -> Stage {
 
 pub(super) fn stop_words(code: &str) -> Words {
     match code {
+        "plan_topic" => Words::new(
+            "plan_topic",
+            "The change touches a topic missing from the plan.",
+        ),
         "gate" => Words::new("gate", "A required check did not pass."),
         "gate_decision" => Words::new("gate_decision", "A check result needs your decision."),
         "secret" => Words::new("secret", "A possible secret was found in the change."),

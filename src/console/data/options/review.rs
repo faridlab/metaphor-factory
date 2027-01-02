@@ -1,6 +1,6 @@
 use super::{Choice, Context, Response, SIGNED, screen};
 use metaphor_factory::{
-    finding_decisions::OpenFinding, findings::FindingSummary, handoff::Revision,
+    audit::PlanAudit, finding_decisions::OpenFinding, findings::FindingSummary, handoff::Revision,
 };
 
 pub(super) fn hash(text: &str) -> bool {
@@ -41,6 +41,14 @@ impl Context<'_> {
             "Should work follow this technical plan?",
             "Implementation waits for a plan decision.",
         );
+        if let Some(topics) = self
+            .audit
+            .technical_plan
+            .as_ref()
+            .and_then(PlanAudit::topic_names)
+        {
+            result.question = format!("This plan touches {topics}. Should work follow it?");
+        }
         let id = self.audit.run.id.get();
         result
             .options

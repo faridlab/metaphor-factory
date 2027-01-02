@@ -169,7 +169,10 @@ pub(super) fn answer(
 
 fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<Value> {
     let clock = Clock::new()?;
-    let store = read(config)?.map(|s| s.with_limits(config.provider_limits.clone()));
+    let store = read(config)?.map(|s| {
+        s.with_limits(config.provider_limits.clone())
+            .with_workspace_limits(config.workspace_limits.clone())
+    });
     let store = store.as_ref();
     let data = match question {
         Question::Decisions => serde_json::to_value(decisions::list(config, path, store, &clock)?)?,

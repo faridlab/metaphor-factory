@@ -130,6 +130,8 @@ entry time. Entries without dated activity cannot establish recent use.
 - `actions` explains 15 operations. A plan needs approval if the policy always requires it,
   the plan has slices or open questions, the estimated lines or file count exceed the size
   target, the estimate exceeds `planning.above_lines`, or a file matches a listed path prefix.
+  With [`planning.topics`](planning.md#ask-only-for-the-agreed-topics), a topic replaces slices
+  and the size target as a reason to ask. The decision question names the topics.
   A missing setting or policy can leave an action unknown. Fixed rules have no setting key.
   Conditions and precedence notes are null when they do not apply.
 - `precedence` and `rules` explain which checks apply. A fixed rule or an unknown policy can have

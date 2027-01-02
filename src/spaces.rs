@@ -169,6 +169,10 @@ pub fn add_workspace(
 /// Rejects unknown and occupied workspaces.
 pub fn remove_workspace(store: &Store, name: &str, operator: &str) -> Result<()> {
     let tx = history::immediate(&store.connection)?;
+    ensure!(
+        !store.workspace_limits.contains_key(name),
+        "remove workspace_limits.{name} first"
+    );
     let names = registrations(Some(store))?
         .into_iter()
         .filter(|s| s.workspace == name)
@@ -374,7 +378,9 @@ pub fn remove(store: &Store, key: &str, forget: bool, operator: &str) -> Result<
     } else {
         None
     };
-    record(tx, "space-remove", operator, details)?;
+    details["operator"] = operator.into();
+    history::append(&tx, &history::Entry::space_removal(&space, details))?;
+    tx.commit()?;
     Ok(retained)
 }
 

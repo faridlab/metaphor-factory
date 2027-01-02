@@ -70,6 +70,7 @@ index! {
     PLANNING, "planning", Review, [paths, context],
         concat!(include_str!("../prompts/runner/planning-start.v2.txt"), " "),
         "\nWrite scope: {{paths}}\nUntrusted context: {{context}}";
+    PLAN_TOPICS, "plan-topics", Review, [], "\n\n", "";
     QUESTIONS, "questions", Implement, [reasons, remaining],
         "\n\n",
         include_str!("../prompts/runner/questions-end.v2.txt");
@@ -139,6 +140,7 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
                     && spec.id != INCIDENT.id
                     && spec.id != HOTFIX.id
                     && spec.id != SOLUTIONS.id
+                    && spec.id != PLAN_TOPICS.id
                     && !spec.id.starts_with("rewrite-")
             })
             .collect()
@@ -153,6 +155,7 @@ pub(crate) fn templates(rewrite: bool) -> &'static [&'static Template] {
                     && spec.id != INCIDENT.id
                     && spec.id != HOTFIX.id
                     && spec.id != SOLUTIONS.id
+                    && spec.id != PLAN_TOPICS.id
             })
             .collect()
     });

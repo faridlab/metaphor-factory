@@ -42,7 +42,7 @@ Database decisions and their entries commit or roll back together. Identical ret
 | Action codes | What Factory records |
 | --- | --- |
 | `hotfix-start`, `hotfix-deployment`, `hotfix-result` | Factory records registration, spending a production signature before backup and observed outcomes. |
-| `workspace-add`, `workspace-remove`, `space-add`, `space-remove`, `space-move`, `space-connect`, `space-disconnect` | Each [registry change](workspaces.md) commits with one entry. The operator, names, target, folders, connection reason, sharing choice and move confirmations stay in private details as applicable. |
+| `workspace-add`, `workspace-remove`, `space-add`, `space-remove`, `space-move`, `space-connect`, `space-disconnect` | Each [registry change](workspaces.md) commits with one entry. The operator, names, target, folders, connection reason, sharing choice and move confirmations stay in private details as applicable. A `space-remove` entry also records the workspace name’s digest and the checkout identity. |
 | `hotfix-approval`, `hotfix-cancel` | Each covered run links to the same deployment signature. Cancellation records the operator’s reason. |
 | `hotfix-main` | Factory records target evidence. An operator records a manual resolution and reason. |
 | `history-started` | Start of coverage |
@@ -92,6 +92,8 @@ An unreadable command line or configuration, a missing or old database, a locked
 ## Export and exact bytes
 
 Each JSON line contains only `seq`, `at`, `actor`, `action`, `target`, `decision`, `reason`, `policy`, `details`, `previous` and `hash`. The actor is `operator` or `factory`. Decisions are `recorded`, `started`, `succeeded`, `failed`, `approved`, `accepted`, `rejected` or `refused`. Action and reason are fixed codes. Targets use typed parts such as `run:12`, a revision after `@`, or a deployment identifier. Identifier components outside `[A-Za-z0-9._-]{1,64}` or flagged as secrets become `sha256-` followed by the first 12 lowercase hex digits of their SHA-256. Names, free text, private documents, prompts and filesystem paths are excluded. Treat stable identifiers and hashes as correlatable metadata.
+
+The target for `space-remove` is `space:<digest>:<identity>`. The digest is the full SHA-256 of the registered workspace name in lowercase hexadecimal. The digest and checkout identity remain in the export after private details expire. Factory uses the target and entry time to keep earlier calls in the [workspace budget](workspaces.md#set-a-shared-workspace-limit). Older entries with target `registry` require the private document for this lookup.
 
 To check an export, begin at sequence 1 with 64 zero digits as the expected previous hash. Require consecutive sequences and compare each `previous` to the expected value. Encode this array as compact UTF-8 JSON, substituting the field values in order.
 

@@ -389,7 +389,7 @@
           "locked": false,
           "answer": {
             "code": "asks_when",
-            "sentence": "Asks when:"
+            "sentence": "Asks when"
           },
           "condition": "A run reaches a limit. It stops and waits; only you can raise the limit for that run.",
           "why": "A money limit counts only cost a provider reports.",
@@ -409,7 +409,7 @@
           "locked": false,
           "answer": {
             "code": "asks_when",
-            "sentence": "Asks when:"
+            "sentence": "Asks when"
           },
           "condition": "planned: the plan is estimated above 150 lines, names a file under migrations or src/auth, or has an open question. plain: no planning, so it does not ask.",
           "why": "Each policy has its own planning rule.",
@@ -429,7 +429,7 @@
           "locked": false,
           "answer": {
             "code": "asks_when",
-            "sentence": "Asks when:"
+            "sentence": "Asks when"
           },
           "condition": "planned: any dependency not on the allow list, which is empty. plain: no separate question; you see it when you approve the change.",
           "why": "Each policy has its own dependency rule.",
@@ -449,7 +449,7 @@
           "locked": false,
           "answer": {
             "code": "asks_when",
-            "sentence": "Asks when:"
+            "sentence": "Asks when"
           },
           "condition": "No rule you signed for that target covers it. A rule you signed lets the Factory act once without asking.",
           "why": "Recovery is set per watched target, and the rule itself needs your signature.",
@@ -469,7 +469,7 @@
           "locked": false,
           "answer": {
             "code": "asks_when",
-            "sentence": "Asks when:"
+            "sentence": "Asks when"
           },
           "condition": "It touches money, sign-in, data or security, or a second opinion cannot back the dismissal.",
           "why": "The fixed rule on sensitive findings wins over the setting that allows settling.",
