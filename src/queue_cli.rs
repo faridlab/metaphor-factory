@@ -165,7 +165,7 @@ pub(crate) enum View {
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Request {
-    spec: ExecutionSpec,
+    pub(crate) spec: ExecutionSpec,
     fingerprint: [u8; 32],
     tracker_path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,7 +322,16 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
         return write_json(stdout, &json!([]));
     }
     let store = Store::open_for_read(&path)?;
-    let health = health::preview(config, &store)?;
+    store.read_snapshot(|| list_snapshot(config, decisions, &store, stdout))
+}
+
+fn list_snapshot(
+    config: &Config,
+    decisions: bool,
+    store: &Store,
+    stdout: impl Write,
+) -> anyhow::Result<()> {
+    let health = health::preview(config, store)?;
     if decisions {
         let decisions = store.queue_decisions_with_presence(config.approval.as_ref())?;
         if config.overlap.mode == Mode::Off && health.is_empty() {
@@ -365,7 +374,7 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
                     .get_or_insert_with(|| "health_limit".into());
             }
         }
-        write_json(stdout, &items)
+        write_json(stdout, &crate::remaining_cli::list(config, store, &items)?)
     }
 }
 

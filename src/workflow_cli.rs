@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use metaphor_factory::store::Store;
 use metaphor_factory::workflow::definition::{self, Catalogue, File};
 
 use crate::{Config, read_input, write_json};
@@ -128,7 +129,7 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         }
         None => None,
     };
-    let mut plan = definition::preview_at(
+    let (mut plan, target) = definition::preview_with_target(
         &read_input(&args.policy)?,
         candidate,
         imports,
@@ -137,12 +138,20 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         (worker, args.check_environment),
         (&args.root, &args.base),
     )?;
+    let Some(target) = target else {
+        return write_json(stdout, &plan);
+    };
+    let empty = metaphor_factory::limits::Limits::new();
+    let limits = config.as_ref().map_or(&empty, |c| &c.provider_limits);
+    let store = history(config.as_ref());
+    let source = store.as_ref().map_err(|reason| *reason);
+    plan["estimate"] = target.estimate(source, limits, registry);
     if plan["context"]["solutions"] == true
         && plan["implementation_attempts"] != 0
         && let Some(config) = config
         && config.database_path().try_exists()?
     {
-        let store = metaphor_factory::store::Store::open_for_read(&config.database_path())?;
+        let store = Store::open_for_read(&config.database_path())?;
         let task = args
             .task
             .as_deref()
@@ -157,6 +166,17 @@ pub(crate) fn plan(args: &Preview, config: &Path, stdout: impl Write) -> anyhow:
         }
     }
     write_json(stdout, &plan)
+}
+
+fn history(config: Option<&Config>) -> Result<Store, &'static str> {
+    let path = config
+        .ok_or("No operator configuration is available.")?
+        .database_path();
+    let error = "Could not read the run history.";
+    if !path.try_exists().map_err(|_| error)? {
+        return Err("No run history exists yet.");
+    }
+    Store::open_for_read(&path).map_err(|_| error)
 }
 
 // One unified hunk keeps memory linear even for a draft with thousands of blank lines.
