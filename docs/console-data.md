@@ -59,6 +59,22 @@ Each read uses short queries so a writer can commit between them. Refresh to see
 a terminal. Commands include the absolute configuration path when safe. Otherwise set `FACTORY_CONFIG`
 to that path first. Approval still requires the operator and the existing evidence checks.
 
+## Commands
+
+Commands describe the recorded state at read time. Refresh after a change. Set `OPERATOR` to your
+operator name before approval. When the records rule out approval, the run includes an `approval`
+evidence entry with `passed: false`, no timestamp and a reason. The answer never chooses a reading
+response or confirms that a previous process stopped.
+
+The console checks the latest review, unresolved findings, completion, recorded criteria and proof
+without contacting the tracker or reading the checkout. The terminal still verifies the operator,
+live tracker criteria, integration of rewrite work, proof files and gate receipts, and the clean
+worktree at the tested revision. These checks and a change of state can prevent approval.
+
+Use `run release-limit ID` for a manual limit hold. It asks you to confirm the run ID and restarts
+work from the base on the next dispatch. An automatic wait needs no release. If the operator paused
+automatic continuation, `queue resume ID` lifts that pause. A pending cancellation prevents release.
+
 ## Errors
 
 An error uses the same version and a fixed message, for example

@@ -1,17 +1,12 @@
 use super::{
-    Clock, Config, Cost, Identity, List, Path, RunAudit, RunId, Serialize, Store, StoreError,
-    Words, command,
+    Clock, Config, Cost, Identity, List, Path, RunAudit, RunId, Serialize, Store, Words, command,
     decisions::OwnerDecision,
     forecast::{Forecast, forecast},
     steps::{self, Checks, Step},
 };
 use crate::console::{pages, status, work};
 use metaphor_factory::{
-    audit::{RunEntry, StageRecord},
-    commands::console_text,
-    estimate::rest::Remaining,
-    findings::FindingSummary,
-    run::RunStatus,
+    commands::console_text, findings::FindingSummary, run::RunStatus, stop_reason::NextCommand,
 };
 
 #[derive(Serialize)]
@@ -52,49 +47,41 @@ pub(super) fn detail(
         events,
         summaries,
     } = pages::collect(config, store, id, 0)?;
-    // Run pages start just below an exclusive ID. At the maximum ID
-    // the first entry is already the one we want.
-    let before = id
-        .get()
-        .checked_add(1)
-        .and_then(|n| n.to_string().parse().ok());
-    let entry = store
-        .run_page(before, Some(1))?
-        .into_iter()
-        .find(|r| r.id.get() == id.get())
-        .ok_or(StoreError::NotFound(id.get()))?;
-    let record = store.stage_record(id)?;
-    let run = summary(config, path, store, &audit, &entry, &record, clock)?;
+    let context = pages::run_context(config, store, &audit)?;
+    let run = summary(path, &audit, &context, clock);
     let checks = Checks::read(store, &audit, &events, clock)?;
     let active = run.state.code == "moving";
-    let cancel = active && record.can_cancel && audit.cancel_requested_at.is_none();
+    let cancel = active && context.record.can_cancel && audit.cancel_requested_at.is_none();
     Ok(Detail {
         run,
-        steps: steps::list(store, &audit, &checks, clock, active),
+        steps: steps::list(context.planned, &audit, &checks, clock, active),
         findings: findings(&audit, &summaries)?,
-        evidence: evidence(&audit, &checks, clock),
-        messages: messages(store, &audit, clock)?,
-        commands: commands(store, path, &audit, cancel),
+        evidence: evidence(
+            &audit,
+            &checks,
+            clock,
+            context.action.as_ref().err().map(String::as_str),
+        ),
+        messages: messages(&context.messages, &audit, clock),
+        commands: commands(
+            path,
+            &audit,
+            cancel,
+            context.action.ok().flatten().as_deref(),
+            context.next,
+        ),
     })
 }
 
-fn summary(
-    config: &Config,
-    path: &Path,
-    store: &Store,
-    audit: &RunAudit,
-    entry: &RunEntry,
-    record: &StageRecord,
-    clock: &Clock,
-) -> anyhow::Result<Summary> {
+fn summary(path: &Path, audit: &RunAudit, context: &pages::RunContext, clock: &Clock) -> Summary {
     let run = &audit.run;
+    let record = &context.record;
     let closed = work::closed(run.status, record);
-    let decisions = super::decisions(config, Some(store))?;
-    let waiting = decisions
-        .iter()
-        .find(|d| !closed && d.item.run.id.get() == run.id.get());
-    let place = work::place(store, audit, entry, record, waiting)?;
-    let decision = waiting.map(|item| OwnerDecision::new(item, path, clock));
+    let place = &context.place;
+    let decision = context
+        .waiting
+        .as_ref()
+        .map(|item| OwnerDecision::new(item, path, clock));
     let held = place.held.filter(|_| !closed);
     let state = if closed {
         Words::new("cancelled", "Cancelled or replaced.")
@@ -131,18 +118,18 @@ fn summary(
     } else {
         start.and_then(|at| clock.elapsed(at, None))
     };
-    Ok(Summary {
-        identity: Identity::new(run, entry.project.as_ref()),
+    Summary {
+        identity: Identity::new(run, context.entry.project.as_ref()),
         state,
         stage: (!closed).then(|| place.stage.words()),
         started_at: start.and_then(|at| clock.time(at)),
         finished_at,
         elapsed_seconds,
-        forecast: forecast(&Remaining::load(store), run),
+        forecast: forecast(&context.history, run),
         cost: Cost::run(audit),
         held,
         decision,
-    })
+    }
 }
 
 #[derive(Serialize)]
@@ -205,12 +192,17 @@ fn findings(audit: &RunAudit, rows: &[FindingSummary]) -> anyhow::Result<List<Fi
 #[derive(Serialize)]
 struct Evidence {
     kind: &'static str,
-    sentence: &'static str,
+    sentence: String,
     passed: Option<bool>,
     recorded_at: Option<String>,
 }
 
-fn evidence(audit: &RunAudit, checks: &Checks, clock: &Clock) -> List<Evidence> {
+fn evidence(
+    audit: &RunAudit,
+    checks: &Checks,
+    clock: &Clock,
+    refusal: Option<&str>,
+) -> List<Evidence> {
     let mut items = Vec::new();
     if checks.recorded {
         items.push(Evidence {
@@ -219,7 +211,8 @@ fn evidence(audit: &RunAudit, checks: &Checks, clock: &Clock) -> List<Evidence> 
                 Some(true) => "The recorded checks passed.",
                 Some(false) => "A check failed.",
                 None => "Check activity was recorded.",
-            },
+            }
+            .into(),
             passed: checks.passed,
             recorded_at: checks.at.clone(),
         });
@@ -238,7 +231,8 @@ fn evidence(audit: &RunAudit, checks: &Checks, clock: &Clock) -> List<Evidence> 
                 "No blocking findings remain."
             } else {
                 "Blocking findings remain."
-            },
+            }
+            .into(),
             passed: Some(passed),
             recorded_at,
         });
@@ -257,9 +251,18 @@ fn evidence(audit: &RunAudit, checks: &Checks, clock: &Clock) -> List<Evidence> 
                 "The approval is no longer valid."
             } else {
                 "An approval was recorded."
-            },
+            }
+            .into(),
             passed,
             recorded_at: clock.time(&approval.recorded_at),
+        });
+    }
+    if let Some(sentence) = refusal {
+        items.push(Evidence {
+            kind: "approval",
+            sentence: sentence.to_owned(),
+            passed: Some(false),
+            recorded_at: None,
         });
     }
     items.into_iter().collect()
@@ -283,9 +286,8 @@ struct Messages {
     open_disagreements: u32,
 }
 
-fn messages(store: &Store, audit: &RunAudit, clock: &Clock) -> anyhow::Result<Messages> {
-    let list = store
-        .messages(audit.run.id)?
+fn messages(rows: &[serde_json::Value], audit: &RunAudit, clock: &Clock) -> Messages {
+    let list = rows
         .iter()
         .enumerate()
         .map(|(index, row)| {
@@ -306,13 +308,13 @@ fn messages(store: &Store, audit: &RunAudit, clock: &Clock) -> anyhow::Result<Me
             }
         })
         .collect();
-    Ok(Messages {
+    Messages {
         list,
         open_disagreements: audit
             .team
             .as_ref()
             .map_or(0, |team| team.open_disagreements),
-    })
+    }
 }
 
 #[derive(Serialize)]
@@ -321,7 +323,13 @@ struct Command {
     command: String,
 }
 
-fn commands(store: &Store, path: &Path, audit: &RunAudit, cancel: bool) -> Vec<Command> {
+fn commands(
+    path: &Path,
+    audit: &RunAudit,
+    cancel: bool,
+    action: Option<&str>,
+    next: Option<NextCommand>,
+) -> Vec<Command> {
     let number = audit.run.id.get();
     let mut commands = Vec::new();
     let mut add = |label, args: &str| {
@@ -335,13 +343,24 @@ fn commands(store: &Store, path: &Path, audit: &RunAudit, cancel: bool) -> Vec<C
         &format!("console show {number} --findings"),
     );
     add("Follow the run", &format!("console follow {number}"));
-    if let Some(args) = pages::decision_command(store, audit) {
+    if let Some(args) = action {
         let label = if audit.run.status == RunStatus::ReportReady {
             "Show the report"
         } else {
             "Approve"
         };
-        add(label, &args);
+        add(label, args);
+    }
+    if let Some(command) = next {
+        let label = match command {
+            NextCommand::ReleaseLimit(_) => Some("Release the limit"),
+            NextCommand::Resume(_) => Some("Resume the run"),
+            NextCommand::Questions(_) => Some("Show the questions"),
+            NextCommand::Findings(_) => None,
+        };
+        if let Some(label) = label {
+            add(label, &command.args());
+        }
     }
     if cancel {
         add("Cancel the run", &format!("run cancel {number}"));

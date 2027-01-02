@@ -2,7 +2,7 @@ use crate::console::{
     now as floor,
     work::{self, Stage},
 };
-use metaphor_factory::{estimate::rest::Remaining, overlap::Mode, run::RunStatus, spend};
+use metaphor_factory::{estimate::rest::Remaining, overlap::Mode};
 use serde::Deserialize;
 
 use super::{
@@ -65,13 +65,7 @@ struct Moving {
     command: String,
 }
 
-fn moving(
-    row: &floor::Moving,
-    history: &Remaining,
-    store: &Store,
-    path: &Path,
-    clock: &Clock,
-) -> anyhow::Result<Moving> {
+fn moving(row: &floor::Moving, history: &Remaining, path: &Path, clock: &Clock) -> Moving {
     let audit = &row.audit;
     let run = &audit.run;
     let stage = work::moving_stage(audit, row.baseline);
@@ -85,12 +79,12 @@ fn moving(
         steps::IMPLEMENT
     };
     let number = run.id.get();
-    let args = if run.status == RunStatus::Cancelling || !store.stage_record(run.id)?.can_cancel {
-        format!("console follow {number}")
-    } else {
+    let args = if row.can_cancel {
         format!("run cancel {number}")
+    } else {
+        format!("console follow {number}")
     };
-    Ok(Moving {
+    Moving {
         identity: Identity::new(run, row.project.as_ref()),
         stage: stage.words(),
         step,
@@ -100,7 +94,7 @@ fn moving(
         forecast: forecast(history, run),
         cost: Cost::run(audit),
         command: command(path, &args),
-    })
+    }
 }
 
 #[derive(Serialize)]
@@ -181,25 +175,17 @@ pub(super) fn overview(
     store: Option<&Store>,
     clock: &Clock,
 ) -> anyhow::Result<Overview> {
-    let floor = floor::collect(config, store)?;
-    let moving = if let Some(store) = store.filter(|_| !floor.moving.is_empty()) {
-        let history = Remaining::load(store);
+    let (floor, history, report) = floor::overview(config, store)?;
+    let moving = if let Some(history) = history {
         floor
             .moving
             .iter()
-            .map(|row| moving(row, &history, store, path, clock))
-            .collect::<anyhow::Result<List<_>>>()?
+            .map(|row| moving(row, &history, path, clock))
+            .collect()
     } else {
         List::empty()
     };
     let shared_work = store.map_or_else(List::empty, |_| shared(config, &floor));
-    let report = spend::report(
-        store,
-        None,
-        None,
-        &config.provider_limits,
-        &config.providers,
-    )?;
     let total = &report["total"];
     let attempts = u64::deserialize(&total["attempts"])?;
     let calls_without_cost = u64::deserialize(&total["without_cost"])?;
@@ -239,16 +225,12 @@ pub(super) fn overview(
         .held
         .iter()
         .map(|row| {
-            let action = if row.reason.code == "operator_paused" {
-                "queue resume"
-            } else {
-                "console show"
-            };
+            let fallback = format!("console show {}", row.run.id.get());
             Paused {
                 identity: Identity::new(&row.run, row.project.as_ref()),
                 reason: row.reason,
                 held_since: row.since.as_deref().and_then(|at| clock.time(at)),
-                command: command(path, &format!("{action} {}", row.run.id.get())),
+                command: command(path, row.action.as_deref().unwrap_or(&fallback)),
             }
         })
         .collect();

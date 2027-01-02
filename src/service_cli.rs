@@ -22,7 +22,7 @@ const POLL: Duration = Duration::from_millis(40);
 pub(super) enum Action {
     /// Start the service or get a new link to the running one.
     Start {
-        /// Defaults to 7420 for a new service.
+        /// Defaults to 7420 for a new service. Zero lets the system choose.
         #[arg(long)]
         port: Option<u16>,
     },
@@ -64,7 +64,7 @@ pub(super) fn run(
         }
         Action::Start { port } => start(state, path, port)?,
         Action::Status => {
-            if let Some(record) = discover(state)? {
+            if let Some(record) = discover(state, Instant::now())? {
                 let mut value = json!({"running":true,"port":record.port,"version":record.version,
                     "started_at":record.started_at});
                 restart(&mut value, &record, path);
@@ -74,7 +74,7 @@ pub(super) fn run(
             }
         }
         Action::Link => {
-            let record = discover(state)?.ok_or_else(|| {
+            let record = discover(state, Instant::now())?.ok_or_else(|| {
                 anyhow::anyhow!(
                     "Service is not running. Run {}.",
                     console::command(path, "service start")
@@ -122,8 +122,7 @@ fn link(state: &Path, record: &Record) -> Result<String> {
     ))
 }
 
-fn discover(state: &Path) -> Result<Option<Record>> {
-    let start = Instant::now();
+fn discover(state: &Path, start: Instant) -> Result<Option<Record>> {
     while service::running(state)? {
         if let Some(record) = Record::current(state)? {
             return Ok(Some(record));
@@ -138,7 +137,7 @@ fn discover(state: &Path) -> Result<Option<Record>> {
 }
 
 fn stop(state: &Path) -> Result<()> {
-    let Some(record) = discover(state)? else {
+    let Some(record) = discover(state, Instant::now())? else {
         return Ok(());
     };
     record.stop(state)?;
@@ -157,13 +156,13 @@ fn stop(state: &Path) -> Result<()> {
 }
 
 fn start(state: &Path, path: &Path, port: Option<u16>) -> Result<Value> {
-    let (record, already) = if let Some(record) = discover(state)? {
+    let (record, already) = if let Some(record) = discover(state, Instant::now())? {
         (record, true)
     } else {
         spawn(state, path, port.unwrap_or(PORT))?
     };
     ensure!(
-        !already || port.is_none_or(|p| p == record.port),
+        !already || port.is_none_or(|p| p == 0 || p == record.port),
         "Service already runs on port {}. Stop it before changing --port.",
         record.port
     );
@@ -208,7 +207,7 @@ fn ready(child: &mut Child, state: &Path, instance: &str) -> Result<(Record, boo
     loop {
         if let Some(status) = child.try_wait()? {
             if status.success()
-                && let Some(record) = Record::current(state)?
+                && let Some(record) = discover(state, start)?
             {
                 return Ok((record, true));
             }
@@ -252,4 +251,27 @@ fn instructions(system: System, path: &Path, state: &Path) -> Result<()> {
         "5. Keep the program path valid after upgrades. A second configuration needs another label, state folder and port."
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losing_child_waits_for_publication() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let lease = Lease::claim(state.path(), service::secret()?)?.unwrap();
+        let mut child = Command::new("true").spawn()?;
+        child.wait()?;
+        std::thread::scope(|scope| -> Result<()> {
+            let publish = scope.spawn(|| {
+                std::thread::sleep(POLL * 2);
+                lease.publish(PORT, format!("/console-{}", service::secret()?))
+            });
+            let (record, already) = ready(&mut child, state.path(), "loser")?;
+            assert!(already);
+            assert_eq!(record.instance, publish.join().unwrap()?.instance);
+            Ok(())
+        })
+    }
 }

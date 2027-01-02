@@ -6,10 +6,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use metaphor_factory::store::Store;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -26,7 +28,8 @@ impl Drop for Owned {
 
 struct Factory {
     root: tempfile::TempDir,
-    port: u16,
+    // Zero until the service reports the port that the system chose.
+    port: AtomicU16,
 }
 
 impl Drop for Factory {
@@ -60,8 +63,10 @@ impl Factory {
             root.path().join("factory.json"),
             r#"{"version":1,"state_dir":"state"}"#,
         )?;
-        let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-        Ok(Self { root, port })
+        Ok(Self {
+            root,
+            port: AtomicU16::new(0),
+        })
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -81,7 +86,15 @@ impl Factory {
     }
 
     fn start(&self) -> Result<Value> {
-        self.cli(&["service", "start", "--port", &self.port.to_string()])
+        let reply = self.cli(&[
+            "service",
+            "start",
+            "--port",
+            &self.port.load(Relaxed).to_string(),
+        ])?;
+        let port = u16::deserialize(&self.read("service.json")?["port"])?;
+        self.port.store(port, Relaxed);
+        Ok(reply)
     }
 
     fn console(&self) -> Result<Owned> {
@@ -105,7 +118,7 @@ impl Factory {
     }
 
     fn request(&self, method: &str, path: &str, cookie: &str) -> Result<String> {
-        let host = format!("127.0.0.1:{}", self.port);
+        let host = format!("127.0.0.1:{}", self.port.load(Relaxed));
         let mut stream = TcpStream::connect(&host)?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         write!(
@@ -121,8 +134,9 @@ impl Factory {
         let path = reply["link"]
             .as_str()
             .unwrap()
-            .strip_prefix(&format!("http://127.0.0.1:{}", self.port))
+            .strip_prefix("http://127.0.0.1:")
             .unwrap();
+        let path = &path[path.find('/').unwrap()..];
         let (prefix, token) = path.split_once("/app/?token=").unwrap();
         assert!(prefix.starts_with("/console-"));
         let response = self.request("GET", path, "")?;
@@ -167,7 +181,7 @@ fn starts_once_returns_through_pipes_and_exchanges_fresh_links() -> Result<()> {
     assert_eq!(factory.read("service.json")?, initial);
     assert_ne!(first["link"], second["link"]);
     let status = factory.service("status")?;
-    assert_eq!(status["port"], factory.port);
+    assert_eq!(status["port"], factory.port.load(Relaxed));
     assert_eq!(status["restart_needed"], false);
     assert!(status.get("link").is_none());
     assert!(
@@ -220,7 +234,9 @@ fn starts_once_returns_through_pipes_and_exchanges_fresh_links() -> Result<()> {
         .command(&["service", "start", "--port", "1"])
         .output()?;
     assert!(!other.status.success());
-    assert!(String::from_utf8_lossy(&other.stderr).contains(&factory.port.to_string()));
+    assert!(
+        String::from_utf8_lossy(&other.stderr).contains(&factory.port.load(Relaxed).to_string())
+    );
     for _ in 0..2 {
         assert_eq!(factory.service("stop")?, json!({"running":false}));
     }
@@ -238,7 +254,12 @@ fn crash_and_stale_files_cannot_control_another_instance() -> Result<()> {
     let factory = Factory::new()?;
     let mut child = Owned(
         factory
-            .command(&["service", "run", "--port", &factory.port.to_string()])
+            .command(&[
+                "service",
+                "run",
+                "--port",
+                &factory.port.load(Relaxed).to_string(),
+            ])
             .stdout(Stdio::null())
             .spawn()?,
     );
@@ -276,7 +297,12 @@ fn foreground_ends_cleanly_on_signals_and_never_prints_a_link() -> Result<()> {
     for signal in [Signal::SIGTERM, Signal::SIGINT] {
         let mut child = Owned(
             factory
-                .command(&["service", "run", "--port", &factory.port.to_string()])
+                .command(&[
+                    "service",
+                    "run",
+                    "--port",
+                    &factory.port.load(Relaxed).to_string(),
+                ])
                 .stdout(Stdio::piped())
                 .spawn()?,
         );
@@ -325,7 +351,7 @@ fn concurrent_sign_ins_consume_one_token() -> Result<()> {
     let path = reply["link"]
         .as_str()
         .unwrap()
-        .strip_prefix(&format!("http://127.0.0.1:{}", factory.port))
+        .strip_prefix(&format!("http://127.0.0.1:{}", factory.port.load(Relaxed)))
         .unwrap();
     let request = || factory.request("GET", path, "");
     let (first, second) = std::thread::scope(|scope| {
@@ -360,22 +386,30 @@ fn concurrent_starts_share_a_listener() -> Result<()> {
     let replies = [first?, second?];
     assert_ne!(replies[0]["already_running"], replies[1]["already_running"]);
     assert!(replies.iter().all(|v| v["running"] == true));
-    assert_eq!(factory.service("status")?["port"], factory.port);
+    assert_eq!(
+        factory.service("status")?["port"],
+        factory.port.load(Relaxed)
+    );
     Ok(())
 }
 
 #[test]
 fn busy_port_reports_recovery_and_releases_the_lease() -> Result<()> {
-    let mut factory = Factory::new()?;
+    let factory = Factory::new()?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    factory.port = listener.local_addr()?.port();
+    factory.port.store(listener.local_addr()?.port(), Relaxed);
     let busy = factory
-        .command(&["service", "start", "--port", &factory.port.to_string()])
+        .command(&[
+            "service",
+            "start",
+            "--port",
+            &factory.port.load(Relaxed).to_string(),
+        ])
         .output()?;
     assert!(!busy.status.success());
     let error = String::from_utf8_lossy(&busy.stderr);
     assert!(
-        error.contains("--port") && error.contains(&factory.port.to_string()),
+        error.contains("--port") && error.contains(&factory.port.load(Relaxed).to_string()),
         "{error}"
     );
     assert_eq!(factory.service("status")?["running"], false);

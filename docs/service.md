@@ -22,7 +22,8 @@ Remove the final `app/` to see the built-in pages without JavaScript. Both views
 the same session. An existing session stays valid until the service exits. The browser may discard
 the cookie sooner. Use `service link` to sign in again.
 
-The default port is 7420. If another program uses it, try `service start --port 7421`.
+The default port is 7420. If another program uses it, try `service start --port 7421`,
+or `--port 0` for any free port.
 A second start finds the existing process and issues a fresh link. An explicit different port
 requires stopping the service first. Startup waits up to ten seconds for the child to publish its
 address. Check `service.log` if startup fails.

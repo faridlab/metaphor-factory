@@ -114,22 +114,9 @@ impl Checks {
         clock: &Clock,
     ) -> anyhow::Result<Self> {
         let mut checks = Self::default();
-        for event in events {
+        crate::console::pages::visit_events(store, audit.run.id, events, |event| {
             checks.event(event, clock);
-        }
-        if events.len() == 64 {
-            let mut cursor = events[63].id;
-            loop {
-                let page = store.events_after(audit.run.id, cursor)?;
-                for event in &page {
-                    checks.event(event, clock);
-                }
-                if page.len() < 64 {
-                    break;
-                }
-                cursor = page[63].id;
-            }
-        }
+        })?;
         if !checks.recorded {
             for baseline in &audit.baseline {
                 checks.outcome(
@@ -236,7 +223,7 @@ impl Checks {
 }
 
 pub(super) fn list(
-    store: &Store,
+    planned: bool,
     audit: &RunAudit,
     checks: &Checks,
     clock: &Clock,
@@ -246,24 +233,13 @@ pub(super) fn list(
     let mut implement = Step::new(IMPLEMENT);
     let mut review = Step::new(REVIEW);
     let mut publish = Step::new(PUBLISH);
-    let mut planned = audit.technical_plan.is_some();
     for attempt in &audit.attempts {
         match kind(attempt).map(|k| k.code) {
-            Some("plan") => {
-                planned = true;
-                plan.attempt(attempt, clock);
-            }
+            Some("plan") => plan.attempt(attempt, clock),
             Some("implement") => implement.attempt(attempt, clock),
             Some("review") => review.attempt(attempt, clock),
             _ => {}
         }
-    }
-    if !planned {
-        planned = store.workflow_snapshot(audit).is_ok_and(|saved| {
-            saved.plan["steps"]
-                .as_array()
-                .is_some_and(|steps| steps.iter().any(|step| step["kind"] == "plan"))
-        });
     }
     publish.state = match audit.dit_publication {
         Some(PublicationStatus::Published) => DONE,

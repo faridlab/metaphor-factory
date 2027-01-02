@@ -5,10 +5,11 @@ use std::path::Path;
 use anyhow::Result;
 use metaphor_factory::{
     audit::{AttemptAudit, RunAudit},
-    estimate::gate_name,
+    estimate::{gate_name, rest::Remaining},
     overlap::Mode,
     queue::{Decision, QueueItem},
     run::{Run, RunId, RunStatus},
+    spend,
     store::Store,
 };
 use rusqlite::Connection;
@@ -29,6 +30,7 @@ pub(super) struct Moving {
     pub project: Option<(String, String)>,
     pub check: Option<(String, Option<String>)>,
     pub baseline: bool,
+    pub can_cancel: bool,
 }
 
 impl Moving {
@@ -51,6 +53,7 @@ pub(super) struct Stopped {
     pub run: Run,
     pub project: Option<(String, String)>,
     pub reason: Words,
+    pub action: Option<String>,
     pub since: Option<String>,
 }
 
@@ -112,6 +115,24 @@ pub(super) fn queue(
     Ok((status, items))
 }
 
+pub(super) fn overview(
+    config: &Config,
+    store: Option<&Store>,
+) -> Result<(Floor, Option<Remaining>, serde_json::Value)> {
+    let floor = collect(config, store)?;
+    let history = store
+        .filter(|_| !floor.moving.is_empty())
+        .map(Remaining::load);
+    let report = spend::report(
+        store,
+        None,
+        None,
+        &config.provider_limits,
+        &config.providers,
+    )?;
+    Ok((floor, history, report))
+}
+
 pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
     let decisions = data::decisions(config, store)?;
     let (status, items) = queue(config, store, decisions.len())?;
@@ -155,6 +176,7 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
         if pending && hold.is_none() {
             let reason = queue_reason(&status);
             floor.queued.push(Stopped {
+                action: None,
                 reason,
                 run: audit.run,
                 project: entry.project,
@@ -192,6 +214,9 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
             None
         };
         floor.held.push(Stopped {
+            action: store
+                .next_command(&audit)?
+                .map(metaphor_factory::stop_reason::NextCommand::args),
             reason,
             run: audit.run,
             project: entry.project,
@@ -241,6 +266,8 @@ fn moving_run(store: &Store, audit: RunAudit, project: Option<(String, String)>)
         None
     };
     Ok(Moving {
+        can_cancel: audit.cancel_requested_at.is_none()
+            && store.stage_record(audit.run.id)?.can_cancel,
         audit,
         project,
         baseline,

@@ -50,6 +50,22 @@ pub struct ReviewInput<'a> {
     pub reviewed_context: &'a [crate::context::InstructionSource],
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Verification<'a> {
+    Records,
+    Live(Option<&'a Settings>),
+}
+
+struct Reviewed<'a> {
+    attempt: i64,
+    revision: String,
+    policy: String,
+    checkout: String,
+    operator: &'a str,
+    criteria: crate::acceptance::Criteria,
+    bugfix: Option<String>,
+}
+
 pub(crate) struct Request<'a> {
     pub run: RunId,
     pub tested: Revision,
@@ -472,22 +488,41 @@ impl Store {
         Ok(operator)
     }
 
-    fn approve_current(
+    /// Check the recorded evidence for a local approval without a reading choice.
+    ///
+    /// # Errors
+    /// Returns the first recorded obstacle to approval.
+    pub fn check_approval(&self, run: RunId, tested: Revision) -> Result<(), ApprovalError> {
+        let request = Request {
+            run,
+            tested,
+            operator: "",
+            shared: None,
+            reading: None,
+        };
+        let review = self.reviewed(&request, Verification::Records)?;
+        self.record_reading(false, review.attempt, None, "")
+            .map(|_| ())
+    }
+
+    fn reviewed<'a>(
         &self,
-        request: &Request<'_>,
-        save: bool,
-        settings: Option<&Settings>,
-    ) -> Result<Approval, ApprovalError> {
+        request: &Request<'a>,
+        verification: Verification<'_>,
+    ) -> Result<Reviewed<'a>, ApprovalError> {
         let Request {
             run,
             ref tested,
             operator,
             shared,
-            reading,
+            ..
         } = *request;
         self.ensure_current(run)?;
         self.ensure_resources_released(run)?;
-        let operator = self.approval_operator(operator)?;
+        let operator = match verification {
+            Verification::Live(_) => self.approval_operator(operator)?,
+            Verification::Records => operator,
+        };
         let review: Option<(i64, String, String, String, u32)> = self.connection.query_row(
             "SELECT r.attempt_id, r.revision, r.policy, r.worktree, COALESCE(r.blocking_findings, r.findings) FROM reviews r
              WHERE r.run_id = ?1 AND r.attempt_id = (SELECT MAX(id) FROM attempts WHERE run_id = ?1)",
@@ -507,8 +542,40 @@ impl Store {
         if !self.completion_satisfied(run, &revision)? {
             return Err(ApprovalError::CompletionRequired);
         }
-        let criteria = self.verify_criteria(run, attempt, shared, settings)?;
-        let bugfix = self.approved_proof(run, attempt, tested, &policy)?;
+        let criteria = self.verify_criteria(run, attempt, shared, verification)?;
+        let bugfix = self.approved_proof(run, attempt, tested, &policy, verification)?;
+        Ok(Reviewed {
+            attempt,
+            revision,
+            policy,
+            checkout,
+            operator,
+            criteria,
+            bugfix,
+        })
+    }
+
+    fn approve_current(
+        &self,
+        request: &Request<'_>,
+        save: bool,
+        settings: Option<&Settings>,
+    ) -> Result<Approval, ApprovalError> {
+        let Request {
+            run,
+            ref tested,
+            reading,
+            ..
+        } = *request;
+        let Reviewed {
+            attempt,
+            revision,
+            policy,
+            checkout,
+            operator,
+            criteria,
+            bugfix,
+        } = self.reviewed(request, Verification::Live(settings))?;
         verify_checkout(Path::new(&checkout), &revision)?;
         let reason = self.record_reading(save, attempt, reading, operator)?;
         let mut accepted_findings = BTreeMap::new();

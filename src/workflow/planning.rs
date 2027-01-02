@@ -361,6 +361,54 @@ impl Store {
         Ok(())
     }
 
+    fn plan_for_decision(
+        &self,
+        run: RunId,
+        base: &Revision,
+        expected: &str,
+    ) -> Result<PlanAudit, ApprovalError> {
+        let plan = self
+            .technical_plan(run)?
+            .ok_or(ApprovalError::PlanMismatch)?;
+        if self.run(run)?.status != RunStatus::GateHeld
+            || self.cancel_requested(run)?
+            || plan.decision != "pending"
+            || plan.base != base.as_str()
+            || plan.digest != expected
+            || digest(plan.document.as_bytes()) != expected
+        {
+            return Err(ApprovalError::PlanMismatch);
+        }
+        Ok(plan)
+    }
+
+    /// Check the stored prerequisites for approving a pending plan.
+    ///
+    /// # Errors
+    /// Refuses stale plans and missing checkout records.
+    pub fn check_plan_approval(
+        &self,
+        run: RunId,
+        base: &Revision,
+        expected: &str,
+    ) -> Result<(), ApprovalError> {
+        self.ensure_current(run)?;
+        self.ensure_resources_released(run)?;
+        let plan = self.plan_for_decision(run, base, expected)?;
+        serde_json::from_str::<serde_json::Value>(&plan.document)?;
+        let ready: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts a JOIN run_retention r USING(run_id)
+             WHERE a.run_id=?1 AND a.id=?2 AND a.role='plan' AND a.status='completed'
+             AND r.worktree IS NOT NULL AND a.id=(SELECT MAX(id) FROM attempts WHERE run_id=?1))",
+            params![run.get(), plan.attempt],
+            |row| row.get(0),
+        )?;
+        if !ready {
+            return Err(ApprovalError::PlanMismatch);
+        }
+        Ok(())
+    }
+
     /// Decide the pending technical plan. Approval permits a fresh dispatch only.
     ///
     /// # Errors
@@ -384,18 +432,7 @@ impl Store {
         {
             return Err(StoreError::Resources(run.get(), "worker cleanup pending".into()).into());
         }
-        let plan = self
-            .technical_plan(run)?
-            .ok_or(ApprovalError::PlanMismatch)?;
-        if self.run(run)?.status != RunStatus::GateHeld
-            || self.cancel_requested(run)?
-            || plan.decision != "pending"
-            || plan.base != base.as_str()
-            || plan.digest != expected
-            || digest(plan.document.as_bytes()) != expected
-        {
-            return Err(ApprovalError::PlanMismatch);
-        }
+        let plan = self.plan_for_decision(run, base, expected)?;
         if approve {
             let checkout: String = tx.query_row(
                 "SELECT worktree FROM run_retention WHERE run_id=?1",

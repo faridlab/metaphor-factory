@@ -251,6 +251,61 @@ fn scrub_clock(value: &mut Value) {
     }
 }
 
+fn execute_copy(root: &Path, args: &str) -> Result<()> {
+    let copy = tempfile::tempdir()?;
+    let state = copy.path().join("state");
+    fs::create_dir(&state)?;
+    fs::copy(root.join("factory.json"), copy.path().join("factory.json"))?;
+    let db = state.join("factory.sqlite3");
+    fs::copy(root.join("state/factory.sqlite3"), &db)?;
+    let store = Store::open_for_read(&db)?;
+    let _worker = args
+        .strip_prefix("run cancel ")
+        .map(|id| -> Result<_> { Ok(store.lock_workflow(id.parse()?)?) })
+        .transpose()?;
+    // The limit command asks for a terminal. Use only the disposable database.
+    let output = Command::new("python3")
+        .current_dir(copy.path())
+        .args([
+            "-c",
+            r"
+import os, pty, shlex, subprocess, sys
+args = shlex.split(sys.argv[2].replace('$OPERATOR','owner'))
+cmd = [sys.argv[1], '--config', 'factory.json', *args]
+if args[:2] == ['run', 'release-limit']:
+    for key in ('CODEX_THREAD_ID','CODEX_SANDBOX','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CI'):
+        os.environ.pop(key,None)
+    master, slave = pty.openpty()
+    os.write(master, (args[2]+'\n').encode())
+    subprocess.run(cmd,stdin=slave,stderr=slave,check=True,timeout=10)
+elif args[:2] == ['console','approve']:
+    proof = args[args.index('--plan' if '--plan' in args else '--revision')+1]
+    result = subprocess.run(cmd,input=proof+'\n',stderr=subprocess.PIPE,text=True,timeout=10)
+    assert result.returncode == 0 or 'could not run Git' in result.stderr, result.stderr
+elif args[:2] == ['console','follow']:
+    with subprocess.Popen(cmd,stdout=subprocess.PIPE) as child:
+        try:
+            import select
+            assert select.select([child.stdout],[],[],10)[0]
+            assert ('Run '+args[2]+' ').encode() in child.stdout.readline()
+        finally:
+            child.kill()
+else:
+    subprocess.run(cmd,check=True,timeout=10)
+",
+            BIN,
+            args,
+        ])
+        .env("USER", "owner")
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{args} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
 fn commands(root: &Path, value: &Value) -> Result<()> {
     match value {
         Value::Array(rows) => {
@@ -267,17 +322,14 @@ fn commands(root: &Path, value: &Value) -> Result<()> {
                         metaphor_factory::commands::quote(path.to_str().unwrap())
                     );
                     let args = item.as_str().unwrap().strip_prefix(&prefix).unwrap();
-                    let output = Command::new(BIN)
-                        .arg("--config")
-                        .arg(path)
-                        .args(args.split_whitespace())
-                        .arg("--help")
-                        .output()?;
-                    ensure!(
-                        output.status.success(),
-                        "{args} {}",
-                        String::from_utf8_lossy(&output.stderr)
+                    assert!(
+                        !args.contains(['<', '>'])
+                            && !args.contains("REV")
+                            && !args.contains("--confirmed-stopped"),
+                        "{args}"
                     );
+                    assert!(!args.replace("\"$OPERATOR\"", "").contains('$'));
+                    execute_copy(root, args)?;
                 } else {
                     commands(root, item)?;
                 }
@@ -738,6 +790,19 @@ fn cancel_needs_a_live_lease_and_closes_with_the_run() -> Result<()> {
             .contains("run cancel 2")
     );
     commands(&root, &active)?;
+    db.execute_batch("UPDATE run_controls SET requested_at=CURRENT_TIMESTAMP WHERE run_id=2")?;
+    assert!(
+        !run()?["data"]["commands"]
+            .to_string()
+            .contains("run cancel")
+    );
+    assert!(
+        current_command()?
+            .as_str()
+            .unwrap()
+            .ends_with("console follow 2")
+    );
+    db.execute_batch("UPDATE run_controls SET requested_at=NULL WHERE run_id=2")?;
     db.execute_batch(
         "UPDATE run_controls SET closed=1 WHERE run_id=2;
         UPDATE attempts SET status='cancelled',finished_at=CURRENT_TIMESTAMP WHERE id=6;
@@ -979,5 +1044,199 @@ fn a_first_step_is_compared_as_in_run_show() -> Result<()> {
     assert_eq!(run["remaining"]["runs_compared"], left["runs"]);
     assert_eq!(run["remaining"]["low_seconds"], left["low"]);
     assert_eq!(run["remaining"]["high_seconds"], left["high"]);
+    Ok(())
+}
+
+#[test]
+fn approval_requires_current_recorded_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    let run = || terminal(&root, &["run", "1"], true);
+    db.execute_batch("UPDATE reviews SET blocking_findings=2 WHERE run_id=1")?;
+    let blocked = run()?;
+    assert!(
+        !blocked["data"]["commands"]
+            .to_string()
+            .contains("console approve")
+    );
+    let reason = blocked["data"]["evidence"]["items"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(
+        reason,
+        &json!({"kind":"approval","passed":false,"recorded_at":null,
+        "sentence":"1 unresolved finding prevents approval."})
+    );
+    db.execute_batch("UPDATE reviews SET blocking_findings=1 WHERE run_id=1")?;
+    let accepted = run()?;
+    assert!(
+        accepted["data"]["commands"]
+            .to_string()
+            .contains("console approve")
+    );
+    commands(&root, &accepted)?;
+    for (obstacle, clear) in [
+        (
+            "INSERT INTO gate_resources(name,run_id) VALUES('test',1)",
+            "DELETE FROM gate_resources",
+        ),
+        (
+            "INSERT INTO run_coordination(run_id,completion_required) VALUES(1,1)",
+            "DELETE FROM run_coordination",
+        ),
+        (
+            "INSERT INTO run_coordination(run_id,predecessor) VALUES(2,1)",
+            "DELETE FROM run_coordination",
+        ),
+        (
+            r#"INSERT INTO run_acceptance(run_id,source,criteria) VALUES(1,'{"Registered":"demo"}','{}')"#,
+            "DELETE FROM run_acceptance",
+        ),
+        (
+            r#"INSERT INTO run_checkpoints(run_id,actor,inputs) VALUES(1,'test','{"workflow definition":{"steps":[{"kind":"prove"}]}}')"#,
+            "DELETE FROM run_checkpoints",
+        ),
+    ] {
+        db.execute_batch(obstacle)?;
+        assert!(
+            !run()?["data"]["commands"]
+                .to_string()
+                .contains("console approve"),
+            "{obstacle}"
+        );
+        db.execute_batch(clear)?;
+    }
+    db.execute_batch(
+        "INSERT INTO attempts(id,run_id,status,role) VALUES(7,1,'completed','implement')",
+    )?;
+    assert!(
+        !run()?["data"]["commands"]
+            .to_string()
+            .contains("console approve")
+    );
+    Ok(())
+}
+
+#[test]
+fn held_commands_follow_the_current_pause_limit_and_cancel_state() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    db.execute_batch(
+        "INSERT INTO queue_entries(run_id,issue_id,request,dispatched) VALUES(5,'held','{}',1);
+        INSERT INTO limit_holds(run_id,reason) VALUES(5,'budget');",
+    )?;
+    let check = |expected: &str| -> Result<()> {
+        let now = terminal(&root, &["now"], true)?;
+        let held = now["data"]["held"]["items"].as_array().unwrap();
+        let card = held.iter().find(|row| row["run_id"] == 5).unwrap();
+        assert!(
+            card["command"].as_str().unwrap().ends_with(expected),
+            "{card}"
+        );
+        commands(&root, card)?;
+        let run = terminal(&root, &["run", "5"], true)?;
+        let list = run["data"]["commands"].to_string();
+        assert_eq!(
+            list.contains("release-limit"),
+            expected.contains("release-limit")
+        );
+        assert_eq!(
+            list.contains("queue resume"),
+            expected.contains("queue resume")
+        );
+        commands(&root, &run)
+    };
+    check("run release-limit 5")?;
+    db.execute_batch("UPDATE queue_entries SET hold_reason='operator_paused' WHERE run_id=5")?;
+    check("run release-limit 5")?;
+    db.execute_batch(
+        "UPDATE queue_entries SET hold_reason=NULL WHERE run_id=5;
+        INSERT INTO limit_waits(run_id,provider,reason) VALUES(5,'sample','budget')",
+    )?;
+    check("console show 5")?;
+    db.execute_batch("UPDATE queue_entries SET hold_reason='operator_paused' WHERE run_id=5")?;
+    check("queue resume 5")?;
+    db.execute_batch(
+        "UPDATE queue_entries SET hold_reason=NULL WHERE run_id=5;
+        DELETE FROM limit_waits;
+        INSERT INTO run_controls(run_id,requested_at) VALUES(5,CURRENT_TIMESTAMP)",
+    )?;
+    check("console show 5")?;
+    let paused = terminal(&root, &["run", "6"], true)?;
+    assert!(
+        paused["data"]["commands"]
+            .to_string()
+            .contains("queue resume 6")
+    );
+    commands(&root, &paused)?;
+    Ok(())
+}
+
+#[test]
+fn report_command_requires_a_readable_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    db.execute_batch("INSERT INTO runs VALUES(9,'demo',19,'report_ready')")?;
+    let run = || terminal(&root, &["run", "9"], true);
+    assert!(
+        !run()?["data"]["commands"]
+            .to_string()
+            .contains("report show")
+    );
+    db.execute_batch(
+        r#"INSERT INTO local_reports(run_id,source,document) VALUES(9,'{}','{"kind":"product"}')"#,
+    )?;
+    let ready = run()?;
+    assert!(
+        ready["data"]["commands"]
+            .to_string()
+            .contains("run report show 9")
+    );
+    commands(&root, &ready)
+}
+
+#[test]
+fn questions_and_plan_commands_use_the_recorded_state() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    db.execute_batch(
+        "INSERT INTO runs VALUES(9,'demo',19,'needs_input');
+         INSERT INTO attempts(id,run_id,status,role) VALUES(7,5,'completed','plan');
+         UPDATE run_retention SET worktree='missing-checkout' WHERE run_id=5;",
+    )?;
+    let questions = terminal(&root, &["run", "9"], true)?;
+    assert!(
+        questions["data"]["commands"]
+            .to_string()
+            .contains("run questions 9")
+    );
+    commands(&root, &questions)?;
+    let mut digest = String::new();
+    for byte in Sha256::digest(b"{}") {
+        use std::fmt::Write as _;
+        write!(digest, "{byte:02x}")?;
+    }
+    db.execute(
+        "INSERT INTO technical_plans(run_id,attempt_id,base,policy,context_hash,document,digest,decision)
+           VALUES(5,7,?1,'policy','context','{}',?2,'pending')",
+        ["b".repeat(40),digest],
+    )?;
+    let plan = terminal(&root, &["run", "5"], true)?;
+    assert!(plan["data"]["commands"].to_string().contains(" --plan "));
+    commands(&root, &plan)?;
+    db.execute_batch("UPDATE technical_plans SET document='[]'")?;
+    let changed = terminal(&root, &["run", "5"], true)?;
+    assert!(
+        !changed["data"]["commands"]
+            .to_string()
+            .contains("console approve")
+    );
     Ok(())
 }

@@ -4,10 +4,13 @@ use std::path::Path;
 use anyhow::Result;
 use metaphor_factory::{
     agent,
-    audit::{AuditEvent, Cost, RunAudit, RunEntry, TokenUsage},
+    approval::ApprovalError,
+    audit::{AuditEvent, Cost, RunAudit, RunEntry, StageRecord, TokenUsage},
+    estimate::rest::Remaining,
     handoff::Revision,
     limits::Limits,
     provider::{Adapter, Role},
+    queue::Decision,
     run::{RunId, RunStatus},
     store::{Store, StoreError},
     workflow::definition,
@@ -571,6 +574,90 @@ pub(super) fn collect(config: &Config, store: &Store, id: RunId, after: i64) -> 
     })
 }
 
+pub(super) fn visit_events(
+    store: &Store,
+    id: RunId,
+    first: &[AuditEvent],
+    mut visit: impl FnMut(&AuditEvent),
+) -> Result<()> {
+    for event in first {
+        visit(event);
+    }
+    if first.len() == 64 {
+        let mut cursor = first[63].id;
+        loop {
+            let page = store.events_after(id, cursor)?;
+            for event in &page {
+                visit(event);
+            }
+            if page.len() < 64 {
+                break;
+            }
+            cursor = page[63].id;
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct RunContext {
+    pub planned: bool,
+    pub entry: RunEntry,
+    pub record: StageRecord,
+    pub place: work::Place,
+    pub waiting: Option<Decision>,
+    pub messages: Vec<serde_json::Value>,
+    pub history: Remaining,
+    pub action: Result<Option<String>, String>,
+    pub next: Option<metaphor_factory::stop_reason::NextCommand>,
+}
+
+pub(super) fn run_context(config: &Config, store: &Store, audit: &RunAudit) -> Result<RunContext> {
+    let id = audit.run.id;
+    // Run pages start just below an exclusive ID. At the maximum ID
+    // the first entry is already the one we want.
+    let before = id
+        .get()
+        .checked_add(1)
+        .and_then(|n| n.to_string().parse().ok());
+    let entry = store
+        .run_page(before, Some(1))?
+        .into_iter()
+        .find(|r| r.id.get() == id.get())
+        .ok_or(StoreError::NotFound(id.get()))?;
+    let record = store.stage_record(id)?;
+    let closed = work::closed(audit.run.status, &record);
+    let waiting = data::decisions(config, Some(store))?
+        .into_iter()
+        .find(|d| !closed && d.item.run.id.get() == id.get());
+    let place = work::place(store, audit, &entry, &record, waiting.as_ref())?;
+    let next = if closed {
+        None
+    } else {
+        store.next_command(audit)?
+    };
+    let planned = audit.technical_plan.is_some()
+        || audit
+            .attempts
+            .iter()
+            .any(|attempt| attempt.role.as_deref() == Some("plan"))
+        || store.workflow_snapshot(audit).is_ok_and(|saved| {
+            saved.plan["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().any(|step| step["kind"] == "plan"))
+        });
+    Ok(RunContext {
+        planned,
+        entry,
+        record,
+        place,
+        waiting,
+        next,
+        messages: store.messages(id)?,
+        history: Remaining::load(store),
+        action: decision_command(store, audit),
+    })
+}
+
 fn detail(
     h: &mut Html,
     config: &Config,
@@ -720,7 +807,7 @@ fn local_commands(h: &mut Html, config: &Config, path: &Path, store: &Store, aud
     ));
     h.command(format_args!("dit -W {} ui", task.tracker()));
 
-    if let Some(args) = decision_command(store, audit) {
+    if let Ok(Some(args)) = decision_command(store, audit) {
         if audit.run.status == RunStatus::ReportReady {
             h.heading("Local report ready");
         } else {
@@ -731,38 +818,82 @@ fn local_commands(h: &mut Html, config: &Config, path: &Path, store: &Store, aud
     }
 }
 
-pub(super) fn decision_command(store: &Store, audit: &RunAudit) -> Option<String> {
+fn refusal(error: &ApprovalError) -> String {
+    match error {
+        ApprovalError::Unresolved(1) => "1 unresolved finding prevents approval.",
+        ApprovalError::Unresolved(n) => {
+            return format!("{n} unresolved findings prevent approval.");
+        }
+        ApprovalError::Store(StoreError::Superseded(_)) => "A newer run replaced this one.",
+        ApprovalError::Store(StoreError::Resources(..)) => "Run resources still need cleanup.",
+        ApprovalError::CompletionRequired => {
+            "The tested revision needs a passing completion check."
+        }
+        ApprovalError::MissingReview => "The latest attempt has no final review.",
+        ApprovalError::ReadingRequired(_) => {
+            "The owner must choose how to handle the reading questions."
+        }
+        ApprovalError::PlanMismatch => {
+            "The pending plan does not match the latest completed attempt."
+        }
+        ApprovalError::Tracker(_) => "The review lacks current acceptance criteria.",
+        ApprovalError::Unproven => "The recorded regression proof is missing or inconsistent.",
+        _ => "The recorded evidence does not establish that this run can be approved.",
+    }
+    .into()
+}
+
+fn decision_command(store: &Store, audit: &RunAudit) -> Result<Option<String>, String> {
     let id = audit.run.id;
     let number = id.get();
-    if audit.run.status == RunStatus::ReportReady {
-        return Some(format!("run report show {number}"));
-    }
-    // Validate the revision and plan digest before putting them in a command.
-    let target = match audit.run.status {
-        RunStatus::GateHeld => audit
-            .technical_plan
-            .as_ref()
-            .filter(|plan| {
-                plan.decision == "pending"
-                    && plan.digest.len() == 64
-                    && plan.digest.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-            .map(|plan| (&plan.base, format!(" --plan {}", plan.digest))),
-        RunStatus::AwaitingApproval if matches!(queue_cli::is_shared(store, id), Ok(false)) => {
-            audit
-                .review
-                .as_ref()
-                .filter(|review| review.blocking_findings == 0)
-                .map(|review| (&review.revision, String::new()))
+    let (base, plan) = match audit.run.status {
+        RunStatus::ReportReady => {
+            return Ok(store
+                .local_report(id)
+                .ok()
+                .map(|_| format!("run report show {number}")));
         }
-        _ => None,
+        RunStatus::GateHeld => {
+            let Some(plan) = audit
+                .technical_plan
+                .as_ref()
+                .filter(|plan| plan.decision == "pending")
+            else {
+                return Ok(None);
+            };
+            (&plan.base, Some(&plan.digest))
+        }
+        RunStatus::AwaitingApproval => {
+            if !matches!(queue_cli::is_shared(store, id), Ok(false)) {
+                return Err("Local approval requires a verified, unshared run.".into());
+            }
+            (
+                &audit
+                    .review
+                    .as_ref()
+                    .ok_or("The run lacks a recorded review.")?
+                    .revision,
+                None,
+            )
+        }
+        _ => return Ok(None),
     };
-    let (base, extra) = target?;
-    let revision = Revision::try_from(base.clone()).ok()?;
-    Some(format!(
-        "console approve {number} --revision {}{extra} --operator \"$OPERATOR\"",
-        revision.as_str()
-    ))
+    let revision =
+        Revision::try_from(base.clone()).map_err(|_| "The recorded revision is invalid.")?;
+    let extra = if let Some(digest) = plan {
+        store
+            .check_plan_approval(id, &revision, digest)
+            .map_err(|e| refusal(&e))?;
+        format!(" --plan {digest}")
+    } else {
+        store
+            .check_approval(id, revision)
+            .map_err(|e| refusal(&e))?;
+        String::new()
+    };
+    Ok(Some(format!(
+        "console approve {number} --revision {base}{extra} --operator \"$OPERATOR\""
+    )))
 }
 
 fn amount<T: ToString>(value: Option<T>) -> String {
