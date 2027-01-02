@@ -1,6 +1,6 @@
 # 0004 · Serve the operator console from the Factory binary
 
-Accepted on 2027-01-01.
+Replaced by [0006](0006-local-service.md) on 2027-01-02.
 
 ## Decision
 

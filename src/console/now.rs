@@ -56,6 +56,7 @@ pub(super) struct Stopped {
 
 #[derive(Default)]
 pub(super) struct Floor {
+    queue_stopped: bool,
     pub moving: Vec<Moving>,
     pub queued: Vec<Stopped>,
     pub held: Vec<Stopped>,
@@ -66,11 +67,16 @@ pub(super) struct Floor {
 impl Floor {
     pub fn sentence(&self) -> String {
         format!(
-            "Moving now: {} · Waiting on you: {} · Queued: {} · Held: {}",
+            "Moving now: {} · Waiting on you: {} · Queued: {} · Held: {}{}",
             self.moving.len(),
             self.decisions.len(),
             self.queued.len(),
-            self.held.len()
+            self.held.len(),
+            if self.queue_stopped {
+                " · Queue stopped"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -107,15 +113,18 @@ pub(super) fn queue(
 }
 
 pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
-    let Some(store) = store else {
-        return Ok(Floor::default());
+    let decisions = data::decisions(config, store)?;
+    let (status, items) = queue(config, store, decisions.len())?;
+    let mut floor = Floor {
+        queue_stopped: status.stopped,
+        ..Floor::default()
     };
-    let decisions = data::decisions(config, Some(store))?;
-    let (status, items) = queue(config, Some(store), decisions.len())?;
+    let Some(store) = store else {
+        return Ok(floor);
+    };
     let queued: BTreeMap<i64, &QueueItem> =
         items.iter().map(|item| (item.run.id.get(), item)).collect();
     let waiting: BTreeSet<i64> = decisions.iter().map(|d| d.item.run.id.get()).collect();
-    let mut floor = Floor::default();
     for entry in store.run_page(None, None)? {
         let id = entry.id.get();
         let item = queued.get(&id).copied();

@@ -480,13 +480,20 @@ Run approval on the machine that has the tested worktree and use `--complete-iss
 
 For a Codex successor that checks DIT between interactive sessions, see the [local continuation schedule](docs/continuation.md).
 
+## Local service
+
+Run `metaphor-factory service start` and open the private one-use link within ten minutes.
+The [read-only service](docs/service.md) stays on loopback after the terminal closes.
+Use `service status`, `service link` or `service stop` with the same configuration.
+`service file` prints an optional user start file for launchd or systemd.
+
 ## Local operator console
 
 Use [private app previews](docs/previews.md) to open a reviewed change on loopback before approval.
 
 Run `metaphor-factory console serve` and open the printed URL on the same machine. Keep that one-use URL private.
 The browser receives a session cookie and redirects to the dashboard. Use Refresh to read new evidence. The
-[web console](docs/decisions/0004-local-console.md) shows owner decisions first, then running, blocked and recent
+[web console](docs/decisions/0006-local-service.md) shows owner decisions first, then running, blocked and recent
 work. Run details show recorded events, gate baselines, review findings and reported usage. Copy the displayed
 commands into a terminal in the original working directory to inspect local evidence or open other tools.
 

@@ -26,6 +26,8 @@ mod pages;
 pub(crate) mod progress;
 mod status;
 mod web;
+pub(crate) use data::text::command;
+pub(crate) use web::serve_service;
 mod work;
 
 #[derive(Subcommand)]

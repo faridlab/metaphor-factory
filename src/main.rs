@@ -47,6 +47,8 @@ mod remaining_cli;
 #[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
+mod service_cli;
+#[cfg(unix)]
 mod spend_cli;
 #[cfg(unix)]
 mod watch_cli;
@@ -231,6 +233,12 @@ enum Command {
     Console {
         #[command(subcommand)]
         view: Option<console::View>,
+    },
+    /// Manage the read-only local console service.
+    #[cfg(unix)]
+    Service {
+        #[command(subcommand)]
+        action: service_cli::Action,
     },
     /// Inspect committed code health and local trends.
     #[cfg(unix)]
@@ -668,6 +676,8 @@ fn dispatch(
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
         Command::Console { view } => console::run(view, config(), stdout),
+        #[cfg(unix)]
+        Command::Service { action } => service_cli::run(&action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Faults(args) => args.run(&config()?, stdout),
         #[cfg(unix)]

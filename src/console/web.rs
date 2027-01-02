@@ -12,7 +12,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use metaphor_factory::safety;
+pub(super) use metaphor_factory::service::secret;
+use metaphor_factory::{
+    safety,
+    service::{Lease, matches_secret},
+};
 
 use super::{
     Config, api, app,
@@ -42,24 +46,46 @@ struct Session<'a> {
     host: String,
     prefix: String,
     cookie: String,
-    mode: Foreground,
+    mode: Mode<'a>,
     readers: Readers,
-}
-
-struct Foreground {
     stop: Arc<AtomicBool>,
-    token: String,
     exchanged: AtomicBool,
 }
 
-impl Foreground {
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Foreground(&'a str),
+    Service(&'a Lease),
+}
+
+impl Mode<'_> {
+    fn token_prefix(self) -> &'static str {
+        match self {
+            Self::Foreground(_) => "/?token=",
+            Self::Service(_) => "/app/?token=",
+        }
+    }
+}
+
+impl Session<'_> {
     fn sign_in(&self, token: &str) -> Option<&'static str> {
-        (matches_secret(&self.token, token) && !self.exchanged.swap(true, Ordering::Relaxed))
-            .then_some("/")
+        match self.mode {
+            Mode::Foreground(expected) => (matches_secret(expected, token)
+                && !self.exchanged.swap(true, Ordering::Relaxed))
+            .then_some("/"),
+            Mode::Service(lease) => {
+                if !lease.exchange(token).ok()? {
+                    return None;
+                }
+                self.exchanged.store(true, Ordering::Relaxed);
+                Some("/app/")
+            }
+        }
     }
 
     fn ended(&self) -> bool {
-        self.stop.load(Ordering::Relaxed) || safety::check().is_err()
+        self.stop.load(Ordering::Relaxed)
+            || (matches!(self.mode, Mode::Foreground(_)) && safety::check().is_err())
     }
 }
 
@@ -100,29 +126,6 @@ impl Drop for Permit<'_> {
     }
 }
 
-pub(super) fn secret() -> anyhow::Result<String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-    let mut hex = String::with_capacity(64);
-    for byte in bytes {
-        write!(hex, "{byte:02x}")?;
-    }
-    Ok(hex)
-}
-
-// The length is public. Examine every byte and keep the optimizer from
-// replacing the reduction with an early-exit string comparison.
-fn matches_secret(expected: &str, value: &str) -> bool {
-    if expected.len() != value.len() {
-        return false;
-    }
-    let mut difference = 0;
-    for (left, right) in expected.bytes().zip(value.bytes()) {
-        difference |= std::hint::black_box(left ^ right);
-    }
-    difference == 0
-}
-
 pub(super) fn serve(
     config: &Config,
     path: &Path,
@@ -131,8 +134,42 @@ pub(super) fn serve(
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     safety::check()?;
+    start(
+        config,
+        path,
+        port,
+        inspection,
+        Mode::Foreground(&secret()?),
+        out,
+    )
+}
+
+pub(crate) fn serve_service(
+    config: &Config,
+    path: &Path,
+    port: u16,
+    lease: &Lease,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let inspection = Inspection::load(config, None, None)?;
+    start(config, path, port, &inspection, Mode::Service(lease), out)
+}
+
+fn start(
+    config: &Config,
+    path: &Path,
+    port: u16,
+    inspection: &Inspection,
+    mode: Mode<'_>,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     let stop = crate::execution::cancellation(false)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Cannot listen on port {port}. Choose another --port. {error}"),
+        )
+    })?;
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let session = Session {
@@ -143,19 +180,22 @@ pub(super) fn serve(
         // Cookies ignore ports. Give this instance its own path so ordinary
         // requests to other loopback services do not carry the cookie.
         prefix: format!("/console-{}", secret()?),
-        mode: Foreground {
-            stop,
-            token: secret()?,
-            exchanged: AtomicBool::new(false),
-        },
+        mode,
+        stop,
+        exchanged: AtomicBool::new(false),
         cookie: format!("factory_session={}", secret()?),
         readers: Readers::default(),
     };
-    writeln!(
-        out,
-        "http://{addr}{}/?token={}",
-        session.prefix, session.mode.token
-    )?;
+    match mode {
+        Mode::Foreground(token) => writeln!(out, "http://{addr}{}/?token={token}", session.prefix)?,
+        Mode::Service(lease) => {
+            let record = lease.publish(addr.port(), session.prefix.clone())?;
+            crate::write_json(
+                &mut *out,
+                &serde_json::json!({"running":true,"port":record.port,"version":record.version}),
+            )?;
+        }
+    }
     out.flush()?;
     listen(&listener, &session)
 }
@@ -172,7 +212,8 @@ fn listen(listener: &TcpListener, session: &Session<'_>) -> anyhow::Result<()> {
     thread::scope(|scope| -> anyhow::Result<()> {
         let mut workers: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::with_capacity(CONNECTIONS);
         let mut pending = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
-        while !session.mode.ended() {
+        while !session.ended() && !matches!(session.mode, Mode::Service(lease) if lease.stopping())
+        {
             for worker in workers.extract_if(.., |worker| worker.is_finished()) {
                 let _ = worker.join();
             }
@@ -202,7 +243,7 @@ fn listen(listener: &TcpListener, session: &Session<'_>) -> anyhow::Result<()> {
             // A full file or thread table can leave the listener readable.
             thread::sleep(Duration::from_millis(u64::from(POLL_MS)));
         }
-        session.mode.stop.store(true, Ordering::Relaxed);
+        session.stop.store(true, Ordering::Relaxed);
         for worker in workers {
             let _ = worker.join();
         }
@@ -304,14 +345,14 @@ impl Session<'_> {
             return Err(DENIED);
         }
         let target = target.strip_prefix(&self.prefix).ok_or(DENIED)?;
-        if target.starts_with("/?token=") {
+        if target.starts_with(self.mode.token_prefix()) {
             return if method == "GET" {
                 Ok(target)
             } else {
                 Err(DENIED)
             };
         }
-        if !authenticated || !self.mode.exchanged.load(Ordering::Relaxed) {
+        if !authenticated || !self.exchanged.load(Ordering::Relaxed) {
             return Err(DENIED);
         }
         let path = target
@@ -332,8 +373,8 @@ impl Session<'_> {
                 "The configured state folder changed. Restart the console with the intended configuration.",
             ));
         }
-        if let Some(token) = target.strip_prefix("/?token=") {
-            let landing = self.mode.sign_in(token).ok_or(SIGNED_OUT)?;
+        if let Some(token) = target.strip_prefix(self.mode.token_prefix()) {
+            let landing = self.sign_in(token).ok_or(SIGNED_OUT)?;
             let mut response = Response::redirect(&format!("{}{landing}", self.prefix));
             let _ = write!(
                 response.extra,
@@ -374,13 +415,18 @@ impl Session<'_> {
         });
         let response = match result {
             Ok(Ok(response)) => response,
-            Ok(Err((status, problem))) => Response::error(api, status, problem),
+            Ok(Err((status, mut problem))) => {
+                if matches!(self.mode, Mode::Service(_)) && problem.code == "newer_records" {
+                    problem.message = "Upgrade the Factory, then run metaphor-factory service stop and metaphor-factory service start with the same configuration.";
+                }
+                Response::error(api, status, problem)
+            }
             Err(_) => Response::error(api, "500 Internal Server Error", Problem::UNAVAILABLE),
         };
-        if self.mode.ended() {
+        if self.ended() {
             return Ok(());
         }
-        response.send(&mut socket, &self.mode, !bytes.starts_with(b"HEAD "))
+        response.send(&mut socket, self, !bytes.starts_with(b"HEAD "))
     }
 }
 
@@ -462,7 +508,7 @@ impl Response {
         response
     }
 
-    fn send(&self, socket: &mut TcpStream, mode: &Foreground, body: bool) -> io::Result<()> {
+    fn send(&self, socket: &mut TcpStream, session: &Session<'_>, body: bool) -> io::Result<()> {
         let header = format!(
             "HTTP/1.1 {}\r\n{}Connection: close\r\n\
             Content-Type: {}\r\nContent-Length: {}\r\n\
@@ -480,7 +526,7 @@ impl Response {
             header.as_bytes(),
             if body { self.body.as_ref() } else { &[] },
         ] {
-            while !remaining.is_empty() && !mode.ended() {
+            while !remaining.is_empty() && !session.ended() {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     return Ok(());

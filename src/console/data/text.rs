@@ -2,7 +2,7 @@ use metaphor_factory::commands::{console_text, quote};
 use rusqlite::Connection;
 use std::path::Path;
 
-pub(in crate::console) fn command(path: &Path, args: &str) -> String {
+pub(crate) fn command(path: &Path, args: &str) -> String {
     let quoted = std::path::absolute(path)
         .ok()
         .and_then(|absolute| {

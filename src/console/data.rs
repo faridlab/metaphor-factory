@@ -251,6 +251,7 @@ impl Cost {
         if cost.calls_with_cost == 0 && cost.calls_without_cost == 0 {
             cost.usd = Some(0.0);
         }
+        cost.usd = cost.usd.map(metaphor_factory::spend::money);
         cost
     }
 }
