@@ -12,6 +12,8 @@ use metaphor_factory::{safety, store::Store};
 use rusqlite::Connection;
 use serde_json::json;
 
+#[path = "console_web/approval.rs"]
+mod approval;
 #[path = "console_web/graph.rs"]
 mod graph;
 #[path = "console_web/preview.rs"]
@@ -277,6 +279,44 @@ fn seed(path: &Path) -> Result<Connection> {
         VALUES(1,'hidden-finding','major','test',1,?1,'private-scenario','private-fix')",
         [format!("Missing timeout in ghp_{}", "x".repeat(20))])?;
     Ok(db)
+}
+
+#[test]
+fn run_views_note_legacy_provider_coverage_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state/factory.sqlite3");
+    drop(Store::open_for_write(&path)?);
+    let db = Connection::open(&path)?;
+    db.execute_batch(
+        "INSERT INTO runs VALUES(1,'fixture',1,'approved');
+         INSERT INTO attempts(id,run_id,status,role) VALUES(1,1,'completed','review'),(2,1,'completed','review');
+         INSERT INTO approvals(run_id,attempt_id,revision,policy,operator)
+            SELECT 1,id,'rev','policy','owner' FROM attempts;",
+    )?;
+    let server = Server::start(dir.path())?;
+    let cookie = server.cookie()?;
+    let check = |count: usize| -> Result<()> {
+        let output = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(dir.path())
+            .args(["console", "show", "1"])
+            .output()?;
+        ensure!(output.status.success());
+        for view in [
+            String::from_utf8(output.stdout)?,
+            server.request("GET", "/runs/1", &cookie)?,
+        ] {
+            assert_eq!(
+                view.matches("approval proof does not cover providers")
+                    .count(),
+                count
+            );
+        }
+        Ok(())
+    };
+    check(0)?;
+    db.execute_batch(r#"INSERT INTO approval_proofs(run_id,attempt_id,method,statement)
+        SELECT 1,id,'terminal','{"purpose":"metaphor-factory approval","version":1,"operation":"approve-run","run":1,"attempt":'||id||',"issue":null,"revision":"rev","policy":"policy","accepted_findings":[],"skipped_gates":[],"operator":"owner","method":"terminal","key":null,"signed_at":123}' FROM attempts;"#)?;
+    check(1)
 }
 
 #[test]

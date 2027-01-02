@@ -35,6 +35,8 @@ Set optional [provider limits](docs/local-audit.md#provider-limits) in the opera
 
 `run audit <id>` exports structured attempt, review, approval, and duration metadata. See [local audit and permissions](docs/local-audit.md) for the exported fields and [recovery](docs/recovery.md) for restart procedures. Use [protected history](docs/protected-history.md) to verify sensitive actions across runs or export the hash chain.
 
+Enable [team handovers](docs/teamwork.md) to return incomplete reports before commit and track how reviewers resolve disagreements. Read the private conversation with `run messages RUN`.
+
 Use the [local benchmark](docs/benchmark.md) to compare two prompts or provider profiles on repeated tasks before changing a default.
 
 ## Resolve a project and environment
@@ -74,7 +76,7 @@ metaphor-factory policy diff policy.json --root ./project
 metaphor-factory --config factory.json policy init --root ./project --check
 ```
 
-The first command prints JSON with the resolved revision, detected project kinds, a proposed policy and notes. The defaults are the current directory and `HEAD`. Uncommitted changes are ignored. Only `--output` creates a policy file, and the path must be new. The file contains just the validated policy. If there is no safe write path or eligible gate, the report explains what is missing and no file is created. The diff lists changed policy fields with their old and proposed values.
+The first command prints JSON with the resolved revision, detected project kinds, a proposed policy and notes. The defaults are the current directory and `HEAD`. Uncommitted changes are ignored. Only `--output` creates a policy file, and the path must be new. The file contains just the validated policy. It allows one repair of review findings and up to two calls in which [a second agent settles small ones](docs/local-audit.md#settling-small-findings), so fewer technical questions reach you. Remove `remediation` to see every finding yourself. If there is no safe write path or eligible gate, the report explains what is missing and no file is created. The diff lists changed policy fields with their old and proposed values.
 
 Review the notes and repository rules before using the policy. Each gate cites its source. Factory considers standard Cargo checks, package and Composer check scripts, and simple single-line `run` steps in GitHub workflows. Shell expressions, multiline commands and steps requiring a different working directory need manual review. A project marker alone cannot supply a test command.
 
@@ -354,6 +356,8 @@ branch and use a `branch_prefix` starting with `factory/`. Remote modes require
 the Git `remote` name and its exact `approved_push_url`. Pull request mode also
 requires the GitHub `repository` as `owner/name`. Set `complete_on_merge` if DIT
 should close the issue after GitHub reports the matching PR merged.
+
+Use [change sets](docs/change-sets.md) to test and approve related revisions across repositories and integrate them in dependency order.
 
 To [recheck an approval against a moving target](docs/moved-target.md), add
 `"target_moved": {}` to `integration` and approve without `--complete-issue`.

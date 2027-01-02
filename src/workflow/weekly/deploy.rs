@@ -22,6 +22,7 @@ pub(crate) mod probe;
 pub(crate) mod receipts;
 pub(crate) mod recovery;
 mod rollout;
+pub(crate) mod signing;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -51,12 +52,16 @@ pub enum Action {
         target: String,
         #[arg(long)]
         digest: String,
+        #[arg(long)]
+        operator: Option<String>,
     },
     /// Close a pending deployment after manual recovery without changing the stack.
     Settle {
         target: String,
         #[arg(long)]
         digest: String,
+        #[arg(long)]
+        operator: Option<String>,
         #[arg(long)]
         reason: String,
     },
@@ -232,6 +237,7 @@ impl Action {
         let config = targets
             .get(name)
             .context("configure the deployment target first")?;
+        self.require_name(operator)?;
         if matches!(
             self,
             Self::Approve { .. } | Self::Back { .. } | Self::Settle { .. }
@@ -248,11 +254,12 @@ impl Action {
             "approval requires production"
         );
         safety::check()?;
-        let session = Session::open(name, config, operator.state)
-            .map_err(|_| anyhow::anyhow!("target busy or unsafe deployment settings"))?;
         let store = Store::open_for_write(&operator.state.join("factory.sqlite3"))?;
+        let mut session = Session::open(name, config, operator.state)
+            .map_err(|_| anyhow::anyhow!("target busy or unsafe deployment settings"))?;
         let _scope = safety::for_store(&store)?;
         let _lease = store.lock_orcargo().context("busy Orcargo environment")?;
+        session.authority = self.authority(operator, &store)?;
         if let Some(view) = self.inspect(&session, &store)? {
             return Ok(view);
         }
@@ -260,7 +267,9 @@ impl Action {
         history::deploy(&store, self, name, |start| {
             // Interactive operations check their receipts before asking for confirmation.
             let confirmed = |expected: &str| {
-                confirm(expected)?;
+                if operator.approval.is_none() {
+                    confirm(expected)?;
+                }
                 start()
             };
             match self {
@@ -288,58 +297,37 @@ impl Action {
                             "check release approval, tag and published files with release verify",
                         )
                     })?;
-            self.install(
-                &session,
-                &store,
-                operator,
-                &proof,
-                (&source, &commit),
-                start,
-            )
+            self.install(&mut session, &store, &proof, (&source, &commit), start)
         })
     }
 
-    fn install(
+    fn install<'a>(
         &self,
-        session: &Session<'_>,
-        store: &Store,
-        operator: &Operator<'_>,
+        session: &mut Session<'a>,
+        store: &'a Store,
         proof: &Release,
         source: (&Path, &str),
         start: &mut dyn FnMut() -> Result<()>,
     ) -> Result<Value> {
-        let host = &session.host;
-        let hotfix = crate::hotfix::approval::Deployment {
-            target: session.name,
-            repository: &host.config.repository,
-            source: source.0,
-            commit: source.1,
-            release: &proof.digest,
-            version: &proof.version,
-            configuration: &host.binding,
-            production: host.config.production(),
-            settings: operator.approval,
-        };
-        if hotfix.production {
-            hotfix.preflight(store, || host.version())?;
+        session.scope = Some((store, source.0.to_owned(), source.1.to_owned()));
+        if let Self::Approve { operator, .. } = self {
+            let owner = store.approval_operator(operator)?;
+            return session.approve(proof, owner, |expected| {
+                if session.authority.is_none() {
+                    confirm(expected)?;
+                }
+                start()
+            });
         }
-        let owner = if let Self::Approve { operator, .. } = self {
-            Some(store.approval_operator(operator)?)
-        } else {
-            None
-        };
-        let confirmed = |expected: &str| {
-            confirm(expected)?;
-            start()?;
-            hotfix.authorize(store, owner, || host.version())
-        };
-        if let Some(owner) = owner {
-            return session.approve(proof, owner, confirmed);
+        if session.host.config.production() {
+            return session.start(proof, false, |expected| {
+                confirm(expected)?;
+                start()
+            });
         }
-        if hotfix.production {
-            return session.start(proof, false, confirmed);
+        if let Some((db, action)) = session.deployment(proof) {
+            action.authorize(db, None, || session.host.version())?;
         }
-        hotfix.authorize(store, None, || host.version())?;
         start()?;
         session.start(proof, matches!(self, Self::Practise { .. }), confirm)
     }

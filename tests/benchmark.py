@@ -65,6 +65,25 @@ with tempfile.TemporaryDirectory(prefix="factory-benchmark-test-") as directory:
             assert "hidden.py" not in text and str(cases) not in text
         assert all(Path(entry["executable"]).parent == folder
                    for entry in json.loads((folder / "factory.json").read_text())["providers"])
+    for fixture in ("team-pair", "team-scripted"):
+        current, team = json.loads((repo / f"benchmarks/{fixture}.json").read_text())
+        assert current["remediation"] == {"review_rounds": 1, "settle_calls": 2}, fixture
+        assert team == {**current, "name": "team", "team": team["team"]}
+        for name, case in loaded.items():
+            folder = root / name
+            bench["prepare_inputs"](folder, case, team)
+            policy = json.loads((folder / "policy.json").read_text())
+            expected = {"settle_calls": 2} if case["kind"] == "review" else team["remediation"]
+            assert policy["remediation"] == expected
+    settings = {"team": {}, "review": {"require_criteria": True},
+                "parallel": {"max": 2, "reviewers": ["quality", "security"]},
+                "remediation": {"settle_calls": 2}}
+    for name, case in loaded.items():
+        folder = root / name
+        bench["prepare_inputs"](folder, case, {"provider": "perfect", **settings})
+        policy = json.loads((folder / "policy.json").read_text())
+        assert all(policy.get(k) == v for k, v in settings.items()), policy
+    assert bench["interruptions"]({"questions": [{"count": 2}], "review": {"blocking_findings": 1}}) == 3
     link = cases / "guide/fixture/link"
     link.symlink_to(cases / "guide", target_is_directory=True)
     run("guard", error="fixture")
@@ -147,4 +166,10 @@ print('sealed-canary-{check.parent.name}')
         assert str(cases) not in str(prompt) and "private working change" not in str(prompt)
     assert any("Skip edge cases" in p["prompt"] for p in prompts)
     assert sum("+    return 1 <= number < 100" in p["prompt"] for p in prompts) == 6
+    team = run("team", "--pair", repo / "benchmarks/team-scripted.json",
+               "--repo", f"app={source}", "--max-runs", "2")
+    assert len(team["runs"]) == 2
+    for row in team["runs"]:
+        assert row["provider_calls"] == len(row["providers"])
+        assert row["score"] and row["owner_interruptions"] == 0, row
     print(f"Offline benchmark passed in {time.monotonic() - started:.1f}s.")

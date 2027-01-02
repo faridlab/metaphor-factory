@@ -28,6 +28,7 @@ pub(super) fn overhead(names: &[String]) -> usize {
 }
 
 pub(super) struct Team<'a> {
+    pub discussion: &'a mut super::team::Discussion,
     pub plan: &'a Plan<'a>,
     pub directory: &'a Path,
     pub copy: Option<&'a ReviewCopy>,
@@ -188,6 +189,12 @@ impl Round<'_> {
                 &snapshot.instructions
             };
             self.pass_evidence(team.plan, &attempt, &report, context_files, part)?;
+            team.discussion.observe(
+                name,
+                attempt.id,
+                &report,
+                self.input.policy.document.review.blocking_severity,
+            );
             joined.add(
                 std::mem::take(&mut report.findings)
                     .into_iter()

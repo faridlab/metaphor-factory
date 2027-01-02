@@ -130,7 +130,19 @@ Missing lists are reported, including pnpm lock files without a YAML reader.
 Later actions stay pinned when the branch advances. Changing the configuration,
 policy, recorded commit, notes, receipts or packages invalidates the record.
 
-Use the displayed digest for `DIGEST` and repeat it at the interactive prompt.
+Use the displayed digest for `DIGEST`. Without an `approval` section, repeat it
+at the interactive prompt. If you use [operator presence](approval-presence.md),
+configure it before preparation. Review the repository, version and short digest,
+then touch once or type the full digest as configured. Factory checks the evidence
+again after confirmation. It saves the proof with the operator, digest and time
+in the release directory's private `approval.json`.
+
+`release show` reports the method, key, signing time and current verification
+under `confirmation`. A failed check shows the problem and withholds publication
+commands. Verification and deployment require a valid proof. If the key was
+removed, review and approve again before tagging. A new confirmation replaces
+the old proof. Only the same operator can replace a still valid approval.
+
 Check the printed commands before running them in `commands_directory`. They
 assume a GitHub repository with the `origin` remote. An existing local release
 tag blocks preparation and approval and suppresses commands. After publishing,

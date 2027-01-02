@@ -2,6 +2,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Component;
 
 use super::orcargo::{Attempt, Event};
+use super::signing::{Authority, Choice, Confirmation, Subject};
 use super::{
     Context, Deserialize, Host, Kind, LocalLease, Path, PathBuf, Release, Result, Scanner,
     Serialize, Target, Value, ensure, extensions, fs, hash, json, model_policy, now, private_dir,
@@ -47,9 +48,9 @@ impl Phase {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Settlement {
-    digest: String,
-    reason: String,
-    version: String,
+    pub digest: String,
+    pub reason: String,
+    pub version: String,
     at_ms: u64,
 }
 
@@ -59,6 +60,8 @@ pub(super) struct Record {
     pub configuration: String,
     pub release: Release,
     pub production_approval: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmations: Vec<Confirmation>,
     pub previous: String,
     pub backup: Event,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -103,6 +106,8 @@ impl Record {
 pub(super) struct Session<'a> {
     pub name: &'a str,
     pub host: Host<'a>,
+    pub scope: Option<(&'a super::Store, PathBuf, String)>,
+    pub authority: Option<Authority<'a>>,
     pub root: PathBuf,
     _lease: LocalLease,
 }
@@ -120,7 +125,7 @@ pub(super) fn folder(name: &str, state: &Path) -> Result<PathBuf> {
     Ok(state.join("deployments").join(name))
 }
 
-fn read(path: &Path) -> Result<Value> {
+pub(super) fn read(path: &Path) -> Result<Value> {
     ensure!(
         extensions::operator_file(path) && path.metadata()?.len() <= 1024 * 1024,
         crate::history::Refused::Evidence("unsafe deployment receipt")
@@ -177,10 +182,12 @@ impl<'a> Session<'a> {
             host,
             root,
             _lease: lease,
+            authority: None,
+            scope: None,
         })
     }
 
-    fn write(&self, name: &str, value: &Value) -> Result<()> {
+    pub(super) fn write(&self, name: &str, value: &Value) -> Result<()> {
         Scanner::default().check("deployment receipt", &value.to_string())?;
         super::super::save(&self.root.join(name), value)?;
         fs::File::open(&self.root)?.sync_all()?;
@@ -229,16 +236,21 @@ impl<'a> Session<'a> {
         Scanner::default().check("settlement reason", reason)?;
         self.host.supported()?;
         let version = self.host.version()?;
-        eprintln!(
-            "Settle pending deployment on {} at {version} after manual recovery",
-            self.name
-        );
-        confirm(id)?;
-        self.host.finished_history()?;
-        ensure!(
-            self.host.version()? == version,
-            "running version changed during confirmation"
-        );
+        if self.authority.is_some() {
+            self.confirm_recovery(&mut record, id, Choice::Settle(&version, reason))?;
+            confirm(id)?;
+        } else {
+            eprintln!(
+                "Settle pending deployment on {} at {version} after manual recovery",
+                self.name
+            );
+            confirm(id)?;
+            self.host.finished_history()?;
+            ensure!(
+                self.host.version()? == version,
+                "running version changed during confirmation"
+            );
+        }
         let at_ms = now()?;
         record.phase = Phase::Settled;
         record.duration_ms = at_ms.saturating_sub(record.started_ms);
@@ -251,9 +263,30 @@ impl<'a> Session<'a> {
         self.save(&record)
     }
 
-    fn binding(&self, release: &Release, previous: &str) -> Value {
+    pub(super) fn binding(&self, release: &Release, previous: &str) -> Value {
         json!({"target":self.name,"configuration":self.host.binding,"release":release,
             "previous":previous})
+    }
+
+    pub(super) fn deployment<'b>(
+        &'b self,
+        release: &'b Release,
+    ) -> Option<(&'b super::Store, crate::hotfix::approval::Deployment<'b>)> {
+        let (store, source, commit) = self.scope.as_ref()?;
+        Some((
+            *store,
+            crate::hotfix::approval::Deployment {
+                target: self.name,
+                repository: &self.host.config.repository,
+                source,
+                commit,
+                release: &release.digest,
+                version: &release.version,
+                configuration: &self.host.binding,
+                production: self.host.config.production(),
+                settings: self.authority.as_ref().map(|a| a.settings),
+            },
+        ))
     }
 
     pub fn approve(
@@ -272,19 +305,51 @@ impl<'a> Session<'a> {
         let mut receipt = self.binding(release, &previous);
         receipt["operator_hash"] =
             json!(fingerprint(Some(&self.root), &format!("operator {owner}"))?);
-        receipt["at_ms"] = json!(now()?);
+        let at = now()?;
+        receipt["at_ms"] = json!(at);
+        let coverage = if let Some((store, action)) = self.deployment(release) {
+            action.coverage(store, &previous, i64::try_from(at / 1000)?)?
+        } else {
+            None
+        };
+        if let Some(extra) = &coverage {
+            extra.insert(&mut receipt);
+        }
         let id = hash(&receipt)?;
-        eprintln!(
-            "Approve production {} from {previous} to {} for release {}",
-            self.name, release.version, release.digest
-        );
+        let mut saved = json!({"approval":receipt});
+        let mut view = json!({"state":"approved","digest":id,"approval":receipt});
+        if let Some(authority) = &self.authority {
+            let subject = Subject {
+                session: self,
+                release,
+                previous: &previous,
+                id: &id,
+                choice: Choice::Approve,
+            };
+            let (proof, summary) = subject.confirm(authority, owner, coverage.as_ref())?;
+            ensure!(
+                !self.pending()? && self.host.version()? == previous,
+                "deployment changed during confirmation"
+            );
+            saved["operator"] = json!(owner);
+            saved["proof"] = json!(proof);
+            view["confirmation"] = json!(summary);
+            view["confirmation"]["verified"] = json!(true);
+            view["confirmation"]["problem"] = Value::Null;
+            super::safety::check()?;
+        } else {
+            eprintln!(
+                "Approve production {} from {previous} to {} for release {}",
+                self.name, release.version, release.digest
+            );
+        }
         confirm(&id)?;
-        let signature = fingerprint(Some(&self.root), &format!("approval {id}"))?;
-        self.write(
-            "approval.json",
-            &json!({"approval":receipt,"signature":signature}),
-        )?;
-        Ok(json!({"state":"approved","digest":id,"approval":receipt}))
+        saved["signature"] = json!(fingerprint(Some(&self.root), &format!("approval {id}"))?);
+        if let Some((store, action)) = self.deployment(release) {
+            action.record_approval(store, &saved, &previous)?;
+        }
+        self.write("approval.json", &saved)?;
+        Ok(view)
     }
 
     pub fn consume(
@@ -292,31 +357,74 @@ impl<'a> Session<'a> {
         release: &Release,
         previous: &str,
         confirm: impl FnOnce(&str) -> Result<()>,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<Confirmation>)> {
         let path = self.root.join("approval.json");
         let view = read(&path).map_err(|error| {
             crate::history::verification_error(&error, "production approval required")
         })?;
         let approval = &view["approval"];
         let id = hash(approval)?;
-        let mut expected = self.binding(release, previous);
-        expected["operator_hash"] = approval["operator_hash"].clone();
-        expected["at_ms"] = approval["at_ms"].clone();
-        let used = self.root.join(format!("used-{id}.json"));
-        ensure!(
-            *approval == expected
-                && view["signature"] == fingerprint(Some(&self.root), &format!("approval {id}"))?
-                && !used.try_exists()?,
-            crate::history::Refused::Evidence("wrong or used production approval")
-        );
+        let subject = Subject {
+            session: self,
+            release,
+            previous,
+            id: &id,
+            choice: Choice::Approve,
+        };
+        self.unspent(&id)?;
+        let confirmation = subject.approval(&view)?;
+        let operator_config = if approval.get("hotfixes").is_some() {
+            ensure!(self.scope.is_some(), "missing hotfix deployment context");
+            let authority = self
+                .authority
+                .as_ref()
+                .context("hotfix requires Touch ID")?;
+            Some((
+                authority.config,
+                super::digest(&fs::read(authority.config)?),
+            ))
+        } else {
+            None
+        };
+        if let Some((store, action)) = self.deployment(release) {
+            action.check_pending(store, &view, previous)?;
+        }
+        let used = if confirmation.is_some() {
+            self.root.join(format!("used-approve-deployment-{id}.json"))
+        } else {
+            self.root.join(format!("used-{id}.json"))
+        };
         eprintln!(
             "Start production {} from {previous} to {}",
             self.name, release.version
         );
         confirm(&release.digest)?;
+        if let Some((file, before)) = operator_config {
+            ensure!(
+                super::digest(&fs::read(file)?) == before,
+                "deployment configuration changed during confirmation"
+            );
+        }
+        if confirmation.is_some() {
+            ensure!(
+                read(&path)? == view
+                    && self.host.version()? == previous
+                    && self.host.config.binding()? == self.host.binding,
+                "production approval changed during confirmation"
+            );
+            self.unspent(&id)?;
+            subject.approval(&view)?;
+            super::safety::check()?;
+        }
+        // Spend the database links first. If the process dies before the
+        // rename, the still-present file has no unspent links and cannot run.
+        // Both writes must finish before prepare can start the backup.
+        if let Some((store, action)) = self.deployment(release) {
+            action.authorize(store, Some(&view), || Ok(previous.into()))?;
+        }
         fs::rename(path, used)?;
         fs::File::open(&self.root)?.sync_all()?;
-        Ok(id)
+        Ok((id, confirmation))
     }
 }
 
@@ -391,4 +499,10 @@ pub(crate) fn production_restored(state: &Path, name: &str, release: &str) -> Re
         Ok(())
     })?;
     Ok(!attempts.is_empty() && attempts.values().all(|restored| *restored))
+}
+
+pub(crate) fn pending_matches(state: &Path, target: &str, raw: &str) -> bool {
+    folder(target, state)
+        .and_then(|root| read(&root.join("approval.json")))
+        .is_ok_and(|v| serde_json::to_string(&v).is_ok_and(|text| text == raw))
 }

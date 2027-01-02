@@ -95,7 +95,7 @@ impl Fixture {
     }
 
     fn signed(&self, subject: Subject<'_>, at: i64, expiry: i64) -> Result<Grant> {
-        let mut proof = Proof::prepare_statement(&self.approval, |details| {
+        let mut proof = Proof::prepare_statement(Some(&self.approval), |details| {
             subject.bytes(details, "owner", at, expiry)
         })?;
         proof.confirm_statement(&self.key, "fixture", "target", "sample")?;

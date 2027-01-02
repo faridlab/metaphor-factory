@@ -1,0 +1,1 @@
+Include a handover in your final JSON report alongside all required claims. Include covered (rows with criterion and exactly one of gate or test, a relative file path) and not_tested (rows with criterion and reason). List each criterion exactly once. State gaps honestly. Keep needs_input unchanged.

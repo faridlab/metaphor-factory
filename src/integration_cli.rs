@@ -1,7 +1,10 @@
 use std::{io::Write, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use metaphor_factory::{run::RunId, store::Store, workflow::Policy};
+use metaphor_factory::{
+    change_set::Delivery, integration::IntegrationReceipt, run::RunId, store::Store,
+    workflow::Policy,
+};
 
 use crate::{Config, publish_integration, read_input, write_json};
 
@@ -18,6 +21,31 @@ pub(crate) struct Args {
 }
 
 pub(crate) fn integrate(args: &Args, config: &Config, stdout: impl Write) -> Result<()> {
+    write_json(stdout, &execute(args, config, None)?)
+}
+
+pub(crate) fn deliver(
+    step: &Delivery<'_>,
+    policy: &std::path::Path,
+    config: &Config,
+) -> Result<IntegrationReceipt> {
+    execute(
+        &Args {
+            id: step.id(),
+            policy: policy.to_owned(),
+            operator: None,
+            out_of_order: false,
+        },
+        config,
+        Some(step),
+    )
+}
+
+fn execute(
+    args: &Args,
+    config: &Config,
+    change_set: Option<&Delivery<'_>>,
+) -> Result<IntegrationReceipt> {
     let id = args.id;
     let bytes = read_input(&args.policy)?;
     let mut document = Policy::decode_with_workflows(&bytes, &config.workflows)?;
@@ -64,12 +92,17 @@ pub(crate) fn integrate(args: &Args, config: &Config, stdout: impl Write) -> Res
         &document,
         policy,
         args.operator.as_deref(),
+        change_set,
     );
     let _ = store.record_integration_result(id, result.is_ok());
-    if recheck && let Err(error) = result {
+    if recheck
+        && change_set.is_none()
+        && let Err(error) = result
+    {
         let message = format!("{error:#}");
         if ![
             "repeat run integrate",
+            "changeset integrate",
             "start a new run",
             "integrate it first",
         ]
@@ -86,5 +119,5 @@ pub(crate) fn integrate(args: &Args, config: &Config, stdout: impl Write) -> Res
         }
         return Err(error);
     }
-    write_json(stdout, &result?)
+    result
 }

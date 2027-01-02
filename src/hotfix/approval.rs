@@ -1,10 +1,9 @@
-//! A deployment must satisfy both the existing terminal protocol and each
-//! outstanding incident's independent, single-use signature.
+//! Every covered run links to the same signed production deployment.
 use super::{
-    Context, Deserialize, Fix, Path, Result, Serialize, Store, Value, clock, ensure, history, json,
-    params, presence, safety,
+    Context, Deserialize, Fix, Path, Result, Serialize, Store, Value, clock, deploy, digest,
+    ensure, history, json, params, presence,
 };
-use crate::presence::{Details, Helper, Proof, Signer};
+use crate::presence::Proof;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -20,114 +19,10 @@ struct Plan {
     configuration: String,
 }
 
-#[derive(Serialize)]
-struct Statement<'a> {
-    purpose: &'static str,
-    version: u32,
-    operation: &'static str,
-    #[serde(flatten)]
-    plan: &'a Plan,
-    expiry: i64,
-    operator: &'a str,
-    method: &'a str,
-    key: Option<&'a str>,
-    signed_at: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Grant {
-    plan: Plan,
-    operator: String,
-    signed_at: i64,
-    expiry: i64,
-    proof: Proof,
-}
-
 fn touch(settings: Option<&presence::Settings>) -> Result<&presence::Settings> {
     settings.filter(|s| s.touch()).context(
         "Production hotfixes require approval.presence set to touch-id and an enrolled key.",
     )
-}
-
-impl Plan {
-    fn bytes(
-        &self,
-        details: &Details,
-        operator: &str,
-        signed_at: i64,
-        expiry: i64,
-    ) -> Result<String> {
-        Ok(serde_json::to_string(&Statement {
-            purpose: "metaphor-factory approval",
-            version: 1,
-            operation: "approve-hotfix",
-            plan: self,
-            expiry,
-            operator,
-            method: &details.method,
-            key: details.key.as_deref(),
-            signed_at,
-        })?)
-    }
-
-    fn sign(
-        self,
-        settings: &presence::Settings,
-        signer: &dyn Signer,
-        owner: &str,
-        now: i64,
-        seconds: u32,
-    ) -> Result<Grant> {
-        let expiry = now + i64::from(seconds);
-        let mut proof = Proof::prepare_statement(touch(Some(settings))?, |details| {
-            self.bytes(details, owner, now, expiry)
-        })?;
-        let message = format!(
-            "Approve hotfix on {} for incident {} from {} to {}",
-            self.target, self.incident, self.from, self.to
-        );
-        safety::check()?;
-        proof.confirm_statement(signer, &message, "the target", &self.target)?;
-        safety::check()?;
-        Ok(Grant {
-            plan: self,
-            operator: owner.into(),
-            signed_at: now,
-            expiry,
-            proof,
-        })
-    }
-}
-
-impl Grant {
-    fn verify(
-        &self,
-        plan: &Plan,
-        settings: Option<&presence::Settings>,
-        now: i64,
-        seconds: u32,
-    ) -> Result<()> {
-        ensure!(
-            self.plan == *plan && self.proof.details.method == "touch-id",
-            "wrong hotfix approval"
-        );
-        ensure!(
-            self.signed_at.checked_add(i64::from(seconds)) == Some(self.expiry)
-                && self.signed_at <= now
-                && now < self.expiry,
-            "hotfix approval expired or not yet valid"
-        );
-        self.proof.verify_statement(
-            &plan.bytes(
-                &self.proof.details,
-                &self.operator,
-                self.signed_at,
-                self.expiry,
-            )?,
-            Some(touch(settings)?),
-        )
-    }
 }
 
 pub(crate) struct Deployment<'a> {
@@ -166,6 +61,7 @@ impl Deployment<'_> {
         if matches.is_empty() {
             return Ok(vec![]);
         }
+        matches.sort_by_key(|fix| fix.run.get());
         let from = current()?;
         matches
             .into_iter()
@@ -195,110 +91,319 @@ impl Deployment<'_> {
             .collect()
     }
 
-    pub(crate) fn preflight(
-        &self,
-        store: &Store,
-        current: impl FnOnce() -> Result<String>,
-    ) -> Result<()> {
+    #[cfg(test)]
+    fn preflight(&self, store: &Store, current: impl FnOnce() -> Result<String>) -> Result<()> {
         self.plans(store, current).map(|_| ())
     }
 
-    fn spend(&self, tx: &rusqlite::Connection, fix: &Fix, plan: &Plan, now: i64) -> Result<()> {
-        let (id, raw): (i64, String) = tx
-            .query_row(
-                "SELECT id,statement FROM hotfix_grants WHERE run=?1 AND target=?2
-             AND statement IS NOT NULL ORDER BY id DESC LIMIT 1",
-                (fix.root, self.target),
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .context("missing production hotfix approval")?;
-        let grant: Grant = serde_json::from_str(&raw)?;
-        grant.verify(plan, self.settings, now, fix.settings.approval)?;
+    pub(crate) fn coverage(
+        &self,
+        store: &Store,
+        previous: &str,
+        at: i64,
+    ) -> Result<Option<Coverage>> {
+        Coverage::new(&self.plans(store, || Ok(previous.into()))?, at)
+    }
+
+    fn checked(&self, store: &Store, saved: &Value, previous: &str) -> Result<Vec<(Fix, Plan)>> {
+        let plans = self.plans(store, || Ok(previous.into()))?;
+        let approval = &saved["approval"];
+        let signed = Coverage::read(approval)?;
+        let at = signed.as_ref().map_or(0, |extra| extra.signed_at);
         ensure!(
-            serde_json::to_string(&grant)? == raw,
-            "changed hotfix approval"
+            signed == Coverage::new(&plans, at)?,
+            "hotfixes changed. Approve the deployment again"
         );
-        let spent = tx.execute(
-            "UPDATE hotfix_grants SET spent=?2 WHERE id=?1 AND spent IS NULL AND release=?3",
-            params![id, now, self.release],
-        )?;
-        ensure!(spent == 1, "changed or used hotfix approval");
-        fix.record(tx, "hotfix-deployment", false, json!(plan))
+        if let Some(extra) = signed {
+            extra.valid_at(clock(&store.connection)?)?;
+            let grant: Grant = serde_json::from_value(saved.clone())?;
+            for (fix, plan) in &plans {
+                grant.verify(
+                    plan,
+                    self.settings,
+                    clock(&store.connection)?,
+                    fix.settings.approval,
+                )?;
+            }
+        }
+        Ok(plans)
+    }
+
+    pub(crate) fn record_approval(
+        &self,
+        store: &Store,
+        saved: &Value,
+        previous: &str,
+    ) -> Result<()> {
+        let tx = history::immediate(&store.connection)?;
+        let plans = self.checked(store, saved, previous)?;
+        if plans.is_empty() {
+            return Ok(());
+        }
+        for (fix, plan) in plans {
+            fix.save_grant(&tx, &plan, saved)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn check_pending(&self, store: &Store, saved: &Value, previous: &str) -> Result<()> {
+        for (fix, plan) in self.checked(store, saved, previous)? {
+            plan.pending(&store.connection, fix.root, saved)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn authorize(
         &self,
         store: &Store,
-        owner: Option<&str>,
+        saved: Option<&Value>,
         current: impl FnOnce() -> Result<String>,
     ) -> Result<()> {
-        let plans = self.plans(store, current)?;
+        let db = &store.connection;
+        // Take the write lock before the final read. A concurrent run approval
+        // cannot change the set between comparison and spending.
+        let tx = history::immediate(db)?;
+        let plans = if self.production {
+            if let Some(view) = saved {
+                self.checked(store, view, &current()?)?
+            } else {
+                ensure!(
+                    self.plans(store, current)?.is_empty(),
+                    "missing production hotfix approval"
+                );
+                return Ok(());
+            }
+        } else {
+            self.plans(store, current)?
+        };
         if plans.is_empty() {
             return Ok(());
         }
-        let db = &store.connection;
-        if let Some(owner) = owner {
-            let settings = touch(self.settings)?;
-            let signer = Helper::new(settings)?;
-            for (fix, plan) in plans {
-                let grant =
-                    plan.sign(settings, &signer, owner, clock(db)?, fix.settings.approval)?;
-                fix.save_grant(store, settings, &grant)?;
-            }
-        } else {
-            let tx = history::immediate(db)?;
-            for (fix, plan) in plans {
-                let now = clock(&tx)?;
-                if self.production {
-                    self.spend(&tx, &fix, &plan, now)?;
-                } else {
+        for (fix, plan) in plans {
+            let now = clock(&tx)?;
+            if self.production {
+                let view = saved.context("missing deployment approval")?;
+                let id = plan.pending(&tx, fix.root, view)?;
+                Coverage::read(&view["approval"])?
+                    .context("missing hotfix facts")?
+                    .valid_at(now)?;
+                ensure!(
                     tx.execute(
-                        "INSERT INTO hotfix_grants(run,target,release,spent) VALUES(?1,?2,?3,?4)",
-                        params![fix.root, self.target, self.release, now],
-                    )?;
-                }
-                if self.target == fix.target {
-                    tx.execute(
-                        "UPDATE hotfixes SET release=?2 WHERE run=?1",
-                        (fix.root, self.release),
-                    )?;
-                }
+                        "UPDATE hotfix_grants SET spent=?2 WHERE id=?1 AND spent IS NULL",
+                        params![id, now]
+                    )? == 1,
+                    "changed or used hotfix approval"
+                );
+                fix.record(&tx, "hotfix-deployment", false, json!(plan))?;
+            } else {
+                tx.execute(
+                    "INSERT INTO hotfix_grants(run,target,release,spent) VALUES(?1,?2,?3,?4)",
+                    params![fix.root, self.target, self.release, now],
+                )?;
             }
-            tx.commit()?;
+            if self.target == fix.target {
+                tx.execute(
+                    "UPDATE hotfixes SET release=?2 WHERE run=?1",
+                    (fix.root, self.release),
+                )?;
+            }
         }
+        tx.commit()?;
         Ok(())
     }
 }
 
-impl Fix {
-    fn save_grant(
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Fact {
+    pub incident: i64,
+    run: i64,
+    base: String,
+    revision: String,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Coverage {
+    pub hotfixes: Vec<Fact>,
+    pub expires_at: i64,
+    pub signed_at: i64,
+}
+
+impl Coverage {
+    fn new(plans: &[(Fix, Plan)], signed_at: i64) -> Result<Option<Self>> {
+        let Some(seconds) = plans.iter().map(|(f, _)| f.settings.approval).min() else {
+            return Ok(None);
+        };
+        ensure!(
+            (60..=3600).contains(&seconds),
+            "invalid hotfix approval lifetime"
+        );
+        Ok(Some(Self {
+            hotfixes: plans.iter().map(|(_, plan)| plan.fact()).collect(),
+            expires_at: signed_at
+                .checked_add(seconds.into())
+                .context("invalid expiry")?,
+            signed_at,
+        }))
+    }
+
+    pub(crate) fn insert(&self, receipt: &mut Value) {
+        receipt["hotfixes"] = json!(self.hotfixes);
+        receipt["expires_at"] = json!(self.expires_at);
+    }
+
+    pub(crate) fn read(receipt: &Value) -> Result<Option<Self>> {
+        if receipt.get("hotfixes").is_none() && receipt.get("expires_at").is_none() {
+            return Ok(None);
+        }
+        let hotfixes: Vec<Fact> = serde_json::from_value(receipt["hotfixes"].clone())?;
+        ensure!(
+            !hotfixes.is_empty() && hotfixes.windows(2).all(|w| w[0].run < w[1].run),
+            "invalid hotfix list"
+        );
+        Ok(Some(Self {
+            hotfixes,
+            expires_at: receipt["expires_at"].as_i64().context("missing expiry")?,
+            signed_at: i64::try_from(
+                receipt["at_ms"].as_u64().context("missing approval time")? / 1000,
+            )?,
+        }))
+    }
+
+    pub(crate) fn valid_at(&self, now: i64) -> Result<()> {
+        ensure!(
+            self.signed_at <= now && now < self.expires_at,
+            "hotfix approval expired or not yet valid"
+        );
+        Ok(())
+    }
+}
+
+impl Plan {
+    fn fact(&self) -> Fact {
+        Fact {
+            incident: self.incident,
+            run: self.run,
+            base: self.base.clone(),
+            revision: self.revision.clone(),
+        }
+    }
+
+    fn pending(&self, db: &rusqlite::Connection, root: i64, saved: &Value) -> Result<i64> {
+        // A crash may leave an older approval file beside the newest grant.
+        // Only the last decision for this run and target can be spent.
+        let (id, raw): (i64, String) = db
+            .query_row(
+                "SELECT id,statement FROM hotfix_grants
+                 WHERE run=?1 AND target=?2 AND release=?3 AND spent IS NULL
+                   AND id=(SELECT max(id) FROM hotfix_grants
+                           WHERE run=?1 AND target=?2 AND statement IS NOT NULL)",
+                params![root, self.target, self.release],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .context("missing or used hotfix approval")?;
+        ensure!(
+            serde_json::to_string(saved)? == raw,
+            "deployment approval changed. Approve again"
+        );
+        Ok(id)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    approval: Value,
+    operator: String,
+    proof: Value,
+    signature: String,
+}
+
+impl Grant {
+    fn verify(
         &self,
-        store: &Store,
-        settings: &presence::Settings,
-        grant: &Grant,
+        plan: &Plan,
+        settings: Option<&presence::Settings>,
+        now: i64,
+        seconds: u32,
     ) -> Result<()> {
-        let tx = history::immediate(&store.connection)?;
-        let plan = &grant.plan;
-        grant.verify(plan, Some(settings), clock(&tx)?, self.settings.approval)?;
+        let settings = Some(touch(settings)?);
+        let receipt = &self.approval;
+        let coverage = Coverage::read(receipt)?.context("missing hotfix facts")?;
+        coverage.valid_at(now)?;
+        ensure!(
+            coverage
+                .signed_at
+                .checked_add(seconds.into())
+                .is_some_and(|end| coverage.expires_at <= end)
+                && coverage.hotfixes.contains(&plan.fact())
+                && receipt["target"] == plan.target
+                && receipt["configuration"] == plan.configuration
+                && receipt["release"]["digest"] == plan.release
+                && receipt["previous"] == plan.from
+                && receipt["release"]["version"] == plan.to,
+            "wrong hotfix approval"
+        );
+        let proof: Proof = serde_json::from_value(self.proof.clone())?;
+        let text: Value = serde_json::from_str(
+            self.proof["statement"]
+                .as_str()
+                .context("missing statement")?,
+        )?;
+        let environment = text["environment"]
+            .as_str()
+            .context("missing environment")?;
+        ensure!(
+            proof.details.method == "touch-id" && proof.signed_at()? == coverage.signed_at,
+            "wrong hotfix proof"
+        );
+        Proof::check_digest(Some(&proof), settings, |method, key, time| {
+            deploy::signing::archived_bytes(receipt, environment, &self.operator, method, key, time)
+        })
+    }
+
+    fn plan(&self, fix: &Fix, target: &str, release: &str) -> Result<Plan> {
+        Ok(Plan {
+            target: target.into(),
+            incident: fix.id,
+            run: fix.run.get(),
+            base: fix.base.clone(),
+            revision: fix.revision()?.into(),
+            release: release.into(),
+            from: serde_json::from_value(self.approval["previous"].clone())?,
+            to: serde_json::from_value(self.approval["release"]["version"].clone())?,
+            configuration: serde_json::from_value(self.approval["configuration"].clone())?,
+        })
+    }
+}
+
+impl Fix {
+    fn save_grant(&self, tx: &rusqlite::Connection, plan: &Plan, saved: &Value) -> Result<()> {
         tx.execute(
             "INSERT INTO hotfix_grants(run,target,release,statement) VALUES(?1,?2,?3,?4)",
-            params![
-                self.root,
-                plan.target,
-                plan.release,
-                serde_json::to_string(grant)?
-            ],
+            params![self.root, plan.target, plan.release, saved.to_string()],
         )?;
-        // The watcher may be offline for the entire lifetime of this signature.
-        // Close the current request so expiry creates a fresh stage event.
-        tx.execute("INSERT INTO hotfix_events(run,stage,reason)
-            SELECT run,'deploying','Start the approved release or inspect any interrupted deployment.'
-            FROM hotfixes WHERE run=?1 AND target=?2 AND release=?3 AND cancelled IS NULL AND completed IS NULL
-            AND (SELECT stage FROM hotfix_events WHERE run=?1 ORDER BY id DESC LIMIT 1)='production-approval'",
-            params![self.root,plan.target,plan.release])?;
-        self.record(&tx,"hotfix-approval",true,json!({"plan":plan,"operator":grant.operator,"expiry":grant.expiry,"key":grant.proof.details.key}))?;
-        tx.commit()?;
-        Ok(())
+        // Expiry must create a fresh notice even if the watcher was offline.
+        tx.execute(
+            "INSERT INTO hotfix_events(run,stage,reason)
+             SELECT run,'deploying','Start the approved release or inspect any interrupted deployment.'
+             FROM hotfixes WHERE run=?1 AND target=?2 AND release=?3
+               AND cancelled IS NULL AND completed IS NULL
+               AND (SELECT stage FROM hotfix_events WHERE run=?1 ORDER BY id DESC LIMIT 1)='production-approval'",
+            params![self.root, plan.target, plan.release],
+        )?;
+        self.record(
+            tx,
+            "hotfix-approval",
+            true,
+            json!({
+                "plan": plan, "operator": saved["operator"],
+                "digest": digest(&serde_json::to_vec(&saved["approval"])?),
+                "expires_at": saved["approval"]["expires_at"],
+                "key": saved["proof"]["details"]["key"]
+            }),
+        )
     }
 
     pub(super) fn statement(
@@ -308,36 +413,33 @@ impl Fix {
     ) -> Result<Value> {
         use rusqlite::OptionalExtension;
         let db = &store.connection;
-        let row:Option<(String,Option<i64>)>=db.query_row("SELECT statement,spent FROM hotfix_grants WHERE run=?1 AND target=?2 AND statement IS NOT NULL ORDER BY id DESC LIMIT 1",
-            (self.root,&self.target),|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        let Some((raw, spent)) = row else {
+        let row: Option<(String, Option<i64>, String)> = db
+            .query_row(
+                "SELECT statement,spent,release FROM hotfix_grants
+            WHERE run=?1 AND target=?2 AND statement IS NOT NULL ORDER BY id DESC LIMIT 1",
+                (self.root, &self.target),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((raw, spent, release)) = row else {
             return Ok(json!("none"));
         };
         let Ok(grant) = serde_json::from_str::<Grant>(&raw) else {
             return Ok(json!("invalid"));
         };
-        let valid = grant.plan.target == self.target
-            && grant.plan.incident == self.id
-            && grant.plan.run == self.run.get()
-            && grant.plan.base == self.base
-            && Some(&grant.plan.revision) == self.revision.as_ref()
-            && grant
-                .verify(
-                    &grant.plan,
-                    settings,
-                    spent.unwrap_or(clock(db)?),
-                    self.settings.approval,
-                )
-                .is_ok();
+        let now = spent.unwrap_or(clock(db)?);
+        let valid = grant
+            .plan(self, &self.target, &release)
+            .and_then(|plan| grant.verify(&plan, settings, now, self.settings.approval))
+            .is_ok()
+            && (spent.is_some()
+                || deploy::receipts::pending_matches(store.state_dir()?, &self.target, &raw));
         Ok(
-            json!({"verified":valid,"spent":spent,"expiry":grant.expiry,"operator":grant.operator,"method":grant.proof.details.method,"release":grant.plan.release}),
+            json!({"verified":valid,"spent":spent,"expiry":grant.approval["expires_at"],"operator":grant.operator,
+            "method":grant.proof["details"]["method"],"release":release}),
         )
     }
-}
 
-impl Fix {
-    // A database flag cannot retire the Touch ID requirement. Match a signed,
-    // spent decision to a verified production receipt for this exact release.
     fn production_verified(
         &self,
         store: &Store,
@@ -355,24 +457,19 @@ impl Fix {
             let Ok(grant) = serde_json::from_str::<Grant>(&raw) else {
                 continue;
             };
-            let view = crate::workflow::weekly::deploy::receipts::hotfix_receipt(
-                store.state_dir()?,
-                &target,
-                &release,
-            )?;
+            let Ok(plan) = grant.plan(self, &target, &release) else {
+                continue;
+            };
+            if grant
+                .verify(&plan, settings, row.get(3)?, self.settings.approval)
+                .is_err()
+            {
+                continue;
+            }
+            let view = deploy::receipts::hotfix_receipt(store.state_dir()?, &target, &release)?;
             let record = &view["record"];
-            let plan = &grant.plan;
-            if plan.target == target
-                && plan.release == release
-                && plan.run == self.run.get()
-                && plan.incident == self.id
-                && plan.base == self.base
-                && plan.revision == self.revision()?
-                && grant
-                    .verify(plan, settings, row.get(3)?, self.settings.approval)
-                    .is_ok()
-                && record["phase"] == "verified"
-                && record["production_approval"].is_string()
+            if record["phase"] == "verified"
+                && record["production_approval"] == digest(&serde_json::to_vec(&grant.approval)?)
                 && record["configuration"] == plan.configuration
                 && record["previous"] == plan.from
                 && record["release"]["version"] == plan.to
@@ -388,167 +485,4 @@ impl Fix {
 }
 
 #[cfg(test)]
-mod tests {
-    mod targets;
-    use super::*;
-    use crate::presence::Signed;
-    use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
-    use std::fmt::Write as _;
-
-    struct Key(SigningKey);
-    fn hex(bytes: &[u8]) -> String {
-        let mut text = String::new();
-        for byte in bytes {
-            write!(text, "{byte:02x}").unwrap();
-        }
-        text
-    }
-    impl Key {
-        fn public(&self) -> String {
-            hex(self.0.verifying_key().to_sec1_point(false).as_bytes())
-        }
-    }
-    impl Signer for Key {
-        fn sign(&self, message: &[u8], reason: &str) -> Result<Signed> {
-            for field in ["sample", "incident ", "1.1.0", "1.1.1"] {
-                assert!(reason.contains(field));
-            }
-            let signature: Signature = self.0.sign(message);
-            Ok(Signed {
-                format: 1,
-                public_key: self.public(),
-                signature: hex(&signature.to_bytes()),
-            })
-        }
-    }
-    fn plan() -> Plan {
-        Plan {
-            target: "sample".into(),
-            incident: 3,
-            run: 9,
-            base: "a".repeat(40),
-            revision: "b".repeat(40),
-            release: "c".repeat(64),
-            from: "1.1.0".into(),
-            to: "1.1.1".into(),
-            configuration: "d".repeat(64),
-        }
-    }
-    #[test]
-    fn production_statement_cannot_be_retargeted_or_forged() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let enrolment = dir.path().canonicalize()?.join("keys");
-        let key = Key(SigningKey::from_slice(&[7; 32]).unwrap());
-        std::fs::write(&enrolment,json!({"format":1,"keys":[{"public_key":key.public(),"method":"touch-id","added":"2026-01-01"}]}).to_string())?;
-        let settings: presence::Settings = serde_json::from_value(
-            json!({"presence":"touch-id","enrolment":enrolment,"key_file":dir.path().join("unused")}),
-        )?;
-        let terminal =
-            serde_json::from_value(json!({"presence":"terminal","enrolment":enrolment}))?;
-        let grant = plan().sign(&settings, &key, "owner", 100, 60)?;
-        let check = |g: &Grant| g.verify(&plan(), Some(&settings), 159, 60);
-        check(&grant)?;
-        assert!(grant.verify(&plan(), None, 110, 60).is_err());
-        assert!(grant.verify(&plan(), Some(&terminal), 110, 60).is_err());
-        assert!(grant.verify(&plan(), Some(&settings), 160, 60).is_err());
-        let row = serde_json::to_value(&grant)?;
-        for field in [
-            "target",
-            "base",
-            "revision",
-            "release",
-            "from",
-            "to",
-            "configuration",
-        ] {
-            let mut data = serde_json::to_value(plan())?;
-            data[field] = json!("changed");
-            let other: Plan = serde_json::from_value(data)?;
-            assert!(grant.verify(&other, Some(&settings), 110, 60).is_err());
-            let mut forged = row.clone();
-            forged["plan"] = serde_json::to_value(&other)?;
-            let changed: Grant = serde_json::from_value(forged)?;
-            assert!(changed.verify(&other, Some(&settings), 110, 60).is_err());
-        }
-        let mut forged = row;
-        forged["proof"]["signature"] = Value::Null;
-        assert!(check(&serde_json::from_value(forged)?).is_err());
-        std::fs::write(enrolment, r#"{"format":1,"keys":[]}"#)?;
-        assert!(check(&grant).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn restart_after_spending_cannot_repeat_an_update() -> Result<()> {
-        use crate::hotfix::tests::{commit, seed};
-        use std::fs;
-        let dir = tempfile::tempdir()?;
-        let root = dir.path().canonicalize()?;
-        let db = root.join("factory.sqlite3");
-        let repo = root.join("repo");
-        fs::create_dir(&repo)?;
-        crate::git::text(&repo, &["init", "-qb", "main"])?;
-        fs::write(repo.join("file"), "before")?;
-        let base = commit(&repo, "base")?;
-        fs::write(repo.join("file"), "after")?;
-        let revision = commit(&repo, "fix")?;
-        let key = Key(SigningKey::from_slice(&[8; 32]).unwrap());
-        let enrolment = root.join("keys");
-        fs::write(&enrolment,json!({"format":1,"keys":[{"public_key":key.public(),"method":"touch-id","added":"2026-01-01"}]}).to_string())?;
-        let settings = serde_json::from_value(
-            json!({"presence":"touch-id","enrolment":enrolment,"key_file":root.join("unused")}),
-        )?;
-        let release = "c".repeat(64);
-        let deployment = Deployment {
-            target: "sample",
-            repository: "demo",
-            source: &repo,
-            commit: &revision,
-            release: &release,
-            version: "1.1.1",
-            configuration: "configuration",
-            production: true,
-            settings: Some(&settings),
-        };
-        let current = || Ok("1.1.0".to_owned());
-        {
-            let store = Store::open_for_write(&db)?;
-            seed(&store, &repo, &base)?;
-            let conn = &store.connection;
-            conn.execute(
-                "INSERT INTO attempts(run_id,status) VALUES(2,'completed')",
-                [],
-            )?;
-            conn.execute("INSERT INTO approvals(run_id,attempt_id,revision,policy,operator) VALUES(2,1,?1,'policy','owner')",[&revision])?;
-            assert!(deployment.authorize(&store, None, current).is_err());
-            conn.execute("INSERT INTO hotfix_grants(run,target,release,statement) VALUES(2,'sample',?1,'{}')",[&release])?;
-            assert!(deployment.authorize(&store, None, current).is_err());
-            let (_, plan) = deployment.plans(&store, current)?.pop().unwrap();
-            let grant = plan.sign(&settings, &key, "owner", clock(conn)?, 60)?;
-            conn.execute(
-                "INSERT INTO hotfix_grants(run,target,release,statement) VALUES(2,'sample',?1,?2)",
-                (&release, serde_json::to_string(&grant)?),
-            )?;
-        }
-        {
-            let store = Store::open_for_write(&db)?;
-            assert!(
-                deployment
-                    .authorize(&store, None, || Ok("1.1.2".into()))
-                    .is_err()
-            );
-            deployment.authorize(&store, None, current)?;
-        }
-        let store = Store::open_for_write(&db)?;
-        assert!(deployment.authorize(&store, None, current).is_err());
-        assert_eq!(
-            store.connection.query_row(
-                "SELECT count(*) FROM hotfix_grants WHERE spent IS NOT NULL",
-                [],
-                |r| r.get::<_, u32>(0)
-            )?,
-            1
-        );
-        Ok(())
-    }
-}
+mod tests;

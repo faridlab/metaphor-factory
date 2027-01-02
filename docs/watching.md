@@ -146,6 +146,13 @@ key stay the same. Only time between consecutive healthy readings counts
 toward `settle_seconds`. Only a healthy reading can close the incident.
 The closure comment gives the recovery time and return count.
 
+During settling, a late opening notice or reminder says `Incident settling.`
+Once the incident closes, Factory sends one `Healthy again` notice if the
+opening was delivered. The duration runs from the first failure to the first
+healthy reading of the final recovery stretch. It excludes the confirmation
+and settling time. Removing a target or running `watch off` closes open
+incidents without a recovery notice.
+
 Time credited per reading is capped at one interval plus the worst round
 (the longest target's probe count plus the optional network check, times
 the probe timeout). A heartbeat is stale after three intervals plus the
@@ -169,6 +176,10 @@ seconds, again after 60 seconds, then every 600 seconds while the condition
 remains open. Other notification passes see the same facts. Production
 notices bypass quiet hours and grouping, including a stopped watcher with
 any production target. Test targets use normal delivery rules and reminders.
+The healthy notice has the same urgency and retry schedule as the opening,
+with no reminder. Delivery expires 24 hours after closure. A notification
+pass can still deliver it if the watcher was switched off after recovery.
+Check `watch status` for undelivered notices.
 
 To retire the watcher, disable automatic restarts, stop the process, then
 run this command at an operator terminal.

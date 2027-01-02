@@ -20,8 +20,9 @@ mod changes;
 mod components;
 mod package;
 pub(crate) use changes::semver;
-pub(super) use package::executable;
+pub(crate) use package::{executable, reject_shell};
 mod record;
+mod signing;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -293,7 +294,9 @@ impl Settings {
         let hotfix = action.pin(&store, &mut job, &mut selection)?;
         let version = self.version(&job)?;
         let tag = self.tag(&job, &version)?;
-        if matches!(action, Action::Prepare { .. } | Action::Approve { .. }) {
+        if matches!(action, Action::Prepare { .. })
+            || (operator.approval.is_none() && matches!(action, Action::Approve { .. }))
+        {
             absent(&job, &tag)?;
         }
         if let Action::Approve {
@@ -306,7 +309,9 @@ impl Settings {
                     && expected.bytes().all(|b| b.is_ascii_hexdigit()),
                 Refused::Evidence("wrong release digest")
             );
-            confirm(expected)?;
+            if operator.approval.is_none() {
+                confirm(expected)?;
+            }
         }
         let mut plan = self.changes(&job, &store, &tag)?;
         if plan["decisions"] != json!([]) {
@@ -329,15 +334,7 @@ impl Settings {
             );
             return Ok(json!({"state":"needs a decision","committed":version,"changes":plan}));
         }
-        plan["reason"] = json!(selection.reason);
-        plan["version"] = json!(version);
-        plan["tag"] = json!(tag);
-        plan["commit"] = json!(job.revision);
-        plan["source"] = json!(job.source);
-        plan["policy"] = json!(job.policy.digest);
-        plan["inputs"] = self.binding(&job)?;
-        plan["components"] = components::inventory(&job)?;
-        self.scan(&plan["components"].to_string())?;
+        self.complete_plan(&job, &selection, &version, &tag, &mut plan)?;
         job.history = root.join(digest(&serde_json::to_vec(&plan)?));
         let preparing = selection.digest.is_none();
         if preparing {
@@ -352,13 +349,34 @@ impl Settings {
         if let Some(id) = hotfix {
             crate::hotfix::containment::prepared(&store, id, &view)?;
         }
+        let confirmed = self.confirmation(&job, &store, action, &view, &plan)?;
         crate::history::release(&store, action, || {
-            self.decision(&job, &store, action, &tag, &mut view)?;
+            self.decision(&job, &store, action, &tag, &mut view, confirmed.as_ref())?;
             if compare_migrations && let Some(fact) = self.migration_fact(&job, &plan) {
                 view["migrations"] = json!(fact);
             }
             Ok(view)
         })
+    }
+
+    fn complete_plan(
+        &self,
+        job: &Job<'_>,
+        selection: &Selection,
+        version: &str,
+        tag: &str,
+        plan: &mut Value,
+    ) -> Result<()> {
+        plan["reason"] = json!(selection.reason);
+        plan["version"] = json!(version);
+        plan["tag"] = json!(tag);
+        plan["commit"] = json!(job.revision);
+        plan["source"] = json!(job.source);
+        plan["policy"] = json!(job.policy.digest);
+        plan["inputs"] = self.binding(job)?;
+        plan["components"] = components::inventory(job)?;
+        self.scan(&plan["components"].to_string())?;
+        Ok(())
     }
 
     fn binding(&self, job: &Job<'_>) -> Result<Value> {
@@ -413,13 +431,17 @@ impl Settings {
         action: &Action,
         tag: &str,
         view: &mut Value,
+        confirmed: Option<&Value>,
     ) -> Result<()> {
         let path = job.history.join("approval.json");
         if let Action::Approve { operator, .. } = action {
             safety::check()?;
             let owner = store.approval_operator(operator)?;
             absent(job, tag)?;
-            if !path.try_exists()? {
+            if let Some(saved) = confirmed {
+                save(&path, saved)?;
+                fs::File::open(&job.history)?.sync_all()?;
+            } else if !path.try_exists()? {
                 save(
                     &path,
                     &json!({"operator":owner,"digest":view["digest"],"at":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()}),
@@ -433,20 +455,10 @@ impl Settings {
             );
             return Ok(());
         }
-        let approval = read(&path)?;
-        ensure!(
-            approval["digest"] == view["digest"],
-            Refused::Evidence("approval does not match record")
-        );
-        let owner =
-            store.approval_operator(approval["operator"].as_str().context("missing operator")?)?;
-        if let Action::Approve { operator, .. } = action {
-            ensure!(
-                operator.trim() == owner,
-                Refused::Evidence("already approved by another operator")
-            );
+        view["approval"] = read(&path)?;
+        if !self.verified_approval(job, store, action, view)? {
+            return Ok(());
         }
-        view["approval"] = approval;
         if let Action::Verify { folder, .. } = action {
             let target = git::text(
                 &job.source,

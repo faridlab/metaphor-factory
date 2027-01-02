@@ -57,6 +57,7 @@ pub struct Options<'a> {
     pub tracker: Option<&'a Tracker<'a>>,
     pub operator: Option<&'a str>,
     pub worker: Option<&'a WorkerConfig>,
+    pub change_set: Option<&'a crate::change_set::Delivery<'a>>,
 }
 
 impl Store {
@@ -73,12 +74,29 @@ impl Store {
     ) -> Result<IntegrationReceipt, IntegrationError> {
         let _scope = crate::safety::for_store(self)?;
         crate::safety::check()?;
+        if let Some(name) = self.open_change_set(run)? {
+            if options
+                .change_set
+                .is_none_or(|step| step.name != name || step.run.get() != run.get())
+            {
+                return Err(IntegrationError::Recheck(format!(
+                    "run belongs to open change set {name}. Use changeset integrate {name}"
+                )));
+            }
+        } else if options.change_set.is_some() {
+            return Err(IntegrationError::Approval);
+        }
         let (policy, digest) = execution_policy
             .integration()
             .ok_or(IntegrationError::Policy)?;
         self.check_stored_workflow(run, execution_policy)
             .map_err(|_| IntegrationError::Evidence)?;
         let approved = self.approved_integration(run, digest, policy)?;
+        if options.change_set.is_some_and(|step| {
+            step.revision != &approved.revision || step.attempt != approved.attempt
+        }) {
+            return Err(IntegrationError::Approval);
+        }
         if let Some(settings) = &policy.target_moved {
             return publish(
                 self,
@@ -97,7 +115,22 @@ impl Store {
         if let Some(crate::dit::Tracker::Shared(shared)) = options.tracker {
             shared.verify_approval(self.run(run)?.task.issue(), &approved.revision)?;
         }
-        self.deliver(run, execution_policy, artifacts, approved, None, presence)
+        let _lease = if let Some(step) = options.change_set {
+            let lease = git_steps::lock(&approved.worktree).map_err(retry)?;
+            let tip = git_steps::target(&approved.worktree, policy, run).map_err(retry)?;
+            step.check_tip(&approved.worktree, &tip).map_err(retry)?;
+            Some(lease)
+        } else {
+            None
+        };
+        self.deliver(
+            run,
+            execution_policy,
+            artifacts,
+            approved,
+            None,
+            (presence, options.change_set),
+        )
     }
 
     /// Resolve operator inputs against the original workflow checkpoint.
@@ -205,6 +238,15 @@ fn publish(
     // delivered, the issue only goes back. Everything else is checked before the
     // comparison and its gates start.
     let previous = Decision::load(&store.connection, approved.attempt, None).map_err(retry)?;
+    if options.change_set.is_some()
+        && previous
+            .as_ref()
+            .is_some_and(|d| !matches!(d.outcome.as_str(), "unchanged" | "already_merged"))
+    {
+        return Err(IntegrationError::Recheck(
+            "prior recheck requires a new run for this change set".into(),
+        ));
+    }
     let waiting = previous.as_ref().is_some_and(|last| {
         last.final_revision.is_none() && last.approved_revision == approved.revision
     });
@@ -214,6 +256,13 @@ fn publish(
     let (decision, moved, number) = turn
         .decide(&approved, settings.merge, previous)
         .map_err(retry)?;
+    if options.change_set.is_some()
+        && !(decision.outcome == "already_merged"
+            || (decision.outcome == "unchanged"
+                && decision.final_revision.as_ref() == Some(&approved.revision)))
+    {
+        return Err(IntegrationError::Evidence);
+    }
     if decision.final_revision.is_none() {
         let message = held_message(
             &decision.outcome,
@@ -244,7 +293,14 @@ fn publish(
         }
         .save(artifacts)?
     } else {
-        store.deliver(run, document, artifacts, approved, Some(proof), presence)?
+        store.deliver(
+            run,
+            document,
+            artifacts,
+            approved,
+            Some(proof),
+            (presence, options.change_set),
+        )?
     };
     if let Some(record) = &mut receipt.recheck {
         record.target_moved_since = moved;
@@ -282,6 +338,9 @@ impl Turn<'_> {
         self.verify_shared(approved)?;
         let root = &approved.worktree;
         let tip = git_steps::target(root, self.policy, self.run)?;
+        if let Some(step) = self.options.change_set {
+            step.check_tip(root, &tip)?;
+        }
         let file = self.artifacts.join("integration.json");
         if file.try_exists()? {
             let saved: IntegrationReceipt = serde_json::from_slice(&fs::read(file)?)?;
@@ -448,6 +507,8 @@ impl Decision {
         } else if git_steps::ancestor(root, revision, tip)? {
             self.outcome = "already_merged".into();
             self.final_revision = Some(tip.clone());
+        } else if turn.options.change_set.is_some() {
+            bail!("target moved after the set was tested. Start a new run");
         } else if !git_steps::ancestor(root, base, tip)? {
             self.outcome = "rewritten".into();
         } else {
@@ -595,6 +656,7 @@ impl Proof {
         run: RunId,
         policy: &IntegrationPolicy,
         approved: &ApprovedRun,
+        exact: bool,
         verify: impl FnOnce() -> Result<(), IntegrationError>,
     ) -> Result<(), IntegrationError> {
         if approved.explain && self.outcome == "kept" {
@@ -635,6 +697,7 @@ impl Proof {
                         policy,
                         &self.target_revision,
                         &self.final_revision,
+                        exact,
                         verify,
                     )
                 },

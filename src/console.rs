@@ -20,6 +20,7 @@ mod html;
 pub(crate) mod outcomes;
 mod pages;
 pub(crate) mod progress;
+mod status;
 mod web;
 
 #[derive(Subcommand)]
@@ -123,15 +124,15 @@ fn overview(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
                     .technical_plan
                     .is_some_and(|plan| plan.decision == "pending")
             {
-                "technical plan pending"
+                "technical plan pending".to_owned()
             } else {
-                run.status.as_str()
+                status::brief(run.status, audit.stop.as_ref())
             };
             writeln!(
                 out,
                 "{}  {}  {} #{}",
                 run.id.get(),
-                status,
+                printable(&status),
                 run.task.tracker(),
                 run.task.issue()
             )?;
@@ -350,6 +351,14 @@ fn show_planning(
     audit: &metaphor_factory::audit::RunAudit,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
+    if let Some(team) = &audit.team {
+        writeln!(
+            out,
+            "Team  {}  open disagreements {}",
+            serde_json::to_string(&team.by_kind)?,
+            team.open_disagreements
+        )?;
+    }
     if let Some(size) = &audit.change_size {
         writeln!(
             out,
@@ -398,12 +407,20 @@ fn show_switches(
     Ok(())
 }
 
+fn provider_note(audit: &metaphor_factory::audit::RunAudit) -> Option<&'static str> {
+    audit
+        .approvals
+        .iter()
+        .any(|approval| approval.presence.covers_providers == Some(false))
+        .then_some("An approval proof does not cover providers.")
+}
+
 fn show_status(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "Run {}  {}  DIT {} #{}",
         audit.run.id.get(),
-        audit.run.status.as_str(),
+        status::label(audit),
         audit.run.task.tracker(),
         audit.run.task.issue()
     )?;
@@ -448,14 +465,7 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
     if let Some(totals) = &audit.finding_outcomes {
         outcomes::show(&store, id, totals, findings, out)?;
     }
-    for approval in audit.approvals {
-        writeln!(
-            out,
-            "Recorded approval  {}  {}",
-            printable(&approval.revision),
-            printable(&approval.recorded_at)
-        )?;
-    }
+    show_approvals(&audit, out)?;
     if let Some(previous) = audit.predecessor_run {
         writeln!(out, "Replaces run  {previous}")?;
     }
@@ -508,6 +518,25 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
         } else {
             writeln!(out, "Review text unavailable for this run.")?;
         }
+    }
+    Ok(())
+}
+
+fn show_approvals(
+    audit: &metaphor_factory::audit::RunAudit,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    if let Some(note) = provider_note(audit) {
+        writeln!(out, "{note}")?;
+    }
+    for approval in &audit.approvals {
+        writeln!(
+            out,
+            "{}  {}  {}",
+            status::approval(audit, approval.attempt, "Recorded approval"),
+            printable(&approval.revision),
+            printable(&approval.recorded_at)
+        )?;
     }
     Ok(())
 }

@@ -1,3 +1,6 @@
+mod providers;
+
+use self::providers::Providers;
 use super::{Method, Settings, Signer, confirm_text, decode, protection, public_key, verify};
 use crate::{approval::Approval, dit::DitError};
 use crate::{
@@ -7,11 +10,13 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Write};
 
-#[derive(serde::Deserialize, Serialize, PartialEq, Eq)]
+const PROVIDER_VERSION: u64 = 2;
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 pub struct Details {
     pub(crate) method: String,
     pub(crate) key: Option<String>,
@@ -23,12 +28,14 @@ pub struct Audit {
     #[serde(flatten)]
     details: Details,
     signed_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covers_providers: Option<bool>,
     verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
-#[derive(serde::Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Proof {
     pub(crate) details: Details,
     statement: String,
@@ -45,7 +52,7 @@ struct Accepted {
 #[derive(Serialize)]
 struct Statement<'a> {
     purpose: &'static str,
-    version: u32,
+    version: u64,
     operation: &'static str,
     run: i64,
     attempt: i64,
@@ -54,6 +61,8 @@ struct Statement<'a> {
     policy: String,
     accepted_findings: Vec<Accepted>,
     skipped_gates: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    providers: Option<Providers>,
     operator: String,
     method: &'a str,
     key: Option<&'a str>,
@@ -100,6 +109,7 @@ impl Subject {
         db: &Connection,
         details: &'a Details,
         signed_at: i64,
+        version: u64,
     ) -> Result<Statement<'a>> {
         let issue = db
             .query_row(
@@ -126,7 +136,7 @@ impl Subject {
         let skipped_gates = skipped(db, self.run, &self.revision)?;
         Ok(Statement {
             purpose: "metaphor-factory approval",
-            version: 1,
+            version,
             operation: "approve-run",
             run: self.run,
             attempt: self.attempt,
@@ -135,6 +145,9 @@ impl Subject {
             policy: self.policy,
             accepted_findings,
             skipped_gates,
+            providers: (version == PROVIDER_VERSION)
+                .then(|| Providers::load(db, self.run, self.attempt))
+                .transpose()?,
             operator: self.operator,
             method: &details.method,
             key: details.key.as_deref(),
@@ -160,27 +173,42 @@ impl Details {
     }
 }
 
+// Terminal confirmations never need to locate the helper or read a key file.
+struct DigestSigner<'a>(Option<&'a Settings>);
+
+impl Signer for DigestSigner<'_> {
+    fn sign(&self, message: &[u8], reason: &str) -> Result<super::helper::Signed> {
+        let settings = self.0.context("missing approval settings")?;
+        #[cfg(test)]
+        if let Some(signer) = &settings.test_signer {
+            return signer.sign(message, reason);
+        }
+        super::Helper::new(settings)?.sign(message, reason)
+    }
+}
+
 impl Proof {
     pub(crate) fn prepare(
         db: &Connection,
         approval: &Approval,
         settings: &Settings,
     ) -> Result<Self> {
-        Self::prepare_statement(settings, |details| {
+        Self::prepare_statement(Some(settings), |details| {
             let now = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             Ok(serde_json::to_string(
-                &Subject::from_approval(approval).statement(db, details, now)?,
+                &Subject::from_approval(approval).statement(db, details, now, PROVIDER_VERSION)?,
             )?)
         })
     }
 
     pub(crate) fn prepare_statement(
-        settings: &Settings,
+        settings: Option<&Settings>,
         bytes: impl FnOnce(&Details) -> Result<String>,
     ) -> Result<Self> {
-        let (method, key, enrolment) = match settings.presence {
+        let (method, key, enrolment) = match settings.map_or(Method::Terminal, |s| s.presence) {
             Method::Terminal => ("terminal", None, None),
             Method::TouchId => {
+                let settings = settings.context("missing Touch ID settings")?;
                 let (id, _) = settings
                     .keys()?
                     .pop()
@@ -222,27 +250,65 @@ impl Proof {
         label: &str,
         answer: &str,
     ) -> Result<()> {
-        match &self.details.key {
-            None => {
-                let mut out = io::stderr().lock();
-                writeln!(out, "Type {label} to confirm: {answer}")?;
-                confirm_text(answer, &mut out)?;
-            }
-            Some(expected) => {
-                let response = signer.sign(self.statement.as_bytes(), reason)?;
-                ensure!(response.format == 1, "invalid helper signature format");
-                let public = public_key(&response.public_key)?;
-                ensure!(
-                    expected == &digest(&public),
-                    "helper key is not the active enrolled key. Check approval status"
-                );
-                let raw =
-                    decode::<64>(&response.signature).context("invalid signature from helper")?;
-                verify(&public, self.statement.as_bytes(), &raw)?;
-                self.signature = Some(raw.to_vec());
-            }
+        if self.details.key.is_some() {
+            return self.sign(reason, signer);
         }
+        let mut out = io::stderr().lock();
+        writeln!(out, "Type {label} to confirm: {answer}")?;
+        confirm_text(answer, &mut out)
+    }
+
+    pub(crate) fn sign(&mut self, reason: &str, signer: &dyn Signer) -> Result<()> {
+        let expected = self.details.key.as_ref().context("missing signing key")?;
+        let response = signer.sign(self.statement.as_bytes(), reason)?;
+        ensure!(response.format == 1, "invalid helper signature format");
+        let public = public_key(&response.public_key)?;
+        ensure!(
+            expected == &digest(&public),
+            "helper key is not the active enrolled key. Check approval status"
+        );
+        let raw = decode::<64>(&response.signature).context("invalid signature from helper")?;
+        verify(&public, self.statement.as_bytes(), &raw)?;
+        self.signature = Some(raw.to_vec());
         Ok(())
+    }
+
+    pub(crate) fn confirm_digest(
+        settings: Option<&Settings>,
+        time: i64,
+        reason: &str,
+        label: &str,
+        hash: &str,
+        build: impl FnOnce(&str, Option<&str>, i64) -> Result<String>,
+    ) -> Result<Self> {
+        let mut proof = Self::prepare_statement(settings, |details| {
+            build(&details.method, details.key.as_deref(), time)
+        })?;
+        proof.confirm_statement(&DigestSigner(settings), reason, label, hash)?;
+        Ok(proof)
+    }
+
+    pub(crate) fn signed_at(&self) -> Result<i64> {
+        let stored: Value = serde_json::from_str(&self.statement)?;
+        stored["signed_at"]
+            .as_i64()
+            .context("missing approval time")
+    }
+
+    pub(crate) fn check_digest(
+        proof: Option<&Self>,
+        settings: Option<&Settings>,
+        build: impl FnOnce(&str, Option<&str>, i64) -> Result<String>,
+    ) -> Result<()> {
+        let Some(proof) = proof else {
+            return unsigned(settings);
+        };
+        let expected = build(
+            &proof.details.method,
+            proof.details.key.as_deref(),
+            proof.signed_at()?,
+        )?;
+        proof.verify_statement(&expected, settings)
     }
 
     pub(crate) fn save(
@@ -266,7 +332,11 @@ impl Proof {
         Ok(self.details)
     }
 
-    fn read(db: &Connection, run: RunId, attempt: i64) -> rusqlite::Result<Option<Self>> {
+    pub(super) fn read(
+        db: &Connection,
+        run: RunId,
+        attempt: i64,
+    ) -> rusqlite::Result<Option<Self>> {
         db.query_row(
             "SELECT method,statement,signature,key,enrolment FROM approval_proofs
              WHERE run_id=?1 AND attempt_id=?2",
@@ -291,6 +361,9 @@ impl Proof {
         self.check_method(settings)?;
         let stored: Value = serde_json::from_str(&self.statement)
             .context("invalid approval statement. Approve again")?;
+        let Some(version @ (1 | PROVIDER_VERSION)) = stored["version"].as_u64() else {
+            anyhow::bail!("unsupported approval statement version. Approve again");
+        };
         let time = stored["signed_at"]
             .as_i64()
             .context("missing approval time. Approve again")?;
@@ -305,7 +378,7 @@ impl Proof {
             ],
             |r| r.get(0),
         )?;
-        let expected = subject.statement(db, details, time)?;
+        let expected = subject.statement(db, details, time, version)?;
         let values = serde_json::to_value(&expected)?;
         for field in [
             "purpose",
@@ -318,6 +391,7 @@ impl Proof {
             "policy",
             "accepted_findings",
             "skipped_gates",
+            "providers",
             "operator",
             "method",
             "key",
@@ -395,8 +469,13 @@ fn checked(
     settings: Option<&Settings>,
 ) -> Result<()> {
     if let Some(row) = proof {
-        row.check(db, subject, settings)?;
-    } else if let Some(config) = settings {
+        return row.check(db, subject, settings);
+    }
+    unsigned(settings)
+}
+
+fn unsigned(settings: Option<&Settings>) -> Result<()> {
+    if let Some(config) = settings {
         let method = match config.presence {
             Method::TouchId => "with Touch ID",
             Method::Terminal => "at a terminal",
@@ -425,8 +504,12 @@ impl Audit {
             proof.as_ref(),
             settings,
         );
-        let signed_at = proof.as_ref().and_then(|row| {
-            serde_json::from_str::<Value>(&row.statement).ok()?["signed_at"].as_i64()
+        let (signed_at, covers_providers) = proof.as_ref().map_or((None, None), |row| {
+            let stored = serde_json::from_str::<Value>(&row.statement).unwrap_or_default();
+            (
+                stored["signed_at"].as_i64(),
+                Some(stored["version"] == PROVIDER_VERSION),
+            )
         });
         let verified = proof.is_some() && result.is_ok();
         let details = proof.map_or_else(
@@ -440,6 +523,7 @@ impl Audit {
         Ok(Self {
             details,
             signed_at,
+            covers_providers,
             verified,
             error: result.err().map(|error| error.to_string()),
         })

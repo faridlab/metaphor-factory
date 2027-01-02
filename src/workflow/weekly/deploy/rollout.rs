@@ -86,9 +86,13 @@ impl Session<'_> {
         );
         let (check, before) = self.host.preflight()?;
         let data_before = practice.then(|| self.host.data()).transpose()?;
-        let production_approval = production
+        let (production_approval, confirmations) = production
             .then(|| self.consume(release, &previous, confirm))
-            .transpose()?;
+            .transpose()?
+            .map_or_else(
+                || (None, Vec::new()),
+                |(id, confirmation)| (Some(id), confirmation.into_iter().collect()),
+            );
         ensure!(self.host.run(&["backup"])?.success(), "backup failed");
         let history = self.host.history()?;
         let [backup] = history
@@ -114,6 +118,7 @@ impl Session<'_> {
             configuration: self.host.binding.clone(),
             release: release.clone(),
             production_approval,
+            confirmations,
             previous,
             backup: backup.clone(),
             preflight: json!({"check":check,"before_backup":initial.outcome,"after_backup":after.outcome}),
@@ -150,10 +155,12 @@ impl Session<'_> {
         let mut record = self.prepare(release, practice, confirm)?;
         let result = self.host.run(&["update", &release.version, "-y"]);
         let success = result.is_ok_and(|out| out.success());
-        self.reconcile(&mut record, true, success)
+        let mut view = self.reconcile(&mut record, true, success)?;
+        self.suggest_back(&mut view);
+        Ok(view)
     }
 
-    pub fn show(&self) -> Result<Value> {
+    pub(super) fn reconciled(&self) -> Result<Value> {
         let Some(mut record) = self.current()? else {
             return Ok(json!({"state":"no deployment"}));
         };
@@ -244,10 +251,14 @@ impl Session<'_> {
             crate::history::Refused::Evidence("expected the current proposed deployment digest")
         );
         self.host.supported()?;
-        eprintln!(
-            "Restore the database and return {} to {}",
-            self.name, record.previous
-        );
+        if self.authority.is_some() {
+            self.confirm_recovery(&mut record, id, super::signing::Choice::Back)?;
+        } else {
+            eprintln!(
+                "Restore the database and return {} to {}",
+                self.name, record.previous
+            );
+        }
         confirm(id)?;
         self.restore(&mut record, Database::Restore)
     }

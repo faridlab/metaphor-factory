@@ -84,7 +84,7 @@ A refusal, HTTP 400 or 403, a forbidden operation, a tool or sandbox violation, 
 
 Use `metaphor-factory run audit "$RUN"` to inspect `provider_switches`. Each row names the role, old and new IDs, reason, known wait, starting revision, failed attempt when present, first substitute attempt and time. A probe can fail before an attempt exists. The first role attempt adds a `substitute_started` event in the console. Factory prints each change on standard error and includes it in the pull request. The handoff names the active pair.
 
-`console show` and `console approve` list each switch with the role, both provider IDs and the reason so you can check who did the work before confirming. The [signed approval](approval-presence.md) still covers the run, attempt, tested revision and policy, with provider identities recorded separately in the audit.
+`console show` and `console approve` list each switch with the role, both provider IDs and the reason so you can check who did the work before confirming. Version 2 of the [signed run approval](approval-presence.md) covers those switch details and the provider ID, adapter and requested model of every completed implementation and review attempt through the approved review. Version 1 approvals remain valid without this protection. Check `covers_providers` in `run audit` for each proof.
 
 A switch appears in the audit without stopping the run. If a substitute fails or hits a provider limit, the stop reason describes the last failure and notes the substitution. For `review_independence`, approve another independent reviewer under `providers.fallback.review` and register a new run.
 

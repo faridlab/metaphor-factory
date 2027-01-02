@@ -1,6 +1,6 @@
 # Fix a monitored incident
 
-A person or an agent can start a hotfix for an open incident with a DIT ticket. The watcher never starts one by itself. Starting puts an ordinary bug fix at the front of the queue. It grants no authority to deploy. The owner still reviews the run before delivery and approves the release. Every production hotfix also needs a fresh Touch ID signature.
+A person or an agent can start a hotfix for an open incident with a DIT ticket. The watcher never starts one by itself. Starting puts an ordinary bug fix at the front of the queue. It grants no authority to deploy. The owner still reviews the run before delivery and approves the release. One Touch ID signature on `deploy approve` covers every outstanding hotfix in the production release. Check the incident numbers. The receipt and statement list each incident, run, base and revision in `hotfixes`, sorted by run. `expires_at` is the signing time plus the shortest `approval_seconds`.
 
 ## Set up
 
@@ -131,8 +131,8 @@ metaphor-factory hotfix review "$INCIDENT"
 | approval | Check both regression receipts, findings and deferred gates before approving the exact revision. |
 | delivery | Run integration with the same policy. |
 | release | Prepare the approved revision, inspect the full check and package receipts, approve and publish. |
-| production-approval | Use Touch ID and type the confirmation. Repeat approval for an expired or spent statement. For the exact fix on the original production target, check that the base version still runs. |
-| deploying | Start once. After interruption inspect deploy show before retrying. The signature is spent before backup. |
+| production-approval | Use Touch ID once. Approve again if the covered fixes change or the approval expires or is spent. For the exact fix on the original production target, check that the base version still runs. |
+| deploying | At production `deploy start`, type the release digest once. After interruption inspect deploy show before retrying. The signature is spent before backup. |
 | measuring | Wait for the watcher. The confirmation deadline is the update finish plus `confirm_seconds`. |
 | restored | Check the recovery evidence below. Bring the fix into main and wait for the incident to close. |
 | ineffective | Final. Recovery missed the deadline or health failed again. Inspect `deploy show`. Use `deploy back` for a proposed rollback or `recovery show` for a new incident. Cancel the hotfix and handle further changes as ordinary work. |

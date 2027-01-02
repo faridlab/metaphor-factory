@@ -97,8 +97,9 @@ impl Subject<'_> {
         expiry: i64,
     ) -> Result<Grant> {
         safety::check()?;
-        let mut proof =
-            Proof::prepare_statement(settings, |details| self.bytes(details, owner, now, expiry))?;
+        let mut proof = Proof::prepare_statement(Some(settings), |details| {
+            self.bytes(details, owner, now, expiry)
+        })?;
         let (reason, answer) = match self {
             Self::Rule(r) => (
                 format!(

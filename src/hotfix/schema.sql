@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS hotfix_grants (
     release TEXT NOT NULL,
     statement TEXT,
     spent INTEGER,
-    UNIQUE(statement)
+    UNIQUE(run,statement)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS hotfix_events (
     id INTEGER PRIMARY KEY,
@@ -55,5 +55,5 @@ BEGIN SELECT RAISE(ABORT,'immutable hotfix approval'); END;
 -- Signatures and enrolment metadata are not part of the signed bytes.
 -- A second encoding of the same decision must never be spendable.
 CREATE UNIQUE INDEX IF NOT EXISTS hotfix_signed_bytes
-    ON hotfix_grants(json_extract(statement,'$.proof.statement'))
+    ON hotfix_grants(run,json_extract(statement,'$.proof.statement'))
     WHERE statement IS NOT NULL AND json_valid(statement);

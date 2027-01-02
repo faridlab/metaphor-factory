@@ -303,7 +303,10 @@ impl Store {
         artifacts: &Path,
         approved: ApprovedRun,
         mut proof: Option<moved::Proof>,
-        settings: Option<&crate::presence::Settings>,
+        (settings, step): (
+            Option<&crate::presence::Settings>,
+            Option<&crate::change_set::Delivery<'_>>,
+        ),
     ) -> Result<IntegrationReceipt, IntegrationError> {
         let (policy, digest) = execution_policy
             .integration()
@@ -316,17 +319,7 @@ impl Store {
         let branch = policy.branch(run, delivery.as_ref().unwrap_or(&approved))?;
         let scanner = execution_policy.scanner(self.state_dir()?);
         if policy.mode != Mode::LocalBranch {
-            let rounds = self
-                .attempts(run)?
-                .last()
-                .and_then(|attempt| attempt.round)
-                .unwrap_or(1);
-            scan_delivery(&approved, rounds, scanner, artifacts)?;
-            if let Some(final_run) = &delivery
-                && final_run.revision != approved.revision
-            {
-                scan_delivery(final_run, rounds, scanner, artifacts)?;
-            }
+            self.scan_revisions(run, &approved, delivery.as_ref(), scanner, artifacts)?;
         }
         let body = if policy.mode == Mode::PullRequest {
             let mut body = pull_request_body(
@@ -355,7 +348,7 @@ impl Store {
         // Scans, remote lookups and pushes can each take a long time.
         verify()?;
         if let Some(record) = &mut proof {
-            record.merge(self, run, policy, &approved, verify)?;
+            record.merge(self, run, policy, &approved, step.is_some(), verify)?;
         }
         let destination = if policy.mode == Mode::LocalBranch {
             None
@@ -368,6 +361,9 @@ impl Store {
         } else {
             None
         };
+        if step.is_some_and(|delivery| delivery.reconcile) && existing.is_none() {
+            return Err(IntegrationError::PullRequest);
+        }
         if proof.as_ref().is_some_and(|p| {
             p.published_pr.is_some() && p.published_pr != existing.as_ref().map(|pr| pr.number)
         }) {
@@ -408,6 +404,28 @@ impl Store {
             recheck: proof,
         };
         receipt.save(artifacts)
+    }
+
+    fn scan_revisions(
+        &self,
+        run: RunId,
+        approved: &ApprovedRun,
+        delivery: Option<&ApprovedRun>,
+        scanner: Scanner<'_>,
+        artifacts: &Path,
+    ) -> Result<(), IntegrationError> {
+        let rounds = self
+            .attempts(run)?
+            .last()
+            .and_then(|attempt| attempt.round)
+            .unwrap_or(1);
+        scan_delivery(approved, rounds, scanner, artifacts)?;
+        if let Some(final_run) = delivery
+            && final_run.revision != approved.revision
+        {
+            scan_delivery(final_run, rounds, scanner, artifacts)?;
+        }
+        Ok(())
     }
 
     fn disclose_switches(&self, run: RunId, body: &mut String) -> Result<(), IntegrationError> {
@@ -545,7 +563,7 @@ impl IntegrationPolicy {
         Ok((remote, expected))
     }
 
-    fn destination(&self, cwd: &Path) -> Result<&str, IntegrationError> {
+    pub(crate) fn destination(&self, cwd: &Path) -> Result<&str, IntegrationError> {
         let (remote, expected) = self.approved_destination()?;
         let actual = git::text(cwd, &["remote", "get-url", "--push", "--all", remote])?;
         if actual.trim_end_matches(['\r', '\n']) != expected {

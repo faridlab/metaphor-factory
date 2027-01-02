@@ -1231,6 +1231,7 @@ fn stop_upgrade_preserves_confirmation_and_switch_history() -> anyhow::Result<()
         };
         let before = audits(&old)?;
         assert_eq!(before[0]["approvals"][0]["verified"], true);
+        assert_eq!(before[0]["approvals"][0]["covers_providers"], false);
         assert_eq!(before[1]["stop"]["code"], "not_recorded");
         if version == SWITCH_VERSION {
             assert_eq!(
@@ -1360,5 +1361,41 @@ fn outcome_upgrade_preserves_an_older_read_only_audit() -> anyhow::Result<()> {
     upgraded
         .connection
         .prepare("SELECT document FROM finding_outcomes")?;
+    Ok(())
+}
+
+#[test]
+fn upgrade_from_settle_preserves_runs_and_protects_messages() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("history.db");
+    let store = Store::open_for_write(&path)?;
+    let id = store
+        .register(crate::run::TaskRef::new("fixture".into(), 1.try_into()?)?)?
+        .id;
+    let db = &store.connection;
+    db.execute_batch("DROP TABLE team_messages")?;
+    db.pragma_update(None, "user_version", SETTLE_VERSION)?;
+    assert_eq!(store.messages(id)?.len(), 0);
+    drop(store);
+    let upgraded = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&upgraded.connection)?, SCHEMA_VERSION);
+    assert_eq!(upgraded.run(id)?.id.get(), id.get());
+    upgraded.connection.execute(
+        "INSERT INTO team_messages(run_id,kind,sender,receiver,topic,reason,evidence)
+        VALUES(?1,'agreement','tester','implementer','handover','Complete','{}')",
+        [id.get()],
+    )?;
+    assert!(
+        upgraded
+            .connection
+            .execute("UPDATE team_messages SET reason='Changed'", [])
+            .is_err()
+    );
+    assert!(
+        upgraded
+            .connection
+            .execute("DELETE FROM team_messages", [])
+            .is_err()
+    );
     Ok(())
 }

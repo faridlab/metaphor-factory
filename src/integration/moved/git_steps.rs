@@ -47,7 +47,16 @@ pub(crate) fn target(root: &Path, policy: &IntegrationPolicy, run: RunId) -> Res
     if policy.mode == Mode::LocalBranch {
         return resolve(root, &reference).context("local target branch is missing");
     }
-    let url = policy.destination(root)?;
+    remote_target(root, policy, run, policy.destination(root)?)
+}
+
+pub(crate) fn remote_target(
+    root: &Path,
+    policy: &IntegrationPolicy,
+    run: RunId,
+    url: &str,
+) -> Result<Revision> {
+    let reference = format!("refs/heads/{}", policy.target);
     let tip = remote(root, url, &reference)?;
     let private = format!("refs/factory/recheck/run-{}", run.get());
     // A previous fetch may have stopped here before the target was rewritten.
@@ -265,14 +274,26 @@ pub(super) fn push(
     policy: &IntegrationPolicy,
     tip: &Revision,
     revision: &Revision,
+    exact: bool,
     verify: impl FnOnce() -> Result<(), super::IntegrationError>,
 ) -> Result<()> {
     safety::check()?;
     let url = policy.destination(root)?;
     let reference = format!("refs/heads/{}", policy.target);
     let spec = format!("{}:{reference}", revision.as_str());
+    let hooks = exact
+        .then(|| crate::change_set::expected_tip(tip))
+        .transpose()?;
     let mut command = git::guarded(
-        || git::command(root),
+        || {
+            let mut command = git::command(root);
+            if let Some(dir) = &hooks {
+                command
+                    .arg("-c")
+                    .arg(format!("core.hooksPath={}", dir.path().display()));
+            }
+            command
+        },
         &[
             "push",
             "--porcelain",

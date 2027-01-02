@@ -53,7 +53,10 @@ A pass checks for approval waits, pending technical plans, held runs, provider l
 
 **Approval requires the local CLI.** Inspect the current evidence and use the appropriate approval command. Replies, channel output and exit codes cannot approve work or change a run.
 
-[Service monitoring](watching.md) supplies incident, blind-target and stopped-watcher notices. Its independent guard also runs notification passes. Production targets bypass quiet hours and grouping. The stopped-watcher alarm does so whenever a production target is watched. Each incident keeps one notice key through recovery and returns.
+[Service monitoring](watching.md) supplies incident, blind-target and stopped-watcher notices. Its independent guard also runs notification passes. Production targets bypass quiet hours and grouping. The stopped-watcher alarm does so whenever a production target is watched.
+
+An incident can have one opening notice and at most one reminder, even if the failure returns during settling. After a measured recovery closes the incident, Factory sends one `incident_closed` notice if the channel confirmed the opening. A typical message reads `sample Healthy again after 42 min. metaphor-factory watch show 3`. This notice has no reminder. It follows the opening notice's urgency and retry schedule for up to 24 hours after closure. An uncertain recovery handoff is never replayed.
+
 [Service recovery](service-recovery.md) adds separate notices for each
 open incident's proposal and stop. They point to `metaphor-factory recovery show INCIDENT`
 and use the same production urgency and retry schedule as the incident.

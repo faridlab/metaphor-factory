@@ -123,10 +123,25 @@ def prepare_inputs(root, case, config):
     (root / "task.md").write_text("\n".join(task).strip() + "\n")
     policy = {"version": 1, "attempts": 1, "timeout_seconds": config.get("timeout_seconds", 120),
               "write_paths": case["write_paths"], "gates": case["gates"]}
-    if not review and "remediation" in config:
-        policy["remediation"] = config["remediation"]
-    if "context" in config:
-        policy["context"] = config["context"]
+    for key in ("review", "team", "parallel", "remediation", "context"):
+        if key in config:
+            policy[key] = config[key]
+    if review and "remediation" in policy:
+        # A review case always uses the original planted patch.
+        policy["remediation"] = {k: v for k, v in policy["remediation"].items() if k == "settle_calls"}
+    if config.get("review", {}).get("require_criteria") and (review or config["provider"] != "real"):
+        ids = ["ac-" + hashlib.sha256(text.strip().encode()).hexdigest() for text in case["criteria"]]
+        path = case["write_paths"][0]
+        claims = {"changed_files": [path], "gates_run": []}
+        if review:
+            claims["handover"] = {"covered": [], "not_tested": [
+                {"criterion": key, "reason": "Fixed patch for review."} for key in ids]}
+        (root / "writer.json").write_text(json.dumps(json.dumps(claims)))
+        claims["handover"] = {"covered": [
+            {"criterion": key, "gate": case["gates"][0]["name"]} for key in ids], "not_tested": []}
+        (root / "return.json").write_text(json.dumps(json.dumps(claims)))
+        proof = {"kind": "code", "file": path, "line": 3 if path == "guide.md" else 2}
+        (root / "criteria.json").write_text(json.dumps([{"id": key, "evidence": proof} for key in ids]))
     if "current" in config:
         current = config["current"].copy()
         if review:
@@ -153,6 +168,11 @@ def prepare_inputs(root, case, config):
                 "provider_limits": {"run": {}},
                 "workspaces": {"bench": {"root": "source", "source": "git", "environments": {"local": {}}}}}
     (root / "factory.json").write_text(json.dumps(settings))
+
+
+def interruptions(audit):
+    questions = sum(batch["count"] for batch in audit.get("questions", []))
+    return questions + (audit.get("review") or {}).get("blocking_findings", 0)
 
 
 def measure(root, case, base, run, audit, attempts):
@@ -203,6 +223,7 @@ def measure(root, case, base, run, audit, attempts):
     fields = ("provider", "tool_version", "requested_model", "reported_model", "effort", "prompt_version", "usage")
     return {"status": audit["run"]["status"], "base": base, "revision": revision,
             "policy_digest": digest(root / "policy.json"), "rounds": rounds,
+            "provider_calls": len(calls), "owner_interruptions": interruptions(audit),
             "providers": [{k: a[k] for k in fields} for a in attempts],
             "tokens": tokens, "cost_usd": cost.get("amount", UNKNOWN), "cost_source": cost.get("source", UNKNOWN),
             "scope_kept": scoped, "hidden_passed": passed, "found": found, "false_findings": false,
@@ -231,7 +252,10 @@ def execute(root, args, case, config):
     tracker = root / "tracker"
     run("git", "init", "-q", "--initial-branch=main", tracker)
     run("dit", "init", cwd=tracker)
-    run("dit", "issue", "new", "Benchmark task", cwd=tracker)
+    body = []
+    if config.get("review", {}).get("require_criteria"):
+        body = ["--body", "## Acceptance criteria\n" + "\n".join("- [ ] " + c for c in case["criteria"])]
+    run("dit", "issue", "new", *body, "Benchmark task", cwd=tracker)
     run("dit", "workspace", "add", tracker)
     prepare_inputs(root, case, config)
     cli = (args.factory, "--config", root / "factory.json", "run")
@@ -242,6 +266,9 @@ def execute(root, args, case, config):
                  "--base", base, "--policy", root / "policy.json", "--task", root / "task.md", check=False)
     audit = json.loads(run(*cli, "audit", number).stdout)
     attempts = json.loads(run(*cli, "attempts", number).stdout)
+    if audit.get("questions"):
+        batches = json.loads(run(*cli, "questions", number).stdout)
+        audit["questions"] = [{"count": len(batch["questions"])} for batch in batches]
     if not any(a["role"] == "implement" for a in audit["attempts"]):
         raise ValueError(f"Factory could not start implementation: {result.stderr.strip()}")
     if args.record_prompts:
@@ -289,6 +316,7 @@ def report(data, cases):
         metrics = ["score", "hidden_passed", "scope_kept", "rounds", "seconds", "tokens", "cost_usd"]
         if case["kind"] == "review":
             metrics.extend(["found", "false_findings"])
+        metrics.extend(["provider_calls", "owner_interruptions"])
         for metric in metrics:
             values = [spread([r[metric] for r in group]) for group in groups]
             label = f"found of {len(case['faults'])}" if metric == "found" else metric

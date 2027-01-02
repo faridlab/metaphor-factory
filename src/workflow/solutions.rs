@@ -18,6 +18,13 @@ impl Policy {
 
     fn extra_templates(&self) -> Vec<&'static prompts::Template> {
         let mut extra = Vec::new();
+        if self.document.team.is_some() {
+            extra.extend([
+                prompts::TEAM_REQUEST,
+                prompts::TEAM_RETURN,
+                prompts::TEAM_REVIEW,
+            ]);
+        }
         if self.solutions_enabled() {
             extra.push(prompts::SOLUTIONS);
         }
@@ -162,7 +169,14 @@ impl Round<'_> {
                     .scanner()
                     .check("implementation prompt", &context.prompt)?;
                 let name = if step.scope_repair {
-                    format!("solutions-context-scope-{}.json", step.gate_repairs)
+                    if let Some(state) = &step.team {
+                        format!(
+                            "solutions-context-scope-{}-{}.json",
+                            step.gate_repairs, state.used
+                        )
+                    } else {
+                        format!("solutions-context-scope-{}.json", step.gate_repairs)
+                    }
                 } else {
                     format!("solutions-context-{attempt}.json")
                 };

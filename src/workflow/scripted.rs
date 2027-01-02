@@ -22,12 +22,22 @@ impl Adapter for Script<'_> {
         })
     }
 
+    fn review_decoder(&self) -> Option<Box<dyn Adapter + Send>> {
+        Some(Box::new(Script {
+            scripts: &[],
+            prompts: std::cell::RefCell::default(),
+        }))
+    }
+
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         let mut prompts = self.prompts.borrow_mut();
         let script = self.scripts[prompts.len()];
         prompts.push(request.prompt.to_owned());
         let (action, report) = if let Some(action) = script.strip_prefix("run ") {
-            (action.to_owned(), json!({}))
+            action.split_once("\nreport ").map_or_else(
+                || (action.to_owned(), json!({})),
+                |(body, data)| (body.to_owned(), serde_json::from_str(data).unwrap()),
+            )
         } else {
             match script {
                 data if data.starts_with('{') => (String::new(), json!({})),
@@ -66,6 +76,8 @@ impl Adapter for Script<'_> {
         // Pass raw replies through so the workflow also sees malformed JSON.
         let output = if script.starts_with('{') {
             script.to_owned()
+        } else if report.is_null() {
+            "No JSON report".to_owned()
         } else {
             report.to_string()
         };

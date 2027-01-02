@@ -219,7 +219,7 @@ pub(super) fn start(
     claim: &Claim,
     keep_progress: bool,
 ) -> Result<(), WorkflowError> {
-    let inputs = bindings(store, input)?;
+    let mut inputs = bindings(store, input)?;
     let request = input
         .policy
         .execution
@@ -237,6 +237,9 @@ pub(super) fn start(
         )
         .map_err(StoreError::from)?;
     } else {
+        if input.policy.document.team.is_some() {
+            super::team::carry(&tx, input.run, &mut inputs)?;
+        }
         tx.execute(
             "INSERT OR REPLACE INTO run_checkpoints(run_id,actor,runner,inputs,request)
         VALUES(?1,?2,?3,?4,?5)",
@@ -288,6 +291,8 @@ pub(super) struct Progress {
     pub refactor: Option<super::refactor::Report>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scope_repair: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<super::team::State>,
     // Keep digests, never untrusted file names, across a crash or owner answer.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub named_paths: BTreeSet<String>,
@@ -338,6 +343,9 @@ impl Progress {
         } else {
             RunStatus::Implementing
         };
+        if let Some(state) = &self.team {
+            state.record(round, &tx)?;
+        }
         round.store.set_status(id, status)?;
         tx.commit().map_err(StoreError::from)?;
         Ok(())
@@ -930,6 +938,7 @@ impl Progress {
             number: round.number,
             protected: super::repair::definitions(round.input.policy, round.checkout.path()),
             scope_repair: false,
+            team: super::team::State::initial(round)?,
             named_paths: BTreeSet::new(),
             gate_repairs: round.input.policy.document.remediation.gate_attempts,
             repair: None,
@@ -969,7 +978,11 @@ impl Progress {
             tested: tested.clone(),
             claims,
         });
-        self.save(round)
+        self.save(round)?;
+        if let Some(state) = &mut self.team {
+            state.clear();
+        }
+        Ok(())
     }
 }
 

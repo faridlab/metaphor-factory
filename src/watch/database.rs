@@ -115,7 +115,7 @@ impl Monitor {
                 .recovery
                 .as_ref()
                 .map(|_| reading.failures.keys().any(|s| s.starts_with("check:")));
-            changed |= blind != state.blind_since;
+            changed |= blind != state.blind_since || closed.is_some();
             let end = closed.as_ref().map(|_| at);
             if let Some(issue) = closed.or_else(|| state.incident.take()) {
                 let details = serde_json::to_string(&issue)?;
@@ -301,7 +301,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let notices=db.prepare("SELECT fact,state,attempts FROM notices WHERE closed_at IS NULL AND state NOT IN ('sent','reminded')
-            AND kind IN ('incident','watch_blind','watch_stopped','recovery_proposed','recovery_stopped','hotfix_approval','hotfix_owner','hotfix_main')")?
+            AND kind IN ('incident','incident_closed','watch_blind','watch_stopped','recovery_proposed','recovery_stopped','hotfix_approval','hotfix_owner','hotfix_main')")?
             .query_map([],|r|Ok(json!({"fact":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?,"attempts":r.get::<_,u32>(2)?})))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         report["ok"] = json!(ok && !targets.is_empty() && incidents.is_empty());

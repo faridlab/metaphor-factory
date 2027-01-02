@@ -305,7 +305,7 @@ fn registration_is_atomic_and_replacements_keep_priority() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn commit(root: &Path, message: &str) -> Result<String> {
+pub(crate) fn commit(root: &Path, message: &str) -> Result<String> {
     git::text(root, &["add", "."])?;
     git::text(
         root,
@@ -605,5 +605,36 @@ fn replay_needs_both_commits_and_records_a_durable_tip() -> Result<()> {
             .unwrap()["commit"],
         tip
     );
+    Ok(())
+}
+
+#[test]
+fn upgrade_from_team_preserves_messages_and_change_sets() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("factory.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    store.connection.execute_batch(
+        "DROP VIEW hotfix_runs; DROP TABLE hotfix_events;
+        DROP TABLE hotfix_grants; DROP TABLE hotfixes;
+        INSERT INTO runs(tracker,issue,status) VALUES('demo',1,'registered');
+        INSERT INTO change_sets(name,plan) VALUES('sample','{}');
+        INSERT INTO change_set_parts(name,project,run_id) VALUES('sample','demo',1);
+        INSERT INTO team_messages(run_id,kind,sender,receiver,topic,reason,evidence)
+        VALUES(1,'handover','author','reviewer','handover','Check the regression','[]');",
+    )?;
+    store
+        .connection
+        .pragma_update(None, "user_version", crate::store::TEAM_VERSION)?;
+    drop(store);
+    let store = Store::open_for_write(&path)?;
+    assert_eq!(schema_version(&store.connection)?, SCHEMA_VERSION);
+    let reason: String = store.connection.query_row(
+        "SELECT reason FROM team_messages JOIN change_set_parts USING(run_id)
+        WHERE name='sample' AND project='demo'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(reason, "Check the regression");
+    assert_eq!(store.hotfix_queue()?.len(), 0);
     Ok(())
 }

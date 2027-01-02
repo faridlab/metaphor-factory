@@ -1,3 +1,5 @@
+mod closed;
+
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 
@@ -23,6 +25,7 @@ pub(super) enum Kind {
     WatchStopped(bool),
     Blind(bool),
     Incident(bool),
+    IncidentClosed(bool),
     Proposed(bool),
     Stopped(bool),
     Hotfix(bool, &'static str),
@@ -43,6 +46,7 @@ impl Kind {
             Self::WatchStopped(_) => "watch_stopped",
             Self::Blind(_) => "watch_blind",
             Self::Incident(_) => "incident",
+            Self::IncidentClosed(_) => "incident_closed",
             Self::Proposed(_) => "recovery_proposed",
             Self::Stopped(_) => "recovery_stopped",
             Self::Hotfix(_, kind) => kind,
@@ -56,6 +60,7 @@ impl Kind {
                 | Self::WatchStopped(true)
                 | Self::Blind(true)
                 | Self::Incident(true)
+                | Self::IncidentClosed(true)
                 | Self::Proposed(true)
                 | Self::Stopped(true)
                 | Self::Hotfix(true, _)
@@ -76,6 +81,7 @@ impl Kind {
             Self::WatchStopped(_) => "Watcher stopped.",
             Self::Blind(_) => "Watcher is blind.",
             Self::Incident(_) => "Incident open.",
+            Self::IncidentClosed(_) => "Healthy again",
             Self::Proposed(_) => "Recovery step waits for approval.",
             Self::Stopped(_) => "Recovery stopped. A person is needed.",
             Self::Hotfix(_, "hotfix_approval") => "Production hotfix needs Touch ID.",
@@ -227,6 +233,7 @@ impl Store {
             global(&mut facts, Kind::Queue, &id.to_string());
         }
         watch(db, &mut facts, now)?;
+        closed::collect(db, &mut facts, now)?;
         recovery(db, &mut facts)?;
         if crate::store::schema_version(db)? >= crate::store::HOTFIX_VERSION {
             hotfix(db, &mut facts)?;
@@ -424,7 +431,7 @@ fn watch(db: &Connection, facts: &mut Facts, now: i64) -> rusqlite::Result<()> {
         let name: String = row.get(1)?;
         let kind = Kind::Incident(row.get(2)?);
         let sentence = if row.get(3)? {
-            "Incident recovered."
+            "Incident settling."
         } else {
             kind.sentence()
         };

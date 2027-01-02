@@ -145,13 +145,17 @@ fn reapproval_after_removing_a_key_verifies_the_actual_running_version() -> Resu
             .pop()
             .context("new approval required")?;
         assert!(!fix.production_verified(&store, Some(&settings))?);
-        let grant = plan.sign(&settings, &key, "owner", clock(conn)?, 60)?;
+        let saved = fixture(&plan, &settings, key, clock(conn)?)?;
+        let mut verified = view.clone();
+        verified["record"]["production_approval"] =
+            json!(digest(&serde_json::to_vec(&saved["approval"])?));
+        save(&root, &mut verified)?;
         conn.execute(
             "INSERT INTO hotfix_events(run,stage,reason) VALUES(2,'production-approval','waiting')",
             [],
         )?;
         conn.execute("UPDATE hotfixes SET release=?1", [action.release])?;
-        fix.save_grant(&store, &settings, &grant)?;
+        action.record_approval(&store, &saved, "1.1.0")?;
         assert_eq!(
             conn.query_row(
                 "SELECT stage FROM hotfix_events ORDER BY id DESC LIMIT 1",
@@ -166,13 +170,13 @@ fn reapproval_after_removing_a_key_verifies_the_actual_running_version() -> Resu
             "CREATE TRIGGER interrupt_spend AFTER UPDATE OF spent ON hotfix_grants
             BEGIN SELECT RAISE(ABORT,'interrupted spend'); END;",
         )?;
-        assert!(action.authorize(&store, None, current).is_err());
+        assert!(action.authorize(&store, Some(&saved), current).is_err());
         drop(store);
         let store = Store::open_for_write(&db)?;
         store
             .connection
             .execute_batch("DROP TRIGGER interrupt_spend")?;
-        action.authorize(&store, None, current)?;
+        action.authorize(&store, Some(&saved), current)?;
         drop(store);
         let store = Store::open_for_write(&db)?;
         assert!(fix.production_verified(&store, Some(&settings))?);
