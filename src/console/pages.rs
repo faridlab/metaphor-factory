@@ -591,6 +591,9 @@ fn detail(
         }
     }
     preview(h, config, path, store, &audit)?;
+    if let Some(note) = super::provider_note(&audit) {
+        h.note(note);
+    }
     for approval in &audit.approvals {
         h.note(format_args!(
             "Approved {} at {}",

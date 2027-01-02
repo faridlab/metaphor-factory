@@ -398,6 +398,14 @@ fn show_switches(
     Ok(())
 }
 
+fn provider_note(audit: &metaphor_factory::audit::RunAudit) -> Option<&'static str> {
+    audit
+        .approvals
+        .iter()
+        .any(|approval| approval.presence.covers_providers == Some(false))
+        .then_some("An approval proof does not cover providers.")
+}
+
 fn show_status(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
@@ -447,6 +455,9 @@ fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> any
     }
     if let Some(totals) = &audit.finding_outcomes {
         outcomes::show(&store, id, totals, findings, out)?;
+    }
+    if let Some(note) = provider_note(&audit) {
+        writeln!(out, "{note}")?;
     }
     for approval in audit.approvals {
         writeln!(

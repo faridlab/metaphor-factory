@@ -56,11 +56,26 @@ Review the patch, evidence, accepted findings and skipped gates. Use the usual `
 CI and provider markers when presence is enabled. Check the run and short revision in the Touch ID
 request. **Touch only for an approval you started yourself.**
 
-Factory signs the exact bytes of one compact JSON object. The fields in order are the purpose
-`metaphor-factory approval`, version 1, operation `approve-run`, run, attempt, recorded issue reference
-or null, tested revision, policy digest, accepted finding IDs and severities sorted by ID, sorted skipped
-gates, operator, method, key fingerprint and `signed_at` in Unix seconds. Technical plan decisions and
-individual finding decisions have no separate signature.
+New run proofs use version 2. Touch ID signs the exact bytes of one compact JSON object.
+The fields in order are the purpose `metaphor-factory approval`, version 2, operation
+`approve-run`, run, attempt, recorded issue reference or null, tested revision, policy digest,
+accepted finding IDs and severities sorted by ID, sorted skipped gates, `providers`, operator,
+method, key fingerprint and `signed_at` in Unix seconds. Technical plan decisions and individual
+finding decisions have no separate signature.
+
+`providers` contains two lists in order.
+
+* `attempts` includes every completed `implement` and `review` attempt in the run through
+  the approved review, ordered by attempt ID. Each entry gives `attempt`, `role`, `provider`
+  (registry ID), `adapter` and `model` (the requested model). Missing records give null
+  for the corresponding fields.
+* `switches` lists every [provider substitution](provider-fallback.md) in the run by switch ID.
+  Each entry gives `role`, `from`, `to` and `reason` in that order.
+
+Version 1 proofs remain valid under the original checks. They omit `providers`, so changes
+to provider records do not invalidate them. `run audit RUN` reports `covers_providers` for
+each proof, false for version 1 and true for version 2. Approvals without a proof omit this
+field. `console show` and the run page flag proofs that lack provider coverage.
 
 Factory checks the returned key and signature, reads the facts again and records the approval and
 proof together. It checks the stored bytes and current facts before integration, before publishing
