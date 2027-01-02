@@ -54,7 +54,11 @@ describe("Factory now", () => {
     expect(moving.getByText("Round invoice totals per line")).toBeTruthy();
     expect(moving.getByText("In progress · Writing the change")).toBeTruthy();
     expect(moving.getByText("implementer · claude")).toBeTruthy();
-    expect(moving.getByText("Estimate 25 min to 45 min, from 12 earlier runs")).toBeTruthy();
+    expect(
+      moving.getByText(
+        "Whole run: 33 min 0 s of active work, estimated 25 min to 45 min from 12 earlier runs; 5 min to 15 min of active work left",
+      ),
+    ).toBeTruthy();
     expect(moving.getByText("$1.18")).toBeTruthy();
     expect(moving.getByText(fixture.data.moving.items[0].command)).toBeTruthy();
     const link = moving.getByRole("link", { name: "Run 44 · billing #219" });
@@ -62,7 +66,7 @@ describe("Factory now", () => {
     // The second run has no title, role, provider, estimate or cost.
     expect(moving.getByText("booking #61")).toBeTruthy();
     expect(moving.getByText("Role not known · Provider not known")).toBeTruthy();
-    expect(moving.getByText("Estimate not known")).toBeTruthy();
+    expect(moving.getByText("Estimate of active work not known")).toBeTruthy();
     expect(moving.getByText("not known")).toBeTruthy();
     expect(moving.getByText("expected cost not known, 3 calls have no cost")).toBeTruthy();
   });

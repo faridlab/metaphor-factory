@@ -93,6 +93,12 @@ function RunCard({ run }: { run: WorkRun }) {
       {agent ? <span className={s.quiet}>{agent}</span> : null}
       <span className={s.quiet}>Time in stage: {durationText(run.in_stage_seconds)}</span>
       {risk ? <StatusPill status={risk.label} tone={risk.tone} /> : null}
+      {run.decision ? (
+        <span className={s.held}>
+          <StatusPill status="Waits for you" tone="warn" />
+          <span>{run.decision.sentence}</span>
+        </span>
+      ) : null}
       {run.held ? (
         <span className={s.held}>
           <StatusPill status="Held" tone="warn" />

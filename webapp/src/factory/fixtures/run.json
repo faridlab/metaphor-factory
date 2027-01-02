@@ -29,6 +29,12 @@
         "high_seconds": 9000,
         "runs_compared": 8
       },
+      "active_seconds": 4620,
+      "remaining": {
+        "low_seconds": 780,
+        "high_seconds": 4380,
+        "runs_compared": 8
+      },
       "cost": {
         "usd": 3.71,
         "calls_with_cost": 19,

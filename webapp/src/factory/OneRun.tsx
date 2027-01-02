@@ -73,7 +73,9 @@ function Facts({ run }: { run: Run }) {
         <Fact name="Started">{timeText(run.started_at)}</Fact>
         {run.finished_at ? <Fact name="Finished">{timeText(run.finished_at)}</Fact> : null}
         <Fact name="Elapsed">{durationText(run.elapsed_seconds)}</Fact>
-        <Fact name="Time estimate">{estimateText(run.estimate)}</Fact>
+        <Fact name="Active work so far">{durationText(run.active_seconds)}</Fact>
+        <Fact name="Estimated active work">{estimateText(run.estimate)}</Fact>
+        <Fact name="Active work left">{estimateText(run.remaining)}</Fact>
         <Fact name="Cost">
           {costText(run.cost)}
           {note ? <span className={s.note}>{note}</span> : null}

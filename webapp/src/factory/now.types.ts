@@ -32,7 +32,11 @@ export interface Moving extends RunRef {
   provider: string | null;
   started_at: string | null;
   in_step_seconds: number | null;
+  /** For the whole run, in seconds of active work: waiting for the owner, a limit or a free place is not counted. */
   estimate: { low_seconds: number; high_seconds: number; runs_compared: number } | null;
+  /** Active work done so far: the number to hold against the estimate. */
+  active_seconds: number | null;
+  remaining: { low_seconds: number; high_seconds: number; runs_compared: number } | null;
   cost: Money;
   cost_estimate: { low_usd: number; high_usd: number; runs_compared: number } | null;
   command: string;

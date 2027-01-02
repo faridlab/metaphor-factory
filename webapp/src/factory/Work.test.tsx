@@ -58,8 +58,8 @@ describe("Work", () => {
       "invoices · harbour",
       "Time in stage: 16 min",
       "High risk",
-      "Held",
-      "Waits for you: something unusual needs your decision.",
+      "Waits for you",
+      "Something unusual needs your decision",
     ]) {
       expect(within(full).getByText(words)).toBeTruthy();
     }
@@ -70,7 +70,7 @@ describe("Work", () => {
     open(fixture);
     const bare = await screen.findByRole("link", { name: /shipping #9/ });
     expect(bare.textContent).toBe(
-      "shipping #9Time in stage: not knownHeldWaits for you: approve the reviewed change.",
+      "shipping #9Time in stage: not knownWaits for youApprove the reviewed change",
     );
   });
 

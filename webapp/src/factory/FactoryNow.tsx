@@ -117,9 +117,18 @@ function movingFacts(run: Moving, passed: number) {
     step: `${run.stage.sentence} · ${run.step.sentence}`,
     who: `${run.role ?? "Role not known"} · ${run.provider ?? "Provider not known"}`,
     time: durationText(inStep),
+    // The estimate is for the whole run and counts active work only, so it is held against the active work done,
+    // never against the time since the run started: a run is not late because it waited.
     estimate: run.estimate
-      ? `Estimate ${estimateText(run.estimate.low_seconds, run.estimate.high_seconds)}, from ${run.estimate.runs_compared} earlier runs`
-      : "Estimate not known",
+      ? [
+          `Whole run: ${durationText(run.active_seconds)} of active work, estimated ${estimateText(run.estimate.low_seconds, run.estimate.high_seconds)} from ${run.estimate.runs_compared} earlier runs`,
+          run.remaining
+            ? `${estimateText(run.remaining.low_seconds, run.remaining.high_seconds)} of active work left`
+            : null,
+        ]
+          .filter(Boolean)
+          .join("; ")
+      : "Estimate of active work not known",
     cost: dollars(run.cost.usd),
     costNote: [
       run.cost_estimate

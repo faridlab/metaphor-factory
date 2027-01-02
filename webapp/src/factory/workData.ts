@@ -11,7 +11,10 @@ export interface WorkRun {
   provider: string | null;
   in_stage_seconds: number | null;
   updated_at: string | null;
+  /** Set only when the Factory or a limit stopped the run. */
   held: { code: string; sentence: string } | null;
+  /** Set when the run waits for the owner. */
+  decision: { code: string; sentence: string } | null;
   risk: "high" | "medium" | "low" | null;
 }
 
