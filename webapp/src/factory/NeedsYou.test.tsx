@@ -77,8 +77,9 @@ describe("Needs you", () => {
     expect(approve?.textContent).toContain("Not possible yet");
     expect(approve?.querySelector("code")).toBeNull();
     const release = region("Release 2.4 of invoices");
-    expect(release.queryByText("Recommended")).toBeNull();
-    expect(release.getByText(/Deadline /)).toBeTruthy();
+    expect(release.getByText("Recommended")).toBeTruthy();
+    // The program records no deadline for a release.
+    expect(release.queryByText(/Deadline /)).toBeNull();
     expect(screen.queryByText(/<[a-z ]+>/)).toBeNull();
   });
 

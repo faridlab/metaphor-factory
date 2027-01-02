@@ -264,19 +264,26 @@
               "role": "owner",
               "name": null
             },
-            "deadline": "2027-01-03T16:00:00Z",
+            "deadline": null,
             "blocks": "Release 2.4 is not in production.",
             "options": [
               {
+                "label": "Read the release first",
+                "sentence": "Checks the evidence again and shows what is in release 2.4.0. Changes nothing in the release.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml release show invoices",
+                "recommended": true,
+                "reason": "It changes the database and cannot go back automatically: see what is in it before you sign."
+              },
+              {
                 "label": "Approve the release",
-                "sentence": "Cannot be done from here: the Factory has no command for a release approval yet. Approve it where releases are signed.",
-                "command": null,
+                "sentence": "Signs this exact release, at your terminal. It publishes and deploys nothing by itself, and there is no command that takes an approval back.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml release approve invoices --digest 9f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a60 --operator \"$OPERATOR\"",
                 "recommended": false,
                 "reason": null
               },
               {
                 "label": "Leave it",
-                "sentence": "The release does not go out. Nothing changes until someone approves it.",
+                "sentence": "Nothing ships. The release stays prepared until someone approves it.",
                 "command": null,
                 "recommended": false,
                 "reason": null
