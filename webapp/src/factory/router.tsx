@@ -8,6 +8,7 @@ import {
 import { AppLayout } from "@/components/AppLayout";
 import { NeedsYou } from "./NeedsYou";
 import { NotBuilt } from "./NotBuilt";
+import { Work } from "./Work";
 
 /** Where the program serves the page; the development server uses the same. */
 export const BASE_PATH = "/app";
@@ -19,7 +20,7 @@ export function buildRouter(history?: RouterHistory) {
   const routes = [
     page("/", NeedsYou),
     page("/now", () => <NotBuilt title="Factory now" />),
-    page("/work", () => <NotBuilt title="Work" />),
+    page("/work", Work),
     page("/run", () => <NotBuilt title="One run" />),
     // The rail's button for the app leads here.
     createRoute({
