@@ -668,7 +668,7 @@ impl Store {
         publish: bool,
     ) -> Result<(Approval, Option<Publication>), ApprovalError> {
         if let Some(config) = settings {
-            crate::safety::require_operator()?;
+            config.require_operator()?;
             let helper = Helper::new(config)?;
             self.record_approval(request, Some((config, &helper)), publish)
         } else {

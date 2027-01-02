@@ -305,3 +305,32 @@ fn hotfix_requires_the_enrolled_signature_and_preserves_its_original_binding() -
     assert_eq!(shown["confirmations"][0]["verified"], true, "{shown}");
     Ok(())
 }
+
+#[test]
+fn administrator_blocks_hotfix_approval_before_signing() -> Result<()> {
+    use crate::presence::tests::{blocked, refused};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let (store, config, repo, revision) = setup(&root)?;
+    approve_run(&store, 2, &revision)?;
+    let release = proof("1.1.0");
+    let denied = blocked(&root)?;
+    let mut session = Session::open("sample", &config, &root)?;
+    session.authority = Some(authority(&config, &denied));
+    refused(action(&release).install(
+        &mut session,
+        &store,
+        &release,
+        (&repo, &revision),
+        &mut || panic!("unexpected confirmation"),
+    ));
+    assert!(!session.root.join("approval.json").exists());
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT count(*) FROM hotfix_grants", [], |r| r
+                .get::<_, u32>(0))?,
+        0
+    );
+    Ok(())
+}

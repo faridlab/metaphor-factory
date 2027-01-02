@@ -187,6 +187,17 @@ impl Signer for DigestSigner<'_> {
     }
 }
 
+// Touch ID reads the pin when selecting or verifying the key. Terminal
+// confirmations also need a current pin, even though they use no key.
+fn check_terminal_pin(settings: Option<&Settings>) -> Result<()> {
+    if let Some(config) = settings
+        && config.pinned()
+    {
+        config.keys()?;
+    }
+    Ok(())
+}
+
 impl Proof {
     pub(crate) fn prepare(
         db: &Connection,
@@ -205,8 +216,12 @@ impl Proof {
         settings: Option<&Settings>,
         bytes: impl FnOnce(&Details) -> Result<String>,
     ) -> Result<Self> {
+        super::check_requirement(settings)?;
         let (method, key, enrolment) = match settings.map_or(Method::Terminal, |s| s.presence) {
-            Method::Terminal => ("terminal", None, None),
+            Method::Terminal => {
+                check_terminal_pin(settings)?;
+                ("terminal", None, None)
+            }
             Method::TouchId => {
                 let settings = settings.context("missing Touch ID settings")?;
                 let (id, _) = settings
@@ -410,6 +425,7 @@ impl Proof {
     }
 
     fn check_method(&self, settings: Option<&Settings>) -> Result<()> {
+        super::check_requirement(settings)?;
         ensure!(
             self.details.method != "terminal"
                 || settings.is_none_or(|s| s.presence != Method::TouchId),
@@ -430,10 +446,15 @@ impl Proof {
             "approval bytes changed. Approve again"
         );
         match details.method.as_str() {
-            "terminal" => ensure!(
-                self.signature.is_none() && details.key.is_none() && details.enrolment.is_none(),
-                "invalid terminal proof. Approve again at a terminal"
-            ),
+            "terminal" => {
+                check_terminal_pin(settings)?;
+                ensure!(
+                    self.signature.is_none()
+                        && details.key.is_none()
+                        && details.enrolment.is_none(),
+                    "invalid terminal proof. Approve again at a terminal"
+                );
+            }
             "touch-id" => {
                 let config = settings
                     .context("configure the original enrolment to verify this Touch ID approval")?;
@@ -475,6 +496,7 @@ fn checked(
 }
 
 fn unsigned(settings: Option<&Settings>) -> Result<()> {
+    super::check_requirement(settings)?;
     if let Some(config) = settings {
         let method = match config.presence {
             Method::TouchId => "with Touch ID",

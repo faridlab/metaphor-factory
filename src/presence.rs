@@ -1,6 +1,9 @@
 //! Operator enrolment and verification of approval proofs.
 mod helper;
 mod proof;
+mod requirement;
+pub(crate) use requirement::check_requirement;
+pub use requirement::configure;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -46,6 +49,8 @@ pub struct Settings {
     pub(crate) enrolment: PathBuf,
     key_file: Option<PathBuf>,
     helper: Option<PathBuf>,
+    #[serde(skip)]
+    administrator: Option<Box<requirement::Administrator>>,
     #[cfg(test)]
     #[serde(skip)]
     pub(crate) test_signer: Option<std::sync::Arc<dyn Signer + Send + Sync>>,
@@ -145,6 +150,19 @@ fn location(path: &Path, state: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
+fn decode_keys(bytes: &[u8]) -> Result<Vec<(String, [u8; 65])>> {
+    let data: Enrolment = serde_json::from_slice(bytes).context("invalid enrolment file")?;
+    ensure!(data.format == 1, "unsupported enrolment format");
+    data.keys
+        .iter()
+        .map(|entry| {
+            ensure!(entry.method == Method::TouchId, "invalid enrolled method");
+            let public = public_key(&entry.public_key)?;
+            Ok((digest(&public), public))
+        })
+        .collect()
+}
+
 impl Settings {
     pub(crate) fn touch(&self) -> bool {
         self.presence == Method::TouchId
@@ -153,7 +171,7 @@ impl Settings {
     /// Resolve operator paths relative to the configuration.
     /// # Errors
     /// Rejects unsafe locations or missing Touch ID settings.
-    pub fn bind(&mut self, config: &Path, state: &Path) -> Result<()> {
+    fn bind(&mut self, config: &Path, state: &Path) -> Result<()> {
         ensure!(
             operator_file(config),
             "keep the approval configuration outside Git"
@@ -188,7 +206,9 @@ impl Settings {
     }
 
     fn files(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.enrolment.as_path()).chain(self.key_file.as_deref())
+        self.enrolment_path()
+            .into_iter()
+            .chain(self.key_file.as_deref())
     }
 
     pub(crate) fn probe_directories(&self) -> impl Iterator<Item = (&'static str, PathBuf)> {
@@ -202,6 +222,14 @@ impl Settings {
         &self,
         command: &mut std::process::Command,
     ) -> Result<(), crate::isolation::IsolationError> {
+        // A failed binding must not let a provider run with unchecked files.
+        if self.enrolment_path().is_none()
+            && self.administrator.as_ref().is_some_and(|a| a.configured)
+        {
+            return Err(crate::isolation::IsolationError::Sandbox(
+                "cannot check approval files".into(),
+            ));
+        }
         for path in self.files() {
             match path.try_exists() {
                 Ok(true) if operator_file(path) => {
@@ -218,33 +246,56 @@ impl Settings {
         Ok(())
     }
 
-    fn keys(&self) -> Result<Vec<(String, [u8; 65])>> {
+    pub(crate) fn enrolment_bytes(&self) -> Result<Vec<u8>> {
+        check_requirement(Some(self))?;
+        // At load only root could change the pin or its parent folders, so only
+        // root could have added an ACL entry since. Repeat the descriptor checks
+        // without starting /bin/ls for every stored proof.
+        if let Some(admin) = &self.administrator
+            && let Some(bytes) = admin.read_pin::<false>().map_err(|error| {
+                crate::history::Refused::Policy(format!("Check pinned enrolment: {error:#}"))
+            })?
+        {
+            return Ok(bytes);
+        }
+        let path = self
+            .enrolment_path()
+            .context("configure approval enrolment")?;
         ensure!(
-            operator_file(&self.enrolment),
+            operator_file(path),
             "restore the enrolment file or enrol a key"
         );
-        let data: Enrolment = serde_json::from_slice(&fs::read(&self.enrolment)?)
-            .context("invalid enrolment file")?;
-        ensure!(data.format == 1, "unsupported enrolment format");
-        data.keys
-            .iter()
-            .map(|entry| {
-                ensure!(entry.method == Method::TouchId, "invalid enrolled method");
-                let public = public_key(&entry.public_key)?;
-                Ok((digest(&public), public))
-            })
-            .collect()
+        Ok(fs::read(path)?)
+    }
+
+    fn keys(&self) -> Result<Vec<(String, [u8; 65])>> {
+        let bytes = self.enrolment_bytes()?;
+        let result = decode_keys(&bytes);
+        if !self.pinned() {
+            return result;
+        }
+        result.map_err(|error| {
+            crate::history::Refused::Policy(format!(
+                "Check pinned enrolment {}: {error:#}",
+                self.enrolment.display()
+            ))
+            .into()
+        })
     }
 
     /// Create a key and return the public entry for the operator.
     /// # Errors
     /// Refuses automation, existing keys and unavailable hardware.
     pub fn enrol(&self) -> Result<Value> {
-        crate::safety::require_operator()?;
+        self.require_operator()?;
         self.create_entry()
     }
 
     fn create_entry(&self) -> Result<Value> {
+        check_requirement(Some(self))?;
+        if self.pinned() {
+            self.keys()?;
+        }
         ensure!(
             self.presence == Method::TouchId,
             "configure touch-id to enrol"
@@ -265,7 +316,7 @@ impl Settings {
             added,
             note: String::new(),
         };
-        let created = if self.enrolment.try_exists()? {
+        let created = if self.pinned() || self.enrolment.try_exists()? {
             false
         } else {
             let mut file = OpenOptions::new()
@@ -277,10 +328,15 @@ impl Settings {
             file.sync_all()?;
             true
         };
-        Ok(
-            json!({"created":created,"key":fingerprint,"entry":entry,"enrolment":protection(&self.enrolment),
-            "next":if created {"Run approval status"}else{"Append this entry to the enrolment keys by hand"}}),
-        )
+        let next = if created {
+            "Run approval status"
+        } else if self.pinned() {
+            "Give this entry to the administrator to append to the enrolment keys"
+        } else {
+            "Append this entry to the enrolment keys by hand"
+        };
+        Ok(json!({"created":created,"key":fingerprint,"entry":entry,
+            "enrolment":protection(&self.enrolment),"next":next}))
     }
 }
 
@@ -290,13 +346,8 @@ impl Settings {
 pub fn status(settings: Option<&Settings>, database: &Path) -> Result<Value> {
     let path = Helper::locate(settings)?;
     let found = path.is_file();
-    let probe = Helper {
-        path,
-        key: None,
-        timeout: std::time::Duration::from_secs(120),
-    }
-    .status()
-    .ok();
+    let admin = settings.and_then(|s| s.administrator.as_deref());
+    let mut problem = admin.and_then(|a| a.problem.clone());
     let mut counts = BTreeMap::<String, i64>::new();
     if database.try_exists()? {
         let store = Store::open_for_read(database)?;
@@ -312,22 +363,49 @@ pub fn status(settings: Option<&Settings>, database: &Path) -> Result<Value> {
     }
     let mut keys = Vec::new();
     let mut level = None;
-    if let Some(config) = settings
-        && config.enrolment.try_exists()?
+    if problem.is_none()
+        && let Some(config) = settings
+        && let Some(file) = config.enrolment_path()
+        && (config.pinned() || file.try_exists()?)
     {
-        level = Some(protection(&config.enrolment));
-        for (key, _) in config.keys()? {
+        let entries = match config.keys() {
+            Ok(entries) => {
+                level = Some(protection(file));
+                entries
+            }
+            Err(error) if config.pinned() => {
+                problem = Some(error.to_string());
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        for (key, _) in entries {
             keys.push(json!({"key":key,"method":"touch-id","enrolled":true,"approvals":counts.remove(&key).unwrap_or(0)}));
         }
     }
+    let enrolled = problem.is_none().then_some(false);
     for (key, count) in counts {
-        keys.push(json!({"key":key,"method":"touch-id","enrolled":false,"approvals":count}));
+        keys.push(json!({"key":key,"method":"touch-id","enrolled":enrolled,"approvals":count}));
     }
-    Ok(
-        json!({"requirement":settings.map(|s|s.presence),"helper_found":found,
+    let probe = if problem.is_none() {
+        Helper {
+            path,
+            key: None,
+            timeout: std::time::Duration::from_secs(120),
+        }
+        .status()
+        .ok()
+    } else {
+        None
+    };
+    let configured = settings.filter(|_| admin.is_none_or(|a| a.configured));
+    let mut report = json!({"requirement":configured.map(|s|s.presence),"helper_found":found,
         "secure_enclave":probe.as_ref().map(|s|s.secure_enclave),"biometry":probe.map(|s|s.biometry),
-        "keys":keys,"enrolment":level}),
-    )
+        "keys":keys,"enrolment":level});
+    if let Some(requirement) = admin {
+        report["administrator_requirement"] = requirement.report(problem.as_deref());
+    }
+    Ok(report)
 }
 
 /// Read a bounded confirmation after flushing the prompt.

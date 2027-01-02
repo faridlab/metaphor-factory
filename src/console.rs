@@ -1017,8 +1017,10 @@ pub(super) fn confirm(
     args: &super::ApproveArgs,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    if args.plan.is_none() && config.approval.is_some() {
-        metaphor_factory::safety::require_operator()?;
+    if args.plan.is_none()
+        && let Some(approval) = &config.approval
+    {
+        approval.require_operator()?;
     }
     let id = args.id;
     let revision = args.revision.as_str();

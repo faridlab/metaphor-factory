@@ -632,3 +632,12 @@ fn hidden_verification_errors_distinguish_evidence_from_io() {
         assert_eq!(refusals::classify(&public), expected);
     }
 }
+
+#[test]
+fn requirement_failure_keeps_its_policy_classification() {
+    let policy = anyhow::Error::from(Refused::Policy("administrator requirement".into()));
+    let public = verification_error(&policy, "missing release");
+    assert_eq!(public.to_string(), "administrator requirement");
+    let wrapped = anyhow::Error::from(crate::approval::ApprovalError::Presence(public));
+    assert_eq!(refusals::classify(&wrapped), Some("policy"));
+}
