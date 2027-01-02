@@ -73,6 +73,7 @@ mod refactor;
 mod repair;
 mod reports;
 mod resume;
+mod roles;
 mod routing;
 #[cfg(test)]
 mod routing_tests;
@@ -627,6 +628,9 @@ impl Policy {
                 return Err(WorkflowError::ProviderRole(id.to_owned(), role));
             }
         }
+        if let (Some(writer), Some(reader)) = (implementation.provider(), reviewer.provider()) {
+            self.check_role_profile(writer, reader)?;
+        }
         Ok(())
     }
 
@@ -945,6 +949,8 @@ pub enum WorkflowError {
     UnknownProvider(String),
     #[error("provider {0} cannot perform role {1:?}")]
     ProviderRole(String, Role),
+    #[error("a Claude implementer or Codex reviewer cannot be used with {0}")]
+    RoleProfile(&'static str),
     #[error(
         "review needs a different adapter unless allow_same_adapter is set and the models differ"
     )]

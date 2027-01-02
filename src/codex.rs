@@ -1,4 +1,7 @@
-//! Codex CLI implementation adapter.
+//! Codex CLI implementation and opt-in patch review profiles.
+
+#[path = "codex_review.rs"]
+mod review;
 
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -26,6 +29,7 @@ pub struct Codex {
     executable: Option<String>,
     last_message: Option<String>,
     report: bool,
+    review: Option<review::Profile>,
     execution: ProviderExecution,
     verified: Option<VerifiedHost>,
 }
@@ -55,6 +59,14 @@ impl Codex {
         }
     }
 
+    fn role(&self) -> Role {
+        if self.review.is_some() {
+            Role::Review
+        } else {
+            Role::Implement
+        }
+    }
+
     fn command(&self) -> Command {
         let executable = self
             .verified
@@ -79,8 +91,9 @@ impl Codex {
 
 impl Codex {
     #[cfg(unix)]
-    pub(crate) fn new(executable: Option<String>) -> Self {
+    pub(crate) fn new(executable: Option<String>, role: Role) -> Self {
         Self {
+            review: (role == Role::Review).then(review::Profile::default),
             executable,
             ..Self::default()
         }
@@ -88,11 +101,42 @@ impl Codex {
 }
 
 impl Adapter for Codex {
+    fn supports_role(&self, role: Role) -> bool {
+        role == self.role()
+    }
+
+    #[cfg(unix)]
+    fn begin_call(&mut self) -> Result<crate::provider::AttemptFiles, ProviderError> {
+        let Some(profile) = &self.review else {
+            return Ok(crate::provider::AttemptFiles::default());
+        };
+        self.last_message = None;
+        Ok(crate::provider::AttemptFiles {
+            _review_dir: profile.directory.take(),
+            ..crate::provider::AttemptFiles::default()
+        })
+    }
+
+    fn require_criteria(&mut self, enabled: bool) {
+        if let Some(profile) = &mut self.review {
+            profile.criteria = enabled;
+        }
+    }
+
+    fn require_resolutions(&mut self, enabled: bool) {
+        if let Some(profile) = &mut self.review {
+            profile.resolutions = enabled;
+        }
+    }
+
     fn supports_broker(&self) -> bool {
-        !self.report && matches!(self.execution, ProviderExecution::Host)
+        self.review.is_none() && !self.report && matches!(self.execution, ProviderExecution::Host)
     }
 
     fn permission_profile(&self, preflight: bool) -> &'static str {
+        if self.review.is_some() {
+            return "read-only-sandbox";
+        }
         if self.report {
             return "tools-disabled";
         }
@@ -146,15 +190,10 @@ impl Adapter for Codex {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Capabilities, ProviderError> {
+        let role = self.role();
         let probe = |args: &[&str]| {
-            self.execution.probe(
-                self.command(),
-                args,
-                Role::Implement,
-                EXECUTABLE,
-                timeout,
-                cancel,
-            )
+            self.execution
+                .probe(self.command(), args, role, EXECUTABLE, timeout, cancel)
         };
         let version = probe(&["--version"])?;
         let label = String::from_utf8_lossy(&version.stdout);
@@ -163,6 +202,16 @@ impl Adapter for Codex {
             .strip_prefix("codex-cli ")
             .filter(|value| version.status.success() && !value.is_empty())
             .ok_or(ProviderError::ProbeFailed(EXECUTABLE))?;
+        let roles = if self.review.is_some() {
+            let help = probe(&["exec", "--help"])?;
+            if help.status.success() && review::supported(&String::from_utf8_lossy(&help.stdout)) {
+                vec![role]
+            } else {
+                Vec::new()
+            }
+        } else {
+            vec![role]
+        };
         let status = probe(&["login", "status"])?;
         let authentication = if status.status.success() {
             AuthStatus::ReportedAvailable
@@ -171,10 +220,14 @@ impl Adapter for Codex {
         };
         Ok(Capabilities {
             version: version.to_owned(),
-            roles: Provider::Codex.roles().to_vec(),
+            roles,
             authentication,
             features: Features {
-                structured_output: Support::Unsupported,
+                structured_output: if self.review.is_some() {
+                    Support::Supported
+                } else {
+                    Support::Unsupported
+                },
                 resume: Support::Unsupported,
                 usage: Support::Supported,
                 model_selection: Support::Supported,
@@ -214,6 +267,9 @@ impl Adapter for Codex {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
+        if self.review.is_some() {
+            review::check(&event)?;
+        }
         if self.report
             && matches!(
                 event["item"]["type"].as_str(),
@@ -250,11 +306,17 @@ impl Adapter for Codex {
                 }
                 self.activity(item)
             }
-            "turn.completed" => usage(&event).complete(
-                self.last_message
+            "turn.completed" => {
+                let output = self
+                    .last_message
                     .take()
-                    .ok_or(ProviderError::InvalidField("item.text")),
-            )?,
+                    .ok_or(ProviderError::InvalidField("item.text"));
+                let output = match &self.review {
+                    Some(profile) => output.and_then(|text| profile.output(&text)),
+                    None => output,
+                };
+                usage(&event).complete(output)?
+            }
             "turn.failed" | "error"
                 if event["error"]["code"] == "rate_limit_exceeded"
                     || event["code"] == "rate_limit_exceeded"
@@ -292,8 +354,11 @@ fn invocation(
     selection: Option<&ModelSelection>,
     preflight: bool,
 ) -> Result<Invocation, ProviderError> {
-    if request.role != Role::Implement {
+    if !adapter.supports_role(request.role) {
         return Err(ProviderError::UnsupportedRole(request.role));
+    }
+    if let Some(profile) = &adapter.review {
+        return profile.invocation(adapter, request, selection);
     }
     let preflight = preflight || adapter.report;
     let mut command = adapter.command();
@@ -341,12 +406,7 @@ fn invocation(
         "--web-search",
         "disabled",
     ]);
-    if let Some(selection) = selection {
-        command.args(["--model", &selection.model]);
-        if let Some(effort) = &selection.effort {
-            command.args(["-c", &format!("model_reasoning_effort={effort}")]);
-        }
-    }
+    select_model(&mut command, selection);
     if preflight || !matches!(adapter.execution, ProviderExecution::Host) {
         command.arg("--skip-git-repo-check");
     }
@@ -362,6 +422,15 @@ fn invocation(
         )?,
         stdin: request.prompt.as_bytes().to_vec(),
     })
+}
+
+fn select_model(command: &mut Command, selection: Option<&ModelSelection>) {
+    if let Some(selection) = selection {
+        command.args(["--model", &selection.model]);
+        if let Some(effort) = &selection.effort {
+            command.args(["-c", &format!("model_reasoning_effort={effort}")]);
+        }
+    }
 }
 
 fn field<'a>(value: &'a Value, name: &'static str) -> Result<&'a str, ProviderError> {

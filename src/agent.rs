@@ -74,6 +74,15 @@ enum Permission {
 
 // These are the complete profiles the adapters can enforce. A narrower
 // request must select a real profile, never just an instruction in the prompt.
+fn provider_permission(entry: &Entry) -> Result<Permission, AgentError> {
+    match (entry.adapter, entry.assigned_role()) {
+        (Provider::Codex | Provider::Claude, Role::Implement) => Ok(Permission::WorkspaceWrite),
+        (Provider::Claude, Role::Review) => Ok(Permission::FilteredRead),
+        (Provider::Codex, Role::Review) => Ok(Permission::Disabled),
+        (Provider::Generic, _) => Err(AgentError::Permission),
+    }
+}
+
 fn intersect(
     policy: Permission,
     provider: Permission,
@@ -356,11 +365,7 @@ impl Agent {
             }
             Role::Review => Permission::Disabled,
         };
-        let profile = match entry.adapter {
-            Provider::Codex => Permission::WorkspaceWrite,
-            Provider::Claude => Permission::FilteredRead,
-            Provider::Generic => return Err(AgentError::Permission),
-        };
+        let profile = provider_permission(entry)?;
         intersect(allowed, profile, requested)?;
         let selection = policy.and_then(|p| p.model(role));
         if self

@@ -1,0 +1,24 @@
+{
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "findings": {
+            "type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {"enum": ["critical", "major", "minor", "nit"]},
+                    "category": {"type": "string"},
+                    "file": {"type": ["string", "null"]},
+                    "line": {"type": ["integer", "null"], "minimum": 1},
+                    "summary": {"type": "string"},
+                    "failure_scenario": {"type": "string"},
+                    "suggested_fix": {"type": "string"}
+                },
+                "required": ["severity", "category", "file", "line", "summary", "failure_scenario", "suggested_fix"],
+                "additionalProperties": false
+            }
+        }
+    },
+    "required": ["summary", "findings"],
+    "additionalProperties": false
+}
