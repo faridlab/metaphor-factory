@@ -229,7 +229,7 @@ describe("Needs you", () => {
 
   it("takes the service's word for a refused option, whatever its sentence says", async () => {
     const body = structuredClone(fixture);
-    const option = body.data.groups.blocking.items[0].options[0] as Record<string, unknown>;
+    const option = body.data.groups.blocking.items[0].options[0];
     option.refused = true;
     option.command = null;
     option.sentence = "The review requires changes before approval.";

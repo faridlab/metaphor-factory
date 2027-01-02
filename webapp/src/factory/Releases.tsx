@@ -101,13 +101,17 @@ interface Look {
   decide: boolean;
 }
 
+/** "invoices 2.4.0", or only the repository when the version cannot be read. */
+const nameOf = ({ repository, version }: Prepared) =>
+  [repository, version].filter(Boolean).join(" ");
+
 /** What a person should look at first, worst first. */
 function looks(data: Answer): Look[] {
   const bad: Look[] = [];
   const waiting: Look[] = [];
   const other: Look[] = [];
   for (const release of data.prepared.items) {
-    const name = `${release.repository} ${release.version}`;
+    const name = nameOf(release);
     const broken =
       tone(release.state.code) === "bad" ||
       release.steps.some((step) => step.state.code === "invalid");
@@ -125,7 +129,7 @@ function looks(data: Answer): Look[] {
     if (stopped || offered) {
       bad.push({
         key: `${deployment.target} ${deployment.digest}`,
-        sentence: `${deployment.version} on ${deployment.target}: ${
+        sentence: `${deployment.version ? `${deployment.version} on ` : ""}${deployment.target}: ${
           stopped ? deployment.phase.sentence : deployment.way_back?.sentence
         }`,
         decide: offered,
@@ -236,13 +240,28 @@ function fixName(fix: Fix) {
   );
 }
 
+/** The card's facts line. When the evidence cannot be trusted, only what still has a value is said. */
+function factsOf(release: Prepared): string {
+  const lost = release.state.code === "evidence_changed";
+  const { workspace, contents, commit, tag, previous_version } = release;
+  return [
+    workspace ?? (lost ? null : "Workspace not known"),
+    lost && contents.total === 0 ? null : changes(contents.total),
+    commit && `commit ${commit}`,
+    tag && `tag ${tag}`,
+    previous_version ? `after ${previous_version}` : lost ? null : `after ${NOT_KNOWN}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function PreparedCard({ release }: { release: Prepared }) {
-  const name = `${release.repository} ${release.version}`;
+  const name = nameOf(release);
   return (
     <Card
       title={`Prepared: ${name}`}
       aria-label={`Prepared: ${name}`}
-      description={`${release.workspace ?? "Workspace not known"} · ${changes(release.contents.total)} · commit ${release.commit} · tag ${release.tag} · after ${release.previous_version ?? NOT_KNOWN}`}
+      description={factsOf(release) || null}
       actions={
         <StatusPill
           status={STATES[release.state.code] ?? release.state.sentence}
@@ -334,8 +353,8 @@ function ContentsCard({ release }: { release: Prepared }) {
   return (
     <Card
       title="In this release"
-      aria-label={`In ${release.repository} ${release.version}`}
-      description={`${release.repository} ${release.version} · ${changes(release.contents.total)}`}
+      aria-label={`In ${nameOf(release)}`}
+      description={`${nameOf(release)} · ${changes(release.contents.total)}`}
     >
       {release.contents.total === 0 ? <p className={s.quiet}>Nothing is listed.</p> : null}
       <ul className={s.rows}>
@@ -563,7 +582,10 @@ function summary({ prepared }: Answer): string {
   if (prepared.total > 1) {
     return `${prepared.total} releases are prepared. Nothing ships unless approved.`;
   }
-  return `${first.repository} ${first.version} is prepared with ${changes(first.contents.total)}: ${gateCount(first.gates)}.`;
+  if (first.state.code === "evidence_changed") {
+    return `${nameOf(first)}: ${first.state.sentence}`;
+  }
+  return `${nameOf(first)} is prepared with ${changes(first.contents.total)}: ${gateCount(first.gates)}.`;
 }
 
 const isEmpty = (data: Answer) =>

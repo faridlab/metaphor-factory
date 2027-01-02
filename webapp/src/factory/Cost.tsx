@@ -411,7 +411,7 @@ function Limits({ spend }: { spend: Spend }) {
           <>
             <ul className={s.rows}>
               {items.map((limit) => (
-                <li key={`${limit.scope} ${limit.metric} ${limit.provider}`}>
+                <li key={`${limit.scope} ${limit.metric} ${limit.provider} ${limit.run?.run_id}`}>
                   <p className={s.lead}>
                     {limitName(limit)}{" "}
                     {limit.reached ? <StatusPill status="Reached" tone="bad" /> : null}

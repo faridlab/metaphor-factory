@@ -181,6 +181,29 @@ describe("Releases", () => {
     expect(card.getByText("By not known, not known")).toBeTruthy();
   });
 
+  it("leaves no gap before the colon when the version cannot be read", async () => {
+    const state = { code: "signature_invalid", sentence: "The release approval is not valid." };
+    open(withRelease({ version: "", state }));
+    await read();
+    expect(
+      region("Needs a look").getByText("invoices: The release approval is not valid."),
+    ).toBeTruthy();
+  });
+
+  it("gives no counts or empty facts when the evidence cannot be trusted", async () => {
+    const state = { code: "evidence_changed", sentence: "The release evidence cannot be trusted." };
+    const none = { items: [], total: 0 };
+    const empty = { version: "", tag: "", commit: "", previous_version: null, workspace: null };
+    open(withRelease({ ...empty, state, contents: none, gates: none }));
+    await read();
+    expect(screen.getAllByText("invoices: The release evidence cannot be trusted.")).toHaveLength(
+      2,
+    );
+    expect(main()).not.toContain("is prepared with");
+    const card = screen.getByRole("region", { name: "Prepared: invoices" });
+    expect(card.textContent).not.toMatch(/commit|tag ·|after not known|Workspace not known/);
+  });
+
   it("warns that it cannot go back only when the release is known to change the database", async () => {
     const database = { code: "changed", sentence: "This release changes the database." };
     open(withRelease({ database }));
