@@ -62,7 +62,13 @@ impl Selection {
             });
         }
         verify_revision(round.checkout.path(), tested)?;
-        let saved = round.finish_gate(gate, artifact, None, Ok(record))?;
+        let step = crate::workflow::steps::Step::new(
+            round.store,
+            input.run,
+            round.checkout.base(),
+            tested,
+        );
+        let saved = round.finish_gate(step, gate, artifact, None, Ok(record))?;
         Ok((Some(saved), key))
     }
 

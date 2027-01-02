@@ -164,7 +164,7 @@ fn refactor_proves_the_same_examples_and_resumes_after_description() -> Result<(
         );
         assert_eq!(ready.review.findings.len(), 0);
         let gates: u32 = case.store.connection.query_row(
-            "SELECT count(*) FROM attempt_events WHERE name='gate_finished'",
+            "SELECT count(*) FROM attempt_events WHERE name IN ('gate_finished','baseline_finished')",
             [],
             |row| row.get(0),
         )?;

@@ -55,7 +55,8 @@ pub(crate) const SWITCH_VERSION: u32 = 46;
 pub(crate) const STOP_VERSION: u32 = 47;
 pub(crate) const HISTORY_VERSION: u32 = 48;
 pub(crate) const WATCH_VERSION: u32 = 49;
-pub(crate) const SCHEMA_VERSION: u32 = WATCH_VERSION;
+pub(crate) const STEPS_VERSION: u32 = 52;
+pub(crate) const SCHEMA_VERSION: u32 = STEPS_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -445,7 +446,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 37] = [
+const ADDED_TABLES: [(u32, &str); 38] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -492,6 +493,7 @@ const ADDED_TABLES: [(u32, &str); 37] = [
     (STOP_VERSION, include_str!("store/stops.sql")),
     (HISTORY_VERSION, include_str!("history/schema.sql")),
     (WATCH_VERSION, include_str!("watch/schema.sql")),
+    (STEPS_VERSION, include_str!("store/steps.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -768,6 +770,16 @@ pub(crate) fn append_event(
     name: &'static str,
     summary: Option<&str>,
 ) -> rusqlite::Result<()> {
+    insert_event(db, attempt, name, summary).map(|_| ())
+}
+
+#[cfg(unix)]
+fn insert_event(
+    db: &Connection,
+    attempt: i64,
+    name: &'static str,
+    summary: Option<&str>,
+) -> rusqlite::Result<Option<i64>> {
     // Reserve the last slot for the approval transition and leave room for
     // gate pairs even if provider output exhausted its own budget.
     let inserted = db.execute(
@@ -775,15 +787,17 @@ pub(crate) fn append_event(
          SELECT ?1, ?2 WHERE (SELECT count(*) FROM attempt_events WHERE attempt_id = ?1) < 767",
         params![attempt, name],
     )?;
-    if inserted != 0
-        && let Some(summary) = summary
-    {
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let id = db.last_insert_rowid();
+    if let Some(summary) = summary {
         db.execute(
             "INSERT INTO event_details(event_id,summary) VALUES (?1,?2)",
-            params![db.last_insert_rowid(), summary],
+            params![id, summary],
         )?;
     }
-    Ok(())
+    Ok(Some(id))
 }
 
 #[cfg(unix)]
@@ -928,6 +942,13 @@ impl Progress {
     }
 }
 
+#[cfg(unix)]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct StepResult {
+    pub result: Option<&'static str>,
+    pub duration_ms: Option<i64>,
+}
+
 impl Store {
     #[cfg(unix)]
     pub(crate) fn gate_event(
@@ -936,7 +957,7 @@ impl Store {
         name: &'static str,
         gate: &str,
     ) -> Result<(), StoreError> {
-        self.gate_checkpoint(run, name, gate, None)
+        self.gate_checkpoint(run, name, gate, StepResult::default(), None)
     }
 
     #[cfg(unix)]
@@ -945,13 +966,14 @@ impl Store {
         run: RunId,
         name: &'static str,
         gate: &str,
+        outcome: StepResult,
         receipt: Option<(&str, &str)>,
     ) -> Result<(), StoreError> {
         crate::safety::event();
         let summary = safe_summary(gate, &Redactor::for_process());
-        // Gates on the approved base run before the first provider attempt.
-        let Some(attempt) = self
-            .connection
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let Some(attempt) = tx
             .query_row(
                 "SELECT id FROM attempts WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
                 [run.get()],
@@ -959,18 +981,41 @@ impl Store {
             )
             .optional()?
         else {
-            // Before the first attempt, a cleanup hold is a wait for operator recovery.
-            if matches!(name, "resource_wait" | "slot_cleanup_pending") {
-                self.connection.execute(
+            let position: Option<i64> = tx
+                .query_row(
                     "INSERT INTO initial_waits(run_id,position,summary)
-                     SELECT ?1, count(*)+1, ?2 FROM initial_waits WHERE run_id=?1 HAVING count(*) < 256",
+                 SELECT ?1, count(*)+1, ?2 FROM initial_waits WHERE run_id=?1 HAVING count(*) < 256
+                 RETURNING position",
                     params![run.get(), summary],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(position) = position
+                && name != "resource_wait"
+            {
+                tx.execute(
+                    "INSERT INTO initial_steps(run_id,position,name,result,duration_ms)
+                     VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        run.get(),
+                        position,
+                        name,
+                        outcome.result,
+                        outcome.duration_ms
+                    ],
                 )?;
             }
+            tx.commit()?;
             return Ok(());
         };
-        let tx = self.connection.unchecked_transaction()?;
-        append_event(&tx, attempt, name, summary.as_deref())?;
+        if let Some(event) = insert_event(&tx, attempt, name, summary.as_deref())?
+            && (outcome.result.is_some() || outcome.duration_ms.is_some())
+        {
+            tx.execute(
+                "INSERT INTO event_results(event_id,result,duration_ms) VALUES(?1,?2,?3)",
+                params![event, outcome.result, outcome.duration_ms],
+            )?;
+        }
         if let Some((key, hash)) = receipt {
             tx.execute(
                 "UPDATE run_checkpoints SET receipts=json_set(receipts,?2,?3) WHERE run_id=?1",
@@ -1196,7 +1241,7 @@ impl Store {
         let mut events = self
             .connection
             .prepare("SELECT name FROM attempt_events WHERE attempt_id = ?1
-                      AND name NOT IN ('gate_started', 'gate_finished', 'approval_requested') ORDER BY id")?;
+                      AND name NOT IN ('gate_started', 'gate_finished', 'baseline_started', 'baseline_finished', 'resource_acquired', 'approval_requested') ORDER BY id")?;
         let mut rows = attempts.query([id.get()])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {

@@ -101,6 +101,18 @@ impl<'a> Prepared<'a> {
         })
     }
 
+    pub(crate) fn monitor(
+        &self,
+        store: &Store,
+        id: RunId,
+        console: bool,
+    ) -> Option<crate::console::progress::Monitor> {
+        if !console && self.policy.is_report() {
+            return None;
+        }
+        crate::console::progress::Monitor::start(store, self.config, id, console)
+    }
+
     pub(crate) fn fingerprint(&self) -> anyhow::Result<[u8; 32]> {
         let orcargo = self
             .selected
@@ -174,7 +186,7 @@ impl<'a> Prepared<'a> {
             String::new()
         };
         if let Some(route) = self.policy.route() {
-            eprintln!("Factory route {route}");
+            metaphor_factory::commands::diagnostic(format!("Factory route {route}"));
         }
         let fingerprint = self.fingerprint()?;
         self.policy.bind_execution(request, fingerprint);
@@ -418,7 +430,9 @@ pub(crate) fn cancellation(terminal: bool) -> anyhow::Result<Arc<AtomicBool>> {
     let signal = Arc::clone(&cancel);
     ctrlc::set_handler(move || {
         if !signal.swap(true, Ordering::Relaxed) && terminal {
-            eprintln!("Cancellation requested. Waiting for the runner to stop.");
+            metaphor_factory::commands::diagnostic(
+                "Cancellation requested. Waiting for the runner to stop.".into(),
+            );
         }
     })?;
     Ok(cancel)

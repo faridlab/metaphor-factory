@@ -1,9 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
 
 use clap::Subcommand;
 use metaphor_factory::approval::Findings;
@@ -21,6 +18,7 @@ use super::{Config, ExecuteArgs, Target, execute_workflow, read_input};
 mod graph;
 mod html;
 mod pages;
+pub(crate) mod progress;
 mod web;
 
 #[derive(Subcommand)]
@@ -101,10 +99,8 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
         Some(View::Show { id, findings }) => show(config, id, findings, &mut out),
         Some(View::Plan { id }) => plan(config, id, &mut out),
         Some(View::Patch { id }) => patch(config, id, &mut out),
-        Some(View::Follow { id, after }) => {
-            watch(config, id, after, &AtomicBool::new(false), &mut out)
-        }
-        Some(View::Execute(args)) => execute(&args, config, out),
+        Some(View::Follow { id, after }) => progress::follow(config, id, after, &mut out),
+        Some(View::Execute(args)) => execute_workflow(&args, config, out, true),
         Some(View::Approve(args)) => crate::history_cli::console_approval(config, args, &mut out),
     }
 }
@@ -1010,86 +1006,6 @@ pub(super) fn confirm(
     }
     writeln!(out, "Type the tested revision to confirm: {revision}")?;
     confirm_text(revision, out)
-}
-
-fn execute(args: &ExecuteArgs, config: &Config, out: impl Write) -> anyhow::Result<()> {
-    let done = AtomicBool::new(false);
-    thread::scope(|scope| {
-        let monitor = scope.spawn(|| watch(config, args.id, 0, &done, &mut io::stderr()));
-        let result = execute_workflow(args, config, out, true);
-        done.store(true, Ordering::Release);
-        if let Ok(Err(error)) = monitor.join() {
-            eprintln!("Live view unavailable: {}", printable(&error.to_string()));
-        }
-        result
-    })
-}
-
-fn watch(
-    config: &Config,
-    id: RunId,
-    mut after: i64,
-    done: &AtomicBool,
-    out: &mut impl Write,
-) -> anyhow::Result<()> {
-    let store = Store::open_for_read(&config.database_path())?;
-    let mut previous = None;
-    loop {
-        // Once the worker is done, drain all committed pages before exiting.
-        let finished = done.load(Ordering::Acquire);
-        let audit = config.audit(&store, id)?;
-        let status = audit.run.status;
-        if previous != Some(status) {
-            writeln!(out, "Run {}  {}", id.get(), status.as_str())?;
-            if let Some(stop) = audit.stop {
-                writeln!(out, "{}", printable(&stop.to_string()))?;
-            }
-            previous = Some(status);
-        }
-        let events = store.events_after(id, after)?;
-        let full_page = events.len() == 64;
-        for event in events {
-            writeln!(
-                out,
-                "{}  {}  attempt {}  {}  {}  {}  {}",
-                event.id,
-                printable(&event.observed_at),
-                event.attempt,
-                printable(&event.stage),
-                printable(&event.source),
-                printable(&event.name),
-                printable(event.summary.as_deref().unwrap_or_default())
-            )?;
-            if matches!(
-                event.name.as_str(),
-                "provider_completed" | "provider_failed"
-            ) && let Some(attempt) = config
-                .audit(&store, id)?
-                .attempts
-                .iter()
-                .find(|entry| entry.id == event.attempt)
-            {
-                show_usage(out, attempt)?;
-            }
-            after = event.id;
-        }
-        out.flush()?;
-        if full_page {
-            continue;
-        }
-        let active = matches!(
-            status,
-            RunStatus::Registered
-                | RunStatus::Implementing
-                | RunStatus::Checking
-                | RunStatus::Cancelling
-                | RunStatus::Reviewing
-        );
-        if finished || !active {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(350));
-    }
 }
 
 fn unsafe_char(c: char) -> bool {

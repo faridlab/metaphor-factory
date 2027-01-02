@@ -212,9 +212,19 @@ available space on the state volume and memory when reported. Linux uses
 point-in-time checks. Omitted thresholds default to zero.
 
 Follow `resource_wait` events with `console follow <id>`. Attempt zero means
-the first provider has yet to start. Waiting does not count against the
-gate timeout or [provider limits](local-audit.md#provider-limits). Use
+the first provider has yet to start. When Factory obtains the reservation,
+`resource_acquired` reports the time since the first wait, even if the
+reason changed. A cancelled wait has no acquisition event. This time is
+separate from the check duration and does not count against the gate
+timeout or [provider limits](local-audit.md#provider-limits). Use
 `run cancel <id>` to cancel an active wait.
+
+Once the command starts, a build wrapper waiting for a slot or Cargo
+waiting for a file lock uses the gate timeout. Factory cannot measure
+those waits separately or extend the limit. Declare the shared resource
+on the gate, for example `"resources":["rust-build"]`, and set its count
+to the available capacity so Factory can wait before starting the command.
+Other processes outside Factory can still hold locks.
 
 The plan lists each gate's requests under `gate_resources`. A provider
 limit, provider pause or workflow hold releases the slot and shared resources

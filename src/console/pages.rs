@@ -530,7 +530,12 @@ fn gates(h: &mut Html, audit: &RunAudit, events: &[AuditEvent]) {
     }
     let mut activity = events
         .iter()
-        .filter(|e| matches!(e.name.as_str(), "gate_started" | "gate_finished"))
+        .filter(|e| {
+            matches!(
+                e.name.as_str(),
+                "gate_started" | "gate_finished" | "baseline_started" | "baseline_finished"
+            )
+        })
         .peekable();
     if activity.peek().is_some() {
         h.table(&["Gate on this page", "Event", "Time"]);

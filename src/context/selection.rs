@@ -443,9 +443,9 @@ pub(super) fn hint(root: &Path, diagnostics: Option<Diagnostics>) -> CodeMap {
     };
     if matched < 3 {
         let noun = if matched == 1 { "file" } else { "files" };
-        eprintln!(
+        crate::commands::diagnostic(format!(
             "warning: task words matched {matched} {noun}. Add a file name or an identifier."
-        );
+        ));
     }
     let Some(file) = file else {
         return empty("no_named_file");
