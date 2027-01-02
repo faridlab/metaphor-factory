@@ -4,6 +4,7 @@ import type { Decisions, InboxItem, Option } from "./api";
 import decisionsFile from "./fixtures/decisions.json";
 import nowFile from "./fixtures/now.json";
 import productionFile from "./fixtures/production.json";
+import qualityFile from "./fixtures/quality.json";
 import releasesFile from "./fixtures/releases.json";
 import runFile from "./fixtures/run.json";
 import spendFile from "./fixtures/spend.json";
@@ -34,6 +35,7 @@ const files = [
   releasesFile,
   spendFile,
   teamFile,
+  qualityFile,
 ];
 
 /** Every object anywhere inside a value. */

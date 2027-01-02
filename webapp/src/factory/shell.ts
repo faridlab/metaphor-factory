@@ -1,6 +1,7 @@
 import {
   IconActivity,
   IconBuildingFactory2,
+  IconChecklist,
   IconCoin,
   IconInbox,
   IconLayoutKanban,
@@ -49,7 +50,10 @@ export const MENU: MenuDefinition = {
         },
         {
           label: "Improve",
-          items: [{ key: "cost", label: "Cost", to: "/cost", icon: IconCoin }],
+          items: [
+            { key: "quality", label: "Quality", to: "/quality", icon: IconChecklist },
+            { key: "cost", label: "Cost", to: "/cost", icon: IconCoin },
+          ],
         },
         {
           label: "Set up",
