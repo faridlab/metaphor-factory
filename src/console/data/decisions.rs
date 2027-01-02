@@ -83,6 +83,7 @@ fn row(
     store: &Store,
     clock: &Clock,
     item: &Decision,
+    history: Option<&metaphor_factory::estimate::rest::Remaining>,
 ) -> anyhow::Result<Row> {
     let run = &item.item.run;
     let audit = config.audit(store, run.id)?;
@@ -96,6 +97,7 @@ fn row(
         None
     };
     let context = Context {
+        history,
         config,
         store,
         path,
@@ -154,10 +156,15 @@ pub(super) fn list(
         sentence: format!("Moving runs: {moving}. Queued runs: {queued}."),
     });
     let blocking = if let Some(db) = store {
+        let history = floor
+            .decisions
+            .iter()
+            .any(|d| d.reason == "limit")
+            .then(|| metaphor_factory::estimate::rest::Remaining::load(db));
         floor
             .decisions
             .iter()
-            .map(|item| row(config, path, db, clock, item))
+            .map(|item| row(config, path, db, clock, item, history.as_ref()))
             .collect::<anyhow::Result<_>>()?
     } else {
         List::empty()

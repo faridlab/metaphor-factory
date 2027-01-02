@@ -17,7 +17,7 @@ The smallest setting is `"team": {}` with `review.require_criteria` enabled. The
 
 ## Cost and limits
 
-`handover_returns` allows zero to two additional implementation calls across the **whole run**. The default is one. A return continues the same edits before commit, gates and review. It uses the same permissions and provider limits as a scope correction. Only the owner can repeat the provider call for a return by restarting the run. Factory never retries it automatically. A restart preserves the number of returns already used.
+`handover_returns` allows zero to two additional implementation calls across the **whole run**. The default is one. A return continues the same edits before commit, gates and review. It uses the same permissions and provider limits as a scope correction. If a provider limit interrupts a return, a manual or automatic release archives the partial edits and repeats implementation from the saved parent. The return still counts.
 
 The critic and any follow-up share the existing `remediation.settle_calls` allowance of zero to three per run. The example allows one extra implementation call and up to two judgments already included in the review budget. For a single review of one patch with the two named reviewers and no retries or repairs, that means at most six calls in total. Adding `team` to that same policy increases its ceiling by one. Optional review text is dropped when it would exceed the prompt budget. It never creates another file group.
 

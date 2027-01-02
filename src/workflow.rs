@@ -86,7 +86,10 @@ mod steps;
 mod team;
 #[cfg(test)]
 mod team_tests;
-pub use resume::resume;
+pub use resume::{
+    lifted::{LimitPlan, LimitStep},
+    resume,
+};
 pub(crate) mod review_access;
 mod review_copy;
 mod review_passes;
@@ -1168,7 +1171,7 @@ fn execute_with_dispatch(
         return reports::dispatch(store, tracker, input, adapters, cancel, dispatch);
     }
     let writer = RepositoryWriter::acquire_at(input.source, pinned)?;
-    let (claim, progress, archive) = match dispatch {
+    let (claim, progress, archive, event) = match dispatch {
         Dispatch::Resume(_) | Dispatch::Substitute => {
             let mut restart = resume::check_dispatch(store, input, item.status, dispatch)?;
             let confirmed = matches!(dispatch, Dispatch::Resume(true));
@@ -1178,12 +1181,11 @@ fn execute_with_dispatch(
             if restart.reviewed {
                 return restart.publish(store, tracker, input, cancel);
             }
-            (Some(restart.claim), restart.progress, restart.archive)
+            (Some(restart.claim), restart.progress, restart.archive, None)
         }
         Dispatch::Direct | Dispatch::Queue => {
-            let saved = resume::after_answer(store, input)?;
-            let archive = saved.is_some();
-            (None, saved, archive)
+            let (saved, archive, event) = resume::lifted::dispatch(store, input)?;
+            (None, saved, archive, event)
         }
     };
     store.ensure_resources_released(input.run)?;
@@ -1203,7 +1205,7 @@ fn execute_with_dispatch(
         if !resuming {
             store.bind_issue(input.run, claim.issue_id())?;
             store.ensure_current(input.run)?;
-            resume::start(store, input, &claim, archive)?;
+            resume::start(store, input, &claim, progress.is_some(), event.as_ref())?;
         }
         safety::check()?;
         let task = prepare_criteria(
@@ -2039,11 +2041,6 @@ fn stages(
             step.resuming = true;
             round.number = step.number;
             round.history = history;
-            if archive && recheck && step.implementation.is_none() {
-                // Persist the new writer's scope history before its first attempt
-                // consumes the pending switch, in case that attempt is interrupted.
-                step.save(&round)?;
-            }
             step
         } else {
             resume::Progress::initial(&round, task[input.task.len()..].to_owned())?
@@ -2070,7 +2067,7 @@ fn prepare_checkout(
                 crate::clean::HeldWork::ArchiveTree,
             )
             .map_err(std::io::Error::other)?;
-            Worktree::allocate_at(writer, &trees, input.run, Some(progress.revision()))?
+            Worktree::allocate_at(writer, &trees, input.run, Some(progress.revision()), false)?
         } else {
             let path = trees
                 .canonicalize()?
@@ -2078,7 +2075,8 @@ fn prepare_checkout(
             Worktree::reopen(writer, path, progress.revision())?
         }
     } else {
-        Worktree::allocate_with_writer(writer, &trees, input.run)?
+        let missing = archive && resume::lifted::recorded_tree(store, input)?;
+        Worktree::allocate_at(writer, &trees, input.run, None, missing)?
     };
     crate::clean::record_worktree(store, input.run, checkout.path())?;
     if checkout.base() != input.expected_base {

@@ -58,6 +58,7 @@ pub(super) fn detail(
         .map(|item| {
             OwnerDecision::new(
                 &options::Context {
+                    history: Some(&context.history),
                     config,
                     store,
                     path,
@@ -484,7 +485,7 @@ fn commands(
         let text = match command {
             NextCommand::ReleaseLimit(_) => Some((
                 "Release the limit",
-                "Confirm the run number in an interactive terminal. Unfinished work is archived and the run restarts from the approved base.",
+                "The command explains whether work continues before you confirm the run number in an interactive terminal.",
             )),
             NextCommand::Resume(_) => Some(("Resume the run", "Removes the manual pause.")),
             NextCommand::Questions(_) => Some((

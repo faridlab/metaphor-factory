@@ -65,7 +65,11 @@ metaphor-factory --config "$CONFIG" run raise-limit "$RUN" \
 
 The value is an absolute ceiling. Usage still counts toward everyone else's totals. The local record includes the operator, timestamp, old and new values and reason. The audit export omits the operator alias. Keep sensitive data out of reasons. To retry without a raise, for example after midnight, use `run release-limit <id>`. These commands refuse piped input and known agent or CI environments.
 
-Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
+Before confirmation, Factory explains what the next queue pass or repeat of the same `run execute` command can keep. It estimates the remaining work from the next call, or the whole run for a fresh start. Time, tokens and cost each need complete records from at least five comparable finished runs. Missing prices can make cost unknown. If the hold or decision changes during confirmation, repeat the command.
+
+With unchanged inputs, Factory keeps the committed implementation, proof or pending repair. Checks follow the [same reuse rules as `run resume`](recovery.md#continue-the-same-run). An unfinished review starts at its first pass. Paid calls still count toward every limit, even when repeated. A clean checkout stays in place. Factory archives partial edits and restores the saved revision without refunding repairs or handover returns.
+
+Without saved work, or if the task, policy, providers, environment or saved revision changed, a direct run starts again from the approved base. Reports start again too. The queue holds changed inputs. Restore a moved source checkout or changed workflow, route or prompt set before retrying. Review private `run-<id>-held-*` archives under the state directory for retention.
 
 ### Waiting for a provider
 
@@ -82,7 +86,7 @@ A rate limit ending a role or compatibility call closes the account for all entr
 
 Checks respect the pause. A notice followed by a successful call starts only a short pause. Queued runs continue when it expires.
 
-The 35-day reset cutoff applies only to scheduling. A [Codex plan clock](provider-fallback.md#rate-limits) can guide scheduling when `TZ` is unset. Only a successful check reopens the account. A queue worker checks only for waiting work. It restarts eligible held runs from the approved base and leaves other holds intact. A direct run needs `run release-limit` if held. Direct execution or resume can perform a due check inline.
+The 35-day reset cutoff applies only to scheduling. A [Codex plan clock](provider-fallback.md#rate-limits) can guide scheduling when `TZ` is unset. Only a successful check reopens the account. A queue worker checks only for waiting work. After a successful check it automatically releases eligible holds. The next queue pass uses the same saved work and gate rules as a manual release. Other holds stay in place. A direct run needs `run release-limit` if held. Direct execution or resume can perform a due check inline.
 
 The optional `factory.json` setting `"limit_checks": {"per_day": 24, "timeout_seconds": 60}` shows the defaults. Allow 1 to 96 checks per adapter account per local day and 10 to 300 seconds each. Each check uses the compatibility prompt in an empty folder. Codex and Claude run with tools disabled. Generic adapters use their configured preflight and worker. Configure their CLI to disable tools. A reported tool operation fails the check. It may cost tokens or money. Factory can limit the number, tools and time of calls. It cannot cap the size of one call. Checks have their own budget outside `provider_limits` and run attempts.
 

@@ -158,7 +158,7 @@ pub(crate) fn held_work(
         );
     }
     ensure!(
-        artifacts.as_ref().map(identity) == owner.artifacts_identity,
+        artifacts.is_none() || artifacts.as_ref().map(identity) == owner.artifacts_identity,
         "held artifacts no longer match their record"
     );
     if action == HeldWork::Verify {

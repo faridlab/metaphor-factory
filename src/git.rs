@@ -277,6 +277,7 @@ pub(crate) fn status(root: &Path) -> Result<String, GitError> {
     text(
         root,
         &[
+            "--no-optional-locks",
             "status",
             "--porcelain=v1",
             "-z",

@@ -179,7 +179,7 @@ impl Worktree {
         directory: &Path,
         id: RunId,
     ) -> Result<Self, WorktreeError> {
-        Self::allocate_at(writer, directory, id, None)
+        Self::allocate_at(writer, directory, id, None, false)
     }
 
     pub(crate) fn allocate_at(
@@ -187,6 +187,7 @@ impl Worktree {
         directory: &Path,
         id: RunId,
         revision_override: Option<&Revision>,
+        replace_missing: bool,
     ) -> Result<Self, WorktreeError> {
         let source = &writer.source;
         // Resolve the nearest existing ancestor before creation so a directory symlink
@@ -209,18 +210,18 @@ impl Worktree {
         let base = writer.pinned.clone().map_or_else(|| revision(source), Ok)?;
         let start = revision_override.unwrap_or(&base);
         let path = directory.join(format!("run-{}", id.get()));
-        git::output(
-            source,
-            &[
-                "worktree",
-                "add",
-                "--no-checkout",
-                "--detach",
-                "--",
-                path.to_str().ok_or(WorktreeError::UnsupportedPath)?,
-                start.as_str(),
-            ],
-        )?;
+        let mut add = vec!["worktree", "add", "--no-checkout", "--detach"];
+        // Removing the checkout by hand can leave its registration behind.
+        // One --force still respects a locked registration.
+        if replace_missing && !path.try_exists().map_err(WorktreeError::Directory)? {
+            add.push("--force");
+        }
+        add.extend([
+            "--",
+            path.to_str().ok_or(WorktreeError::UnsupportedPath)?,
+            start.as_str(),
+        ]);
+        git::output(source, &add)?;
         // Read conditional Git configuration in the new worktree before populating it.
         git::output(&path, &["reset", "--hard", start.as_str()])?;
         let git_file = fs::read(path.join(".git")).map_err(WorktreeError::Directory)?;
