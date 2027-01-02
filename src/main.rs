@@ -46,6 +46,8 @@ mod recovery_cli;
 #[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
+mod spend_cli;
+#[cfg(unix)]
 mod watch_cli;
 #[cfg(unix)]
 mod weekly_cli;
@@ -187,6 +189,9 @@ enum Command {
     /// Validate a policy and preview its execution plan.
     #[cfg(unix)]
     Plan(workflow_cli::Preview),
+    /// Show local spending and today's provider budgets.
+    #[cfg(unix)]
+    Spend(spend_cli::Period),
     /// Resolve an existing project and a named environment without starting it.
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
@@ -644,6 +649,8 @@ fn dispatch(
         Command::Compare(args) => args.run(stdout),
         #[cfg(unix)]
         Command::Policy { action } => policy_cli::run(action, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Spend(args) => spend_cli::run(&args, &config()?, stdout),
         #[cfg(unix)]
         Command::Plan(args) => workflow_cli::plan(&args, &cli.config, stdout),
         #[cfg(unix)]

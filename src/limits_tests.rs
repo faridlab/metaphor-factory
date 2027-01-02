@@ -418,3 +418,46 @@ fn pause_floor_is_bounded_and_never_shortens_an_active_pause() -> anyhow::Result
     }
     Ok(())
 }
+
+#[test]
+fn daily_report_matches_refusal_including_a_running_review() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?;
+    let db = &store.connection;
+    db.execute_batch(r#"INSERT INTO runs VALUES(1,'tasks',1,'reviewing');
+        INSERT INTO attempts(id,run_id,status,role,started_at) VALUES(1,1,'running','review',datetime(1000000000,'unixepoch'));
+        INSERT INTO attempt_events(id,attempt_id,name) VALUES(1,1,'review_reservation');
+        INSERT INTO event_details(event_id,summary) VALUES(1,'{"tokens":20,"cost_usd":0.25}');"#)?;
+    let limits: Limits = serde_json::from_str(r#"{"day":{"cost_usd":0.25,"tokens":30}}"#)?;
+    let now = 1_000_000_001;
+    let usage = totals(db, RunId::new(1)?, "a", now, &limits, None)?;
+    let refusal = decide(&limits, &usage, now).unwrap_err();
+    let budget = crate::spend::budget(db, now, &limits, &crate::registry::Registry::default())?;
+    assert_eq!(budget["cost_usd"]["used"].to_string(), refusal.used);
+    assert_eq!(budget["cost_usd"]["reached"], true);
+    assert_eq!(budget["tokens"]["left"], 10);
+    Ok(())
+}
+
+#[test]
+fn unpriced_calls_and_registry_limits_are_visible_in_the_budget() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?;
+    let db = &store.connection;
+    db.execute_batch("INSERT INTO runs VALUES(1,'tasks',1,'failed');
+        INSERT INTO attempts(id,run_id,status,role,started_at,finished_at)
+        VALUES(1,1,'failed','implement',datetime(1000000000,'unixepoch'),datetime(1000000001,'unixepoch'));
+        INSERT INTO attempt_models VALUES(1,'codex','v','unknown','unknown','unknown','v');")?;
+    let registry = serde_json::from_str(
+        r#"[{"id":"codex","adapter":"codex","roles":["implement"],"limits":{"day":{"cost_usd":1,"tokens":30,"attempts":1}}}]"#,
+    )?;
+    let budget = crate::spend::budget(db, 1_000_000_002, &Limits::new(), &registry)?;
+    let entry = &budget["providers"][0];
+    assert_eq!(entry["provider"], "codex");
+    assert_eq!(entry["attempts"]["reached"], true);
+    assert_eq!(entry["cost_usd"]["complete"], false);
+    assert!(entry["cost_usd"]["used"].is_null() && entry["tokens"]["used"].is_null());
+    assert_eq!(entry["tokens"]["left"], 30);
+    assert!(budget["when_reached"].is_string());
+    Ok(())
+}
