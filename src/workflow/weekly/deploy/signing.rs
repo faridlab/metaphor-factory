@@ -24,6 +24,12 @@ impl Action {
     }
 
     pub(super) fn require_name(&self, operator: &Operator<'_>) -> Result<()> {
+        if matches!(
+            self,
+            Self::Approve { .. } | Self::Back { .. } | Self::Settle { .. } | Self::Start { .. }
+        ) {
+            presence::check_requirement(operator.approval)?;
+        }
         ensure!(
             operator.approval.is_none()
                 || !matches!(self, Self::Back { .. } | Self::Settle { .. })
@@ -287,6 +293,7 @@ impl Subject<'_> {
         let host = &self.session.host;
         let config = digest(&fs::read(authority.config)?);
         let settings = Some(authority.settings);
+        presence::check_requirement(settings)?;
         super::release::semver(self.previous)?;
         super::release::semver(&self.release.version)?;
         let line = self.line(coverage);
@@ -322,6 +329,7 @@ impl Subject<'_> {
     ) -> Result<Option<Confirmation>> {
         let proof: Option<Proof> = serde_json::from_value(saved["proof"].clone())?;
         let settings = self.session.authority.as_ref().map(|a| a.settings);
+        presence::check_requirement(settings)?;
         let coverage = Coverage::read(&saved["approval"])?;
         if coverage.is_some() {
             ensure!(

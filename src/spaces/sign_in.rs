@@ -673,7 +673,10 @@ impl Account {
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }
 
-    pub(crate) fn users(store: &Store, key: &str) -> Result<Vec<String>> {
+    /// The spaces whose sign-in belongs to this stored account key.
+    /// # Errors
+    /// Refuses unreadable registrations.
+    pub fn users(store: &Store, key: &str) -> Result<Vec<String>> {
         let registry = Registry::load(store)?;
         let provider = key.split('@').next().unwrap_or_default();
         Ok(registry

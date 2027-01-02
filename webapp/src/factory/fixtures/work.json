@@ -7,7 +7,8 @@
   },
   "data": {
     "filter": {
-      "project": null
+      "project": null,
+      "only": null
     },
     "projects": {
       "items": ["invoices", "rate-quotes"],
@@ -16,7 +17,7 @@
     "stages": [
       {
         "code": "waiting",
-        "label": "Waiting to start",
+        "label": "Queued",
         "items": [
           {
             "run_id": 45,
@@ -31,7 +32,9 @@
             "updated_at": "2027-01-02T04:30:00Z",
             "held": null,
             "decision": null,
-            "risk": null
+            "risk": null,
+            "stuck": null,
+            "state": null
           },
           {
             "run_id": 46,
@@ -46,7 +49,9 @@
             "updated_at": "2027-01-02T04:31:00Z",
             "held": null,
             "decision": null,
-            "risk": null
+            "risk": null,
+            "stuck": null,
+            "state": null
           }
         ],
         "total": 14
@@ -63,12 +68,23 @@
             "project": "invoices",
             "workspace": "harbour",
             "role": "implementer",
-            "provider": "claude",
+            "provider": "claude-writer",
             "in_stage_seconds": 2220,
             "updated_at": "2027-01-02T04:41:00Z",
             "held": null,
             "decision": null,
-            "risk": null
+            "risk": null,
+            "stuck": {
+              "sentence": "The same test failed 3 times in this run.",
+              "since": "2027-01-02T04:09:00Z",
+              "tries": 3,
+              "cost": {
+                "usd": 0.74,
+                "calls_with_cost": 4,
+                "calls_without_cost": 0
+              }
+            },
+            "state": null
           },
           {
             "run_id": 40,
@@ -83,13 +99,36 @@
             "updated_at": "2027-01-02T02:10:00Z",
             "held": {
               "code": "limit",
-              "sentence": "The daily spending limit stopped the work."
+              "sentence": "The run's spending limit of $4.00 stopped the work.",
+              "binds": "The money limit counts only the known part, $4.02: 1 of 13 calls reported no cost."
             },
             "decision": null,
-            "risk": null
+            "risk": "high",
+            "stuck": null,
+            "state": null
+          },
+          {
+            "run_id": 38,
+            "tracker": "booking",
+            "issue": 57,
+            "title": "Quote for mixed container sizes",
+            "project": "rate-quotes",
+            "workspace": "harbour",
+            "role": "planner",
+            "provider": "claude",
+            "in_stage_seconds": 3720,
+            "updated_at": "2027-01-02T03:40:00Z",
+            "held": null,
+            "decision": {
+              "code": "technical_plan",
+              "sentence": "Decide the technical plan"
+            },
+            "risk": "low",
+            "stuck": null,
+            "state": null
           }
         ],
-        "total": 2
+        "total": 3
       },
       {
         "code": "checks",
@@ -108,39 +147,42 @@
             "updated_at": "2027-01-02T04:40:00Z",
             "held": null,
             "decision": null,
-            "risk": null
+            "risk": null,
+            "stuck": null,
+            "state": null
+          },
+          {
+            "run_id": 42,
+            "tracker": "billing",
+            "issue": 217,
+            "title": "Void an unpaid invoice",
+            "project": "invoices",
+            "workspace": "harbour",
+            "role": null,
+            "provider": null,
+            "in_stage_seconds": 1800,
+            "updated_at": "2027-01-02T04:12:00Z",
+            "held": null,
+            "decision": null,
+            "risk": null,
+            "stuck": null,
+            "state": {
+              "code": "failed",
+              "sentence": "The tests failed and no tries are left."
+            }
           }
         ],
-        "total": 1
+        "total": 2
       },
       {
         "code": "review",
         "label": "Review",
-        "items": [
-          {
-            "run_id": 38,
-            "tracker": "booking",
-            "issue": 57,
-            "title": "Quote for mixed container sizes",
-            "project": "rate-quotes",
-            "workspace": "harbour",
-            "role": "reviewer",
-            "provider": "claude",
-            "in_stage_seconds": 3720,
-            "updated_at": "2027-01-02T03:40:00Z",
-            "held": null,
-            "decision": {
-              "code": "technical_plan",
-              "sentence": "Decide the technical plan"
-            },
-            "risk": "medium"
-          }
-        ],
-        "total": 1
+        "items": [],
+        "total": 0
       },
       {
         "code": "approval",
-        "label": "Your approval",
+        "label": "Approval",
         "items": [
           {
             "run_id": 41,
@@ -155,10 +197,21 @@
             "updated_at": "2027-01-02T04:26:00Z",
             "held": null,
             "decision": {
-              "code": "exception",
-              "sentence": "Something unusual needs your decision"
+              "code": "changes_required",
+              "sentence": "The review requires changes: 2 findings are open."
             },
-            "risk": "high"
+            "risk": "high",
+            "stuck": {
+              "sentence": "The review did not pass 2 times in this run.",
+              "since": "2027-01-02T04:14:00Z",
+              "tries": 2,
+              "cost": {
+                "usd": 1.02,
+                "calls_with_cost": 5,
+                "calls_without_cost": 1
+              }
+            },
+            "state": null
           },
           {
             "run_id": 35,
@@ -176,14 +229,16 @@
               "code": "approval",
               "sentence": "Approve the reviewed change"
             },
-            "risk": null
+            "risk": "low",
+            "stuck": null,
+            "state": null
           }
         ],
         "total": 2
       },
       {
-        "code": "done",
-        "label": "Done",
+        "code": "approved",
+        "label": "Approved",
         "items": [
           {
             "run_id": 33,
@@ -198,11 +253,20 @@
             "updated_at": "2027-01-01T22:15:00Z",
             "held": null,
             "decision": null,
-            "risk": null
+            "risk": null,
+            "stuck": null,
+            "state": {
+              "code": "report_ready",
+              "sentence": "Report ready"
+            }
           }
         ],
         "total": 37
       }
-    ]
+    ],
+    "not_shown": {
+      "cancelled": 3,
+      "replaced": 1
+    }
   }
 }

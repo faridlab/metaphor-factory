@@ -15,11 +15,11 @@
       "workspace": "harbour",
       "state": {
         "code": "waiting_on_owner",
-        "sentence": "Waits for your decision."
+        "sentence": "Waiting on you: 2 findings are open and the reviewers disagree."
       },
       "stage": {
         "code": "approval",
-        "sentence": "Your approval"
+        "sentence": "Approval"
       },
       "started_at": "2027-01-02T03:02:00Z",
       "finished_at": null,
@@ -29,10 +29,10 @@
         "high_seconds": 9000,
         "runs_compared": 8
       },
-      "active_seconds": 4620,
+      "active_seconds": 5040,
       "remaining": {
-        "low_seconds": 780,
-        "high_seconds": 4380,
+        "low_seconds": 360,
+        "high_seconds": 3960,
         "runs_compared": 8
       },
       "cost": {
@@ -47,11 +47,68 @@
       },
       "held": null,
       "decision": {
-        "code": "exception",
-        "sentence": "Something unusual needs your decision",
+        "code": "changes_required",
+        "sentence": "The review requires changes: 2 findings are open.",
+        "question": "Can the change be approved with its 2 open findings, or is a finding wrong?",
         "risk": "high",
         "waiting_since": "2027-01-02T04:26:00Z",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 41 --findings"
+        "who": {
+          "role": "owner",
+          "name": null
+        },
+        "blocks": "The refund change cannot be approved or published.",
+        "options": [
+          {
+            "label": "Read the findings first",
+            "sentence": "Shows the findings and the replies. Changes nothing.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings",
+            "recommended": true,
+            "reason": "The reviewers disagree and the finding is about money: read both sides before you decide."
+          },
+          {
+            "label": "Accept the risk: A refund can be larger than what was paid",
+            "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+            "recommended": false,
+            "reason": null
+          },
+          {
+            "label": "Reject as wrong: A refund can be larger than what was paid",
+            "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+            "recommended": false,
+            "reason": null
+          },
+          {
+            "label": "Accept the risk: No test for a refund in another currency",
+            "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+            "recommended": false,
+            "reason": null
+          },
+          {
+            "label": "Reject as wrong: No test for a refund in another currency",
+            "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+            "recommended": false,
+            "reason": null
+          },
+          {
+            "label": "Approve",
+            "sentence": "Not possible yet: 2 findings are open and the reviewers disagree. Decide each open finding first.",
+            "command": null,
+            "recommended": false,
+            "reason": null
+          },
+          {
+            "label": "Cancel the run",
+            "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+            "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 41",
+            "recommended": false,
+            "reason": null
+          }
+        ],
+        "options_note": null
       }
     },
     "steps": {
@@ -67,7 +124,8 @@
           "provider": "claude",
           "started_at": "2027-01-02T03:02:00Z",
           "duration_seconds": 420,
-          "attempts": 1
+          "attempts": 1,
+          "stuck": null
         },
         {
           "code": "implement",
@@ -80,7 +138,8 @@
           "provider": "codex",
           "started_at": "2027-01-02T03:09:00Z",
           "duration_seconds": 2700,
-          "attempts": 2
+          "attempts": 2,
+          "stuck": null
         },
         {
           "code": "gate",
@@ -93,7 +152,8 @@
           "provider": null,
           "started_at": "2027-01-02T03:54:00Z",
           "duration_seconds": 540,
-          "attempts": 1
+          "attempts": 1,
+          "stuck": null
         },
         {
           "code": "review",
@@ -106,7 +166,40 @@
           "provider": "claude",
           "started_at": "2027-01-02T04:03:00Z",
           "duration_seconds": 1380,
-          "attempts": 1
+          "attempts": 2,
+          "stuck": {
+            "sentence": "The review did not pass 2 times in this run.",
+            "since": "2027-01-02T04:14:00Z",
+            "tries": 2,
+            "cost": {
+              "usd": 1.02,
+              "calls_with_cost": 5,
+              "calls_without_cost": 1
+            },
+            "options": [
+              {
+                "label": "Read both sides",
+                "sentence": "Shows the findings and the replies. The work is kept as it is and nothing is spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Cancel the run",
+                "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 41",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it",
+                "sentence": "The work is kept as it is. Nothing more is spent while it waits for you.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ]
+          }
         },
         {
           "code": "publish",
@@ -119,7 +212,8 @@
           "provider": null,
           "started_at": null,
           "duration_seconds": null,
-          "attempts": 0
+          "attempts": 0,
+          "stuck": null
         }
       ],
       "total": 5
@@ -127,22 +221,46 @@
     "findings": {
       "items": [
         {
+          "id": "eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18",
           "title": "A refund can be larger than what was paid",
           "severity": "high",
           "state": "open",
-          "sentence": "The reviewer found no upper limit on the refund amount."
+          "sentence": "The reviewer found no upper limit on the refund amount.",
+          "decider": "You decide: the reviewer and the builder disagree.",
+          "options": [
+            {
+              "label": "Accept the risk: A refund can be larger than what was paid",
+              "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+              "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+              "recommended": false,
+              "reason": null
+            },
+            {
+              "label": "Reject as wrong: A refund can be larger than what was paid",
+              "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+              "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
+              "recommended": false,
+              "reason": null
+            }
+          ]
         },
         {
+          "id": "7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e",
           "title": "No test for a refund in another currency",
           "severity": "medium",
           "state": "open",
-          "sentence": null
+          "sentence": null,
+          "decider": null,
+          "options": null
         },
         {
+          "id": "1b6b416b160f8aa6d1a3a18b1601f20e71deafd0d265a25982f0df14ce427fff",
           "title": "Rounding differs from the invoice total",
           "severity": "low",
           "state": "settled",
-          "sentence": "Fixed in the second try of the change."
+          "sentence": "Fixed in the second try of the change.",
+          "decider": null,
+          "options": null
         }
       ],
       "total": 3
@@ -179,7 +297,9 @@
           "receiver": "implementer",
           "reason": null,
           "settled": true,
-          "created_at": "2027-01-02T03:09:00Z"
+          "created_at": "2027-01-02T03:09:00Z",
+          "topic": null,
+          "reply_to": null
         },
         {
           "id": 2,
@@ -188,7 +308,9 @@
           "receiver": "implementer",
           "reason": "The refund amount has no upper limit.",
           "settled": false,
-          "created_at": "2027-01-02T04:20:00Z"
+          "created_at": "2027-01-02T04:20:00Z",
+          "topic": "finding:eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18",
+          "reply_to": null
         },
         {
           "id": 3,
@@ -197,7 +319,9 @@
           "receiver": "reviewer",
           "reason": "The limit is checked by the payment service.",
           "settled": false,
-          "created_at": "2027-01-02T04:24:00Z"
+          "created_at": "2027-01-02T04:24:00Z",
+          "topic": "finding:eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18",
+          "reply_to": 2
         }
       ],
       "total": 3,
@@ -206,15 +330,13 @@
     "commands": [
       {
         "label": "Show the findings",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 41 --findings"
-      },
-      {
-        "label": "Approve",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run approve 41 --revision 7c1e2a9 --operator <your name>"
+        "sentence": "Reads the run. The work and the money spent stay as they are.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings"
       },
       {
         "label": "Cancel the run",
-        "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 41"
+        "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and the $3.71 known part of the cost stays spent.",
+        "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 41"
       }
     ]
   }

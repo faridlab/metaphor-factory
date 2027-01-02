@@ -11,3 +11,4 @@ replaces it and change only the status line of the old one.
 | [0004 · Serve the operator console from the Factory binary](0004-local-console.md) | Replaced by [0006](0006-local-service.md) |
 | [0005 · Verify run approvals with a Touch ID key](0005-approval-presence.md) | Accepted 2027-01-02 |
 | [0006 · Run one read-only local service per state folder](0006-local-service.md) | Accepted 2027-01-02 |
+| [0007 · Let an administrator set the minimum for approvals](0007-approval-requirement.md) | Accepted 2027-01-02 |

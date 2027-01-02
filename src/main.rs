@@ -1424,8 +1424,10 @@ fn answer(args: AnswerArgs, config: &Config, stdout: impl Write) -> anyhow::Resu
 #[cfg(unix)]
 fn approve(args: ApproveArgs, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     let settings = config.approval.as_ref();
-    if settings.is_some() && args.plan.is_none() {
-        metaphor_factory::safety::require_operator()?;
+    if let Some(approval) = settings
+        && args.plan.is_none()
+    {
+        approval.require_operator()?;
     }
     let ApproveArgs {
         id,

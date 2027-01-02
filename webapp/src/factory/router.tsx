@@ -6,9 +6,13 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { AppLayout } from "@/components/AppLayout";
+import { Cost } from "./Cost";
 import { FactoryNow } from "./FactoryNow";
 import { NeedsYou } from "./NeedsYou";
 import { OneRun } from "./OneRun";
+import { Production } from "./Production";
+import { Releases } from "./Releases";
+import { Team } from "./Team";
 import { Work } from "./Work";
 
 /** The folder the page was opened from: the program puts an unguessable prefix in front of it. */
@@ -25,6 +29,10 @@ export function buildRouter(history?: RouterHistory, basepath = "/app") {
     page("/now", FactoryNow),
     page("/work", Work),
     page("/run", OneRun),
+    page("/cost", Cost),
+    page("/releases", Releases),
+    page("/team", Team),
+    page("/production", Production),
     // The rail's button for the app leads here.
     createRoute({
       getParentRoute: () => root,

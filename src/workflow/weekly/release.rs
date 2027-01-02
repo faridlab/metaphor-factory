@@ -169,6 +169,7 @@ impl Action {
         operator: &Operator<'_>,
     ) -> Result<Value> {
         if matches!(self, Self::Approve { .. }) {
+            crate::presence::check_requirement(operator.approval)?;
             safety::require_operator()?;
         }
         let settings = repositories

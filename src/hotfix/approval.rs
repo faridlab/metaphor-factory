@@ -20,6 +20,7 @@ struct Plan {
 }
 
 fn touch(settings: Option<&presence::Settings>) -> Result<&presence::Settings> {
+    presence::check_requirement(settings)?;
     settings.filter(|s| s.touch()).context(
         "Production hotfixes require approval.presence set to touch-id and an enrolled key.",
     )

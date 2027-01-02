@@ -34,7 +34,7 @@
 .item,
 .row {
   min-width: 0;
-  padding: 10px 0;
+  padding: 6px 0;
   overflow-wrap: anywhere;
 }
 
@@ -105,14 +105,6 @@
   padding-top: 8px;
 }
 
-.itemHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .queued {
   display: flex;
   gap: 12px;
@@ -125,11 +117,38 @@
   color: var(--bb-muted);
 }
 
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 4px;
+}
+
+/* A folded command shares the line of what stands before it, and takes its own once opened. */
+.inline > details {
+  margin: 0;
+}
+
+.inline > details:not([open]) {
+  width: min-content;
+  white-space: nowrap;
+}
+
+.inline > details[open] {
+  flex-basis: 100%;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .totals {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px 32px;
+  gap: 4px 24px;
   margin: 0;
 }
 
@@ -145,35 +164,46 @@
 }
 
 .total {
-  font-size: var(--bb-page-title);
   font-weight: 600;
   color: var(--bb-ink);
 }
 
 .facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 8px 16px;
-  margin: 10px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+  margin: 4px 0 0;
+}
+
+.facts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .facts dd {
   margin: 0;
 }
 
-.command {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 2px 2px 2px 12px;
-  border-radius: var(--bb-r-ctl);
-  background: var(--bb-surface-sunken);
+.lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: 12px;
 }
 
-.command code {
+.lists > div {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
-  font-family: var(--bb-mono);
-  overflow-wrap: anywhere;
+}
+
+.stuck {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  color: var(--bb-bad);
 }

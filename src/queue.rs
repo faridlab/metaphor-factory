@@ -59,6 +59,22 @@ impl QueueHold {
     }
 }
 
+/// Owner decision codes. A pending technical plan is a specialized question.
+pub const DECISION_REASONS: &[&str] = &[
+    "question",
+    "technical_plan",
+    "exception",
+    "approval",
+    "changes_required",
+    "dependency_review",
+    "limit",
+    "publication",
+    "integration_conflict",
+    "gate_failure",
+    "architecture_decision",
+    "product_plan",
+];
+
 #[derive(Serialize)]
 pub struct Decision {
     #[serde(flatten)]
@@ -261,10 +277,7 @@ impl Store {
             });
             let paused = queue_hold.as_deref() == Some("operator_paused");
             let hold_reason = if pending_plan.is_some()
-                || audit
-                    .questions
-                    .last()
-                    .is_some_and(|q| q.answered_at.is_none())
+                || has_question(&audit.questions, audit.instruction_conflicts.as_ref())
             {
                 Some("question".into())
             } else {
@@ -298,17 +311,8 @@ impl Store {
                     _ => continue,
                 }
             };
-            let risk = if candidate.severe
-                || matches!(
-                    reason,
-                    "integration_conflict" | "exception" | "limit" | "gate_failure"
-                ) {
-                "high"
-            } else if matches!(reason, "changes_required" | "question") {
-                "medium"
-            } else {
-                "low"
-            };
+            debug_assert!(DECISION_REASONS.contains(&reason));
+            let risk = decision_risk(candidate.severe, reason);
             let findings = audit
                 .review
                 .as_ref()
@@ -339,6 +343,29 @@ impl Store {
     }
 }
 
+fn decision_risk(severe: bool, reason: &str) -> &'static str {
+    if severe
+        || matches!(
+            reason,
+            "integration_conflict" | "exception" | "limit" | "gate_failure"
+        )
+    {
+        "high"
+    } else if matches!(reason, "changes_required" | "question") {
+        "medium"
+    } else {
+        "low"
+    }
+}
+
+fn has_question(
+    questions: &[crate::workflow::questions::Wait],
+    instructions: Option<&crate::context::rules::Report>,
+) -> bool {
+    instructions.is_some_and(crate::context::rules::Report::pending)
+        || questions.last().is_some_and(|q| q.answered_at.is_none())
+}
+
 fn sort_decisions(decisions: &mut [Decision]) {
     decisions.sort_by(|a, b| {
         let rank = |decision: &Decision| match decision.risk {
@@ -354,7 +381,11 @@ fn sort_decisions(decisions: &mut [Decision]) {
 }
 
 impl Store {
-    pub(crate) fn active_run(&self, id: RunId) -> Result<bool, StoreError> {
+    /// Whether a workflow or provider command owns this run.
+    ///
+    /// # Errors
+    /// Returns an error if the lease cannot be inspected.
+    pub fn active_run(&self, id: RunId) -> Result<bool, StoreError> {
         let db = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         for kind in ["run", "attempt"] {
             if Self::lease_active(&db.with_extension(format!("{kind}-{}.lock", id.get())))? {
@@ -838,25 +869,46 @@ impl Store {
         self.set_hold(run, Some(if exception { "exception" } else { "question" }))
     }
 
+    /// Check the recorded queue state before resuming a manual pause.
+    ///
+    /// # Errors
+    /// Refuses replaced runs or entries already dispatched without an automatic wait.
+    pub fn check_queue_resume(&self, run: RunId) -> Result<(), StoreError> {
+        self.check_hold(run, None)
+    }
+
+    fn check_hold(&self, run: RunId, reason: Option<&str>) -> Result<(), StoreError> {
+        self.ensure_current(run)?;
+        let waiting = if schema_version(&self.connection)? >= crate::store::WAIT_VERSION {
+            "EXISTS(SELECT 1 FROM limit_waits w JOIN runs r ON r.id=w.run_id
+                WHERE w.run_id=?1 AND w.reason IS NOT NULL AND r.status='gate_held')"
+        } else {
+            "0"
+        };
+        let possible: bool = self.connection.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM queue_entries WHERE run_id=?1 AND (dispatched=0 OR
+              ((?2 IS NULL OR ?2='operator_paused') AND (hold_reason IS NULL OR hold_reason='operator_paused')
+               AND {waiting})))"),
+            params![run.get(),reason],
+            |row|row.get(0))?;
+        if !possible {
+            return Err(StoreError::QueuePauseUnavailable(run.get()));
+        }
+        Ok(())
+    }
+
     fn set_hold(&self, run: RunId, reason: Option<&str>) -> Result<(), StoreError> {
         let _lease = self.lock_workflow(run)?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        self.ensure_current(run)?;
+        self.check_hold(run, reason)?;
         crate::history::pause(&tx, run, reason)?;
-        let updated = tx.execute(
+        tx.execute(
             "UPDATE queue_entries SET hold_reason = CASE
                 WHEN ?2 IS NOT NULL THEN ?2
                 WHEN hold_reason IN ('operator_paused','question','exception') THEN NULL
-                ELSE hold_reason END
-             WHERE run_id = ?1 AND (dispatched = 0 OR
-                ((?2 IS NULL OR ?2='operator_paused') AND (hold_reason IS NULL OR hold_reason='operator_paused')
-                AND EXISTS(SELECT 1 FROM limit_waits w JOIN runs r ON r.id=w.run_id
-                WHERE w.run_id=?1 AND w.reason IS NOT NULL AND r.status='gate_held')))",
+                ELSE hold_reason END WHERE run_id = ?1",
             params![run.get(), reason],
         )?;
-        if updated == 0 {
-            return Err(StoreError::QueuePauseUnavailable(run.get()));
-        }
         if !self.automatic_hold(run)? {
             self.record_wait(run, reason)?;
         }
