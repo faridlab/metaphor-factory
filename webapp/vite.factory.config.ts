@@ -36,7 +36,9 @@ const fixtureData = (): Plugin => ({
   apply: "serve",
   configureServer(server) {
     server.middlewares.use((request, response, next) => {
-      const name = /^\/api\/v1\/(decisions)(\?.*)?$/.exec(request.url ?? "")?.[1];
+      // One run is at `runs/<id>` and answers from `run.json`, whatever the number.
+      const found = /^\/api\/v1\/(?:(decisions)|(run)s\/\d+)(\?.*)?$/.exec(request.url ?? "");
+      const name = found?.[1] ?? found?.[2];
       if (!name) return next();
       try {
         const body = readFileSync(path.join(source, "fixtures", `${name}.json`), "utf8");
