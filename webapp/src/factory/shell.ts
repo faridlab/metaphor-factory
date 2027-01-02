@@ -1,6 +1,7 @@
 import {
   IconActivity,
   IconBuildingFactory2,
+  IconCoin,
   IconInbox,
   IconLayoutKanban,
 } from "@tabler/icons-react";
@@ -32,6 +33,10 @@ export const MENU: MenuDefinition = {
             { key: "now", label: "Factory now", to: "/now", icon: IconActivity },
             { key: "work", label: "Work", to: "/work", icon: IconLayoutKanban },
           ],
+        },
+        {
+          label: "Set up and limits",
+          items: [{ key: "cost", label: "Cost", to: "/cost", icon: IconCoin }],
         },
       ],
     },

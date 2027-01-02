@@ -355,7 +355,7 @@
             "kind": "suggestion",
             "source": {
               "code": "cost",
-              "label": "Cost and models"
+              "label": "Cost"
             },
             "workspace": "harbour",
             "project": null,
