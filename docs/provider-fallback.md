@@ -35,6 +35,8 @@ Add the following section to the execution policy. Replace the model names and v
 }
 ```
 
+The plan shows the approved lists in `substitutes`, with the switch reasons and rate limit wait. In this example, `substitutes.implement` lists `claude-writer` with model `write-model` and tool version `2.1.358`, and the empty review list is omitted.
+
 Each list is optional and holds up to four model selections. Supply at least one substitute. Use an ID only once per role, including the current choice. Each selection pins its own tool version and may use the registry's default model. Factory validates every listed entry, role, model and isolation requirement before dispatch. It checks the live tools and models of the selected pair before work. A switch clears cached compatibility checks.
 
 Use plain implementation and patch review. A substitute cannot preserve the permissions and context of reports, planning, hidden scenarios, review with files, parallel reviewers, bound agents, extension gates, skills or MCP tools. Factory refuses these combinations and refuses fallback lists inside routing profiles. See [provider roles](provider-roles.md) for the tool permissions of each profile.

@@ -838,6 +838,7 @@ impl Policy {
             &self.document.parallel,
         )
         .with_team(self.document.team.as_ref().map(team::Settings::plan))
+        .with_substitutes(self.substitute_plan())
         .with_selection(self.document.selection_plan())
         .with_isolation(self.document.gate_isolation, None)
         .with_remediation(
