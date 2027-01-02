@@ -135,7 +135,16 @@ pub(super) fn providers(
                 name: if key == provider {
                     super::name(provider)
                 } else {
-                    format!("{} (separate sign-in)", super::name(provider))
+                    let spaces = store
+                        .map(|db| metaphor_factory::spaces::Account::users(db, key))
+                        .transpose()?
+                        .unwrap_or_default();
+                    let spaces = if spaces.is_empty() {
+                        "separate sign-in".to_owned()
+                    } else {
+                        spaces.join(", ")
+                    };
+                    format!("{} ({spaces})", super::name(provider))
                 },
                 state,
                 retry_at: clock.unix(retry),

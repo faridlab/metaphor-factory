@@ -554,7 +554,7 @@ mod shape {
 
     pub(super) fn check(name: &str, actual: &Value) -> Result<()> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/console-data")
+            .join("webapp/src/factory/fixtures")
             .join(format!("{name}.json"));
         let fixture: Value = serde_json::from_slice(&fs::read(path)?)?;
         visit("", &[&fixture], actual);
