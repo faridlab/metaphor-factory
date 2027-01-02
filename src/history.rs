@@ -41,7 +41,7 @@ use retention::retain;
 
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     crate::prompts::digest(text.as_bytes())
 }
 
@@ -178,6 +178,13 @@ impl Entry {
         let mut entry = Self::factory(action, "registry");
         entry.actor = "operator";
         entry.details(details)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn space_removal(space: &crate::spaces::Registration, details: Value) -> Self {
+        let mut entry = Self::registry("space-remove", details);
+        entry.target = format!("space:{}:{}", digest(&space.workspace), space.identity);
+        entry
     }
 
     #[cfg(unix)]

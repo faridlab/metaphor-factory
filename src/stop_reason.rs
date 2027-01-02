@@ -237,6 +237,7 @@ impl Reason {
                 "question",
                 "The implementation question or assumptions were invalid.",
             ),
+            E::PlanTopic(sentence) => return Some(Self::fixed("plan_topic", sentence)),
             E::PlanPending => ("plan", "The technical plan needs an owner decision."),
             E::InvalidPlan | E::InvalidSlice(_) | E::StalePlan => {
                 ("plan", "Factory could not validate the technical plan.")
@@ -295,6 +296,31 @@ impl Reason {
         )?;
         Ok(())
     }
+}
+
+pub(crate) fn plan_topic(
+    topics: &str,
+    files: &std::collections::BTreeSet<&PathBuf>,
+    scanner: Scanner<'_>,
+) -> String {
+    let first = files.first().expect("a topic has file evidence");
+    let more = if files.len() > 1 {
+        format!(" and {} more", files.len() - 1)
+    } else {
+        String::new()
+    };
+    let sentence = format!(
+        "The change touches {topics} ({}{more}). The plan did not name this.",
+        first.display()
+    );
+    if Reason::fixed("plan_topic", &sentence)
+        .checked(scanner)
+        .sentence
+        == WITHHELD
+    {
+        return format!("The change touches {topics}. The plan did not name this.");
+    }
+    sentence
 }
 
 pub(crate) fn findings(count: u32) -> String {

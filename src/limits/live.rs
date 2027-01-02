@@ -91,6 +91,7 @@ fn candidates(db: &Connection, version: u32, limits: &Limits) -> Result<BTreeMap
         if let Some(scope) = row.get::<_, Option<String>>(3)? {
             super::apply_raise(
                 &mut run.caps,
+                None,
                 &scope,
                 &row.get::<_, String>(4)?,
                 &row.get::<_, String>(5)?,

@@ -129,7 +129,31 @@ With no calls, cost is zero. If no call reported a price, cost is `null`. Otherw
 
 `limits` shows the configured `project` caps. Factory uses lifetime totals for the checkout. The same counters decide whether the next call may start. They include reservations for running reviews. Sessions count calls still running. The `providers` list shows caps for individual provider entries. A metric is `null` when it has no cap. A `null` value for `used` means no usage was reported for that metric. If `complete` is false, read `reason` before relying on `left`.
 
-Each space has its own cap. A workspace shows the sum of its spaces' caps and usage. Factory has no workspace cap. One space can reach its cap while a sibling still has room. Check `reached` on the space before starting work.
+The workspace field `limits` adds up the project caps and usage of its current spaces. One space can reach its cap while a sibling still has room. Check `reached` on the space before starting work.
+
+## Set a shared workspace limit
+
+Add `workspace_limits` to the operator's `factory.json`. Use the registered name from `workspace list`. The `workspaces` setting describes target folders and can use different names.
+
+```json
+{"workspace_limits": {"studio": {"total": {"cost_usd": 200}, "day": {"cost_usd": 25, "attempts": 40}}}}
+```
+
+All spaces in `studio` share $200 across recorded calls and $25 or 40 attempts per local day, whichever daily limit they reach first. Either window can be omitted. Both accept the [provider limit measures](local-audit.md#provider-limits). The day starts at local midnight. Attempts, tokens and prices belong to the day the call started. Wall time counts only the part since midnight.
+
+Factory checks these limits alongside the other limits before each call. A running call can finish above a limit. At the limit, Factory holds the next run that tries to make a call in that workspace. Other workspaces can continue. Check `workspace_limits` in `workspace list` or `workspace show studio`. Each configured window shows usage, remaining amounts, `calls` and `calls_without_cost`. Missing prices leave the cost incomplete. Estimates do not compare workspace limits. Incident explanations by the watcher do not count toward any workspace limit.
+
+- Adding a space counts all recorded calls for its checkout identity, including calls before registration. Moving it preserves that identity.
+- Removing a space keeps calls started through the recorded removal time. New calls from the unregistered folder have no workspace limit. For older removals recorded against `registry`, Factory can count those calls only while the private removal details are available.
+- If the same checkout joins another workspace, the earlier calls count in both. Adding it back to the original workspace counts each call once.
+
+Use `run raise-limit` with `--scope workspace` or `--scope workspace-day` for a single run. The increase applies only in the named workspace. Use `run release-limit` to try again under the current limits, for example after midnight.
+
+An unknown name blocks dispatch in every project. Check `unknown_limits` in `workspace list`, then correct the name or add the workspace. Restart watching queue workers after changing the operator file.
+
+To rename a workspace, stop the workers first. While the limit is out of the operator file, these spaces have no shared workspace limit. Remove the limit, remove the spaces and workspace, then register the workspace and its spaces under the new name. Set the limit for the new name before restarting the workers.
+
+All calls for spaces registered under the new name count there, including calls made before the rename. Calls for spaces you removed for good stay with the old name.
 
 ## How older runs are counted
 

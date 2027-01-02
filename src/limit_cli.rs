@@ -6,6 +6,41 @@ use std::{
 };
 
 impl Config {
+    pub(crate) fn limited_store(&self, store: Store) -> anyhow::Result<Store> {
+        let store = store
+            .with_limits(self.provider_limits.clone())
+            .with_workspace_limits(self.workspace_limits.clone());
+        store.check_workspace_limits()?;
+        Ok(store)
+    }
+
+    pub(crate) fn read_limit_store(&self) -> anyhow::Result<Store> {
+        let path = self.database_path();
+        if !self.workspace_limits.is_empty() && !path.try_exists()? {
+            let names = self
+                .workspace_limits
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            anyhow::bail!(
+                "workspace_limits names the unknown workspace {names}. Correct the name or add the workspace."
+            );
+        }
+        self.limited_store(Store::open_for_read(&path)?)
+    }
+
+    pub(crate) fn selected_limits(
+        &self,
+        root: &std::path::Path,
+    ) -> anyhow::Result<metaphor_factory::limits::Limits> {
+        if self.workspace_limits.is_empty() {
+            return Ok(self.provider_limits.clone());
+        }
+        let store = self.read_limit_store()?;
+        Ok(store.project_limits(root)?)
+    }
+
     pub(crate) fn checker<'a>(&'a self, cancel: &'a AtomicBool) -> Checker<'a> {
         Checker {
             registry: &self.providers,

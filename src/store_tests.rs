@@ -1399,3 +1399,136 @@ fn upgrade_from_settle_preserves_runs_and_protects_messages() -> anyhow::Result<
     );
     Ok(())
 }
+
+#[test]
+fn spaces_race_for_the_last_workspace_attempt() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let db = Store::open_for_write(&path)?;
+    let roots = ["one", "two", "three", "four"].map(|name| dir.path().join(name));
+    for name in ["a", "a.b"] {
+        crate::spaces::add_workspace(&db, name, None, "operator")?;
+    }
+    for (root, group) in roots.iter().zip(["a", "a", "a.b"]) {
+        std::fs::create_dir(root)?;
+        let key = crate::spaces::identity(&db.connection, root)?;
+        db.connection.execute(
+            "INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+             VALUES(?1,?2,'configured',?2,?3,?2,0)",
+            params![group, key, root.to_str()],
+        )?;
+    }
+    std::fs::create_dir(&roots[3])?;
+    let ids = [1_u32, 2, 3, 4].map(|number| -> anyhow::Result<_> {
+        Ok(db
+            .register(TaskRef::new("fixture".into(), number.try_into()?)?)?
+            .id)
+    });
+    let [one, two, three, four] = ids;
+    let pair = [one?, two?];
+    let call = |id, root: &Path| -> anyhow::Result<bool> {
+        let store = Store::open_for_write(&path)?
+            .with_workspace_limits(serde_json::from_str(r#"{"a":{"total":{"attempts":1}}}"#)?);
+        let outcome = store.execute(
+            id,
+            &mut Offline {
+                decoder: Codex::default(),
+                cancel: None,
+            },
+            &Request {
+                role: Role::Implement,
+                checkout: root,
+                prompt: "",
+            },
+            Duration::from_secs(120),
+            &AtomicBool::new(false),
+        );
+        match outcome {
+            Err(StoreError::Execution(_)) => Ok(true),
+            Err(StoreError::Limit(_)) => Ok(false),
+            _ => anyhow::bail!("unexpected call outcome"),
+        }
+    };
+    let barrier = std::sync::Barrier::new(2);
+    let start = |index: usize| {
+        barrier.wait();
+        call(pair[index], &roots[index])
+    };
+    std::thread::scope(|threads| -> anyhow::Result<()> {
+        let left = threads.spawn(|| start(0));
+        let right = threads.spawn(|| start(1));
+        assert_ne!(left.join().unwrap()?, right.join().unwrap()?);
+        Ok(())
+    })?;
+    assert_eq!(db.attempts(pair[0])?.len() + db.attempts(pair[1])?.len(), 1);
+    assert!(call(three?, &roots[2])?);
+    assert!(call(four?, &roots[3])?);
+    Ok(())
+}
+
+#[test]
+fn workspace_sessions_span_spaces_and_failed_spawns_free_the_attempt() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state.sqlite3"))?.with_workspace_limits(
+        serde_json::from_str(r#"{"studio":{"total":{"sessions":1,"attempts":2}}}"#)?,
+    );
+    let db = &store.connection;
+    db.execute_batch(
+        "INSERT INTO client_workspaces VALUES('studio',NULL,0);
+         INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,added_at)
+         VALUES('studio','one','w','p','/one','first',0),('studio','two','w','q','/two','second',0);
+         INSERT INTO runs VALUES(1,'test',1,'implementing'),(2,'test',2,'registered');
+         INSERT INTO attempts(id,run_id,status) VALUES(1,1,'running');
+         INSERT INTO attempt_usage(attempt_id,project) VALUES(1,'first');",
+    )?;
+    let id = RunId::new(2)?;
+    let call = || {
+        store.execute_prepared(
+            &mut Codex::default(),
+            Duration::from_secs(120),
+            &AtomicBool::new(false),
+            PreparedCall {
+                id,
+                request: &Request {
+                    role: Role::Implement,
+                    checkout: dir.path(),
+                    prompt: "",
+                },
+                project: Path::new("/two"),
+                selection: None,
+                agent: None,
+                templates: Vec::new(),
+                round: None,
+                kind: AttemptKind::Role,
+                review_pass: None,
+                version: "fixture",
+                invocation: Ok(crate::provider::Invocation {
+                    command: std::process::Command::new(dir.path().join("missing")),
+                    stdin: Vec::new(),
+                }),
+            },
+        )
+    };
+    let Err(StoreError::Limit(hold)) = call() else {
+        anyhow::bail!("expected a shared session limit");
+    };
+    assert_eq!(
+        hold.to_string(),
+        "provider limit reached for workspace studio sessions (used 1, limit 1)"
+    );
+    assert_eq!(store.attempts(id)?.len(), 0);
+    db.execute(
+        "UPDATE attempts SET status='completed',finished_at=CURRENT_TIMESTAMP WHERE id=1",
+        [],
+    )?;
+    store.release_limit(id)?;
+    assert!(matches!(
+        call(),
+        Err(StoreError::Execution(ExecutionError::Io(_)))
+    ));
+    assert_eq!(store.audit(id)?.attempts[0].status, "not_started");
+    store
+        .admission(id, "second", &Codex::default())?
+        .rollback()?;
+    Ok(())
+}

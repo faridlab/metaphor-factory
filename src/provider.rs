@@ -198,6 +198,36 @@ pub(crate) struct TechnicalPlan {
     pub(crate) estimated_lines: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) slices: Vec<PlanSlice>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) topics: Option<Vec<Claim>>,
+}
+
+// Omitting the field is different from explicitly supplying null.
+pub(crate) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Topic {
+    Database,
+    Money,
+    SignIn,
+    PersonalData,
+    Contract,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Claim {
+    pub(crate) topic: Topic,
+    pub(crate) files: Vec<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -213,6 +243,11 @@ pub(crate) struct PlanSlice {
 }
 
 impl TechnicalPlan {
+    // Serde also accepts positional arrays for structs. Require named claims.
+    pub(crate) fn topic_shape(&self, plan: &serde_json::Value) -> serde_json::Result<bool> {
+        Ok(self.topics.is_none() || serde_json::to_value(&self.topics)? == plan["topics"])
+    }
+
     // Only diagnose failed decodes. Never print untrusted values or keys, or
     // replace the original strict decoder (which also catches duplicate keys).
     pub(crate) fn slice_error(plan: &serde_json::Value) -> Option<String> {
@@ -555,6 +590,9 @@ pub trait Adapter {
 
     /// Select technical plan output on the tools-disabled review profile.
     fn require_plan(&mut self, _enabled: bool) {}
+
+    /// Include the topic declaration in technical plan output.
+    fn require_plan_topics(&mut self, _enabled: bool) {}
 
     /// Select the output schema for an independent review.
     fn require_criteria(&mut self, _enabled: bool) {}

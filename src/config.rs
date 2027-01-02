@@ -57,6 +57,9 @@ pub(crate) struct Config {
     pub(crate) limits_key: &'static str,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) workspace_limits: metaphor_factory::limits::WorkspaceLimits,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) limit_checks: metaphor_factory::limits::wait::Checks,
     #[cfg(unix)]
     #[serde(default)]

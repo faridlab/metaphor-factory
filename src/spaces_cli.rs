@@ -158,15 +158,20 @@ pub(super) enum Space {
 }
 
 fn overview(config: &Config) -> Result<spaces::Overview> {
-    let store = spaces::read(&config.database_path())?;
-    spaces::overview(
+    let store = spaces::read(&config.database_path())?
+        .map(|s| s.with_workspace_limits(config.workspace_limits.clone()));
+    let mut view = spaces::overview(
         store.as_ref(),
         spaces::Sources {
             settings: config.approval.as_ref(),
             limits: &config.provider_limits,
             providers: &config.providers,
         },
-    )
+    )?;
+    if store.is_none() {
+        view.unknown_limits = config.workspace_limits.keys().cloned().collect();
+    }
+    Ok(view)
 }
 
 fn show_workspace(config: &Config, name: &str, out: impl Write) -> Result<()> {
@@ -222,10 +227,24 @@ pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<
             show_workspace(config, &name, out)
         }
         Workspace::Remove { name, operator } => {
-            spaces::remove_workspace(&open()?, &name, &operator_name(operator)?)?;
+            let store = open()?.with_workspace_limits(config.workspace_limits.clone());
+            spaces::remove_workspace(&store, &name, &operator_name(operator)?)?;
             write_json(out, &json!({"action":"workspace-remove"}))
         }
     }
+}
+
+fn removal_notice(config: &Config, key: &str, retained: Option<String>) -> Value {
+    let mut result = json!({"action":"space-remove"});
+    if let Some((name, _)) = key.split_once('/')
+        && config.workspace_limits.contains_key(name)
+    {
+        result["workspace_limits"] = format!("Earlier calls still count toward workspace {name}, but its limits no longer apply to new calls from this folder.").into();
+    }
+    if let Some(message) = retained {
+        result["retained"] = message.into();
+    }
+    result
 }
 
 fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> {
@@ -282,10 +301,7 @@ fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> 
                 forget_moved_history,
                 &operator_name(operator)?,
             )?;
-            let mut result = json!({"action":"space-remove"});
-            if let Some(message) = retained {
-                result["retained"] = message.into();
-            }
+            let result = removal_notice(config, &key, retained);
             return write_json(out, &result);
         }
         Space::Connect {

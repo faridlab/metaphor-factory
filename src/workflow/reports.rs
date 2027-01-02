@@ -351,7 +351,7 @@ pub(super) fn dispatch(
             return Err(DitError::IssueIdentity.into());
         }
     } else {
-        store.check_accounts(providers)?;
+        store.check_account_limits(providers, &store.run_limits(run).map_err(StoreError::from)?)?;
     }
     store.bind_issue(run, ready.issue_id())?;
     store.ensure_current(run)?;

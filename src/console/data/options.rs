@@ -315,6 +315,7 @@ impl Context<'_> {
                 .and_then(|text| self.store.higher_limit(run, text))
             {
                 let scope = limit.scope;
+                let label = limit.label();
                 let metric = limit.metric;
                 let currency = if metric == "cost_usd" { "$" } else { "" };
                 let args = format!(
@@ -322,12 +323,17 @@ impl Context<'_> {
                 );
                 result.options.push(self.action(
                     format!("Raise the limit to {currency}{value}"),
-                    format!("Raises the {scope} {metric} limit for this run and releases the hold. {restart}"),
+                    format!("Raises the {label} {metric} limit for this run and releases the hold. {restart}"),
                     &args,
                 ));
-                if scope != metaphor_factory::limits::Scope::Day && metric != "sessions" {
+                if !matches!(
+                    scope,
+                    metaphor_factory::limits::Scope::Day
+                        | metaphor_factory::limits::Scope::WorkspaceDay
+                ) && metric != "sessions"
+                {
                     result.recommend_last(format!(
-                        "The recorded {scope} total for {metric} was {} against a limit of {}. This total does not reset.",
+                        "The recorded {label} total for {metric} was {} against a limit of {}. This total does not reset.",
                         limit.used, limit.limit
                     ));
                 }

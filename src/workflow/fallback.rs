@@ -679,9 +679,10 @@ impl Inputs<'_> {
         cancel: &AtomicBool,
     ) -> anyhow::Result<bool> {
         let sign_in = crate::spaces::Account::for_root(store, self.source)?;
-        match store
-            .check_accounts(entries.map(|e| (Some(e.adapter), sign_in.key(e.adapter.as_str()))))
-        {
+        match store.check_account_limits(
+            entries.map(|e| (Some(e.adapter), sign_in.key(e.adapter.as_str()))),
+            &store.project_limits(self.source)?,
+        ) {
             Ok(()) => Ok(true),
             Err(error @ StoreError::Paused { .. }) if self.policy.has_fallback() => {
                 let adapters = entries.map(|entry| entry.install(&sign_in));
