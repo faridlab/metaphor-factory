@@ -18,8 +18,10 @@ use crate::{history::Refused, secret_scan::Scanner};
 pub(crate) mod approved;
 mod changes;
 mod components;
+mod database;
 mod package;
 pub(crate) use changes::semver;
+pub use database::words as database_words;
 pub(crate) use package::{executable, reject_shell};
 mod record;
 mod recorded;
@@ -357,8 +359,8 @@ impl Settings {
         let confirmed = self.confirmation(&job, &store, action, &view, &plan)?;
         crate::history::release(&store, action, || {
             self.decision(&job, &store, action, &tag, &mut view, confirmed.as_ref())?;
-            if compare_migrations && let Some(fact) = self.migration_fact(&job, &plan) {
-                view["migrations"] = json!(fact);
+            if compare_migrations && let Some(fact) = self.migration_fact(&job, &view["record"]) {
+                view["migrations"] = fact;
             }
             Ok(view)
         })

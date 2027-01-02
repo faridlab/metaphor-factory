@@ -747,7 +747,7 @@ mod shape {
                 if objects.is_empty() && path == "watcher.action" {
                     objects.push(action.as_object().unwrap());
                 }
-                if objects.is_empty() && path == "run.held" {
+                if objects.is_empty() && matches!(path, "run.held" | "prepared.items[].database") {
                     objects.push(words.as_object().unwrap());
                 }
                 assert!(!objects.is_empty(), "{path}");

@@ -387,21 +387,25 @@ pub(super) fn comparison(
     policy: &Policy,
     base: &Revision,
     release: &Revision,
-) -> Option<&'static str> {
-    let settings = policy.document.migrations.as_ref()?;
-    let before = tree(root, base, settings).ok()?;
-    let after = tree(root, release, settings).ok()?;
+) -> Result<Option<&'static str>, WorkflowError> {
+    let settings = policy
+        .document
+        .migrations
+        .as_ref()
+        .ok_or(WorkflowError::MigrationPolicy)?;
+    let before = tree(root, base, settings)?;
+    let after = tree(root, release, settings)?;
     // Two empty trees cannot prove a misspelled migration path is safe.
     if !settings.paths.iter().all(|dir| {
         after
             .iter()
             .any(|(path, meta)| path != dir && path.starts_with(dir) && regular_file(meta))
     }) {
-        return None;
+        return Ok(None);
     }
-    Some(if before == after {
+    Ok(Some(if before == after {
         "unchanged"
     } else {
         "changed"
-    })
+    }))
 }

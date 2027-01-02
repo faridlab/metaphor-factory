@@ -1,6 +1,6 @@
 use super::{
-    Path, Result, Settings, Store, Value, approved, checks, digest, ensure, extensions, fs, json,
-    read, signing,
+    Path, Result, Settings, Store, Value, approved, checks, database, digest, ensure, extensions,
+    fs, json, read, signing,
 };
 use crate::presence;
 
@@ -19,6 +19,7 @@ fn check_receipts(path: &Path, record: &Value) -> Result<()> {
         "build",
         "install",
         "upgrade",
+        "database",
     ] {
         fields.remove(key);
     }
@@ -41,6 +42,18 @@ fn check_receipts(path: &Path, record: &Value) -> Result<()> {
                 && serde_json::from_slice::<Value>(&bytes)? == record[step],
             "changed receipt"
         );
+    }
+    let fact = record.get("database");
+    let hash = record["receipts"].get("database");
+    match database::receipt(path)? {
+        Some((value, id)) => ensure!(
+            fact == Some(&value) && hash.and_then(Value::as_str) == Some(id.as_str()),
+            "changed migration comparison"
+        ),
+        None => ensure!(
+            fact.is_none() && hash.is_none(),
+            "missing migration comparison"
+        ),
     }
     Ok(())
 }
