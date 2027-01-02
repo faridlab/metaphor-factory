@@ -60,9 +60,20 @@ fn registry(root: &Path, db: &Connection) -> Result<String> {
     Ok(token)
 }
 
+/// A folder a sign-in may live in: sign-ins are refused under `/tmp`, which is
+/// where Linux keeps temporary folders.
+pub(super) fn private_folder() -> Result<tempfile::TempDir> {
+    let dir = if cfg!(target_os = "macos") {
+        tempfile::tempdir()?
+    } else {
+        tempfile::tempdir_in("/var/tmp")?
+    };
+    Ok(dir)
+}
+
 #[test]
 fn registry_counts_match_the_other_views_and_private_text_stays_out() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = private_folder()?;
     let root = dir.path().canonicalize()?;
     let db = records(&root)?;
     let token = registry(&root, &db)?;

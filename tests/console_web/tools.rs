@@ -92,7 +92,7 @@ fn access(root: &Path, db: &Connection) -> Result<String> {
 
 #[test]
 fn recorded_access_is_listed_without_folders_or_account_identities() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = super::workspaces::private_folder()?;
     let root = dir.path().canonicalize()?;
     let db = records(&root)?;
     let token = access(&root, &db)?;
