@@ -1,0 +1,583 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "waiting": {
+      "items": [
+        {
+          "id": "ticket-billing-226",
+          "about": "ticket",
+          "title": "billing #226: 2 fields are unclear (severity, since when)",
+          "question": "Start a bug run, ask the customer first, or treat it as not a bug?",
+          "waiting_since": "2027-01-02T04:36:00Z",
+          "deadline": null,
+          "blocks": "No bug run starts for this ticket.",
+          "options": [
+            {
+              "label": "Start a bug run, severity Medium",
+              "sentence": "The run starts once the queue takes new work.",
+              "recommended": true,
+              "reason": "The ticket names one account and no lost data, and the missing date does not stop the work."
+            },
+            {
+              "label": "Ask the customer first",
+              "sentence": "You send the drafted question yourself.",
+              "recommended": false,
+              "reason": null
+            },
+            {
+              "label": "Not a bug",
+              "sentence": "The ticket is closed without a run.",
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "id": "meeting-weekly-planning",
+          "about": "meeting",
+          "title": "Weekly planning recap: 2 tickets to send",
+          "question": "Send the 2 picked tickets to the tracker?",
+          "waiting_since": "2027-01-02T03:05:00Z",
+          "deadline": "2027-01-04T02:00:00Z",
+          "blocks": null,
+          "options": [
+            {
+              "label": "Send the 2 picked tickets",
+              "sentence": "The proposal that may repeat work stays unpicked.",
+              "recommended": true,
+              "reason": "The third may repeat work that run 38 is already planning."
+            },
+            {
+              "label": "Send all 3",
+              "sentence": "Includes the proposal that may be a duplicate.",
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "id": "file-carrier-guide",
+          "about": "document",
+          "title": "Carrier API guide.pdf: 5 of 84 pages not read",
+          "question": "Read them as pictures, or go on without them?",
+          "waiting_since": "2027-01-02T03:44:00Z",
+          "deadline": null,
+          "blocks": "The research for booking #66 is not complete.",
+          "options": [
+            {
+              "label": "Read them as pictures",
+              "sentence": "About $0.30 and one minute.",
+              "recommended": true,
+              "reason": "The pages may hold the event names the work needs, and reading them is cheap."
+            },
+            {
+              "label": "Go on without them",
+              "sentence": "Agents are told these pages were not read.",
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        }
+      ],
+      "total": 3
+    },
+    "arrivals": {
+      "items": [
+        {
+          "id": "a9",
+          "at": "2027-01-02T04:36:00Z",
+          "kind": "ticket",
+          "title": "Invoice page shows the wrong tax rate",
+          "from_outside": true,
+          "project": "invoices",
+          "outcome": {
+            "code": "waiting",
+            "runs": [],
+            "reason": null
+          },
+          "note": null
+        },
+        {
+          "id": "a8",
+          "at": "2027-01-02T04:30:00Z",
+          "kind": "question",
+          "title": "Invoices with no tax today",
+          "from_outside": false,
+          "project": "invoices",
+          "outcome": {
+            "code": "answered",
+            "runs": [],
+            "reason": null
+          },
+          "note": null
+        },
+        {
+          "id": "a7",
+          "at": "2027-01-02T04:02:00Z",
+          "kind": "alert",
+          "title": "Error alert: invoice totals are off by a cent",
+          "from_outside": true,
+          "project": "invoices",
+          "outcome": {
+            "code": "run",
+            "runs": [
+              {
+                "run_id": 44,
+                "tracker": "billing",
+                "issue": 219
+              }
+            ],
+            "reason": null
+          },
+          "note": null
+        },
+        {
+          "id": "a6",
+          "at": "2027-01-02T03:44:00Z",
+          "kind": "file",
+          "title": "Carrier API guide.pdf",
+          "from_outside": true,
+          "project": "rate-quotes",
+          "outcome": {
+            "code": "waiting",
+            "runs": [],
+            "reason": null
+          },
+          "note": null
+        },
+        {
+          "id": "a5",
+          "at": "2027-01-02T03:05:00Z",
+          "kind": "meeting",
+          "title": "Weekly planning recap",
+          "from_outside": false,
+          "project": null,
+          "outcome": {
+            "code": "waiting",
+            "runs": [],
+            "reason": null
+          },
+          "note": null
+        },
+        {
+          "id": "a4",
+          "at": "2027-01-02T02:48:00Z",
+          "kind": "ticket",
+          "title": "Show tax per line on the invoice",
+          "from_outside": true,
+          "project": "invoices",
+          "outcome": {
+            "code": "run",
+            "runs": [
+              {
+                "run_id": 45,
+                "tracker": "billing",
+                "issue": 220
+              }
+            ],
+            "reason": null
+          },
+          "note": "Hidden text was removed before agents read it."
+        },
+        {
+          "id": "a3",
+          "at": "2027-01-02T02:15:00Z",
+          "kind": "question",
+          "title": "Largest size of an export file",
+          "from_outside": false,
+          "project": "invoices",
+          "outcome": {
+            "code": "answered",
+            "runs": [],
+            "reason": null
+          },
+          "note": null
+        },
+        {
+          "id": "a2",
+          "at": "2027-01-02T01:52:00Z",
+          "kind": "file",
+          "title": "Price list.xlsx",
+          "from_outside": true,
+          "project": "rate-quotes",
+          "outcome": {
+            "code": "set_aside",
+            "runs": [],
+            "reason": "It is the same file as last week's. Nothing in it changed."
+          },
+          "note": null
+        },
+        {
+          "id": "a1",
+          "at": "2027-01-02T01:05:00Z",
+          "kind": "ticket",
+          "title": "Quote for mixed container sizes",
+          "from_outside": true,
+          "project": "rate-quotes",
+          "outcome": {
+            "code": "run",
+            "runs": [
+              {
+                "run_id": 38,
+                "tracker": "booking",
+                "issue": 57
+              }
+            ],
+            "reason": null
+          },
+          "note": null
+        }
+      ],
+      "total": 9
+    },
+    "tickets": {
+      "items": [
+        {
+          "waiting_id": "ticket-billing-226",
+          "tracker": "billing",
+          "issue": 226,
+          "project": "invoices",
+          "received_at": "2027-01-02T04:36:00Z",
+          "read_by": {
+            "provider": "claude",
+            "model": "review-large"
+          },
+          "outside": {
+            "source": "Support ticket",
+            "title": "Invoice page shows the wrong tax rate",
+            "text": "URGENT. Both invoices on our order show the same tax rate. Please fix today."
+          },
+          "fields": {
+            "items": [
+              {
+                "code": "where",
+                "label": "Where",
+                "value": "Invoice page",
+                "source": "line 2",
+                "proposed": false,
+                "doubt": null,
+                "guess": null
+              },
+              {
+                "code": "steps",
+                "label": "Steps",
+                "value": "Open an order with two invoices, then open each one",
+                "source": "lines 3 to 5",
+                "proposed": false,
+                "doubt": null,
+                "guess": null
+              },
+              {
+                "code": "expected",
+                "label": "Expected",
+                "value": "Each invoice shows its own tax rate",
+                "source": "line 6",
+                "proposed": false,
+                "doubt": null,
+                "guess": null
+              },
+              {
+                "code": "actual",
+                "label": "Actual",
+                "value": "Both invoices show the first rate",
+                "source": "line 7",
+                "proposed": false,
+                "doubt": null,
+                "guess": null
+              },
+              {
+                "code": "accounts",
+                "label": "Accounts",
+                "value": "1 account, 3 orders",
+                "source": "line 9",
+                "proposed": false,
+                "doubt": null,
+                "guess": null
+              },
+              {
+                "code": "proof",
+                "label": "Proof",
+                "value": "1 screenshot attached",
+                "source": "attachment",
+                "proposed": false,
+                "doubt": null,
+                "guess": null
+              },
+              {
+                "code": "severity",
+                "label": "Severity",
+                "value": "Medium",
+                "source": "line 1",
+                "proposed": true,
+                "doubt": "The customer wrote \"urgent\". The ticket names one account and no lost data.",
+                "guess": null
+              },
+              {
+                "code": "since",
+                "label": "Since when",
+                "value": null,
+                "source": null,
+                "proposed": false,
+                "doubt": "The ticket gives no date or release.",
+                "guess": "After the last release"
+              }
+            ],
+            "total": 8
+          },
+          "draft_reply": {
+            "text": "Which date did you first see the same tax rate on both invoices?",
+            "sent": false
+          }
+        }
+      ],
+      "total": 1
+    },
+    "meetings": {
+      "items": [
+        {
+          "waiting_id": "meeting-weekly-planning",
+          "title": "Weekly planning",
+          "started_at": "2027-01-02T02:30:00Z",
+          "duration_seconds": 1920,
+          "attendees": ["Ines", "Tomas", "Priya", "Jonas"],
+          "read_by": {
+            "provider": "claude",
+            "model": "review-large"
+          },
+          "points": {
+            "items": [
+              "Quotes for mixed container sizes come before the file export.",
+              "Every invoice line gets a tax-rate check before the next tax change."
+            ],
+            "total": 2
+          },
+          "proposals": {
+            "items": [
+              {
+                "title": "Write acceptance cases for mixed container quotes",
+                "owner": "claude",
+                "due": "2027-01-04",
+                "said_at_seconds": 760,
+                "destination": "ticket",
+                "picked": false,
+                "duplicate": {
+                  "sentence": "The plan of run 38 already covers them.",
+                  "run": {
+                    "run_id": 38,
+                    "tracker": "booking",
+                    "issue": 57
+                  }
+                }
+              },
+              {
+                "title": "Add a check that every invoice line has a tax rate",
+                "owner": "Tomas",
+                "due": "2027-01-04",
+                "said_at_seconds": 1085,
+                "destination": "ticket",
+                "picked": true,
+                "duplicate": null
+              },
+              {
+                "title": "Decide what the cookie bar does on a phone",
+                "owner": "Jonas",
+                "due": null,
+                "said_at_seconds": 1450,
+                "destination": "ticket",
+                "picked": true,
+                "duplicate": null
+              },
+              {
+                "title": "Tell support about the next release",
+                "owner": "Priya",
+                "due": "2027-01-02",
+                "said_at_seconds": 1770,
+                "destination": "owner",
+                "picked": false,
+                "duplicate": null
+              }
+            ],
+            "total": 4
+          },
+          "left_out": "The message to support is not a ticket: Priya sends it herself."
+        }
+      ],
+      "total": 1
+    },
+    "files": {
+      "items": [
+        {
+          "waiting_id": "file-carrier-guide",
+          "name": "Carrier API guide.pdf",
+          "project": "rate-quotes",
+          "received_at": "2027-01-02T03:44:00Z",
+          "size_bytes": 6501171,
+          "from_outside": true,
+          "pages_total": 84,
+          "pages_read": 79,
+          "unread": {
+            "items": [
+              {
+                "from": 41,
+                "to": 45,
+                "why": "Scanned pictures"
+              }
+            ],
+            "total": 1
+          },
+          "guess": {
+            "sentence": "Probably tables of event names, judging by the contents page.",
+            "read_by": {
+              "provider": "claude",
+              "model": "review-large"
+            }
+          },
+          "read_anyway": {
+            "usd": 0.3,
+            "seconds": 60
+          }
+        }
+      ],
+      "total": 1
+    },
+    "estimates": {
+      "items": [
+        {
+          "tracker": "booking",
+          "issue": 66,
+          "project": "rate-quotes",
+          "reading": "A feature: take in status updates from the carrier.",
+          "read_by": {
+            "provider": "claude",
+            "model": "review-large"
+          },
+          "builders": {
+            "items": [
+              {
+                "provider": "claude-writer",
+                "low_seconds": 2100,
+                "high_seconds": 4200,
+                "runs_compared": 19,
+                "passed": 16,
+                "low_usd": 1.4,
+                "high_usd": 2.6,
+                "recommended": true,
+                "reason": "The two cannot be told apart on so few runs, and only claude-writer reports its cost, so the run's money limit can hold it."
+              },
+              {
+                "provider": "codex",
+                "low_seconds": 1500,
+                "high_seconds": 3000,
+                "runs_compared": 23,
+                "passed": 21,
+                "low_usd": null,
+                "high_usd": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "total": 2
+          },
+          "review": {
+            "low_usd": 0.6,
+            "high_usd": 1.0
+          },
+          "run_limit_usd": 4
+        }
+      ],
+      "total": 1
+    },
+    "questions": {
+      "items": [
+        {
+          "asked_at": "2027-01-02T04:30:00Z",
+          "project": "invoices",
+          "question": "How many invoices went out with no tax today, and in which currencies?",
+          "query": "select currency, count(*) from invoices\nwhere issued_on = '2027-01-02' and tax_amount = 0\ngroup by currency",
+          "read_only": true,
+          "data_source": "Copy of production",
+          "data_read_at": "2027-01-02T04:30:00Z",
+          "seconds": 0.4,
+          "columns": ["Currency", "Invoices"],
+          "rows": {
+            "items": [["IDR", 212]],
+            "total": 1
+          },
+          "answer": "212 invoices, all in one currency.",
+          "caveat": "It counts invoices with no tax; a wrong tax rate would not show.",
+          "written_by": {
+            "provider": "claude",
+            "model": "review-large"
+          }
+        }
+      ],
+      "total": 1
+    },
+    "research": {
+      "items": [
+        {
+          "tracker": "booking",
+          "issue": 66,
+          "subject": "Status updates from the carrier",
+          "project": "rate-quotes",
+          "asked_by": "Tomas",
+          "started_at": "2027-01-02T03:50:00Z",
+          "duration_seconds": 360,
+          "found": 42,
+          "opened": 18,
+          "used": 7,
+          "set_aside": {
+            "items": [
+              {
+                "reason": "Out of date",
+                "count": 6
+              },
+              {
+                "reason": "About another carrier",
+                "count": 3
+              },
+              {
+                "reason": "Contradicted by the carrier's own guide",
+                "count": 2
+              }
+            ],
+            "total": 3
+          },
+          "reasons_by": {
+            "provider": "claude",
+            "model": "review-large"
+          },
+          "sources": {
+            "items": [
+              {
+                "title": "Carrier API guide.pdf",
+                "from_outside": true,
+                "lines": 14,
+                "read_at": "2027-01-02T03:44:00Z"
+              },
+              {
+                "title": "Handbook: receiving an event twice",
+                "from_outside": false,
+                "lines": 6,
+                "read_at": "2026-12-14T03:00:00Z"
+              },
+              {
+                "title": "Shipment tracking spec",
+                "from_outside": false,
+                "lines": 5,
+                "read_at": null
+              }
+            ],
+            "total": 7
+          }
+        }
+      ],
+      "total": 1
+    }
+  }
+}

@@ -1,13 +1,19 @@
-.heading {
-  margin: 0;
-  font-size: inherit;
-  font-weight: 600;
-  color: var(--bb-ink);
-}
-
-.quiet {
+.quiet,
+.small,
+.note {
   margin: 0;
   color: var(--bb-muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--bb-rule);
+  font-size: 12px;
 }
 
 .name {
@@ -17,7 +23,9 @@
 }
 
 .rows,
-.order {
+.order,
+.looks,
+.grid {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -28,8 +36,12 @@
   list-style: decimal;
 }
 
+.order > * + * {
+  margin-top: 4px;
+}
+
 .rows > li {
-  padding: 8px 0;
+  padding: 9px 0;
   overflow-wrap: anywhere;
 }
 
@@ -38,15 +50,190 @@
 }
 
 .rows p,
-.table p {
+.grid p,
+.looks p,
+.member p {
   margin: 2px 0 0;
 }
 
-.cards {
+.looks {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+}
+
+.look {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bb-surface-sunken);
+  overflow-wrap: anywhere;
+}
+
+.foot {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+/* Two columns where each has room for its text, one under the other where not. */
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   align-items: start;
   gap: 16px;
+}
+
+/* The list of actions is the long card, so it gets the wider column where there are two. */
+@media (min-width: 1200px) {
+  .wideRight {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  }
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.over {
+  margin: 10px 0 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--bb-muted);
+}
+
+.group:first-child .over {
+  margin-top: 0;
+}
+
+.rows > li.member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 9px;
+  color: var(--bb-ink);
+}
+
+.grow {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.asked {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 4px 10px;
+}
+
+.asked h3,
+.grid h3 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--bb-ink);
+}
+
+.asked h3 {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.answer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--bb-text);
+}
+
+.answer[data-tone="locked"] {
+  border-color: var(--bb-muted);
+  color: var(--bb-ink);
+}
+
+.answer[data-tone="warn"] {
+  border-color: var(--bb-warn);
+  color: var(--bb-warn);
+}
+
+.answer[data-tone="good"] {
+  border-color: var(--bb-good);
+  color: var(--bb-good);
+}
+
+.answer[data-tone="none"] {
+  border-style: dashed;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 0 32px;
+  margin-top: 12px;
+}
+
+.rule {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--bb-rule);
+  overflow-wrap: anywhere;
+}
+
+.grid .foot {
+  align-self: stretch;
+  padding-top: 0;
+}
+
+.panel {
+  margin: 0 0 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bb-surface-sunken);
+  color: var(--bb-ink);
+  overflow-wrap: anywhere;
 }
 
 .facts {
@@ -56,18 +243,23 @@
 
 .facts > div {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  grid-template-columns: 110px minmax(0, 1fr);
   gap: 0 12px;
-  padding: 2px 0;
+  padding: 7px 0;
+}
+
+.facts > div + div {
+  border-top: 1px solid var(--bb-rule);
 }
 
 .facts dt {
+  font-size: 12px;
   color: var(--bb-muted);
 }
 
 .facts dd {
   margin: 0;
-  color: var(--bb-text);
+  color: var(--bb-ink);
 }
 
 .fold {
@@ -83,65 +275,4 @@
 
 .fold p {
   margin: 2px 0 0;
-}
-
-.locked {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-weight: 600;
-  color: var(--bb-warn);
-}
-
-/* The table answers to its own width, which the sidebar narrows as much as a small window does. */
-.table {
-  container-type: inline-size;
-  display: block;
-  width: 100%;
-  border-collapse: collapse;
-  overflow-wrap: anywhere;
-}
-
-.caption,
-.table thead {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
-.table tbody {
-  display: block;
-}
-
-.table tr {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.7fr);
-  gap: 4px 16px;
-  padding: 8px 0;
-}
-
-.table tr + tr {
-  border-top: 1px solid var(--bb-rule);
-}
-
-.table th,
-.table td {
-  min-width: 0;
-  padding: 0;
-  text-align: left;
-  vertical-align: top;
-}
-
-.table th {
-  font-weight: 600;
-  color: var(--bb-ink);
-}
-
-@container (max-width: 640px) {
-  .table tr {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }

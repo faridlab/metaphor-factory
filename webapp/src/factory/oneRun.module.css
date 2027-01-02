@@ -1,11 +1,117 @@
-.facts {
+/* The page answers to its own width, which the sidebar narrows as much as a small window does. */
+.frame {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.overview,
+.review {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.column,
+.stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.column {
+  gap: 16px;
+}
+
+.stack {
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+@container (min-width: 760px) {
+  /* The steps card runs as far down as the two cards beside it. */
+  .overview {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+    align-items: stretch;
+  }
+
+  .overview > .column:first-child > section {
+    flex: 1;
+  }
+
+  .review {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  }
+}
+
+.over,
+.title,
+.figure,
+.question,
+.small,
+.text,
+.quiet,
+.note,
+.more {
   margin: 0;
 }
 
+.over {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--bb-muted);
+}
+
+.title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--bb-ink);
+}
+
+.figure {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--bb-ink);
+}
+
+.small {
+  font-size: 12px;
+  color: var(--bb-muted);
+}
+
+.bar {
+  display: block;
+  overflow: visible;
+}
+
+.barTrack {
+  fill: var(--bb-rule);
+}
+
+.barDone {
+  fill: var(--bb-ink);
+}
+
+.barRange {
+  fill: none;
+  stroke: var(--bb-muted);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--bb-rule);
+}
+
 .facts dt {
+  font-size: 12px;
   color: var(--bb-muted);
 }
 
@@ -17,7 +123,51 @@
 
 .note {
   display: block;
+  font-size: 12px;
   color: var(--bb-warn);
+}
+
+.spent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+@container (min-width: 760px) {
+  .spent {
+    align-items: flex-end;
+    text-align: right;
+  }
+}
+
+.progress {
+  margin-bottom: 14px;
+}
+
+.segments {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.segments span {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bb-rule);
+}
+
+.segments span[data-state="done"] {
+  background: var(--bb-good);
+}
+
+.segments span[data-state="running"] {
+  background: var(--bb-ink);
+}
+
+.segments span[data-state="stopped"],
+.segments span[data-state="failed"] {
+  background: var(--bb-bad);
 }
 
 .rows {
@@ -44,30 +194,34 @@
 .head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 4px 8px;
+  gap: 4px 16px;
+  font-weight: 500;
   color: var(--bb-ink);
 }
 
+.head > div {
+  min-width: 0;
+}
+
 .text {
-  margin: 2px 0 0;
+  margin-top: 2px;
   color: var(--bb-text);
 }
 
 .quiet {
-  margin: 0;
   color: var(--bb-muted);
 }
 
 .more {
-  margin: 10px 0 0;
+  margin-top: 10px;
   color: var(--bb-muted);
 }
 
 .question {
-  margin: 0;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 500;
   color: var(--bb-ink);
 }
 
@@ -83,14 +237,44 @@
   color: var(--bb-warn);
 }
 
-.stuck {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--bb-rule);
+.head .text,
+.head .small {
+  font-weight: 400;
 }
 
-.links {
+.links,
+.pills {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
+}
+
+.pills {
+  gap: 6px;
+}
+
+/* The ways to decide side by side; the recommended one keeps a whole row for its command. */
+ul.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  align-items: stretch;
+  gap: 10px;
+}
+
+ul.cards > li {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--bb-rule);
+  border-radius: 12px;
+  background: var(--bb-surface-sunken);
+}
+
+ul.cards > li[data-recommended] {
+  grid-column: 1 / -1;
+  border-color: var(--bb-ink);
+}
+
+ul.cards > li[data-refused] {
+  border-style: dashed;
+  background: transparent;
 }

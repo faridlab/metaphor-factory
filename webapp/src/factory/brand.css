@@ -7,6 +7,14 @@
   --bb-button-height: 32px;
   --bb-font-size: 13px;
   --bb-main-bg: var(--bb-bg);
+
+  /* the parts of a chart's whole, largest first, then what is left over and what is only planned */
+  --bb-part-1: #8fb0f5;
+  --bb-part-2: #5b7fcc;
+  --bb-part-3: #3d5a99;
+  --bb-part-4: #c3d3f7;
+  --bb-part-rest: #525252;
+  --bb-part-planned: #2b3550;
 }
 
 :root[data-mantine-color-scheme="dark"] {
@@ -34,4 +42,12 @@
   --bb-warn-fill: #fbbf24;
   --bb-bad: #f87171;
   --bb-bad-fill: #f87171;
+
+  /* chart parts */
+  --bb-part-1: #8fb0f5;
+  --bb-part-2: #5b7fcc;
+  --bb-part-3: #3d5a99;
+  --bb-part-4: #c3d3f7;
+  --bb-part-rest: #525252;
+  --bb-part-planned: #2b3550;
 }

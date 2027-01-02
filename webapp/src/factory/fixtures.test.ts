@@ -2,13 +2,18 @@
 import { describe, expect, it } from "vitest";
 import type { Decisions, InboxItem, Option } from "./api";
 import decisionsFile from "./fixtures/decisions.json";
+import intakeFile from "./fixtures/intake.json";
+import knowledgeFile from "./fixtures/knowledge.json";
 import nowFile from "./fixtures/now.json";
 import productionFile from "./fixtures/production.json";
+import qualityFile from "./fixtures/quality.json";
 import releasesFile from "./fixtures/releases.json";
 import runFile from "./fixtures/run.json";
 import spendFile from "./fixtures/spend.json";
 import teamFile from "./fixtures/team.json";
+import toolsFile from "./fixtures/tools.json";
 import workFile from "./fixtures/work.json";
+import workspacesFile from "./fixtures/workspaces.json";
 import type { Now } from "./now.types";
 import type { RunAnswer } from "./oneRun.types";
 import type { Production } from "./production.types";
@@ -16,6 +21,7 @@ import type { Releases } from "./releases.types";
 import type { Spend } from "./spend.types";
 import type { Team } from "./team.types";
 import type { Work } from "./workData";
+import type { Workspaces } from "./workspaces.types";
 
 const decisions = decisionsFile.data as Decisions;
 const now = nowFile.data as Now;
@@ -25,6 +31,7 @@ const production = productionFile.data as unknown as Production;
 const releases = releasesFile.data as unknown as Releases;
 const spend = spendFile.data as unknown as Spend;
 const team = teamFile.data as unknown as Team;
+const registry = workspacesFile.data as unknown as Workspaces;
 const files = [
   decisionsFile,
   nowFile,
@@ -34,6 +41,11 @@ const files = [
   releasesFile,
   spendFile,
   teamFile,
+  workspacesFile,
+  knowledgeFile,
+  intakeFile,
+  toolsFile,
+  qualityFile,
 ];
 
 /** Every object anywhere inside a value. */
@@ -317,6 +329,37 @@ describe("the example data", () => {
     expect(set("day_cost")).toBe(counted("day", "cost_usd"));
     expect(set("run_attempts")).toBe(counted("run", "attempts"));
     expect(set("day_attempts")).toBe(counted("day", "attempts"));
+  });
+
+  it("counts each space's work as the other pages do", () => {
+    const parts = [...registry.workspaces.items, registry.unassigned];
+    const total = (pick: (part: (typeof parts)[number]) => number | null) =>
+      parts.reduce((n, part) => n + (pick(part) ?? 0), 0);
+    expect(total((p) => p.runs_moving)).toBe(now.moving.total);
+    expect(total((p) => p.decisions_waiting)).toBe(decisions.groups.blocking.total);
+    expect(total((p) => p.spend_today.calls_with_cost)).toBe(now.spend_today.calls_with_cost);
+    expect(total((p) => p.spend_today.calls_without_cost)).toBe(now.spend_today.calls_without_cost);
+    expect(total((p) => p.spend_today.usd)).toBeCloseTo(now.spend_today.usd ?? 0);
+    for (const workspace of registry.workspaces.items) {
+      for (const space of workspace.spaces.items) {
+        const row = spend.periods.today.by_project.items.find(
+          (r) => r.workspace === workspace.name && r.project === space.name,
+        );
+        if (row) expect(space.spend_today, space.name).toEqual(row.cost);
+      }
+      const names = workspace.spaces.items.map((space) => space.name);
+      for (const { from, to } of workspace.connections.items) {
+        expect(names).toContain(from);
+        expect(names).toContain(to);
+      }
+    }
+    for (const pause of registry.paused.items) {
+      expect(now.providers.find((p) => p.name === pause.name)?.retry_at).toBe(pause.retry_at);
+    }
+    for (const reach of registry.reaches?.items ?? []) {
+      if (reach.incident === null) continue;
+      expect(production.open.items.map((i) => i.id)).toContain(reach.incident);
+    }
   });
 
   it("names the same substitute, and the same paused provider", () => {
