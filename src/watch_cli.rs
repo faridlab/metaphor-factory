@@ -46,6 +46,7 @@ pub(crate) fn run(action: &Action, path: &Path, stdout: impl Write) -> Result<()
                 settings: config.watch.context("watch is not configured")?,
                 deployments: config.deployments,
                 providers: config.providers,
+                approval: config.approval,
                 watchdog: config.watchdog,
                 limits: config.provider_limits,
                 limit_checks: config.limit_checks,

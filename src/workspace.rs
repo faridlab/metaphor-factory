@@ -255,3 +255,35 @@ fn execute(tool: &'static str, command: &mut Command) -> Result<Output, Workspac
     }
     Ok(output)
 }
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct GraphResponse {
+    version: u32,
+    data: metaphor_factory::change_set::Graph,
+}
+
+#[cfg(unix)]
+impl WorkspaceConfig {
+    pub(crate) fn graph(&self) -> anyhow::Result<Option<metaphor_factory::change_set::Graph>> {
+        if matches!(self.source, ProjectSource::Git) {
+            return Ok(None);
+        }
+        let output = Command::new("metaphor")
+            .args(["graph", "--json"])
+            .current_dir(&self.root)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "metaphor graph failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: GraphResponse = serde_json::from_slice(&output.stdout)?;
+        anyhow::ensure!(
+            response.version == 1,
+            "unsupported graph version {}",
+            response.version
+        );
+        Ok(Some(response.data))
+    }
+}

@@ -8,6 +8,8 @@ pub mod agent;
 pub mod approval;
 pub mod audit;
 #[cfg(unix)]
+pub mod change_set;
+#[cfg(unix)]
 mod check_changes;
 pub mod claude;
 #[cfg(unix)]
@@ -67,6 +69,8 @@ mod prompts;
 pub mod provider;
 #[cfg(unix)]
 pub mod queue;
+#[cfg(unix)]
+pub mod recovery;
 #[cfg(unix)]
 pub mod registry;
 pub mod review;

@@ -345,6 +345,9 @@ impl Cleanup<'_> {
     }
 
     fn ownership(&self) -> Result<Ownership> {
+        if let Some(name) = self.store.open_change_set(self.id)? {
+            bail!("run belongs to open change set {name}");
+        }
         if self.version < RETENTION_VERSION {
             return Ok(Ownership::default());
         }

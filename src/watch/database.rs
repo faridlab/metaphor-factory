@@ -64,6 +64,7 @@ impl Monitor {
                 ],
             )?;
         }
+        crate::recovery::retire(&tx, Some(&self.settings))?;
         let session = tx.query_row(
             "INSERT INTO watcher(singleton,session,started,beat,stale_after) VALUES(1,1,?1,?1,?2)
             ON CONFLICT(singleton) DO UPDATE SET session=session+1,started=?1,
@@ -103,6 +104,10 @@ impl Monitor {
             state.incident = existing.as_deref().map(serde_json::from_str).transpose()?;
             let blind = state.blind_since;
             let closed = state.observe(at, reading, self.timing(rule));
+            state.check_failed = rule
+                .recovery
+                .as_ref()
+                .map(|_| reading.failures.keys().any(|s| s.starts_with("check:")));
             changed |= blind != state.blind_since;
             let end = closed.as_ref().map(|_| at);
             if let Some(issue) = closed.or_else(|| state.incident.take()) {
@@ -179,6 +184,7 @@ impl Store {
             tx.execute("UPDATE watch_targets SET state=json_set(?2,'$.at',json_extract(state,'$.at')) WHERE name=?1",
                 (name,serde_json::to_string(&State::default())?))?;
         }
+        crate::recovery::retire(&tx, None)?;
         crate::history::watch_off(&tx, reason)?;
         tx.commit()?;
         Ok(())
@@ -281,7 +287,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let notices=db.prepare("SELECT fact,state,attempts FROM notices WHERE closed_at IS NULL AND state NOT IN ('sent','reminded')
-            AND kind IN ('incident','watch_blind','watch_stopped')")?
+            AND kind IN ('incident','watch_blind','watch_stopped','recovery_proposed','recovery_stopped')")?
             .query_map([],|r|Ok(json!({"fact":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?,"attempts":r.get::<_,u32>(2)?})))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         report["ok"] = json!(ok && !targets.is_empty() && incidents.is_empty());
@@ -311,6 +317,22 @@ fn incident(db: &Connection, id: i64, full: bool) -> Result<Value> {
     )?;
     let work: Work = serde_json::from_str(&raw)?;
     let mut item: Value = serde_json::from_str(&details)?;
+    if schema_version(db)? >= crate::store::RECOVERY_VERSION
+        && let Some(summary) = db
+            .query_row(
+                "SELECT state,reason,digest FROM recoveries WHERE incident=?1",
+                [id],
+                |r| {
+                    Ok(json!({
+                        "state":r.get::<_,String>(0)?,"reason":r.get::<_,String>(1)?,
+                        "digest":r.get::<_,String>(2)?
+                    }))
+                },
+            )
+            .optional()?
+    {
+        item["recovery"] = summary;
+    }
     item["id"] = json!(id);
     item["target"] = json!(target);
     item["closed_at"] = json!(closed);

@@ -13,14 +13,15 @@ use metaphor_factory::{
     workflow::definition,
 };
 
-use super::{Config, directory, graph, html::Html, printable, work};
+use super::{Config, directory, graph, html::Html, now, printable, work};
 use crate::queue_cli;
 
 const UNKNOWN: &str = "unknown";
 const NOT_FOUND: &str = "404 Not Found";
 // Group, address and name. A group name is shown once, above its first page.
-const NAV: [(&str, &str, &str); 8] = [
+const NAV: [(&str, &str, &str); 9] = [
     ("", "/", "Needs you"),
+    ("", "/now", "Factory now"),
     ("", "/work", "Work"),
     ("", "/runs", "Runs"),
     ("", "/queue", "Queue"),
@@ -34,6 +35,7 @@ const NAV: [(&str, &str, &str); 8] = [
 enum Page<'a> {
     Workflows(&'a str),
     Start,
+    Now,
     Projects,
     Runs(Option<RunId>),
     Detail(RunId, i64),
@@ -47,6 +49,7 @@ fn route(target: &str) -> Option<Page<'_>> {
     match target {
         "/workflows" => Some(Page::Workflows("")),
         "/" => Some(Page::Start),
+        "/now" => Some(Page::Now),
         "/projects" => Some(Page::Projects),
         "/runs" => Some(Page::Runs(None)),
         "/queue" => Some(Page::Queue),
@@ -83,6 +86,7 @@ pub(super) fn render(
     let title = match page {
         Page::Workflows(_) => "Workflows".into(),
         Page::Start => "Needs you".into(),
+        Page::Now => "Factory now".into(),
         Page::Projects => "Projects and environments".into(),
         Page::Runs(_) => "Runs".into(),
         Page::Detail(id, _) => format!("Run {}", id.get()),
@@ -163,6 +167,7 @@ fn content(
         }
         Page::Start => dashboard(h, config, read()?.as_ref())?,
         Page::Queue => queue(h, config, path)?,
+        Page::Now => now::page(h, config, path)?,
         Page::Runs(before) => runs(h, config, read()?.as_ref(), before)?,
         Page::Agents => agents(h, config, path),
         Page::Work(project) => work::page(h, config, read()?.as_ref(), project)?,

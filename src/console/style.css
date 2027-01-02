@@ -42,6 +42,10 @@ code { display: inline-block; max-width: 100%; background: var(--inner); border:
 article { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; margin-bottom: 10px }
 article p { color: var(--ink) }
 article b { border: 1px solid var(--focus); border-radius: 8px; padding: 0 6px; font-weight: 500; color: var(--focus) }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 12px }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin-bottom: 12px }
+.cards .card { margin-bottom: 0 }
+.card h3 { font-size: 15px; font-weight: 500; margin: 0 }
 @media (max-width: 48rem) {
   body { display: block }
   header { border-right: 0; border-bottom: 1px solid var(--tint) }

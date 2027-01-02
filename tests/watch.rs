@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "watch/recovery.rs"]
+mod recovery;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -65,6 +68,9 @@ impl Site {
             for mut socket in server.incoming().flatten() {
                 let mut bytes = [0; 4096];
                 let _ = socket.read(&mut bytes);
+                if bytes.starts_with(b"GET /restore ") {
+                    reply.store(200, Ordering::Relaxed);
+                }
                 let status = reply.load(Ordering::Relaxed);
                 if status == 0 {
                     break;

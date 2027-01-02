@@ -20,9 +20,10 @@ use crate::{
 mod orcargo;
 pub(crate) mod probe;
 mod receipts;
+pub(crate) mod recovery;
 mod rollout;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use orcargo::Host;
 use receipts::{Phase, Record, Session};
@@ -98,6 +99,10 @@ pub struct Target {
     checks: BTreeMap<String, Vec<String>>,
     error_rate: Option<Rate>,
     data_check: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart: Option<Vec<String>>,
+    #[serde(skip)]
+    recovery_source: Option<(PathBuf, String)>,
     way_back: Way,
     practice_days: u32,
     seconds: u32,
@@ -110,6 +115,8 @@ struct Release {
     previous: String,
     version: String,
     migration: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    migrations: Option<String>,
 }
 
 impl Release {
@@ -155,7 +162,12 @@ impl Target {
         let settings = repositories
             .get(&self.repository)
             .context(Refused::Evidence("missing release configuration"))?;
-        let view = settings.for_deployment(&self.repository, expected, operator)?;
+        let view = settings.for_deployment(
+            &self.repository,
+            expected,
+            operator,
+            self.recovery_source.is_some(),
+        )?;
         ensure!(
             view["verified"] == true && view["approval"].is_object(),
             Refused::Evidence("published proof required")
@@ -176,6 +188,7 @@ impl Target {
             previous: format!("{major}.{minor}.{patch}"),
             version: serde_json::from_value(record["version"].clone())?,
             migration,
+            migrations: view["migrations"].as_str().map(str::to_owned),
         })
     }
 }

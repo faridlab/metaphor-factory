@@ -6,12 +6,39 @@ use rusqlite::Connection;
 
 use super::{Job, excerpts};
 
-fn utc(db: &Connection, seconds: i64) -> rusqlite::Result<String> {
+pub(super) fn utc(db: &Connection, seconds: i64) -> rusqlite::Result<String> {
     db.query_row(
         "SELECT datetime(?1,'unixepoch') || ' UTC'",
         [seconds],
         |r| r.get(0),
     )
+}
+
+pub(super) fn signals(
+    db: &Connection,
+    details: &super::super::state::Incident,
+    body: &mut String,
+) -> Result<()> {
+    for (name, signal) in &details.signals {
+        let latest = if let Some(peak) = signal.peak {
+            format!(
+                "rate {} (limit {}), peak {peak}",
+                signal.value["rate"], signal.value["maximum"]
+            )
+        } else if let Some(code) = signal.value["exit"].as_i64() {
+            format!("exit {code}")
+        } else {
+            "alert active".into()
+        };
+        writeln!(
+            body,
+            "Signal  {name}, first {}, last {}, count {}, latest {latest}",
+            utc(db, signal.first)?,
+            utc(db, signal.last)?,
+            signal.count
+        )?;
+    }
+    Ok(())
 }
 
 impl Job {
@@ -23,25 +50,7 @@ impl Job {
             utc(db, self.details.started_at)?,
             utc(db, self.details.opened_at)?
         );
-        for (name, signal) in &self.details.signals {
-            let latest = if let Some(peak) = signal.peak {
-                format!(
-                    "rate {} (limit {}), peak {peak}",
-                    signal.value["rate"], signal.value["maximum"]
-                )
-            } else if let Some(code) = signal.value["exit"].as_i64() {
-                format!("exit {code}")
-            } else {
-                "alert active".into()
-            };
-            writeln!(
-                body,
-                "Signal  {name}, first {}, last {}, count {}, latest {latest}",
-                utc(db, signal.first)?,
-                utc(db, signal.last)?,
-                signal.count
-            )?;
-        }
+        signals(db, &self.details, &mut body)?;
         let receipt = &self.deployment;
         if let Some(summary) = receipt.as_str() {
             writeln!(body, "Last Factory deployment  {summary}")?;

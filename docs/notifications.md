@@ -54,6 +54,10 @@ A pass checks for approval waits, pending technical plans, held runs, provider l
 **Approval requires the local CLI.** Inspect the current evidence and use the appropriate approval command. Replies, channel output and exit codes cannot approve work or change a run.
 
 [Service monitoring](watching.md) supplies incident, blind-target and stopped-watcher notices. Its independent guard also runs notification passes. Production targets bypass quiet hours and grouping. The stopped-watcher alarm does so whenever a production target is watched. Each incident keeps one notice key through recovery and returns.
+[Service recovery](service-recovery.md) adds separate notices for each
+open incident's proposal and stop. They point to `metaphor-factory recovery show INCIDENT`
+and use the same production urgency and retry schedule as the incident.
+Only the local approval command can authorize a proposed step.
 
 ## Timing and failures
 
@@ -61,6 +65,6 @@ The first wait opens a grouping window of 10 seconds by default, configurable fr
 
 Omit `quiet_hours` for delivery at any hour. Otherwise give two different local times in 24-hour `HH:MM` form. Quiet hours include the start and exclude the end. Factory checks the local clock on each pass, including across midnight and skipped or repeated clock hours. An emergency stop bypasses both quiet hours and grouping delays.
 
-Each handoff has a three-second deadline. After a failure, the first two retries are each at least 60 seconds apart. Incident, blind-target and stopped-watcher notices then stay in `retry` and retry every 600 seconds while the condition remains open. Other notices stay `failed` after three unsuccessful attempts.
+Each handoff has a three-second deadline. After a failure, the first two retries are each at least 60 seconds apart. Incident, recovery, blind-target and stopped-watcher notices then stay in `retry` and retry every 600 seconds while the condition remains open. Other notices stay `failed` after three unsuccessful attempts.
 
 Factory reserves the notice before launching the channel. If the process stops during delivery, `unknown` means the channel may have received the message. Factory leaves that handoff alone after restart to prevent duplicates.
