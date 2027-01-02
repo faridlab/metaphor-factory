@@ -37,7 +37,7 @@ fn fingerprint(path: &Path) -> Result<Value> {
     Ok(json!({"size":meta.len(),"sha256":hex}))
 }
 
-pub(in crate::workflow::weekly) fn executable(path: &Path) -> Result<String> {
+pub(crate) fn executable(path: &Path) -> Result<String> {
     ensure!(
         path.is_absolute()
             && extensions::operator_file(path)
@@ -52,9 +52,7 @@ pub(in crate::workflow::weekly) fn executable(path: &Path) -> Result<String> {
         .to_owned())
 }
 
-fn program(job: &Job<'_>, args: &[String]) -> Result<Value> {
-    let name = args.first().context("empty release command")?;
-    let path = Path::new(name);
+pub(crate) fn reject_shell(path: &Path) -> Result<()> {
     ensure!(
         !matches!(
             path.file_name().and_then(|n| n.to_str()),
@@ -62,6 +60,13 @@ fn program(job: &Job<'_>, args: &[String]) -> Result<Value> {
         ),
         "expected a release program, not a shell"
     );
+    Ok(())
+}
+
+fn program(job: &Job<'_>, args: &[String]) -> Result<Value> {
+    let name = args.first().context("empty release command")?;
+    let path = Path::new(name);
+    reject_shell(path)?;
     let sha = if let Some(script) = name.strip_prefix("./") {
         let bytes = blob(job, script)?.context("missing committed release script")?;
         digest(&bytes)

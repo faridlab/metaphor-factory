@@ -119,7 +119,7 @@ impl Wait {
 }
 
 impl ResourceLimits {
-    pub(super) fn check_disk(&self, root: &Path) -> Result<(), WorkflowError> {
+    pub(crate) fn check_disk(&self, root: &Path) -> Result<(), WorkflowError> {
         if free_disk(root)? < u128::from(self.min_free_disk_bytes) {
             return Err(WorkflowError::Resources(
                 "minimum free disk space for gate worktrees".into(),

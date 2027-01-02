@@ -89,9 +89,16 @@ fn attempt(command: &Command) -> Option<Attempt> {
         Command::Approval {
             action: crate::presence_cli::Action::Enrol,
         } => ("approval-key", None),
+        Command::Changeset {
+            action: crate::change_set_cli::Action::Approve { .. },
+        } => ("change-set-approval", None),
+        Command::Changeset {
+            action: crate::change_set_cli::Action::Integrate { .. },
+        } => ("integrate", None),
         Command::Release {
             action: release::Action::Approve { .. },
         } => ("release-approval", None),
+        Command::Recovery { action } => (action.history_action()?, None),
         Command::Deploy { action } => (history::deployment_name(action)?, None),
         Command::Queue { view } => match view {
             View::Work {

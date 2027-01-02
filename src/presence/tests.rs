@@ -578,3 +578,27 @@ fn removed_signing_key_blocks_moved_target_and_saved_receipt() -> Result<()> {
     assert!(artifacts.join("integration.json").is_file());
     revoked()
 }
+
+#[test]
+fn change_set_proof_checks_active_key_and_exact_statement() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let case = Case::new(root.path())?;
+    let statement = |method: &str, key: Option<&str>, time: i64| {
+        Ok(serde_json::to_string(
+            &json!({"operation":"approve-change-set","method":method,"key":key,"signed_at":time,"digest":"current"}),
+        )?)
+    };
+    let mut proof = Proof::for_set(Some(&case.settings), 123, statement)?;
+    let foreign = Software(SigningKey::from_slice(&[9; 32]).unwrap());
+    assert!(proof.sign("approve", &foreign).is_err());
+    proof.sign("approve", &case.signer)?;
+    proof.check_set(Some(&case.settings), statement)?;
+    assert!(
+        proof
+            .check_set(Some(&case.settings), |_, _, _| Ok("changed".into()))
+            .is_err()
+    );
+    keys(&case.settings, &[&foreign.public()])?;
+    assert!(proof.check_set(Some(&case.settings), statement).is_err());
+    Ok(())
+}

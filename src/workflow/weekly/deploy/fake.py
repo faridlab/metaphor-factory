@@ -18,7 +18,8 @@ attempts = history["attempts"]
 now = 1000 + len(state["calls"])
 actor = {"user": "hidden-login"}
 if args == ["health"]:
-    sys.exit(int(mode == "health" and version == "1.1.0"))
+    sys.exit(int((mode == "health" and version == "1.1.0") or
+                 (mode == "bad-release" and version == "1.2.0")))
 if args == ["rate"]:
     print("0.8" if mode == "rate" and version == "1.1.0" else "0.01")
     sys.exit(0)
@@ -61,6 +62,10 @@ if cmd in ("check", "status"):
                  since="now", ports=[18739], outcome="ok")
             for name, number in [("app", version), ("db", "9.9.9"),
                                  ("worker", "1.0.0" if mode == "wrong" else version)]]
+        if mode == "missing-version":
+            del reply["services"][0]["version"]
+        if mode == "mixed":
+            reply["services"][2]["version"] = "2.0.0"
         if mode == "unhealthy":
             reply["services"][0].update(state="exited", health="-", outcome="fail")
             reply["outcome"] = "fail"
@@ -78,7 +83,7 @@ elif cmd == "backup":
         history.setdefault("backups", []).append(dict(started=now, finished=now,
             succeeded=True, version=version, by=actor))
 elif cmd == "update":
-    assert rest == ["1.1.0", "-y"]
+    assert rest in (["1.1.0", "-y"], ["1.2.0", "-y"])
     if mode == "verbose":
         print("x" * (2 * 1024 * 1024), flush=True)
     if mode == "unknown":
@@ -92,8 +97,17 @@ elif cmd == "update":
     else:
         attempt("update", version, rest[0], "succeeded")
 elif cmd == "rollback":
-    assert rest == ["--database", "restore", "-y"]
-    attempt("rollback", attempts[-1]["to"], attempts[-1]["from"], "succeeded")
+    receipt = Path("deployments/sample/current.json")
+    keep = receipt.exists() and json.loads(receipt.read_text())["record"].get("database") == "keep"
+    assert rest == ["--database", "keep" if keep else "restore", "-y"]
+    if mode == "rollback-hang":
+        import time
+        file.write_text(json.dumps(state))
+        time.sleep(30)
+    code = int(mode == "rollback-fail")
+    attempt("rollback", attempts[-1]["to"], attempts[-1]["from"], "failed" if code else "succeeded")
+    if mode == "unproven":
+        attempts[-1]["proven"] = False
 elif cmd == "restore-drill":
     assert not rest
     history["drills"].append(dict(started=now, finished=now, succeeded=True))
