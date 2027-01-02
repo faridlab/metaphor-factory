@@ -52,18 +52,33 @@ describe("Knowledge", () => {
 
   it("shows sources and what was looked up, with no box to add a source", async () => {
     open(fixture);
-    const sources = await region("What agents read");
+    const sources = await region("What agents were given");
     expect(
-      sources.getByText("4 of 6 sources known to be up to date · this project only"),
+      sources.getByText("6 sources given · 4 known to be up to date · this project only"),
     ).toBeTruthy();
     expect(sources.getByText(/out of date, changed 4 times/)).toBeTruthy();
-    expect(sources.getByText("Last read not known"));
+    expect(sources.getByText("Last read not known")).toBeTruthy();
     expect(sources.getByRole("link", { name: "Decide on Needs you" })).toBeTruthy();
     const lookup = await region("What it looked up");
     expect(lookup.getByText("Score not known")).toBeTruthy();
     expect(lookup.getByText("Answer, written by a model")).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("names the project of every source, memory and hand-over note", async () => {
+    open(fixture);
+    const sources = await region("What agents were given");
+    expect(sources.getAllByText(/^harbour\/invoices · /)).toHaveLength(
+      knowledge.sources.items.length,
+    );
+    const notes = await region("Hand-over notes");
+    expect(notes.getByText(/Implementer to Tester · .* · harbour\/invoices$/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /Memories/ }));
+    const memories = await region("What agents remember");
+    expect(memories.getAllByText(/^harbour\/invoices · /)).toHaveLength(
+      knowledge.memories.items.length,
+    );
   });
 
   it("shows who handed work to whom", async () => {
@@ -75,7 +90,7 @@ describe("Knowledge", () => {
 
   it("keeps the section in the address and opens the one it names", async () => {
     const { router } = open(fixture);
-    await region("What agents read");
+    await region("What agents were given");
     fireEvent.click(screen.getByRole("tab", { name: /Claims and gaps/ }));
     await region("Claims checked against sources");
     expect(router.state.location.search).toMatchObject({ section: "claims" });
@@ -134,7 +149,7 @@ describe("Knowledge", () => {
 
   it("says in words what is not known or not recorded", async () => {
     open(changed({ lookup: null, gaps: { ...knowledge.gaps, lookups: null } as never }));
-    await region("What agents read");
+    await region("What agents were given");
     expect(screen.queryByRole("region", { name: "What it looked up" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /Claims and gaps/ }));
     await region("Questions with no answer");
@@ -170,8 +185,8 @@ describe("Knowledge", () => {
 
   it("draws nothing about waiting, searches or switches where none is recorded", async () => {
     open(unrecorded);
-    const sources = await region("What agents read");
-    expect(sources.getByText("1 source")).toBeTruthy();
+    const sources = await region("What agents were given");
+    expect(sources.getByText("1 source given")).toBeTruthy();
     expect(sources.getByText(/^harbour\/invoices · /)).toBeTruthy();
     expect(sources.queryByText(/whether it changed/)).toBeNull();
     expect(sources.queryByText(/Switching a source off/)).toBeNull();

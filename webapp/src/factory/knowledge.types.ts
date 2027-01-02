@@ -67,7 +67,10 @@ export interface Memory {
   code: string;
   text: string;
   project: string | null;
-  status: { code: "confirmed" | "old" | "in_doubt" | "suggestion"; sentence: string };
+  status: {
+    code: "confirmed" | "old" | "in_doubt" | "suggestion" | "unreadable";
+    sentence: string;
+  };
   learned_by: "agent" | "person";
   agent: string | null;
   learned_at: string | null;

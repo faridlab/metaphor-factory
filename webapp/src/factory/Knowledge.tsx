@@ -126,8 +126,7 @@ function Asked({ waiting, about }: { waiting: List<Waiting>; about: Waiting["abo
     ));
 }
 
-/** `named` says each entry's project, for a list that spans more than one. */
-function SourceItem({ source, named }: { source: Source; named: boolean }) {
+function SourceItem({ source }: { source: Source }) {
   const read = source.read_at ? `Read ${formatDateTime(source.read_at)}` : `Last read ${NOT_KNOWN}`;
   const freshness =
     source.stale === null
@@ -140,9 +139,7 @@ function SourceItem({ source, named }: { source: Source; named: boolean }) {
       <div className={s.grow}>
         <p className={s.name}>{source.name}</p>
         <p className={s.small}>
-          {[named ? source.project : null, source.holds ?? `Contents ${NOT_KNOWN}`]
-            .filter(Boolean)
-            .join(" · ")}
+          {[source.project, source.holds ?? `Contents ${NOT_KNOWN}`].filter(Boolean).join(" · ")}
         </p>
         <p className={source.stale ? s.warn : s.small}>
           {[read, freshness].filter(Boolean).join(" · ")}
@@ -158,30 +155,31 @@ function SourceItem({ source, named }: { source: Source; named: boolean }) {
 function Sources({
   sources,
   waiting,
-  named,
+  oneProject,
 }: {
   sources: List<Source>;
   waiting: List<Waiting>;
-  named: boolean;
+  oneProject: boolean;
 }) {
   const current = sources.items.filter((source) => source.stale === false).length;
   const known = sources.items.some((source) => source.stale !== null);
   const count = plural(sources.total, "source");
   return (
     <Card
-      title="What agents read"
+      title="What agents were given"
       description={[
-        known ? `${current} of ${count} known to be up to date` : count,
-        named ? null : "this project only",
+        `${count} given`,
+        known ? `${current} known to be up to date` : null,
+        oneProject ? "this project only" : null,
       ]
         .filter(Boolean)
         .join(" · ")}
-      aria-label="What agents read"
+      aria-label="What agents were given"
     >
       {sources.total === 0 ? <EmptyState compact title="No sources are recorded yet" /> : null}
       <ul className={s.rows}>
         {sources.items.map((source) => (
-          <SourceItem key={source.code} source={source} named={named} />
+          <SourceItem key={source.code} source={source} />
         ))}
       </ul>
       <More list={sources} />
@@ -196,7 +194,7 @@ function Sources({
   );
 }
 
-function Handovers({ notes, named }: { notes: List<Handover>; named: boolean }) {
+function Handovers({ notes }: { notes: List<Handover> }) {
   return (
     <Card title="Hand-over notes" aria-label="Hand-over notes">
       {notes.total === 0 ? <EmptyState compact title="No hand-over note is recorded yet" /> : null}
@@ -213,7 +211,7 @@ function Handovers({ notes, named }: { notes: List<Handover>; named: boolean }) 
                 {[
                   `${words(note.from)} to ${words(note.to)}`,
                   note.at ? formatDateTime(note.at) : null,
-                  named ? note.project : null,
+                  note.project,
                 ]
                   .filter(Boolean)
                   .join(" · ")}
@@ -285,6 +283,7 @@ const MEMORY_TONES = {
   old: "neutral",
   in_doubt: "warn",
   suggestion: "warn",
+  unreadable: "bad",
 } as const;
 
 /** Who put it down. A person's own record needs no one's acceptance to not be a guess. */
@@ -296,9 +295,9 @@ function writer(memory: Memory): string {
 
 const guessed = (memory: Memory) => !memory.accepted_by && memory.learned_by === "agent";
 
-function origin(memory: Memory, named: boolean): string {
+function origin(memory: Memory): string {
   return [
-    named ? memory.project : null,
+    memory.project,
     memory.run_id === null ? null : `Run ${memory.run_id}`,
     timeText(memory.learned_at),
     writer(memory),
@@ -313,13 +312,11 @@ function Memories({
   picked,
   onPick,
   waiting,
-  named,
 }: {
   memories: KnowledgeData["memories"];
   picked: Memory | undefined;
   onPick: (code: string) => void;
   waiting: List<Waiting>;
-  named: boolean;
 }) {
   const [filter, setFilter] = useState("");
   const wanted = filter.trim().toLowerCase();
@@ -352,7 +349,7 @@ function Memories({
           <li key={memory.code} className={s.line}>
             <div className={s.grow}>
               <p>{memory.text}</p>
-              <p className={s.small}>{origin(memory, named)}</p>
+              <p className={s.small}>{origin(memory)}</p>
               {memory.note ? <p className={s.warn}>{memory.note}</p> : null}
               {guessed(memory) ? (
                 <p className={s.warn}>
@@ -667,7 +664,7 @@ function subtitle(data: KnowledgeData, section: Section): string {
     return `New ${project ? `to ${project}` : "here"}? What to read, what you may do, and who to ask.`;
   }
   const where = project ? `Project ${project} only` : "Across the recorded work";
-  return `${where}. Agents read ${plural(data.sources.total, "source")} and keep ${plural(data.memories.total, "memory", "memories")}.`;
+  return `${where}. Agents were given ${plural(data.sources.total, "source")} and keep ${plural(data.memories.total, "memory", "memories")}.`;
 }
 
 export function Knowledge() {
@@ -688,7 +685,6 @@ export function Knowledge() {
   });
   const knowledge = data?.data;
   const waiting = knowledge?.waiting ?? NOTHING;
-  const named = knowledge?.scope === null;
   const picked =
     knowledge?.memories.items.find((memory) => memory.code === search.memory) ??
     knowledge?.memories.items[0];
@@ -725,9 +721,13 @@ export function Knowledge() {
           />
           {section === "sources" ? (
             <div className={s.columns}>
-              <Sources sources={knowledge.sources} waiting={waiting} named={named} />
+              <Sources
+                sources={knowledge.sources}
+                waiting={waiting}
+                oneProject={knowledge.scope !== null}
+              />
               {knowledge.lookup ? <LookupCard lookup={knowledge.lookup} /> : null}
-              <Handovers notes={knowledge.handovers} named={named} />
+              <Handovers notes={knowledge.handovers} />
             </div>
           ) : null}
           {section === "memories" ? (
@@ -737,7 +737,6 @@ export function Knowledge() {
                 picked={picked}
                 onPick={(memory) => open({ section, memory })}
                 waiting={waiting}
-                named={named}
               />
               {picked ? <MemoryMap memory={picked} /> : null}
             </div>
