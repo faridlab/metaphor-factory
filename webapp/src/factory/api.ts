@@ -12,23 +12,79 @@ export interface Answer<T> {
   data: T;
 }
 
-export interface Decision {
-  run_id: number;
-  tracker: string;
-  issue: number;
+export interface Said {
+  code: string;
+  sentence: string;
+  /** Beside a money limit when some cost is not reported: which limit really stops the run. */
+  binds?: string | null;
+}
+
+export interface Money {
+  usd: number | null;
+  calls_with_cost: number;
+  calls_without_cost: number;
+}
+
+/** One way to decide. `command` is null for leaving it, or when it cannot be done now; `sentence` then says why. */
+export interface Option {
+  label: string;
+  sentence: string;
+  command: string | null;
+  recommended?: boolean;
+  reason?: string | null;
+}
+
+export interface Who {
+  role: string | null;
+  name: string | null;
+}
+
+export interface NewWork {
+  paused: boolean;
+  code: string;
+  sentence: string;
+}
+
+/** A run that has failed at the same step twice or more. Null means not known to be stuck. */
+export interface Stuck {
+  sentence: string;
+  /** When the first of those failures happened. */
+  since: string | null;
+  tries: number | null;
+  cost: Money | null;
+}
+
+/** One thing that waits for a person. The run fields are set only when it is about a run. */
+export interface InboxItem {
+  kind: string;
+  source: { code: string; label: string };
+  workspace?: string | null;
   project: string | null;
-  /** What is to be decided, as the program's short code. */
-  decision: string;
-  risk: "high" | "medium" | "low" | null;
-  waiting_since: string | null;
-  /** The decision as a sentence, when the program sends one. */
-  sentence?: string | null;
-  /** The command that shows the run in a terminal, when the program sends one. */
-  command?: string | null;
+  title: string | null;
+  question: string;
+  who: Who | null;
+  deadline: string | null;
+  blocks: string | null;
+  options: Option[];
+  /** Why there are no options, when the list is empty. */
+  options_note?: string | null;
+  run_id?: number;
+  tracker?: string;
+  issue?: number;
+  decision?: Said;
+  risk?: "high" | "medium" | "low" | null;
+  waiting_since?: string | null;
+}
+
+export interface Group {
+  items: InboxItem[];
+  total: number;
 }
 
 export interface Decisions {
-  decisions: Decision[];
+  new_work: NewWork | null;
+  other_work: { sentence: string } | null;
+  groups: { blocking: Group; suggestions: Group };
 }
 
 type Envelope<T> =

@@ -8,11 +8,11 @@ import { CardSkeleton } from "@/components/page/Skeletons";
 import { StatusPill } from "@/components/primitives";
 import { formatDateTime } from "@/lib/format";
 import { readFactory } from "./api";
+import { Attention, durationText, EVERY, runNumbers } from "./common";
 import shared from "./factory.module.css";
 import s from "./work.module.css";
 import {
-  durationText,
-  runLabel,
+  type Only,
   type Work as WorkData,
   type WorkRun,
   type WorkStage,
@@ -20,35 +20,60 @@ import {
   workSummary,
 } from "./workData";
 
-/** How often the page asks again while it is in view. */
-const EVERY = 30_000;
-
-const RISKS = {
-  high: { tone: "bad", label: "High risk" },
-  medium: { tone: "warn", label: "Medium risk" },
-  low: { tone: "neutral", label: "Low risk" },
-} as const;
-
 /** The mark beside a stage's name. A stage the page does not know gets the quiet one. */
 const DOTS: Record<string, string> = {
   in_progress: "var(--bb-good)",
   checks: "var(--bb-good)",
   review: "var(--bb-ink)",
   approval: "var(--bb-warn)",
-  done: "var(--bb-ink)",
+  approved: "var(--bb-ink)",
 };
 
-/** The project chosen in the page's own address. The router reads a name made of digits as a number. */
-function useProject(): [string | null, (project: string | null) => void] {
-  const { project } = useSearch({ strict: false }) as { project?: unknown };
+/** The filters chosen in the page's own address. The router reads a name made of digits as a number. */
+function useFilters() {
+  const search = useSearch({ strict: false }) as { project?: unknown; only?: unknown };
   const navigate = useNavigate();
-  const chosen = project === undefined || project === "" ? null : String(project);
-  const choose = (next: string | null) =>
+  const project =
+    search.project === undefined || search.project === "" ? null : String(search.project);
+  const only: Only | null =
+    search.only === "waiting_on_you" || search.only === "held" ? search.only : null;
+  const choose = (next: { project: string | null; only: Only | null }) =>
     void navigate({
       to: "/work" as never,
-      search: (next === null ? {} : { project: next }) as never,
+      search: {
+        ...(next.project === null ? {} : { project: next.project }),
+        ...(next.only === null ? {} : { only: next.only }),
+      } as never,
     });
-  return [chosen, choose];
+  return { project, only, choose };
+}
+
+const STATES: [Only, string][] = [
+  ["waiting_on_you", "Waiting on me"],
+  ["held", "Held"],
+];
+
+function States({
+  chosen,
+  onChoose,
+}: {
+  chosen: Only | null;
+  onChoose: (only: Only | null) => void;
+}) {
+  return (
+    <fieldset className={s.filter}>
+      <legend className={s.hidden}>State</legend>
+      {STATES.map(([code, name]) => (
+        <Chip
+          key={code}
+          active={chosen === code}
+          onClick={() => onChoose(chosen === code ? null : code)}
+        >
+          {name}
+        </Chip>
+      ))}
+    </fieldset>
+  );
 }
 
 function Projects({
@@ -83,19 +108,19 @@ function Projects({
 
 function RunCard({ run }: { run: WorkRun }) {
   const place = [run.project, run.workspace].filter(Boolean).join(" · ");
-  const agent = [run.role, run.provider].filter(Boolean).join(" · ");
-  const risk = run.risk ? RISKS[run.risk] : undefined;
+  const worker = [run.role, run.provider].filter(Boolean).join(" · ");
+  const failed = run.state?.code === "failed";
   return (
     <Link className={s.card} to={"/run" as never} search={{ id: run.run_id } as never}>
-      <span className={s.label}>{runLabel(run)}</span>
+      <span className={s.label}>{runNumbers(run)}</span>
       {run.title ? <span className={s.title}>{run.title}</span> : null}
       {place ? <span className={s.quiet}>{place}</span> : null}
-      {agent ? <span className={s.quiet}>{agent}</span> : null}
+      {worker ? <span className={s.quiet}>{worker}</span> : null}
       <span className={s.quiet}>Time in stage: {durationText(run.in_stage_seconds)}</span>
-      {risk ? <StatusPill status={risk.label} tone={risk.tone} /> : null}
+      {run.risk ? <Attention risk={run.risk} /> : null}
       {run.decision ? (
         <span className={s.held}>
-          <StatusPill status="Waits for you" tone="warn" />
+          <StatusPill status="Waiting on you" tone="warn" />
           <span>{run.decision.sentence}</span>
         </span>
       ) : null}
@@ -103,6 +128,19 @@ function RunCard({ run }: { run: WorkRun }) {
         <span className={s.held}>
           <StatusPill status="Held" tone="warn" />
           <span>{run.held.sentence}</span>
+          {run.held.binds ? <span className={s.quiet}>{run.held.binds}</span> : null}
+        </span>
+      ) : null}
+      {run.stuck ? (
+        <span className={s.bad}>
+          <StatusPill status="Stuck" tone="bad" />
+          <span>{run.stuck.sentence}</span>
+        </span>
+      ) : null}
+      {run.state ? (
+        <span className={failed ? s.bad : s.held}>
+          {failed ? <StatusPill status="Failed" tone="bad" /> : null}
+          <span>{run.state.sentence}</span>
         </span>
       ) : null}
     </Link>
@@ -130,10 +168,10 @@ function Stage({ stage }: { stage: WorkStage }) {
 }
 
 export function Work() {
-  const [project, choose] = useProject();
+  const { project, only, choose } = useFilters();
   const { data, error, refetch, isPlaceholderData } = useQuery({
-    queryKey: ["factory", "work", project],
-    queryFn: ({ signal }) => readFactory<WorkData>(workAddress(project), signal),
+    queryKey: ["factory", "work", project, only],
+    queryFn: ({ signal }) => readFactory<WorkData>(workAddress(project, only), signal),
     refetchInterval: EVERY,
     // Another project's board stays, dimmed, until the chosen one has been read.
     placeholderData: keepPreviousData,
@@ -144,9 +182,16 @@ export function Work() {
     <Page
       title="Work"
       width="full"
-      sub={work && !isPlaceholderData ? workSummary(work.stages, project) : undefined}
+      sub={work && !isPlaceholderData ? workSummary(work.stages, project, only) : undefined}
     >
-      <Projects projects={work?.projects} chosen={project} onChoose={choose} />
+      <div className={s.filters}>
+        <Projects
+          projects={work?.projects}
+          chosen={project}
+          onChoose={(next) => choose({ project: next, only })}
+        />
+        <States chosen={only} onChoose={(next) => choose({ project, only: next })} />
+      </div>
       {error && data ? (
         <Callout tone="warn" title="Could not refresh" role="alert">
           This is what was read {formatDateTime(data.readAt)}.
@@ -164,6 +209,11 @@ export function Work() {
             ))}
           </div>
         </div>
+      ) : null}
+      {work?.not_shown ? (
+        <p className={shared.quiet}>
+          Not shown here: {work.not_shown.cancelled} cancelled, {work.not_shown.replaced} replaced.
+        </p>
       ) : null}
       {data ? <p className={shared.quiet}>Read {formatDateTime(data.readAt)}</p> : null}
     </Page>

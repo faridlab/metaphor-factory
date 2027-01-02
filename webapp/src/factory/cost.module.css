@@ -1,0 +1,102 @@
+.heading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.lead,
+.text,
+.quiet,
+.warn {
+  margin: 0;
+}
+
+.lead {
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.text {
+  margin-top: 4px;
+  color: var(--bb-text);
+}
+
+.warn {
+  margin-top: 4px;
+  color: var(--bb-warn);
+}
+
+.quiet {
+  color: var(--bb-muted);
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rows > li {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.rows > li + li {
+  border-top: 1px solid var(--bb-rule);
+}
+
+.rows > li:first-child {
+  padding-top: 0;
+}
+
+.tables {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 6px 0;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.table thead th {
+  font-weight: 400;
+  color: var(--bb-muted);
+}
+
+.table tbody tr {
+  border-top: 1px solid var(--bb-rule);
+}
+
+.table tbody th {
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.table th + th,
+.table th + td,
+.table td + td {
+  padding-left: 12px;
+}
+
+.table .number {
+  width: 28%;
+  text-align: right;
+}
+
+.sub {
+  display: block;
+  font-weight: 400;
+  color: var(--bb-muted);
+}
