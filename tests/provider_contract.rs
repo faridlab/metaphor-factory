@@ -70,7 +70,11 @@ fn run_contract_combines_events_and_exit_status() -> anyhow::Result<()> {
         Some(Event::Failed { usage: None })
     );
     assert!(matches!(
-        Stream::Failed { usage: None }.finish(true),
+        Stream::Failed {
+            usage: None,
+            disconnected: false
+        }
+        .finish(true),
         Err(ProviderError::Failed)
     ));
     assert!(matches!(

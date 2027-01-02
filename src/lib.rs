@@ -56,6 +56,8 @@ pub mod overlap;
 #[cfg(unix)]
 pub mod plan;
 #[cfg(unix)]
+pub mod presence;
+#[cfg(unix)]
 pub mod preview;
 mod prompts;
 pub mod provider;

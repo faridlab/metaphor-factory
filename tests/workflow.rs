@@ -52,6 +52,9 @@ impl Adapter for FixtureProvider<'_> {
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        if line.trim_end() == r#"{"fixture":"disconnected"}"# {
+            return Ok(Some(Event::Disconnected { usage: None }));
+        }
         let event = serde_json::from_str(line)?;
         if matches!(event, Event::Started { .. })
             && let Some(cancel) = self.cancel_on_start
@@ -150,6 +153,11 @@ fn confirm_review(
         &publication.key,
         &approval,
         true,
+        metaphor_factory::presence::Check {
+            store,
+            run: ready.run,
+            settings: None,
+        },
     )?;
     tracker.publish_approval(
         issue.try_into()?,
@@ -157,6 +165,11 @@ fn confirm_review(
         &publication.key,
         &approval,
         true,
+        metaphor_factory::presence::Check {
+            store,
+            run: ready.run,
+            settings: None,
+        },
     )?;
     let details = command(issues, "dit", &["issue", "show", &publication.issue])?;
     assert_eq!(details.matches(&publication.key).count(), 1);
@@ -502,7 +515,15 @@ fn independent_weakened_check_finding_blocks_approval() -> Result<()> {
     }
     assert_eq!(store.run(run.id)?.status.as_str(), "awaiting_approval");
     let approval = store.approve(run.id, ready.tested, "fixture")?;
-    Tracker::Checkout(&issues).complete(1.try_into()?, &approval)?;
+    Tracker::Checkout(&issues).complete(
+        1.try_into()?,
+        &approval,
+        metaphor_factory::presence::Check {
+            store: &store,
+            run: run.id,
+            settings: None,
+        },
+    )?;
     let evidence = command(&issues, "dit", &["issue", "show", "#1"])?;
     assert!(evidence.contains(&format!(
         "Accepted findings by severity: critical={}.",
@@ -988,6 +1009,7 @@ else
     edit) echo '// edit' >> src/base.test.ts ;;
     config) echo '# changed' >> src/Cargo.toml ;;
     retry) printf '%s\n' '{"event":"started","session":"retry"}' '{"event":"failed"}'; exit 1 ;;
+    disconnect) printf '%s\n' '{"event":"started","session":"retry"}' '{"fixture":"disconnected"}'; exit 1 ;;
     *) echo '/* trying */' >> src/main.c ;;
     esac
 fi
@@ -1022,6 +1044,7 @@ fn repair_cases() -> Result<()> {
     exercise_repair("limit", &fail, &[1, 2, 3])?;
     exercise_repair("repeated", &fail, &[1, 2])?;
     exercise_repair("retry", &fail, &[1, 2, 2])?;
+    exercise_repair("disconnect", &fail, &[1, 2, 2])?;
     exercise_repair("lost", &fail, &[1])?;
     exercise_repair("stale-peer", &fail, &[1])?;
     exercise_repair("takeover", &fail, &[1])?;
@@ -1372,7 +1395,7 @@ fn check_repair_case(
             assert!(artifacts.join("round-3/protected-path.json").is_file());
             assert!(!artifacts.join("round-3/gate-0.json").exists());
         }
-        "retry" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
+        "retry" | "disconnect" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
         "scope" => assert!(matches!(
             result,
             Err(WorkflowError::Worktree(
@@ -3212,6 +3235,22 @@ fn sliced_proposal() -> serde_json::Value {
     plan
 }
 
+fn refuse_unsigned_slice(
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    base: &Revision,
+) -> Result<()> {
+    // No CLI monitor or operator scope exists in this library caller.
+    let required = serde_json::from_value(json!({"presence":"terminal","enrolment":"keys"}))?;
+    for error in [
+        store.next_slice(run, base, Some(&required)).err(),
+        store.stop_series(run, Some(&required)).err(),
+    ] {
+        assert!(error.unwrap().to_string().contains("unsigned"));
+    }
+    Ok(())
+}
+
 #[test]
 fn stop_after_two_integrated_slices() -> Result<()> {
     with_fixture_tracker("stop_after_two_integrated_slices", || {
@@ -3276,15 +3315,16 @@ echo display > answer.txt; echo more > extra.txt
 printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","output":"updated"}'"#,
         )?;
         store.approve(run, first.tested.clone(), "owner")?;
-        assert!(store.next_slice(run, &base).is_err());
-        assert!(store.next_slice(run, &first.tested).is_err());
+        assert!(store.next_slice(run, &base, None).is_err());
+        assert!(store.next_slice(run, &first.tested, None).is_err());
         command(
             &source,
             "git",
             &["merge", "--ff-only", first.tested.as_str()],
         )?;
-        let next = store.next_slice(run, &first.tested)?.id;
-        assert!(store.next_slice(run, &first.tested).is_err());
+        refuse_unsigned_slice(&store, run, &first.tested)?;
+        let next = store.next_slice(run, &first.tested, None)?.id;
+        assert!(store.next_slice(run, &first.tested, None).is_err());
         let second = execute(
             next,
             &first.tested,
@@ -3299,10 +3339,10 @@ printf '%s\n' '{"event":"started","session":"writer"}' '{"event":"completed","ou
             "git",
             &["merge", "--ff-only", second.tested.as_str()],
         )?;
-        let stopped = store.stop_series(next)?;
+        let stopped = store.stop_series(next, None)?;
         assert_eq!(stopped.remaining, ["Print"]);
         let reopened = Store::open_for_write(&path)?;
-        assert!(reopened.next_slice(next, &second.tested).is_err());
+        assert!(reopened.next_slice(next, &second.tested, None).is_err());
         assert!(reopened.queued_requests()?.is_empty());
         assert_eq!(
             fs::read_to_string(source.join("answer.txt"))?,

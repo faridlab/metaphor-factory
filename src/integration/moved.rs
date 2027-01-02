@@ -69,6 +69,7 @@ impl Store {
         execution_policy: &crate::workflow::Policy,
         artifacts: &Path,
         options: Options<'_>,
+        presence: Option<&crate::presence::Settings>,
     ) -> Result<IntegrationReceipt, IntegrationError> {
         let _scope = crate::safety::for_store(self)?;
         crate::safety::check()?;
@@ -86,16 +87,17 @@ impl Store {
                 artifacts,
                 approved,
                 options,
-                settings,
+                (settings, presence),
             );
         }
+        self.approval_proof(run, &approved.revision, presence)?;
         if options.operator.is_some() {
             return Err(IntegrationError::Policy);
         }
         if let Some(crate::dit::Tracker::Shared(shared)) = options.tracker {
             shared.verify_approval(self.run(run)?.task.issue(), &approved.revision)?;
         }
-        self.deliver(run, execution_policy, artifacts, approved, None)
+        self.deliver(run, execution_policy, artifacts, approved, None, presence)
     }
 
     /// Resolve operator inputs against the original workflow checkpoint.
@@ -187,7 +189,7 @@ fn publish(
     artifacts: &Path,
     approved: ApprovedRun,
     options: Options<'_>,
-    settings: &TargetMoved,
+    (settings, presence): (&TargetMoved, Option<&crate::presence::Settings>),
 ) -> Result<IntegrationReceipt, IntegrationError> {
     let (policy, _) = document.integration().ok_or(IntegrationError::Policy)?;
     let turn = Turn {
@@ -199,7 +201,19 @@ fn publish(
         options,
     };
     let _lease = git_steps::lock(&approved.worktree).map_err(retry)?;
-    let (decision, moved, number) = turn.decide(&approved, settings.merge).map_err(retry)?;
+    // A held outcome that still waits for its return needs no proof: nothing is
+    // delivered, the issue only goes back. Everything else is checked before the
+    // comparison and its gates start.
+    let previous = Decision::load(&store.connection, approved.attempt, None).map_err(retry)?;
+    let waiting = previous.as_ref().is_some_and(|last| {
+        last.final_revision.is_none() && last.approved_revision == approved.revision
+    });
+    if !waiting {
+        store.approval_proof(run, &approved.revision, presence)?;
+    }
+    let (decision, moved, number) = turn
+        .decide(&approved, settings.merge, previous)
+        .map_err(retry)?;
     if decision.final_revision.is_none() {
         let message = held_message(
             &decision.outcome,
@@ -218,6 +232,8 @@ fn publish(
         turn.verify_shared(&approved).map_err(retry)?;
     }
     let proof = decision.proof(number)?;
+    // The gates of the comparison can run for a long time.
+    store.approval_proof(run, &approved.revision, presence)?;
     let mut receipt = if proof.outcome == "already_merged" {
         IntegrationReceipt {
             revision: proof.final_revision.clone(),
@@ -228,7 +244,7 @@ fn publish(
         }
         .save(artifacts)?
     } else {
-        store.deliver(run, document, artifacts, approved, Some(proof))?
+        store.deliver(run, document, artifacts, approved, Some(proof), presence)?
     };
     if let Some(record) = &mut receipt.recheck {
         record.target_moved_since = moved;
@@ -237,9 +253,13 @@ fn publish(
 }
 
 impl Turn<'_> {
-    fn decide(&self, approved: &ApprovedRun, merge: bool) -> Result<(Decision, bool, Option<u64>)> {
+    fn decide(
+        &self,
+        approved: &ApprovedRun,
+        merge: bool,
+        previous: Option<Decision>,
+    ) -> Result<(Decision, bool, Option<u64>)> {
         let db = &self.store.connection;
-        let previous = Decision::load(db, approved.attempt, None)?;
         let mut skipped = None;
         let mut operator: Option<String> = None;
         if let Some(last) = &previous {
@@ -574,6 +594,7 @@ impl Proof {
         store: &Store,
         policy: &IntegrationPolicy,
         approved: &ApprovedRun,
+        verify: impl FnOnce() -> Result<(), IntegrationError>,
     ) -> Result<(), IntegrationError> {
         if approved.explain && self.outcome == "kept" {
             let commits = git_steps::commits(
@@ -607,6 +628,7 @@ impl Proof {
                 policy,
                 &self.target_revision,
                 &self.final_revision,
+                verify,
             )
             .map_err(retry)?;
             mark_merged(

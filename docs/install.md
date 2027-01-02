@@ -6,12 +6,19 @@ The local release includes the `metaphor-factory` CLI and its terminal console. 
 
 Verify the archive using the supplied SHA-256 checksums. Unpack it into an operator-controlled directory and run `bin/metaphor-factory --version`. Use that binary from the existing workspace, or add its `bin` directory to the shell path.
 
+The macOS archive includes `bin/metaphor-factory-presence` for [Touch ID approvals](approval-presence.md).
+Keep the executables together and give both the same protection. A browser download may need the usual
+macOS quarantine handling.
+
 To install from the source package, unpack the `.crate` archive, then build it with the pinned lockfile.
 
 ```sh
 cargo install --locked --path "$FACTORY_SOURCE" --root "$FACTORY_INSTALL"
 "$FACTORY_INSTALL/bin/metaphor-factory" --version
 ```
+
+For Touch ID with a source install on macOS, also run
+`bash "$FACTORY_SOURCE/scripts/build-presence-helper.sh" "$FACTORY_INSTALL/bin/metaphor-factory-presence"`.
 
 Keep Git and DIT available on the command path. Use the Metaphor CLI for a manifest-backed workspace and Orcargo for an approved Compose check. For a shared DIT run with `metaphor_done` enabled, use a Metaphor CLI build containing the [explicit DIT checkout fix](https://github.com/faridlab/metaphor-cli/commit/1d3a7b5bbb6f573ae3a475aaff6736356ca40730). See the [shared runner runbook](shared-pilot.md) for setup and verification. Authenticate Codex and Claude Code through their own CLIs. `metaphor-factory console agents` shows which provider roles can currently run.
 
@@ -26,7 +33,7 @@ The [runner documentation](../README.md) contains the full argument examples. Ex
 
 ## Build release archives
 
-From a clean checkout, run the packaging script with a path that does not yet exist. It builds a native binary from the packaged source, checks the revision and executable version, and writes the archives and SHA-256 sums. Git, Python 3, Rust, Cargo, and `shasum` are required.
+From a clean checkout, run the packaging script with a path that does not yet exist. It builds a native binary from the packaged source, checks the revision and executable version, and writes the archives and SHA-256 sums. Git, Python 3, Rust, Cargo, and `shasum` are required. On macOS the script also needs `swiftc`. It builds the helper from the packaged Swift source before creating the archive, so the archive checksum covers both executables.
 
 ```sh
 scripts/package-release.sh /path/to/factory-dist

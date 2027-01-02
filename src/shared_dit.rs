@@ -309,11 +309,15 @@ impl SharedTracker {
         key: &str,
         approval: &Approval,
         complete: bool,
+        check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
-        self.update(|snapshot| {
-            self.require_review(snapshot, reference, &approval.tested)?;
-            snapshot.publish_approval(issue, reference, key, approval, complete)
-        })
+        self.update_checked(
+            |snapshot| {
+                self.require_review(snapshot, reference, &approval.tested)?;
+                snapshot.publish_approval(issue, reference, key, approval, complete, check)
+            },
+            || check.publication(approval.tested.as_str(), Some(approval), reference),
+        )
     }
 
     fn require_review(
@@ -396,23 +400,38 @@ impl SharedTracker {
         issue: NonZeroU32,
         receipt: &crate::integration::IntegrationReceipt,
         complete: bool,
+        check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
-        self.update(|snapshot| {
-            self.require_review(snapshot, &receipt.issue, receipt.approved())?;
-            snapshot.publish_integration(issue, receipt, complete)
-        })
+        self.update_checked(
+            |snapshot| {
+                self.require_review(snapshot, &receipt.issue, receipt.approved())?;
+                snapshot.publish_integration(issue, receipt, complete, check)
+            },
+            || check.publication(receipt.approved().as_str(), None, &receipt.issue),
+        )
     }
 
     pub(crate) fn update<T>(
         &self,
         operation: impl Fn(&Tracker<'_>) -> Result<T, DitError>,
     ) -> Result<T, DitError> {
+        self.update_checked(operation, || Ok(()))
+    }
+
+    fn update_checked<T>(
+        &self,
+        operation: impl Fn(&Tracker<'_>) -> Result<T, DitError>,
+        before_push: impl Fn() -> Result<(), DitError>,
+    ) -> Result<T, DitError> {
         for _ in 0..3 {
             let previous = self.refresh()?;
             let result = operation(&Tracker::Checkout(self.path()))?;
-            if self.git("read revision", &["rev-parse", "HEAD"])?.stdout == previous
-                || self.push().is_ok()
-            {
+            if self.git("read revision", &["rev-parse", "HEAD"])?.stdout == previous {
+                return Ok(result);
+            }
+            // Changes to the private checkout are only published by this push.
+            before_push()?;
+            if self.push().is_ok() {
                 return Ok(result);
             }
         }

@@ -52,6 +52,7 @@ impl Projects {
             },
             None,
             None,
+            None,
         )
     }
 
@@ -201,6 +202,7 @@ fn only_opted_in_attempts_get_framed_data_and_resume_rechecks_withdrawal() -> Re
         },
         None,
         None,
+        None,
     )?;
     let publish = |confirm: Option<&str>| fixture.book(0)?.share(id, Level::Own, &[], confirm);
     let preview = publish(None)?;
@@ -306,14 +308,20 @@ fn approved_origin_is_bound_to_the_checkout_and_faults_are_advisory() -> Result<
          VALUES(1,1,?1,'test','policy','checkout',0)",
         [revision.as_str()],
     )?;
-    assert!(source.add(&draft, None, Some(1)).is_err());
+    assert!(source.add(&draft, None, Some(1), None).is_err());
     source.db.execute(
         "INSERT INTO approvals(run_id,attempt_id,revision,policy,operator)
          VALUES(1,1,?1,'policy','operator')",
         [revision.as_str()],
     )?;
-    assert!(fixture.book(1)?.add(&draft, None, Some(1)).is_err());
-    let id = source.add(&draft, None, Some(1))?;
+    assert!(fixture.book(1)?.add(&draft, None, Some(1), None).is_err());
+    assert!(crate::safety::current().is_none());
+    let required = serde_json::from_value(json!({"presence":"terminal","enrolment":"keys"}))?;
+    let error = source
+        .add(&draft, None, Some(1), Some(&required))
+        .unwrap_err();
+    assert!(error.to_string().contains("unsigned"));
+    let id = source.add(&draft, None, Some(1), None)?;
     let record = source.describe(&source.owned(id)?)?;
     assert_eq!(record.commit, revision.as_str());
     assert_eq!(record.state, "active");
@@ -332,7 +340,7 @@ fn approved_origin_is_bound_to_the_checkout_and_faults_are_advisory() -> Result<
         current.describe(&current.query(Some(id))?[0])?.state,
         "check"
     );
-    let missing = current.add(&draft, Some(&"a".repeat(40)), None)?;
+    let missing = current.add(&draft, Some(&"a".repeat(40)), None, None)?;
     assert_eq!(current.describe(&current.owned(missing)?)?.state, "check");
     Ok(())
 }

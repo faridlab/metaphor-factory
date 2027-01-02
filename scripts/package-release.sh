@@ -51,6 +51,10 @@ PY
 cargo install --locked --path "$package" --root "$scratch/install" --target "$target" --target-dir "$scratch/target"
 test "$("$scratch/install/bin/metaphor-factory" --version)" = "metaphor-factory $version"
 cp "$scratch/install/bin/metaphor-factory" "$scratch/bundle/$bundle/bin/"
+if [[ $(uname -s) == Darwin ]]; then
+    bash "$package/scripts/build-presence-helper.sh" "$scratch/bundle/$bundle/bin/metaphor-factory-presence"
+fi
+cp "$package/docs/approval-presence.md" "$scratch/bundle/$bundle/docs/"
 cp "$package/README.md" "$scratch/bundle/$bundle/"
 cp "$package/docs/install.md" "$package/docs/recovery.md" "$package/docs/shared-pilot.md" "$scratch/bundle/$bundle/docs/"
 printf '%s\n' "$revision" > "$scratch/bundle/$bundle/SOURCE-REVISION"

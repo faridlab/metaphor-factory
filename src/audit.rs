@@ -377,6 +377,9 @@ pub struct ReviewAudit {
 
 #[derive(Serialize)]
 pub struct ApprovalAudit {
+    #[cfg(unix)]
+    #[serde(flatten)]
+    pub presence: crate::presence::Audit,
     pub attempt: i64,
     pub revision: String,
     pub policy: String,
@@ -833,7 +836,12 @@ pub(crate) fn same_adapter_review(
     ).optional()
 }
 
-fn read_approvals(db: &Connection, id: RunId) -> rusqlite::Result<Vec<ApprovalAudit>> {
+fn read_approvals(
+    db: &Connection,
+    id: RunId,
+    #[cfg(unix)] version: u32,
+    #[cfg(unix)] settings: Option<&crate::presence::Settings>,
+) -> rusqlite::Result<Vec<ApprovalAudit>> {
     let mut query = db.prepare(
         "SELECT attempt_id, revision, policy, recorded_at
          FROM approvals WHERE run_id = ?1 ORDER BY attempt_id",
@@ -841,6 +849,8 @@ fn read_approvals(db: &Connection, id: RunId) -> rusqlite::Result<Vec<ApprovalAu
     query
         .query_map([id.get()], |row| {
             Ok(ApprovalAudit {
+                #[cfg(unix)]
+                presence: crate::presence::Audit::read(db, version, id, row.get(0)?, settings)?,
                 attempt: row.get(0)?,
                 revision: row.get(1)?,
                 policy: row.get(2)?,
@@ -922,10 +932,27 @@ impl Store {
     }
 
     /// Export a consistent snapshot of structured audit data for a run.
+    /// This wrapper applies no presence requirement. The command line uses
+    /// `audit_with_presence` with the operator settings.
     ///
     /// # Errors
     /// Returns an error if the run or its audit metadata cannot be read.
     pub fn audit(&self, id: RunId) -> Result<RunAudit, StoreError> {
+        self.audit_with_presence(
+            id,
+            #[cfg(unix)]
+            None,
+        )
+    }
+
+    /// Verify approval evidence against the current operator enrolment.
+    /// # Errors
+    /// Returns an error if the audit snapshot cannot be read.
+    pub fn audit_with_presence(
+        &self,
+        id: RunId,
+        #[cfg(unix)] settings: Option<&crate::presence::Settings>,
+    ) -> Result<RunAudit, StoreError> {
         let db = self.connection.unchecked_transaction()?;
         let version = schema_version(&db)?;
         let mut report = RunAudit {
@@ -1004,7 +1031,14 @@ impl Store {
                     })?
                     .collect::<rusqlite::Result<_>>()?;
             }
-            report.approvals = read_approvals(&db, id)?;
+            report.approvals = read_approvals(
+                &db,
+                id,
+                #[cfg(unix)]
+                version,
+                #[cfg(unix)]
+                settings,
+            )?;
         }
         report.read_coordination(&db, version)?;
         #[cfg(unix)]

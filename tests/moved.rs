@@ -9,6 +9,9 @@ use std::{
     process::Command,
 };
 
+#[path = "moved/presence.rs"]
+mod presence;
+
 #[test]
 fn independent_reviews_cover_successive_fast_forwards() -> Result<()> {
     let f = Fixture::pair("alpha", "beta")?;
@@ -508,6 +511,12 @@ impl Fixture {
         Self::new("push", Some(json!({"merge":true})), &[one, two])
     }
     fn new(mode: &str, option: Option<Value>, edits: &[&str]) -> Result<Self> {
+        let mut fixture = Self::prepare(mode, option, edits)?;
+        fixture.review(edits)?;
+        Ok(fixture)
+    }
+
+    fn prepare(mode: &str, option: Option<Value>, edits: &[&str]) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let path = root.path();
         let source = path.join("source");
@@ -557,15 +566,11 @@ impl Fixture {
             policy["explanation"] = json!({});
         }
         fs::write(path.join("policy.json"), serde_json::to_vec(&policy)?)?;
-        let mut fixture = Self {
+        Ok(Self {
             root,
             base,
             approved: Vec::new(),
-        };
-        fixture.review(edits)?;
-        fs::write(fixture.path("checks"), "")?;
-        fs::write(fixture.path("git.trace"), "")?;
-        Ok(fixture)
+        })
     }
 
     fn review(&mut self, edits: &[&str]) -> Result<()> {
@@ -605,6 +610,8 @@ impl Fixture {
             ])?;
             self.approved.push(sha.to_owned());
         }
+        fs::write(self.path("checks"), "")?;
+        fs::write(self.path("git.trace"), "")?;
         Ok(())
     }
     fn runner(&self) -> anyhow::Result<Command> {
