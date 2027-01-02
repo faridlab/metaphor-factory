@@ -395,9 +395,9 @@ fn proof(evidence: &Value) -> Option<Revision> {
         .then_some(record.revision)
 }
 
-pub(super) fn verify_saved(row: &mut Value) {
+pub(super) fn verify_saved(row: &mut Value) -> bool {
     if row["status"] == "did not run" {
-        return;
+        return true;
     }
     let intact = row["gates"].as_array().is_some_and(|gates| {
         !gates.is_empty()
@@ -421,6 +421,7 @@ pub(super) fn verify_saved(row: &mut Value) {
         row["status"] = json!("red");
         row["decisions"] = json!(["Missing or changed gate receipt. Inspect the saved batch."]);
     }
+    intact
 }
 
 struct Suite<'a> {

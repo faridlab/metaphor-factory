@@ -4,6 +4,7 @@ pub(crate) mod containment;
 mod guard;
 pub(crate) mod stage;
 mod start;
+pub(crate) use start::can_start;
 #[cfg(test)]
 pub(crate) mod tests;
 

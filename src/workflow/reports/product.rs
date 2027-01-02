@@ -163,7 +163,7 @@ fn round(
         remaining,
     );
     let (response, _) =
-        session.ask::<Response>(author, "product-analyst", prompts::PRODUCT, &data)?;
+        session.ask::<Response>(author, super::PRODUCT_PAIR[0], prompts::PRODUCT, &data)?;
     match response {
         Response::Questions(questions) => {
             if remaining == 0
@@ -192,8 +192,12 @@ fn round(
             check_strings(&candidates, scanner)?;
             let comparison =
                 json!({"tasks":plan.tasks,"candidates":candidates,"omitted_matches":omitted});
-            let (review, _) =
-                session.ask::<Review>(critic, "domain-expert", prompts::COMPARE, &comparison)?;
+            let (review, _) = session.ask::<Review>(
+                critic,
+                super::PRODUCT_PAIR[1],
+                prompts::COMPARE,
+                &comparison,
+            )?;
             review.classify(&plan, &candidates, report)?;
             report["policies"] = json!(policies);
             report["document"] = json!(plan.document()?);

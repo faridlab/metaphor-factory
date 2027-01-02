@@ -14,6 +14,8 @@ use super::{Policy, ResourceLimits, Revision, Store, definition, digest, slots};
 use crate::{extensions, git, model_policy, notify, safety, store::LocalLease};
 
 mod checks;
+mod recorded;
+const MONDAY_OFFSET: u64 = 3;
 pub(crate) use checks::{rebuild, recheck};
 pub mod deploy;
 mod maintenance;
@@ -156,7 +158,8 @@ impl Settings {
             "weekly state must be outside Git without parent traversal"
         );
         let root = operator.state.join("weekly");
-        let week = (SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 86_400 + 3) / 7;
+        let week =
+            (SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 86_400 + MONDAY_OFFSET) / 7;
         let mut batch = Batch {
             operator,
             parent,
@@ -193,13 +196,7 @@ impl Batch<'_> {
         let mut counts = [0usize; 4];
         for (name, repo) in repositories {
             let row = if matches!(self.action, Action::Report) {
-                let mut row = report["repositories"][name].clone();
-                if row.is_null() || row["configuration"] != digest(&serde_json::to_vec(repo)?) {
-                    skipped("no saved report for this configuration")
-                } else {
-                    checks::verify_saved(&mut row);
-                    row
-                }
+                recorded::saved(&report, name, repo)?.0
             } else {
                 let mut row = self
                     .prepare(name, repo)

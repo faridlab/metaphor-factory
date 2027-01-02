@@ -2,6 +2,7 @@
 mod approval;
 mod database;
 mod reasons;
+mod recorded;
 mod rules;
 #[cfg(test)]
 mod scenario;

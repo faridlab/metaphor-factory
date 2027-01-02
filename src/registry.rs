@@ -27,7 +27,7 @@ pub struct Entry {
     model: Option<String>,
     roles: Vec<Role>,
     #[serde(default)]
-    pub(crate) limits: Limits,
+    pub limits: Limits,
     #[serde(skip_serializing_if = "Option::is_none")]
     cli: Option<Box<generic::Definition>>,
     #[serde(skip_serializing_if = "Option::is_none")]

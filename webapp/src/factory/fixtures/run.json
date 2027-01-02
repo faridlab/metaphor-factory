@@ -61,6 +61,7 @@
           {
             "label": "Read the findings first",
             "sentence": "Shows the findings and the replies. Changes nothing.",
+            "refused": false,
             "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings",
             "recommended": true,
             "reason": "The reviewers disagree and the finding is about money: read both sides before you decide."
@@ -68,6 +69,7 @@
           {
             "label": "Accept the risk: A refund can be larger than what was paid",
             "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+            "refused": false,
             "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
             "recommended": false,
             "reason": null
@@ -75,6 +77,7 @@
           {
             "label": "Reject as wrong: A refund can be larger than what was paid",
             "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+            "refused": false,
             "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
             "recommended": false,
             "reason": null
@@ -82,6 +85,7 @@
           {
             "label": "Accept the risk: No test for a refund in another currency",
             "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+            "refused": false,
             "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
             "recommended": false,
             "reason": null
@@ -89,6 +93,7 @@
           {
             "label": "Reject as wrong: No test for a refund in another currency",
             "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+            "refused": false,
             "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 7ae44cefe0979b049c58f4a7f2ef566f09539ec0bd18eb2402120f47657b2b0e --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
             "recommended": false,
             "reason": null
@@ -96,6 +101,7 @@
           {
             "label": "Approve",
             "sentence": "Not possible yet: 2 findings are open and the reviewers disagree. Decide each open finding first.",
+            "refused": true,
             "command": null,
             "recommended": false,
             "reason": null
@@ -103,6 +109,7 @@
           {
             "label": "Cancel the run",
             "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+            "refused": false,
             "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 41",
             "recommended": false,
             "reason": null
@@ -180,6 +187,7 @@
               {
                 "label": "Read both sides",
                 "sentence": "Shows the findings and the replies. The work is kept as it is and nothing is spent.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json console show 41 --findings",
                 "recommended": false,
                 "reason": null
@@ -187,6 +195,7 @@
               {
                 "label": "Cancel the run",
                 "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "refused": false,
                 "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run cancel 41",
                 "recommended": false,
                 "reason": null
@@ -194,6 +203,7 @@
               {
                 "label": "Leave it",
                 "sentence": "The work is kept as it is. Nothing more is spent while it waits for you.",
+                "refused": false,
                 "command": null,
                 "recommended": false,
                 "reason": null
@@ -231,6 +241,7 @@
             {
               "label": "Accept the risk: A refund can be larger than what was paid",
               "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+              "refused": false,
               "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding accept 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
               "recommended": false,
               "reason": null
@@ -238,6 +249,7 @@
             {
               "label": "Reject as wrong: A refund can be larger than what was paid",
               "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+              "refused": false,
               "command": "metaphor-factory --config ~/.metaphor-factory/factory.json run finding reject 41 eec3d5e64ea6aeb299260f8cf2f3084aa873e99185874e7f84e4e0ecd9e2ef18 --revision 7c1e2a9b8eaf681d4ade2c915029cd1386e5d710 --operator \"$OPERATOR\" --reason \"$REASON\"",
               "recommended": false,
               "reason": null

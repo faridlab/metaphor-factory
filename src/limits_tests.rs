@@ -654,3 +654,30 @@ fn daily_report_without_registry_keeps_old_query() -> anyhow::Result<()> {
     assert_eq!(daily(db, clock(db)?, None)?.attempts, 1);
     Ok(())
 }
+
+#[test]
+fn live_run_report_matches_admission_after_a_raise() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open_for_write(&dir.path().join("state"))?
+        .with_limits(serde_json::from_str(r#"{"run":{"attempts":1}}"#)?);
+    let db = &store.connection;
+    db.execute_batch("INSERT INTO runs VALUES(1,'demo',7,'registered');
+        INSERT INTO attempts(run_id,status,finished_at) VALUES(1,'failed',CURRENT_TIMESTAMP),(1,'failed',CURRENT_TIMESTAMP);
+        INSERT INTO limit_raises(run_id,scope,metric,previous,value,operator,reason)
+        VALUES(1,'run','attempts','1','2','owner','retry');")?;
+    let id = RunId::new(1)?;
+    let limits = store.effective_limits(id, None)?;
+    let now = clock(db)?;
+    let history = totals(db, id, "project", now, &limits, None, None)?;
+    let refusal = decide(&limits, &history, now, None).unwrap_err();
+    let view = live::rows(
+        db,
+        now,
+        &store.limits,
+        &crate::registry::Registry::default(),
+    )?;
+    assert_eq!(view[0]["used"].to_string(), refusal.used);
+    assert_eq!(view[0]["limit"].to_string(), refusal.limit);
+    assert_eq!(view[0]["reached"], true);
+    Ok(())
+}

@@ -58,7 +58,7 @@ impl Context<'_> {
                     &format!("{args} --reject"),
                 ));
             }
-            Err(reason) => result.options.push(Choice::explain("Approve", reason)),
+            Err(reason) => result.options.push(Choice::refused("Approve", reason)),
             Ok(None) => result.note("The plan cannot be verified."),
         }
         result
@@ -193,6 +193,6 @@ impl Context<'_> {
                     |error| crate::console::pages::refusal(&error),
                 ),
         };
-        result.options.push(Choice::explain("Approve", refusal));
+        result.options.push(Choice::refused("Approve", refusal));
     }
 }

@@ -144,11 +144,20 @@ fn questions(root: &Path, db: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn refused_approval(decision: &Value) {
+    let options = decision["options"].as_array().unwrap();
+    let approve = options.iter().find(|o| o["label"] == "Approve").unwrap();
+    assert_eq!(approve["refused"], true);
+    assert!(approve["command"].is_null());
+    assert!(approve["sentence"].is_string());
+}
+
 fn check_options(row: &Value) -> Vec<&str> {
     let options = row["options"].as_array().unwrap();
     assert!(!options.is_empty() || row["options_note"].is_string());
     assert!(options.iter().filter(|o| o["recommended"] == true).count() <= 1);
     for option in options {
+        assert!(option["refused"].is_boolean());
         assert_eq!(option["recommended"], option["reason"].is_string());
         if option["recommended"] == true {
             assert!(option["command"].is_string());
@@ -376,6 +385,9 @@ fn commands_follow_leases_and_current_evidence() -> Result<()> {
         UPDATE run_stops SET code='secret' WHERE run_id=5;
         UPDATE local_reports SET document=json_set(document,'$.hash','changed') WHERE run_id=14;",
     )?;
+    refused_approval(&detail("1")?["run"]["decision"]);
+    db.execute_batch("UPDATE technical_plans SET document='[]' WHERE run_id=9")?;
+    refused_approval(&detail("9")?["run"]["decision"]);
     assert!(!detail("1")?.to_string().contains("console approve"));
     assert!(!detail("14")?.to_string().contains("report approve"));
     let secret = detail("5")?;

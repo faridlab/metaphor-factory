@@ -25,6 +25,8 @@ Run `console follow <run> --after <id>` with the last displayed event ID to resu
 
 Run `console usage` to total the fields providers reported across attempts, including failures and cancellations. The groups cover runs, tracker and issue numbers, projects, providers and UTC weeks starting on Monday. Match the project ID to the one in `run audit`. It hashes the source root, so moving the repository changes the ID. A total can be partial when providers omit fields. Each field stays null until a provider supplies it. Claude Code’s USD cost is an estimate. Factory does not infer quota.
 
+Beside `cost`, `run audit` and each `console usage` group show `without_cost`, the number of started calls with no known cost. This includes calls that reported tokens only and calls that reported no usage. Calls marked `not_started` are excluded. `cost_complete` is true when `without_cost` is zero, including for a run with no calls.
+
 `input_tokens` counts all input, including cache reads and writes once. Factory uses the Codex input total directly. For Claude Code it adds the final result’s input, cache read and cache creation counts. If any of those three counts is missing, the attempt’s input total is null. `cached_input_tokens` shows the cache reads separately. Reasoning tokens are part of output. Factory ignores interim thinking estimates and per-model breakdowns. Rate-limit events carry no token or price information.
 
 ## Provider limits

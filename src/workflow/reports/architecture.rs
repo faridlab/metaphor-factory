@@ -120,15 +120,27 @@ pub(super) fn review(
         .set_status(session.run, RunStatus::Reviewing)?;
     let mut context = json!({"task":task,"files":files});
     let mut refused = Vec::new();
-    let (mut proposal, _): (Proposal, _) =
-        session.ask(author, "lead-architect", prompts::ARCHITECTURE, &context)?;
+    let (mut proposal, _): (Proposal, _) = session.ask(
+        author,
+        super::ARCHITECTURE_PAIR[0],
+        prompts::ARCHITECTURE,
+        &context,
+    )?;
     proposal.validate(files, "proposal", &mut refused)?;
     context["proposal"] = json!(proposal);
-    let (critique, _) =
-        session.ask::<Critique>(critic, "architecture-critic", prompts::CRITIQUE, &context)?;
+    let (critique, _) = session.ask::<Critique>(
+        critic,
+        super::ARCHITECTURE_PAIR[1],
+        prompts::CRITIQUE,
+        &context,
+    )?;
     context["critique"] = json!(critique);
-    let (mut final_report, _): (Proposal, _) =
-        session.ask(author, "lead-architect", prompts::ARCHITECTURE, &context)?;
+    let (mut final_report, _): (Proposal, _) = session.ask(
+        author,
+        super::ARCHITECTURE_PAIR[0],
+        prompts::ARCHITECTURE,
+        &context,
+    )?;
     final_report.validate(files, "report", &mut refused)?;
     let draft = final_report.draft(template, task, &critique, session.revision.as_str());
     let mut report = json!(final_report);

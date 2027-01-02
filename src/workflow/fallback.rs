@@ -158,7 +158,18 @@ impl Policy {
             .is_some_and(|p| p.fallback.is_some())
     }
 
-    pub(super) fn substitute_plan(&self) -> Option<serde_json::Value> {
+    #[must_use]
+    pub fn substitute_model(&self, role: Role, id: &str) -> Option<&str> {
+        self.choices
+            .as_ref()?
+            .list(role)
+            .iter()
+            .find(|choice| choice.id() == id)
+            .map(|choice| choice.model.model.as_str())
+    }
+
+    #[must_use]
+    pub fn substitute_plan(&self) -> Option<serde_json::Value> {
         use serde_json::json;
 
         let lists = self.document.providers.as_ref()?.fallback.as_ref()?;

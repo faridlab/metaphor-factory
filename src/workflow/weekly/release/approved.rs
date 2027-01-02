@@ -103,6 +103,16 @@ impl Settings {
     }
 }
 
+pub(super) fn record(folder: &Path) -> Result<(Value, String)> {
+    let file = folder.join("record.json");
+    ensure!(
+        super::extensions::operator_file(&file),
+        "unsafe release record"
+    );
+    let bytes = fs::read(file)?;
+    Ok((serde_json::from_slice(&bytes)?, super::digest(&bytes)))
+}
+
 pub(crate) fn evidence(root: &Path, expected: &str) -> Result<(Value, Value)> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -115,12 +125,8 @@ pub(crate) fn evidence(root: &Path, expected: &str) -> Result<(Value, Value)> {
         }
         let approval = read(&path)?;
         if approval["digest"] == expected {
-            let file = entry.path().join("record.json");
-            let record = read(&file)?;
-            ensure!(
-                super::digest(&fs::read(file)?) == expected,
-                "release digest differs"
-            );
+            let (record, id) = record(&entry.path())?;
+            ensure!(id == expected, "release digest differs");
             return Ok((record, approval));
         }
     }

@@ -122,8 +122,12 @@ pub(super) fn audit(
         .store
         .set_status(session.run, RunStatus::Reviewing)?;
     let mut data = json!({"task":input.task,"files":files,"checks":checks});
-    let (audit, _) =
-        session.ask::<Audit>(author, "security-engineer", crate::prompts::SECURITY, &data)?;
+    let (audit, _) = session.ask::<Audit>(
+        author,
+        super::SECURITY_PAIR[0],
+        crate::prompts::SECURITY,
+        &data,
+    )?;
     if audit.findings.len() > 64 {
         return Err(InvalidReport);
     }
@@ -156,8 +160,12 @@ pub(super) fn audit(
     }
     if !high.is_empty() {
         data["findings"] = json!(rows);
-        let (challenge, _) =
-            session.ask::<Challenge>(critic, "finding-critic", crate::prompts::VERDICTS, &data)?;
+        let (challenge, _) = session.ask::<Challenge>(
+            critic,
+            super::SECURITY_PAIR[1],
+            crate::prompts::VERDICTS,
+            &data,
+        )?;
         for verdict in challenge.verdicts {
             if !high.remove(&verdict.id) {
                 return Err(InvalidReport);
@@ -254,7 +262,7 @@ impl Store {
         fields.remove("receipts");
         let result = session.ask::<Verification>(
             reviewer,
-            "finding-critic",
+            super::SECURITY_PAIR[1],
             crate::prompts::RECHECK,
             &json!({"finding":context,"files":files}),
         );

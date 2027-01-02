@@ -1,6 +1,6 @@
 //! Reconcile current owner decisions with a durable, one-way outbox.
 mod channel;
-mod facts;
+pub(crate) mod facts;
 
 use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};

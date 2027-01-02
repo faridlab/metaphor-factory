@@ -12,7 +12,7 @@ use crate::store::{Store, StoreError};
 // Add agent questions here when there is a durable question and resolution.
 // The queue's manual "question" hold has no agent question attached to it.
 #[derive(Clone, Copy)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Report,
     Approval,
     Plan,
@@ -67,7 +67,7 @@ impl Kind {
         )
     }
 
-    fn sentence(self) -> &'static str {
+    pub(crate) fn sentence(self) -> &'static str {
         match self {
             Self::Report => "Local report ready.",
             Self::Approval => "Approval needed.",
@@ -374,16 +374,18 @@ fn add_run(
     Ok(())
 }
 
-fn watch(db: &Connection, facts: &mut Facts, now: i64) -> rusqlite::Result<()> {
+pub(crate) fn heartbeat(db: &Connection, now: i64) -> rusqlite::Result<Option<(i64, bool)>> {
     use rusqlite::OptionalExtension;
-    let Some((beat, stopped)) = db
-        .query_row(
-            "SELECT beat,?1>beat+stale_after FROM watcher WHERE off_at IS NULL",
-            [now],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
-        )
-        .optional()?
-    else {
+    db.query_row(
+        "SELECT beat,?1>beat+stale_after FROM watcher WHERE off_at IS NULL",
+        [now],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+fn watch(db: &Connection, facts: &mut Facts, now: i64) -> rusqlite::Result<()> {
+    let Some((beat, stopped)) = heartbeat(db, now)? else {
         return Ok(());
     };
     let mut production = false;

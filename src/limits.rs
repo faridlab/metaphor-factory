@@ -1,5 +1,6 @@
 //! Operator budgets over the existing attempt history.
 mod holds;
+pub(crate) mod live;
 mod workspace;
 pub use workspace::{WorkspaceBudget, WorkspaceLimits, WorkspaceUsage};
 pub mod wait;
@@ -46,11 +47,11 @@ impl fmt::Display for Scope {
 pub struct Budget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sessions: Option<u64>,
-    pub(crate) attempts: Option<u64>,
+    pub attempts: Option<u64>,
     pub(crate) wall_seconds: Option<u64>,
     pub(crate) tokens: Option<u128>,
     #[serde(default, deserialize_with = "price")]
-    pub(crate) cost_usd: Option<f64>,
+    pub cost_usd: Option<f64>,
 }
 
 fn price<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
@@ -250,6 +251,14 @@ fn reservation(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Reservation>>
         .transpose()
 }
 
+const CALL_COLUMNS: &str = "unixepoch(a.started_at), unixepoch(a.finished_at),
+                u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds,
+                a.status='cancelled' AND EXISTS(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.name='owner_stopped'),
+                CASE WHEN a.status='running' THEN (
+                    SELECT d.summary FROM attempt_events e JOIN event_details d ON d.event_id=e.id
+                    WHERE e.attempt_id=a.id AND e.name='review_reservation'
+                ) END";
+
 fn totals(
     db: &Connection,
     id: RunId,
@@ -276,13 +285,7 @@ fn totals(
     };
     let mut query = db.prepare(&format!(
         "SELECT a.run_id = current_run.id, r.tracker = current_run.tracker AND r.issue = current_run.issue,
-                u.project IS ?2, unixepoch(a.started_at), unixepoch(a.finished_at),
-                u.input_tokens, u.output_tokens, u.cost_usd, t.timeout_seconds,
-                a.status='cancelled' AND EXISTS(SELECT 1 FROM attempt_events e WHERE e.attempt_id=a.id AND e.name='owner_stopped'),
-                CASE WHEN a.status='running' THEN (
-                    SELECT d.summary FROM attempt_events e JOIN event_details d ON d.event_id=e.id
-                    WHERE e.attempt_id=a.id AND e.name='review_reservation'
-                ) END{membership}
+                u.project IS ?2, {CALL_COLUMNS}{membership}
          FROM attempts a JOIN runs r ON r.id=a.run_id JOIN runs current_run ON current_run.id=?1
          LEFT JOIN attempt_usage u ON u.attempt_id=a.id
          LEFT JOIN attempt_timeouts t ON t.attempt_id=a.id
@@ -314,61 +317,77 @@ fn accumulate(
     midnight: i64,
 ) -> rusqlite::Result<BTreeMap<Scope, Total>> {
     while let Some(row) = rows.next()? {
-        let start: i64 = row.get(3)?;
-        let end: Option<i64> = row.get(4)?;
-        let input: Option<i64> = row.get(5)?;
-        let output: Option<i64> = row.get(6)?;
-        let cost: Option<f64> = row.get(7)?;
-        let reserved = reservation(row)?;
-        // Older attempts lack an exact timeout. Both workflow and compatibility
-        // policies allowed at most one hour. Bound the original interval before
-        // clipping it to the local day, even if recovery happened much later.
-        let timeout = row.get::<_, Option<i64>>(8)?.unwrap_or(3600);
-        let deadline = start.saturating_add(timeout);
-        for (scope, total) in &mut totals {
-            let from = match scope {
-                Scope::Run if !row.get::<_, bool>(0)? => continue,
-                Scope::Issue if !row.get::<_, bool>(1)? => continue,
-                Scope::Project if !row.get::<_, bool>(2)? => continue,
-                Scope::Workspace | Scope::WorkspaceDay if !row.get::<_, bool>(11)? => continue,
-                Scope::Day | Scope::WorkspaceDay => start.max(midnight),
-                _ => start,
+        for (&scope, total) in &mut totals {
+            let include = match scope {
+                Scope::Run => row.get(0)?,
+                Scope::Issue => row.get(1)?,
+                Scope::Project => row.get(2)?,
+                Scope::Day => true,
+                Scope::Workspace | Scope::WorkspaceDay => row.get(11)?,
             };
-            if let Some(end) = end {
-                total.seconds = total
-                    .seconds
-                    .saturating_add(end.min(deadline).max(from).abs_diff(from));
-            } else {
-                total.sessions += 1;
-                total.running.push((from, deadline));
-            }
-            // Attribute indivisible reports and reservations to the day of dispatch.
-            if start < from {
-                continue;
-            }
-            if !row.get::<_, bool>(9)? {
-                total.attempts += 1;
-            }
-            // Distinguish a partial sum from a period with no reports at all.
-            total.calls += 1;
-            total.priced += u64::from(cost.is_some() || reserved.is_some());
-            total.metered += u64::from(input.is_some() || output.is_some() || reserved.is_some());
-            if let Some(value) = reserved {
-                total.tokens += u128::from(value.tokens);
-                total.cost += value.cost_usd;
-                continue;
-            }
-            total.missing_tokens |= input.is_none() || output.is_none();
-            total.missing_cost |= cost.is_none();
-            for count in [input, output].into_iter().flatten() {
-                total.tokens += u128::from(count.unsigned_abs());
-            }
-            if let Some(amount) = cost {
-                total.cost += amount;
+            if include {
+                count_call(row, total, scope, midnight)?;
             }
         }
     }
     Ok(totals)
+}
+
+fn count_call(
+    row: &rusqlite::Row<'_>,
+    total: &mut Total,
+    scope: Scope,
+    midnight: i64,
+) -> rusqlite::Result<()> {
+    let start: i64 = row.get(3)?;
+    let end: Option<i64> = row.get(4)?;
+    let input: Option<i64> = row.get(5)?;
+    let output: Option<i64> = row.get(6)?;
+    let cost: Option<f64> = row.get(7)?;
+    let reserved = reservation(row)?;
+    // Older attempts lack an exact timeout. Both workflow and compatibility
+    // policies allowed at most one hour. Bound the original interval before
+    // clipping it to the local day, even if recovery happened much later.
+    let timeout = row.get::<_, Option<i64>>(8)?.unwrap_or(3600);
+    let deadline = start.saturating_add(timeout);
+    let from = if matches!(scope, Scope::Day | Scope::WorkspaceDay) {
+        start.max(midnight)
+    } else {
+        start
+    };
+    if let Some(end) = end {
+        total.seconds = total
+            .seconds
+            .saturating_add(end.min(deadline).max(from).abs_diff(from));
+    } else {
+        total.sessions += 1;
+        total.running.push((from, deadline));
+    }
+    // Attribute indivisible reports and reservations to the day of dispatch.
+    if start < from {
+        return Ok(());
+    }
+    if !row.get::<_, bool>(9)? {
+        total.attempts += 1;
+    }
+    // Distinguish a partial sum from a period with no reports at all.
+    total.calls += 1;
+    total.priced += u64::from(cost.is_some() || reserved.is_some());
+    total.metered += u64::from(input.is_some() || output.is_some() || reserved.is_some());
+    if let Some(value) = reserved {
+        total.tokens += u128::from(value.tokens);
+        total.cost += value.cost_usd;
+        return Ok(());
+    }
+    total.missing_tokens |= input.is_none() || output.is_none();
+    total.missing_cost |= cost.is_none();
+    for count in [input, output].into_iter().flatten() {
+        total.tokens += u128::from(count.unsigned_abs());
+    }
+    if let Some(amount) = cost {
+        total.cost += amount;
+    }
+    Ok(())
 }
 
 pub(crate) fn daily(db: &Connection, now: i64, provider: Option<&str>) -> rusqlite::Result<Total> {
@@ -712,7 +731,8 @@ pub struct Raise {
 }
 
 impl Budget {
-    fn configured(&self) -> bool {
+    #[must_use]
+    pub fn configured(&self) -> bool {
         self.sessions.is_some()
             || self.attempts.is_some()
             || self.wall_seconds.is_some()
@@ -742,6 +762,21 @@ impl Budget {
             }
             _ => None,
         }
+    }
+}
+
+fn apply_raise(
+    limits: &mut Limits,
+    workspace: Option<&str>,
+    scope: &str,
+    metric: &str,
+    value: &str,
+) {
+    if let Some((_, budget)) = limits
+        .iter_mut()
+        .find(|(key, _)| key.label(workspace) == scope)
+    {
+        budget.raise(metric, value);
     }
 }
 
@@ -797,12 +832,13 @@ impl Store {
             return Ok(limits);
         }
         for raise in self.raises(id)? {
-            if let Some((_, budget)) = limits
-                .iter_mut()
-                .find(|(scope, _)| scope.label(workspace) == raise.scope)
-            {
-                budget.raise(&raise.metric, &raise.value);
-            }
+            apply_raise(
+                &mut limits,
+                workspace,
+                &raise.scope,
+                &raise.metric,
+                &raise.value,
+            );
         }
         Ok(limits)
     }

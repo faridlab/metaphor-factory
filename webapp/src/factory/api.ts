@@ -30,6 +30,8 @@ export interface Option {
   label: string;
   sentence: string;
   command: string | null;
+  /** True only when the engine refuses this action now. The sentence gives the reason. */
+  refused: boolean;
   recommended?: boolean;
   reason?: string | null;
 }

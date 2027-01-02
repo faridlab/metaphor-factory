@@ -39,14 +39,14 @@ struct Summary {
 }
 
 impl Summary {
-    fn new(floor: &floor::Floor, failed: usize) -> Self {
+    fn new(floor: &floor::Floor, failed: usize, services: usize) -> Self {
         let moving = floor.moving.len();
-        let waiting_on_you = floor.decisions.len();
+        let waiting_on_you = floor.decisions.len() + services;
         let queued = floor.queued.len();
         let held = floor.held.len();
         let sentence = format!(
             "{} · Failed in the last 24 hours: {failed}",
-            floor.sentence()
+            floor.with_services(services)
         );
         Self {
             sentence,
@@ -322,7 +322,11 @@ pub(super) fn overview(
         .collect::<anyhow::Result<_>>()?;
     let failed = status::failed(config, store, path, clock)?;
     Ok(Overview {
-        summary: Summary::new(&floor, failed.total),
+        summary: Summary::new(
+            &floor,
+            failed.total,
+            super::production::waiting(config, path, store, clock)?.len(),
+        ),
         failed,
         providers: status::providers(config, store, clock)?,
         overlaps: overlaps(&floor.overlaps),
