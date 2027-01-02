@@ -13,6 +13,7 @@ metaphor-factory console data team
 metaphor-factory console data releases
 metaphor-factory console data production
 metaphor-factory console data workspaces
+metaphor-factory console data tools
 ```
 
 Use the global `--config FILE` option to select a configuration. The command writes one JSON object to standard output.
@@ -31,6 +32,7 @@ the embedded app. Its data addresses are relative to the same dashboard.
 | `api/v1/releases` | Prepared and past releases, deployments and weekly checks |
 | `api/v1/production` | Watcher, services and recent incidents |
 | `api/v1/workspaces` | Registered workspaces and spaces with their counts and today's reported spend |
+| `api/v1/tools` | Recorded sign-ins and pauses, role tools, trackers and tool servers |
 | `api/v1/team` | Recent policies, roles, permissions and approval rules |
 | `api/v1/now` | Moving, waiting, queued and held runs, shared work and today's reported spend |
 | `api/v1/work` | Projects and six stages of work |
@@ -249,6 +251,25 @@ sign-in folder is never included.
 - `paused` lists providers that the live view reports as paused or waiting for a check.
 - `reaches` is null. Factory does not work out which changes reach another space.
 - `add` and `change` are terminal commands. Set their shell variables before running them.
+
+## Tools and access
+
+The answer carries only what the records and the configuration state. It never includes a sign-in folder,
+an account name, email or identifier, or any key or token. With no recorded sign-in, role tools,
+tracker or tool server, the address answers 404 `not_found` and the page says it is not available.
+
+- `sign_ins` has one row for each provider and each space whose own, borrowed or machine sign-in was
+  recorded. A space left at the default has no row. `source` says where the sign-in comes from and
+  `paused` when the provider asked to wait. Who gave it, when it ends, its uses and what it may do are
+  not recorded, so those fields are null or empty.
+- `role_tools` follows the roles of `api/v1/team`, one entry for each role and policy. Whether a tool
+  asks first is not recorded.
+- `connections` lists the trackers recorded for spaces. Factory does not contact them, so `connected`
+  and `open_items` are null.
+- `tool_servers` lists the servers registered in the configuration. `state` is null because each run
+  decides whether it gets one. `writes` is zero: Factory refuses a tool that is not marked as reading.
+- `role_access` is empty. `looks`, `access_mode`, `held` and `requests` are null: Factory does not
+  record them yet.
 
 ## Decisions and the live view
 

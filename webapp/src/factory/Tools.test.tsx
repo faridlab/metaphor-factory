@@ -176,6 +176,62 @@ describe("Tools and access", () => {
     expect(screen.getByText("Nothing waits for review")).toBeTruthy();
   });
 
+  it("draws what is not recorded as one calm sentence", async () => {
+    const bare = structuredClone(fixture);
+    const signIn = {
+      ...bare.data.sign_ins.items[0],
+      given_by: null,
+      given_at: null,
+      ends_at: null,
+      uses: null,
+      on_end: null,
+      may: [],
+      used_by: null,
+      recent: none,
+      options: [],
+      paused: { sentence: "The provider asked for a short pause.", until: null },
+    };
+    Object.assign(bare.data, {
+      looks: null,
+      sign_ins: { items: [signIn], total: 1 },
+      role_access: none,
+      access_mode: null,
+      connections: none,
+      tool_servers: none,
+      held: null,
+      requests: null,
+    });
+    open(bare);
+    const recorded = "The Factory does not record this yet.";
+    await read();
+    expect(region("Needs a look").getByText(recorded)).toBeTruthy();
+    expect(region("Sign-in: Git host").getByText(recorded)).toBeTruthy();
+    expect(region("Sign-in: Git host").queryByText(/When it ends/)).toBeNull();
+    expect(region("Sign-in: Git host").getByText(/asked for a short pause/)).toBeTruthy();
+    expect(region("Who it is used for, by role").getByText(recorded)).toBeTruthy();
+    expect(screen.queryByText(/Each one ends by itself/)).toBeNull();
+    await section(/^Access mode/);
+    expect(region("How much a build may do without asking").getByText(recorded)).toBeTruthy();
+    await section(/^Tools/);
+    expect(region("Connections").getAllByText(recorded)).toHaveLength(2);
+    await section(/^Held/);
+    expect(region("Held back").getByText(recorded)).toBeTruthy();
+    await section(/^Access requests/);
+    expect(region("Waiting requests").getByText(recorded)).toBeTruthy();
+  });
+
+  it("counts no connection as connected when none is checked", async () => {
+    const unchecked = structuredClone(fixture);
+    for (const one of unchecked.data.connections.items) {
+      Object.assign(one, { connected: null, open_items: null });
+    }
+    open(unchecked, "/app/tools?section=tools");
+    await read();
+    expect(
+      region("Connections").getByText("2 trackers and code hosts · 4 tool servers recorded"),
+    ).toBeTruthy();
+  });
+
   it("agrees with Needs you about the sign-in that ends", () => {
     const item = decisions.data.groups.blocking.items.find((one) => one.kind === "access_ending");
     const signIn = fixture.data.sign_ins.items.find((one) => one.id === "git_host");

@@ -25,6 +25,7 @@ mod steps;
 mod stuck;
 mod team;
 pub(super) mod text;
+mod tools;
 mod work;
 mod workspaces;
 
@@ -38,6 +39,7 @@ pub(super) enum Question {
     Work(Option<String>, Option<Only>),
     Run(RunId),
     Workspaces,
+    Tools,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum, Serialize)]
@@ -66,6 +68,7 @@ pub(crate) enum Query {
         id: RunId,
     },
     Workspaces,
+    Tools,
 }
 
 pub(super) fn terminal(
@@ -84,6 +87,7 @@ pub(super) fn terminal(
         Query::Work { project, only } => Question::Work(project, only),
         Query::Run { id } => Question::Run(id),
         Query::Workspaces => Question::Workspaces,
+        Query::Tools => Question::Tools,
     };
     match config
         .ok_or(Problem::UNAVAILABLE)
@@ -97,7 +101,8 @@ pub(super) fn terminal(
     }
 }
 
-#[derive(Clone, Copy, Serialize, Debug)]
+#[derive(Clone, Copy, Serialize, Debug, thiserror::Error)]
+#[error("{message}")]
 pub(super) struct Problem {
     pub code: &'static str,
     pub message: &'static str,
@@ -122,6 +127,9 @@ impl Problem {
         json!({"version":1,"error":self})
     }
     pub fn from_error(error: &anyhow::Error) -> Self {
+        if let Some(problem) = error.downcast_ref::<Self>() {
+            return *problem;
+        }
         match error.downcast_ref::<StoreError>() {
             Some(StoreError::NotFound(_)) => Self::NOT_FOUND,
             Some(StoreError::Version(1..)) => Self::NEWER,
@@ -183,6 +191,10 @@ fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<
         Question::Workspaces => {
             serde_json::to_value(workspaces::overview(config, path, store, &clock)?)?
         }
+        // With nothing recorded the page is answered as one that is not sent.
+        Question::Tools => serde_json::to_value(
+            tools::read(config, path, store, &clock)?.ok_or(Problem::NOT_FOUND)?,
+        )?,
     };
     envelope(&clock, &data)
 }

@@ -80,11 +80,11 @@ pub(super) struct Provider {
     pub(super) retry_at: Option<String>,
 }
 
-pub(super) fn providers(
+/// The accounts that are paused now, with why and until when.
+pub(super) fn pauses(
     config: &Config,
     store: Option<&Store>,
-    clock: &Clock,
-) -> anyhow::Result<Vec<Provider>> {
+) -> anyhow::Result<Vec<(String, Words, i64)>> {
     let waits = store
         .map(|db| db.provider_waits(config.limit_checks))
         .transpose()?
@@ -93,6 +93,33 @@ pub(super) fn providers(
         .map(Store::paused_accounts)
         .transpose()?
         .unwrap_or_default();
+    Ok(paused
+        .into_iter()
+        .map(|(key, until, check)| {
+            if check {
+                let next = waits
+                    .iter()
+                    .find(|wait| wait["provider"] == key.as_str())
+                    .and_then(|wait| wait["next_check"].as_i64());
+                let state = Words::new(
+                    "rate_limited",
+                    "The provider must pass a check before work continues.",
+                );
+                (key, state, next.map_or(until, |time| time.max(until)))
+            } else {
+                let state = Words::new("paused", "The provider asked for a short pause.");
+                (key, state, until)
+            }
+        })
+        .collect())
+}
+
+pub(super) fn providers(
+    config: &Config,
+    store: Option<&Store>,
+    clock: &Clock,
+) -> anyhow::Result<Vec<Provider>> {
+    let paused = pauses(config, store)?;
     let configured: BTreeSet<_> = config
         .providers
         .entries()
@@ -109,28 +136,10 @@ pub(super) fn providers(
             });
         }
         // A separate sign-in adds an identifier after the provider. Never show it.
-        for (key, until, check) in paused
+        for (key, state, retry) in paused
             .iter()
             .filter(|(key, ..)| key.split('@').next() == Some(provider))
         {
-            let (state, retry) = if *check {
-                let next = waits
-                    .iter()
-                    .find(|wait| wait["provider"] == key.as_str())
-                    .and_then(|wait| wait["next_check"].as_i64());
-                (
-                    Words::new(
-                        "rate_limited",
-                        "The provider must pass a check before work continues.",
-                    ),
-                    next.map_or(*until, |time| time.max(*until)),
-                )
-            } else {
-                (
-                    Words::new("paused", "The provider asked for a short pause."),
-                    *until,
-                )
-            };
             rows.push(Provider {
                 name: if key == provider {
                     super::name(provider)
@@ -146,8 +155,8 @@ pub(super) fn providers(
                     };
                     format!("{} ({spaces})", super::name(provider))
                 },
-                state,
-                retry_at: clock.unix(retry),
+                state: *state,
+                retry_at: clock.unix(*retry),
             });
         }
     }

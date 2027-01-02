@@ -41,6 +41,17 @@ type Section = (typeof SECTIONS)[number];
 
 const DAY = 86_400_000;
 
+const NOT_RECORDED = "The Factory does not record this yet.";
+
+const Unrecorded = () => <p className={s.quiet}>{NOT_RECORDED}</p>;
+
+/** In place of a whole section the program records nothing for. */
+const Missing = ({ title }: { title: string }) => (
+  <Card title={title} aria-label={title}>
+    <Unrecorded />
+  </Card>
+);
+
 function More({ list }: { list: List<unknown> }) {
   const rest = list.total - list.items.length;
   return rest > 0 ? <p className={s.quiet}>and {rest} more</p> : null;
@@ -95,7 +106,8 @@ function RunRef({
 const finder = (by: Finder) =>
   [by.name ?? `name ${NOT_KNOWN}`, by.role ? by.role : null].filter(Boolean).join(", ");
 
-function NeedsALook({ looks }: { looks: List<Look> }) {
+function NeedsALook({ looks }: { looks: List<Look> | null }) {
+  if (looks === null) return <Missing title="Needs a look" />;
   return (
     <Card
       title="Needs a look"
@@ -163,7 +175,9 @@ function SignInList({
   return (
     <Card
       title="Access the Factory uses"
-      description="Each one ends by itself. A sign-in is given at the service, not on this page."
+      description={`${
+        signIns.items.some((one) => one.ends_at) ? "Each one ends by itself. " : ""
+      }A sign-in is given at the service, not on this page.`}
       aria-label="Access the Factory uses"
     >
       {signIns.total === 0 ? <EmptyState compact title="No sign-in is recorded" /> : null}
@@ -180,6 +194,7 @@ function SignInList({
               >
                 <span className={s.grow}>
                   <span className={s.name}>{signIn.service}</span>
+                  {signIn.paused ? <span className={s.warn}>Paused</span> : null}
                   <span className={s.small}>
                     {scopeOf(signIn)} ·{" "}
                     {last
@@ -216,10 +231,17 @@ function SignInDetail({ signIn, readAt }: { signIn: SignIn; readAt: string }) {
       actions={<StatusPill status={left.text} tone={left.soon ? "warn" : "neutral"} />}
       aria-label={`Sign-in: ${signIn.service}`}
     >
+      <p className={s.small}>{signIn.source.sentence}</p>
+      {signIn.paused ? (
+        <p className={s.warn}>
+          {signIn.paused.sentence} Until {timeText(signIn.paused.until)}.
+        </p>
+      ) : null}
       <p className={s.small}>Ends: {timeText(signIn.ends_at)}</p>
       <div className={s.split}>
         <div>
           <h3 className={s.over}>It may</h3>
+          {signIn.may.length === 0 ? <Unrecorded /> : null}
           <ul className={s.plain}>
             {signIn.may.map((one) => (
               <li key={one.action} className={one.allowed ? s.yes : s.no}>
@@ -266,7 +288,9 @@ function SignInDetail({ signIn, readAt }: { signIn: SignIn; readAt: string }) {
         </ul>
       )}
       <More list={signIn.recent} />
-      {signIn.options.length ? null : <p className={s.note}>When it ends: {signIn.on_end}</p>}
+      {signIn.options.length || signIn.on_end === null ? null : (
+        <p className={s.note}>When it ends: {signIn.on_end}</p>
+      )}
     </Card>
   );
 }
@@ -276,9 +300,11 @@ function Ending({ signIn }: { signIn: SignIn }) {
   return (
     <Card title={title} aria-label={title}>
       <Choices choices={signIn.options} about={signIn.service} />
-      <p className={s.warn}>
-        After {timeText(signIn.ends_at)}: {signIn.on_end}
-      </p>
+      {signIn.on_end === null ? null : (
+        <p className={s.warn}>
+          After {timeText(signIn.ends_at)}: {signIn.on_end}
+        </p>
+      )}
       <p className={s.act}>{toNeedsYou}</p>
     </Card>
   );
@@ -286,7 +312,7 @@ function Ending({ signIn }: { signIn: SignIn }) {
 
 function RoleAccessTable({ tools }: { tools: ToolsData }) {
   const { role_access: roles, sign_ins: signIns } = tools;
-  if (roles.total === 0) return null;
+  if (roles.total === 0) return <Missing title="Who it is used for, by role" />;
   return (
     <Card
       title="Who it is used for, by role"
@@ -364,6 +390,7 @@ function SignInsSection({
 
 function ModeSection({ tools }: { tools: ToolsData }) {
   const mode = tools.access_mode;
+  if (mode === null) return <Missing title="How much a build may do without asking" />;
   const current = mode.modes.find((one) => one.code === mode.current);
   return (
     <div className={`${s.columns} ${s.wideRight} ${s.level}`}>
@@ -503,6 +530,13 @@ function ToolsSection({
   const connected = tools.connections.items.filter((one) => one.connected).length;
   const servers = tools.tool_servers.items.filter((one) => one.state === "on").length;
   const title = chosen ? `${chosen.role.sentence} · Tools` : "Tools";
+  // Where the program does not check a state, no count of connected or switched-on entries is true.
+  const unchecked =
+    tools.connections.items.some((one) => one.connected === null) ||
+    tools.tool_servers.items.some((one) => one.state === null);
+  const summary = unchecked
+    ? `${tools.connections.total} trackers and code hosts · ${tools.tool_servers.total} tool servers recorded`
+    : `${connected} of ${tools.connections.total} trackers and code hosts connected · ${servers} of ${tools.tool_servers.total} tool servers on`;
   return (
     <div className={`${s.columns} ${s.wideLeft} ${s.level}`}>
       <Card
@@ -564,12 +598,9 @@ function ToolsSection({
           <EmptyState compact title="No role's tools are recorded" />
         )}
       </Card>
-      <Card
-        title="Connections"
-        description={`${connected} of ${tools.connections.total} trackers and code hosts connected · ${servers} of ${tools.tool_servers.total} tool servers on`}
-        aria-label="Connections"
-      >
+      <Card title="Connections" description={summary} aria-label="Connections">
         <h3 className={s.over}>Trackers and code</h3>
+        {tools.connections.total === 0 ? <Unrecorded /> : null}
         <ul className={s.rows}>
           {tools.connections.items.map((one) => (
             <li key={one.code} className={s.pair}>
@@ -592,6 +623,7 @@ function ToolsSection({
         </ul>
         <More list={tools.connections} />
         <h3 className={s.over}>Tool servers agents may use</h3>
+        {tools.tool_servers.total === 0 ? <Unrecorded /> : null}
         <ul className={s.rows}>
           {tools.tool_servers.items.map((server) => (
             <li key={server.code} className={s.pair}>
@@ -719,6 +751,7 @@ function Planted({ found }: { found: PlantedInstruction }) {
 }
 
 function HeldSection({ tools }: { tools: ToolsData }) {
+  if (tools.held === null) return <Missing title="Held back" />;
   const { outputs, instructions, reviewed, window_hours } = tools.held;
   return (
     <>
@@ -807,6 +840,7 @@ function Request({ request }: { request: AccessRequest }) {
 }
 
 function RequestsSection({ tools }: { tools: ToolsData }) {
+  if (tools.requests === null) return <Missing title="Waiting requests" />;
   const { waiting, requirements, unanswered, ending_early, last_30_days } = tools.requests;
   return (
     <div className={`${s.columns} ${s.wideLeft} ${s.level}`}>
@@ -873,10 +907,11 @@ export function Tools() {
   const { data, error, refetch } = useQuery({
     queryKey: ["factory", "tools"],
     queryFn: ({ signal }) => readFactory<ToolsData>("tools", signal),
+    // The answer reads policy files and sign-in folders: ask no more often than any other page does.
     refetchInterval: pageEvery,
   });
   const tools = data?.data;
-  const looks = tools?.looks.total;
+  const looks = tools?.looks?.total;
   return (
     <Page
       title="Tools and access"
@@ -910,8 +945,8 @@ export function Tools() {
               { value: "signins", label: "Sign-ins", count: tools.sign_ins.total },
               { value: "mode", label: "Access mode" },
               { value: "tools", label: "Tools and connections" },
-              { value: "held", label: "Held back", count: tools.held.outputs.total },
-              { value: "requests", label: "Access requests", count: tools.requests.waiting.total },
+              { value: "held", label: "Held back", count: tools.held?.outputs.total },
+              { value: "requests", label: "Access requests", count: tools.requests?.waiting.total },
             ]}
           />
           {section === "signins" ? (

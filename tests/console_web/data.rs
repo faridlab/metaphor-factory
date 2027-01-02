@@ -9,6 +9,8 @@ mod decide;
 mod operations;
 #[path = "paused.rs"]
 mod paused;
+#[path = "tools.rs"]
+mod tools;
 #[path = "workspaces.rs"]
 mod workspaces;
 
@@ -490,6 +492,23 @@ mod shape {
         "workspaces.items[].client",
         "workspaces.items[].spaces.items[].tracker",
         "add[].reason",
+        "looks",
+        "access_mode",
+        "held",
+        "requests",
+        "sign_ins.items[].given_by",
+        "sign_ins.items[].given_at",
+        "sign_ins.items[].ends_at",
+        "sign_ins.items[].uses",
+        "sign_ins.items[].on_end",
+        "sign_ins.items[].used_by",
+        "sign_ins.items[].paused",
+        "role_tools.items[].groups[].tools[].access",
+        "role_tools.items[].groups[].tools[].asks",
+        "role_tools.items[].groups[].tools[].warning",
+        "connections.items[].connected",
+        "connections.items[].open_items",
+        "tool_servers.items[].state",
         "duration_seconds",
         "in_stage_seconds",
         "in_step_seconds",
@@ -508,6 +527,7 @@ mod shape {
             "work" => &["projects"],
             "decisions" => &[],
             "workspaces" => &["workspaces", "paused"],
+            "tools" => &["sign_ins", "role_tools", "connections", "tool_servers"],
             _ => unreachable!(),
         };
         for &key in collections {
@@ -548,6 +568,12 @@ mod shape {
                 "/workspaces/items/0/spaces/items/0/spend_today/usd",
                 "/workspaces/items/0/connections/items/0/disconnect/command",
                 "/paused/items/0/retry_at",
+            ],
+            "tools" => &[
+                "/sign_ins/items/0/source/sentence",
+                "/role_tools/items/0/groups/0/tools/0/access",
+                "/connections/items/0/name",
+                "/tool_servers/items/0/name",
             ],
             _ => unreachable!(),
         };

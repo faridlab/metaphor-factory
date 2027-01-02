@@ -13,6 +13,7 @@ pub(super) fn parse(target: &str) -> Result<Question, Problem> {
         "/api/v1/team" => Question::Team,
         "/api/v1/now" => Question::Now,
         "/api/v1/workspaces" => Question::Workspaces,
+        "/api/v1/tools" => Question::Tools,
         "/api/v1/work" => {
             let mut project = None;
             let mut only = None;
