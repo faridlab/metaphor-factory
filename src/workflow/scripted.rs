@@ -156,7 +156,7 @@ pub(crate) fn exercise_with_restart(
         issue_id: "fixture".into(),
     };
     store.bind_issue(run, &claim.issue_id)?;
-    resume::start(store, input, &claim, false)?;
+    resume::start(store, input, &claim, false, None)?;
     let mut execute = |progress, archive| -> Result<_, WorkflowError> {
         stages(
             store,

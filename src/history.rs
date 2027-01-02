@@ -45,7 +45,7 @@ use retention::retain;
 
 const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     crate::prompts::digest(text.as_bytes())
 }
 
@@ -173,9 +173,7 @@ pub(crate) struct Entry {
 
 #[cfg(unix)]
 pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
-    let mut entry = Entry::run("limit-release", id);
-    entry.actor = "factory";
-    append(db, &entry)
+    append(db, &Entry::factory_run("limit-release", id))
 }
 
 impl Entry {
@@ -184,6 +182,13 @@ impl Entry {
         let mut entry = Self::factory(action, "registry");
         entry.actor = "operator";
         entry.details(details)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn space_removal(space: &crate::spaces::Registration, details: Value) -> Self {
+        let mut entry = Self::registry("space-remove", details);
+        entry.target = format!("space:{}:{}", digest(&space.workspace), space.identity);
+        entry
     }
 
     #[cfg(unix)]
@@ -210,8 +215,14 @@ impl Entry {
 
     #[cfg(unix)]
     pub(crate) fn run(action: &'static str, id: RunId) -> Self {
-        let mut entry = Self::factory(action, "factory");
+        let mut entry = Self::factory_run(action, id);
         entry.actor = "operator";
+        entry
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn factory_run(action: &'static str, id: RunId) -> Self {
+        let mut entry = Self::factory(action, "factory");
         entry.target = format!("run:{}", id.get());
         entry
     }

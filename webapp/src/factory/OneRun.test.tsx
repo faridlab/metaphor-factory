@@ -84,7 +84,9 @@ describe("One run", () => {
     await loaded();
     const stuck = region("Stuck: Reviewing the change");
     expect(stuck.getByText(/The review did not pass 2 times in this run\./)).toBeTruthy();
-    expect(stuck.getByText(/2 failures · Cost \$1\.02/)).toBeTruthy();
+    expect(stuck.getByText(/First failure .* · 2 failures/)).toBeTruthy();
+    expect(stuck.getByText("Cost $1.02")).toBeTruthy();
+    expect(stuck.getByText("known part: 1 of 6 calls has no cost")).toBeTruthy();
     expect(stuck.getByText("Leave it")).toBeTruthy();
     const findings = region("Findings");
     expect(
@@ -94,6 +96,30 @@ describe("One run", () => {
     expect(
       findings.getByText("Reject as wrong: A refund can be larger than what was paid"),
     ).toBeTruthy();
+  });
+
+  it("heads the run with where it stands, its work left and how far the steps are", async () => {
+    open(fixture);
+    await loaded();
+    expect(screen.getByText("Stage: Approval")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "invoices" })).toBeTruthy();
+    const about = region("About this run");
+    expect(about.getByRole("heading", { name: "Active work left" })).toBeTruthy();
+    expect(about.getByText("6 min to 1 h 6 min")).toBeTruthy();
+    expect(region("Steps").getByText("3 of 5 steps done")).toBeTruthy();
+    expect(region("Findings").getByText("2 of 3 open")).toBeTruthy();
+    expect(region("Evidence").getByText("1 of 3 passed")).toBeTruthy();
+  });
+
+  it("puts the recommended way first, as a card, and marks a refused one", async () => {
+    open(fixture);
+    await loaded();
+    const ways = within(screen.getByRole("list", { name: "Options for run 41" })).getAllByRole(
+      "listitem",
+    );
+    expect(ways[0].textContent).toContain("Read the findings first");
+    expect(ways.filter((way) => way.dataset.refused)).toHaveLength(1);
+    expect(screen.getByText("Not possible")).toBeTruthy();
   });
 
   it("shows the steps, findings, evidence, messages and commands", async () => {
@@ -147,6 +173,8 @@ describe("One run", () => {
     expect(region("About this run").getAllByText("not known")).toHaveLength(4);
     expect(screen.queryByRole("region", { name: "Waiting on you" })).toBeNull();
     expect(screen.queryByText(/stuck/i)).toBeNull();
+    // Some steps were not sent, so how far they are is not claimed.
+    expect(screen.queryByText(/steps done/)).toBeNull();
     expect(screen.getByText("The daily spending limit stopped the work.")).toBeTruthy();
     expect(region("Steps").getByText("and 4 more")).toBeTruthy();
     expect(screen.getByText("Checked: there are no findings.")).toBeTruthy();

@@ -7,6 +7,10 @@ pub(super) fn parse(target: &str) -> Result<Question, Problem> {
         .map_or((target, None), |(p, q)| (p, Some(q)));
     let question = match path {
         "/api/v1/decisions" => Question::Decisions,
+        "/api/v1/spend" => Question::Spend,
+        "/api/v1/production" => Question::Production,
+        "/api/v1/releases" => Question::Releases,
+        "/api/v1/team" => Question::Team,
         "/api/v1/now" => Question::Now,
         "/api/v1/work" => {
             let mut project = None;

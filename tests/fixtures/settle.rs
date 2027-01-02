@@ -228,7 +228,7 @@ fn run_case(case: &'static str) -> Result<()> {
             ))
         ));
         assert_eq!(store.run(run)?.status.as_str(), "gate_held");
-        return Ok(());
+        return retry_settling(&store, &input);
     }
     if case == "failure" {
         assert!(matches!(
@@ -326,5 +326,47 @@ fn check_console(root: &Path, revision: &str, id: &str) -> Result<()> {
     check(&stderr);
     let approval: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(approval["tested"], revision);
+    Ok(())
+}
+
+fn retry_settling(store: &Store, input: &Inputs<'_>) -> Result<()> {
+    for limit in ["3", "5"] {
+        assert!(store.audit(input.run)?.review.is_none());
+        store.raise_limit(
+            input.run,
+            metaphor_factory::limits::Scope::Run,
+            "attempts",
+            limit,
+            "owner",
+            "finish review",
+        )?;
+        let provider = |adapter| Local {
+            adapter,
+            scenario: "budget",
+            calls: std::rc::Rc::default(),
+        };
+        let result = workflow::execute(
+            store,
+            &Tracker::Checkout(input.source),
+            input,
+            &mut provider("writer"),
+            &mut provider("reader"),
+            &AtomicBool::new(false),
+        );
+        let audit = serde_json::to_value(store.audit(input.run)?)?;
+        let attempts = audit["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), limit.parse::<usize>()?);
+        assert!(attempts[1..].iter().all(|a| a["role"] == "review"));
+        if limit == "3" {
+            assert!(matches!(
+                result,
+                Err(WorkflowError::Store(
+                    metaphor_factory::store::StoreError::Limit(_)
+                ))
+            ));
+        } else {
+            result?;
+        }
+    }
     Ok(())
 }

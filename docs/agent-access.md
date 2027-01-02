@@ -58,10 +58,13 @@ the state folder or the project selection.
 | `prepare_queue_draft` | A local draft name, project and issue. Nothing starts. |
 
 Both optional filters take the full `WORKSPACE/PROJECT` pair. A project selection
-hides runs without that recorded pair. Other projects' runs look like missing
+hides runs without that recorded pair. It also hides recovery approvals of services
+whose `hotfix` settings name no selected project, and a stopped watcher, which
+belongs to no project. Other projects' runs look like missing
 runs. Shared amounts, provider breakdowns, models, roles and issue totals can
 describe other projects, so the scoped budget omits them. A shared limit can
-show `reached` because of spending by other projects.
+show `reached` because of spending by other projects. Limits of one workspace
+(`workspace_limits`) are not listed.
 
 Each tool reply contains one marked text item with compact JSON. Commands and
 local paths are withheld. A request line can contain up to 64 KiB. A reply fits

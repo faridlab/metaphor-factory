@@ -370,6 +370,30 @@ fn scope_is_checked_before_counts_and_display_names() -> Result<()> {
 }
 
 #[test]
+fn service_records_without_a_selected_project_stay_hidden() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = records(dir.path())?;
+    db.execute_batch(
+        r#"INSERT INTO watcher(session,started,beat,stale_after,ready) VALUES(1,1,1,60,1);
+        INSERT INTO incidents(id,target,production,tracker,marker,details,deployment)
+        VALUES(1,'neighbour',1,'demo','one','{"started_at":1,"opened_at":2,"signals":{},"returns":0}','{}');
+        INSERT INTO recoveries(incident,state,reason,digest) VALUES(1,'proposed','approval-required','invalid');
+        INSERT INTO recovery_events(incident,at,state,reason,measurements)
+        VALUES(1,3,'proposed','approval-required','{}');"#,
+    )?;
+    for (scope, total) in [(ONE, 1), (ALL, 4)] {
+        let mut server = Server::start(&mut command(dir.path()), scope)?;
+        let result = server.tool("list_decisions", &json!({}), false)?;
+        assert_eq!(result["groups"]["blocking"]["total"], total, "{result}");
+        let text = result.to_string();
+        assert_eq!(text.contains("neighbour"), scope == ALL);
+        assert_eq!(text.contains("The watcher stopped"), scope == ALL);
+        server.finish()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn fixed_run_and_budget_text_is_readable() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

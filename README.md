@@ -110,7 +110,7 @@ See [affected gates](docs/affected-gates.md) to select module tests and direct u
 
 Set the optional `commit_subject` when the project requires a descriptive subject.
 
-For work that needs an approach agreed before implementation, enable [technical planning](docs/planning.md). See the [example policy](docs/planning-policy.json). To let an implementer pause for an owner decision during the work, enable [implementation questions](docs/questions.md).
+For work that needs an approach agreed before implementation, enable [technical planning](docs/planning.md). See the [example policy](docs/planning-policy.json). Set [`planning.topics`](docs/planning.md#ask-only-for-the-agreed-topics) to ask about the five agreed topics and open questions, plus any extra approval rules you configure. To let an implementer pause for an owner decision during the work, enable [implementation questions](docs/questions.md).
 
 Enable [change explanations](docs/explanations.md) to find the reason for a line, review important areas before approval and see monthly reading counts.
 
@@ -658,7 +658,7 @@ metaphor-factory agent check candidate.json --policy policy.json
 
 The [shipped definitions](agents) are strict JSON files embedded in the CLI. Each file names its group, role, responsibilities and instructions. Use the file for a similar specialist as a template. Give each agent a unique ID and a version string. Both use the provider ID syntax with a 64-byte limit. Instruction references are for documentation. Skill references also stay inactive unless the policy opts in. See [operator-approved skills and MCP tools](docs/extensions.md) for registration, pinning and a read-only code graph example.
 
-Each capability needs a matching entry in `tool_permissions`. Implementation requires `workspace_write` within the existing write scope. Review accepts `disabled` or, when `review.mode` is `context`, `filtered_read`. A tools-disabled reviewer gets no file tools even when the policy allows them. Use `context: "policy"` to follow the policy or `context: "patch_only"` on a tools-disabled reviewer to omit repository guidance as well. The lower of the policy and agent timeouts applies to each specialist call. Any provider or model preference must match the policy's resolved choice. Factory rejects excess permissions and incompatible assignments before a run.
+Each capability needs a matching entry in `tool_permissions`. Implementation requires `workspace_write` within the existing write scope. Review accepts `disabled` or, when `review.mode` is `context`, `filtered_read`. A tools-disabled reviewer gets no file tools even when the policy allows them. Its prompt includes committed repository guidance, as in policy `patch_only` mode, unless the agent sets `context: "patch_only"`. The lower of the policy and agent timeouts applies to each specialist call. Any provider or model preference must match the policy's resolved choice. Factory rejects excess permissions and incompatible assignments before a run.
 
 The JSON from `plan --policy` lists each reviewer's effective access under `review_access`. When a bound agent disables file access requested by the policy, Factory warns on stderr during planning, queueing, and run start. The warning identifies each assignment in effect, whether it comes from policy `agents.review`, the workflow review step's `agent`, or `routing.<tier>.agents.review` for the selected tier. It says how to let the reviewer read files, or how to keep a patch-only review.
 

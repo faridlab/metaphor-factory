@@ -27,7 +27,7 @@ pub struct Entry {
     model: Option<String>,
     roles: Vec<Role>,
     #[serde(default)]
-    pub(crate) limits: Limits,
+    pub limits: Limits,
     #[serde(skip_serializing_if = "Option::is_none")]
     cli: Option<Box<generic::Definition>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -409,6 +409,10 @@ impl Adapter for Registered<'_> {
 
     fn require_plan(&mut self, enabled: bool) {
         self.adapter_mut().require_plan(enabled);
+    }
+
+    fn require_plan_topics(&mut self, enabled: bool) {
+        self.adapter_mut().require_plan_topics(enabled);
     }
 
     fn require_criteria(&mut self, enabled: bool) {

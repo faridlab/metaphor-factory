@@ -152,6 +152,7 @@ fn spend_follows_whole_runs_and_reconciles_with_the_local_day() -> Result<()> {
     let view = serde_json::to_value(overview(Some(&store), sources)?)?;
     let report = crate::spend::report(Some(&store), None, None, &limits, &providers)?;
     let first = &view["workspaces"][0];
+    assert!(first.get("workspace_limits").is_none());
     assert_eq!(
         view["separation"]["cost"],
         "counted_per_space_account_shared"

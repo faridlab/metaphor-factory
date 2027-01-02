@@ -617,7 +617,7 @@ pub fn preview_at(
     .map(|(plan, _)| plan)
 }
 
-fn estimate_target(policy: &Policy, root: &Path) -> crate::estimate::Target {
+pub(super) fn estimate_target(policy: &Policy, root: &Path) -> crate::estimate::Target {
     let models = [Role::Implement, Role::Review]
         .into_iter()
         .map(|role| {

@@ -8,6 +8,7 @@ struct Point<'a> {
     role: &'a str,
     number: usize,
     start: Option<i64>,
+    index: usize,
 }
 
 impl Point<'_> {
@@ -30,33 +31,34 @@ impl Record {
     }
 
     fn points(&self) -> Vec<Point<'_>> {
+        self.groups(false)
+    }
+
+    fn groups(&self, by_round: bool) -> Vec<Point<'_>> {
         let mut groups = Vec::new();
         let mut counts = std::collections::BTreeMap::new();
-        let mut previous = "";
-        for call in &self.calls {
+        let mut previous = ("", None);
+        for (index, call) in self.calls.iter().enumerate() {
             let role = call.role.as_str();
-            if role == "compatibility" || role == previous {
+            let round = call.round.filter(|_| by_round);
+            if role == "compatibility" || (role, round) == previous {
                 continue;
             }
-            previous = role;
+            previous = (role, round);
             let count = counts.entry(role).or_insert(0);
             *count += 1;
             groups.push(Point {
                 role,
-                number: *count,
+                number: round.map_or(*count, usize::from),
                 start: call.start,
+                index,
             });
         }
         groups
     }
 
     fn tail(&self, point: &Point<'_>) -> Option<u64> {
-        let start = self
-            .points()
-            .into_iter()
-            .find(|p| p.role == point.role && p.number == point.number)?
-            .start?;
-        self.active(Some(start), None)
+        self.active(Some(point.start?), None)
     }
 
     fn observed(&self, policy: Option<&Target>) -> Option<Target> {
@@ -185,7 +187,17 @@ impl super::history::Sample<'_> {
 
     fn at_point(&self, point: &Point<'_>, elapsed: Option<u64>) -> Value {
         let step = point.step(elapsed);
-        let tails: Vec<_> = self.records.iter().filter_map(|r| r.tail(point)).collect();
+        let tails: Vec<_> = self
+            .records
+            .iter()
+            .filter_map(|r| {
+                let matched = r
+                    .points()
+                    .into_iter()
+                    .find(|p| p.role == point.role && p.number == point.number)?;
+                r.tail(&matched)
+            })
+            .collect();
         let seconds = elapsed.and_then(|used| {
             range(
                 tails
@@ -291,5 +303,168 @@ impl Remaining {
             || current.is_some_and(|r| r.workflow.is_none() || r.points().is_empty());
         let target = needed.then(policy).flatten();
         history.remaining(id, run.status, *now, target.as_ref())
+    }
+}
+
+#[cfg(unix)]
+use crate::workflow::LimitStep;
+
+#[cfg(unix)]
+impl Record {
+    // Consecutive gate repairs have no review between them. Use round markers
+    // where available, and never guess how to align a previous fresh start.
+    fn fits(&self, step: LimitStep, round: usize) -> bool {
+        let groups = self.groups(true);
+        let mut implemented = 0;
+        for point in groups {
+            match point.role {
+                "implement" => {
+                    implemented += 1;
+                    if point.number != implemented || implemented > round {
+                        return false;
+                    }
+                }
+                "review" if point.number == implemented && implemented > 0 => (),
+                "plan" if implemented == 0 && point.number == 1 => (),
+                _ => return false,
+            }
+        }
+        implemented == round || (step == LimitStep::Repair && implemented + 1 == round)
+    }
+
+    fn rest(
+        &self,
+        next: Option<(LimitStep, u8)>,
+    ) -> Option<(Option<u64>, &[super::history::Call])> {
+        let Some((step, number)) = next else {
+            return Some((self.active(None, None), &self.calls));
+        };
+        let role = if step == LimitStep::Review {
+            "review"
+        } else {
+            "implement"
+        };
+        let mut point = self
+            .groups(true)
+            .into_iter()
+            .find(|p| p.role == role && p.number == usize::from(number))?;
+        if step == LimitStep::AfterProof {
+            // Reproduction or description was the first writer call.
+            point.index += 1;
+            let fix = self.calls.get(point.index)?;
+            if fix.role != role || fix.round.is_some_and(|n| n != number) {
+                return None;
+            }
+            point.start = fix.start;
+        }
+        Some((self.tail(&point), &self.calls[point.index..]))
+    }
+}
+
+#[cfg(unix)]
+impl<T> super::Range<T> {
+    fn describe(self, display: impl Fn(T) -> String) -> String {
+        format!(
+            "typically {}, from {} to {}, in {} earlier runs",
+            display(self.typical),
+            display(self.low),
+            display(self.high),
+            self.runs
+        )
+    }
+}
+
+#[cfg(unix)]
+fn duration(seconds: u64) -> String {
+    if seconds > 120 {
+        format!("{} minutes", seconds.saturating_add(30) / 60)
+    } else {
+        format!("{seconds} seconds")
+    }
+}
+
+#[cfg(unix)]
+fn dollars(amount: f64) -> String {
+    if amount > 0.0 && amount < 0.01 {
+        "less than $0.01".into()
+    } else {
+        format!("${amount:.2}")
+    }
+}
+
+#[cfg(unix)]
+impl Remaining {
+    /// Estimate the next dispatch, excluding the current run and all prior calls.
+    #[must_use]
+    pub fn after_limit(&self, id: i64, target: &Target, next: Option<(LimitStep, u8)>) -> String {
+        let unknown = |why: &str| format!("The remaining cost is unknown: {why}");
+        let Some((history, _)) = &self.data else {
+            return unknown(UNREADABLE);
+        };
+        if let Some((step, round)) = next
+            && history
+                .runs
+                .get(&id)
+                .is_none_or(|r| !r.fits(step, usize::from(round)))
+        {
+            return unknown("the recorded calls do not match the saved round.");
+        }
+        let sample = history.sample(target, Some(id));
+        let tails: Vec<_> = sample.records.iter().filter_map(|r| r.rest(next)).collect();
+        if tails.len() < MINIMUM {
+            return unknown("fewer than five comparable finished runs reached this step.");
+        }
+        let seconds = range(tails.iter().map(|(time, _)| *time));
+        let tokens = range(
+            tails
+                .iter()
+                .map(|(_, calls)| calls.iter().map(|c| c.tokens).sum::<Option<u128>>()),
+        );
+        let missing_role = super::ROLES.iter().any(|role| {
+            let mut calls = tails
+                .iter()
+                .flat_map(|(_, rest)| rest.iter())
+                .filter(|c| c.role == *role)
+                .peekable();
+            calls.peek().is_some() && calls.all(|call| call.cost.is_none())
+        });
+        let cost = range(tails.iter().map(|(_, calls)| {
+            calls
+                .iter()
+                .map(|c| c.cost)
+                .sum::<Option<f64>>()
+                .filter(|n| n.is_finite())
+        }))
+        .filter(|_| !missing_role);
+        let mut parts = Vec::new();
+        if let Some(time) = seconds {
+            parts.push(format!("Active time is {}", time.describe(duration)));
+        }
+        if let Some(count) = tokens {
+            let usage = count.describe(|n| format!("{n} tokens"));
+            parts.push(format!("Usage is {usage}"));
+        }
+        if let Some(price) = cost {
+            parts.push(format!("Cost is {}", price.describe(dollars)));
+        }
+        let mut text = if parts.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Estimates for the remaining work use comparable finished runs. {}.",
+                parts.join(". ")
+            )
+        };
+        if cost.is_none() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&unknown(if missing_role {
+                "a role has no reported price."
+            } else {
+                "fewer than five runs have complete prices."
+            }));
+        }
+        text
     }
 }

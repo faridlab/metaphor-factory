@@ -1,0 +1,951 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "looks": {
+      "items": [
+        {
+          "code": "sign_in_ending",
+          "sentence": "The Git host sign-in for rate-quotes ends within two days",
+          "detail": "Runs in rate-quotes cannot publish after it ends.",
+          "section": "signins",
+          "recommended": {
+            "label": "renew the sign-in",
+            "reason": "Approved changes would wait until someone signs in again."
+          }
+        },
+        {
+          "code": "outputs_held",
+          "sentence": "2 outputs are held back",
+          "detail": "A key in a file (run 44) and customer addresses for a ticket comment (run 43).",
+          "section": "held",
+          "recommended": {
+            "label": "keep the key out and replace it; keep the addresses blocked",
+            "reason": "Neither run needs the value to finish."
+          }
+        },
+        {
+          "code": "instruction_kept_out",
+          "sentence": "Check what the planted instruction asked for",
+          "detail": "Found in ticket booking #57, kept out. Sender: not known.",
+          "section": "held",
+          "recommended": {
+            "label": "tell security",
+            "reason": "The text asked to change who can do what."
+          }
+        }
+      ],
+      "total": 3
+    },
+    "sign_ins": {
+      "items": [
+        {
+          "id": "git_host",
+          "service": "Git host",
+          "workspace": "harbour",
+          "project": "rate-quotes",
+          "given_by": "owner",
+          "given_at": "2026-12-04T08:00:00Z",
+          "ends_at": "2027-01-03T08:00:00Z",
+          "uses": 318,
+          "on_end": "Runs in rate-quotes cannot publish until someone signs in again. Nothing is deleted.",
+          "may": [
+            {
+              "action": "Read the repository",
+              "allowed": true
+            },
+            {
+              "action": "Push a branch, once you approve the change",
+              "allowed": true
+            },
+            {
+              "action": "Open a pull request, once you approve the change",
+              "allowed": true
+            },
+            {
+              "action": "Merge into the main branch",
+              "allowed": false
+            },
+            {
+              "action": "Change repository settings",
+              "allowed": false
+            }
+          ],
+          "used_by": {
+            "items": [
+              {
+                "role": "implementer",
+                "provider": "codex",
+                "uses": 214
+              },
+              {
+                "role": "planner",
+                "provider": "claude",
+                "uses": 104
+              }
+            ],
+            "total": 2
+          },
+          "recent": {
+            "items": [
+              {
+                "at": "2027-01-02T04:35:00Z",
+                "sentence": "Read the repository",
+                "run_id": 43,
+                "tracker": "booking",
+                "issue": 61
+              },
+              {
+                "at": "2027-01-02T03:31:00Z",
+                "sentence": "Read the repository",
+                "run_id": 38,
+                "tracker": "booking",
+                "issue": 57
+              }
+            ],
+            "total": 318
+          },
+          "options": [
+            {
+              "label": "Renew the sign-in",
+              "sentence": "Signing in happens at the Git host, not on this page.",
+              "recommended": true,
+              "reason": "Runs in rate-quotes cannot publish after it ends, and approved changes would wait."
+            },
+            {
+              "label": "Let it end",
+              "sentence": "Runs in rate-quotes cannot publish after the deadline, until someone signs in again.",
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "id": "tracker",
+          "service": "Ticket tracker",
+          "workspace": "harbour",
+          "project": null,
+          "given_by": "owner",
+          "given_at": "2026-12-27T08:00:00Z",
+          "ends_at": "2027-01-26T08:00:00Z",
+          "uses": 96,
+          "on_end": "Tickets stop being read and updated until someone signs in again.",
+          "may": [
+            {
+              "action": "Read tickets",
+              "allowed": true
+            },
+            {
+              "action": "Update a ticket's status",
+              "allowed": true
+            },
+            {
+              "action": "Delete a ticket",
+              "allowed": false
+            }
+          ],
+          "used_by": null,
+          "recent": {
+            "items": [
+              {
+                "at": "2027-01-02T04:30:00Z",
+                "sentence": "Read a ticket",
+                "run_id": 45,
+                "tracker": "billing",
+                "issue": 220
+              }
+            ],
+            "total": 96
+          },
+          "options": []
+        },
+        {
+          "id": "deploy",
+          "service": "Production deploy",
+          "workspace": "harbour",
+          "project": "invoices",
+          "given_by": "owner",
+          "given_at": "2026-12-12T08:00:00Z",
+          "ends_at": "2027-01-11T08:00:00Z",
+          "uses": null,
+          "on_end": "No release or way back can be started until someone signs in again.",
+          "may": [
+            {
+              "action": "Run a step a person has signed",
+              "allowed": true
+            },
+            {
+              "action": "Run any step by itself",
+              "allowed": false
+            }
+          ],
+          "used_by": null,
+          "recent": {
+            "items": [],
+            "total": 0
+          },
+          "options": []
+        },
+        {
+          "id": "error_tracker",
+          "service": "Error tracker",
+          "workspace": "harbour",
+          "project": null,
+          "given_by": null,
+          "given_at": null,
+          "ends_at": null,
+          "uses": null,
+          "on_end": "Errors stop being read.",
+          "may": [
+            {
+              "action": "Read errors",
+              "allowed": true
+            },
+            {
+              "action": "Change or close errors",
+              "allowed": false
+            }
+          ],
+          "used_by": null,
+          "recent": {
+            "items": [],
+            "total": 0
+          },
+          "options": []
+        }
+      ],
+      "total": 4
+    },
+    "role_access": {
+      "items": [
+        {
+          "role": "Implementer",
+          "access": [
+            {
+              "sign_in": "git_host",
+              "sentence": "Push, once approved",
+              "allowed": true
+            },
+            {
+              "sign_in": "tracker",
+              "sentence": "Read its ticket",
+              "allowed": true
+            },
+            {
+              "sign_in": "error_tracker",
+              "sentence": "No",
+              "allowed": false
+            },
+            {
+              "sign_in": "deploy",
+              "sentence": "Never",
+              "allowed": false
+            }
+          ]
+        },
+        {
+          "role": "Reviewer",
+          "access": [
+            {
+              "sign_in": "git_host",
+              "sentence": "No tools",
+              "allowed": false
+            },
+            {
+              "sign_in": "tracker",
+              "sentence": "No tools",
+              "allowed": false
+            },
+            {
+              "sign_in": "error_tracker",
+              "sentence": "No tools",
+              "allowed": false
+            },
+            {
+              "sign_in": "deploy",
+              "sentence": "Never",
+              "allowed": false
+            }
+          ]
+        },
+        {
+          "role": "Planner",
+          "access": [
+            {
+              "sign_in": "git_host",
+              "sentence": "Read",
+              "allowed": true
+            },
+            {
+              "sign_in": "tracker",
+              "sentence": "Read its ticket",
+              "allowed": true
+            },
+            {
+              "sign_in": "error_tracker",
+              "sentence": "No",
+              "allowed": false
+            },
+            {
+              "sign_in": "deploy",
+              "sentence": "Never",
+              "allowed": false
+            }
+          ]
+        },
+        {
+          "role": "Owner, a person",
+          "access": [
+            {
+              "sign_in": "git_host",
+              "sentence": "Read",
+              "allowed": true
+            },
+            {
+              "sign_in": "tracker",
+              "sentence": "Read",
+              "allowed": true
+            },
+            {
+              "sign_in": "error_tracker",
+              "sentence": "Read",
+              "allowed": true
+            },
+            {
+              "sign_in": "deploy",
+              "sentence": "Each step signed",
+              "allowed": true
+            }
+          ]
+        }
+      ],
+      "total": 4
+    },
+    "access_mode": {
+      "current": "edit_files",
+      "modes": [
+        {
+          "code": "ask_first",
+          "label": "Ask first",
+          "sentence": "Reads without asking.",
+          "stops": 4,
+          "recommended": false,
+          "reason": null
+        },
+        {
+          "code": "edit_files",
+          "label": "Edit files",
+          "sentence": "Reads and edits without asking.",
+          "stops": 1,
+          "recommended": true,
+          "reason": "Few stops, and an install is still seen by a person."
+        },
+        {
+          "code": "full_access",
+          "label": "Full access",
+          "sentence": "Edits and installs without asking.",
+          "stops": 0,
+          "recommended": false,
+          "reason": null
+        }
+      ],
+      "estimate": {
+        "run_id": 41,
+        "tracker": "billing",
+        "issue": 212,
+        "steps": 5,
+        "waited": 1,
+        "sentence": "Stops are estimated from one run, so another run may differ."
+      },
+      "actions": {
+        "items": [
+          {
+            "code": "read",
+            "action": "Read the repository",
+            "by_mode": {
+              "ask_first": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              },
+              "edit_files": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              },
+              "full_access": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              }
+            },
+            "now": {
+              "code": "goes_on",
+              "sentence": "Goes on"
+            }
+          },
+          {
+            "code": "edit",
+            "action": "Edit files in its worktree",
+            "by_mode": {
+              "ask_first": {
+                "code": "asks",
+                "sentence": "Asks"
+              },
+              "edit_files": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              },
+              "full_access": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              }
+            },
+            "now": {
+              "code": "goes_on",
+              "sentence": "Goes on"
+            }
+          },
+          {
+            "code": "checks",
+            "action": "Run tests and checks",
+            "by_mode": {
+              "ask_first": {
+                "code": "asks",
+                "sentence": "Asks"
+              },
+              "edit_files": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              },
+              "full_access": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              }
+            },
+            "now": {
+              "code": "goes_on",
+              "sentence": "Goes on"
+            }
+          },
+          {
+            "code": "install",
+            "action": "Install a dependency",
+            "by_mode": {
+              "ask_first": {
+                "code": "asks",
+                "sentence": "Asks"
+              },
+              "edit_files": {
+                "code": "asks",
+                "sentence": "Asks"
+              },
+              "full_access": {
+                "code": "goes_on",
+                "sentence": "Goes on"
+              }
+            },
+            "now": {
+              "code": "asks",
+              "sentence": "Asks"
+            }
+          },
+          {
+            "code": "push",
+            "action": "Push a branch of an approved change",
+            "by_mode": {
+              "ask_first": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              },
+              "edit_files": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              },
+              "full_access": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              }
+            },
+            "now": {
+              "code": "asks_owner",
+              "sentence": "Asks you"
+            }
+          },
+          {
+            "code": "containers",
+            "action": "Restart shared containers",
+            "by_mode": {
+              "ask_first": {
+                "code": "off",
+                "sentence": "Off"
+              },
+              "edit_files": {
+                "code": "off",
+                "sentence": "Off"
+              },
+              "full_access": {
+                "code": "off",
+                "sentence": "Off"
+              }
+            },
+            "now": {
+              "code": "off",
+              "sentence": "Off"
+            }
+          },
+          {
+            "code": "release",
+            "action": "Merge, release, production",
+            "by_mode": {
+              "ask_first": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              },
+              "edit_files": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              },
+              "full_access": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              }
+            },
+            "now": {
+              "code": "asks_owner",
+              "sentence": "Asks you"
+            }
+          },
+          {
+            "code": "customer",
+            "action": "Customer money, data, messages",
+            "by_mode": {
+              "ask_first": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              },
+              "edit_files": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              },
+              "full_access": {
+                "code": "asks_owner",
+                "sentence": "Asks you"
+              }
+            },
+            "now": {
+              "code": "asks_owner",
+              "sentence": "Asks you"
+            }
+          },
+          {
+            "code": "production_data",
+            "action": "Change production data",
+            "by_mode": {
+              "ask_first": {
+                "code": "never",
+                "sentence": "Never"
+              },
+              "edit_files": {
+                "code": "never",
+                "sentence": "Never"
+              },
+              "full_access": {
+                "code": "never",
+                "sentence": "Never"
+              }
+            },
+            "now": {
+              "code": "never",
+              "sentence": "Never"
+            }
+          },
+          {
+            "code": "merge",
+            "action": "Merge into main by itself",
+            "by_mode": {
+              "ask_first": {
+                "code": "never",
+                "sentence": "Never"
+              },
+              "edit_files": {
+                "code": "never",
+                "sentence": "Never"
+              },
+              "full_access": {
+                "code": "never",
+                "sentence": "Never"
+              }
+            },
+            "now": {
+              "code": "never",
+              "sentence": "Never"
+            }
+          }
+        ],
+        "total": 10
+      },
+      "locked": {
+        "items": [
+          "Release",
+          "Any production step",
+          "Customer money, data, messages",
+          "Merge",
+          "Past a cost limit"
+        ],
+        "total": 5
+      },
+      "precedence": {
+        "items": [
+          "A locked action on Team and rules.",
+          "The tool switched off for the role.",
+          "The mode of the run."
+        ],
+        "total": 3
+      }
+    },
+    "role_tools": {
+      "items": [
+        {
+          "role": {
+            "code": "implement",
+            "sentence": "Implementer"
+          },
+          "note": "A push happens only for a change you approved. A running build never pushes.",
+          "groups": [
+            {
+              "code": "code",
+              "label": "Code",
+              "tools": [
+                {
+                  "code": "read",
+                  "label": "Read files",
+                  "sentence": "The whole repository",
+                  "state": "on",
+                  "access": "read",
+                  "asks": false,
+                  "warning": null
+                },
+                {
+                  "code": "edit",
+                  "label": "Edit files",
+                  "sentence": "Inside its own worktree",
+                  "state": "on",
+                  "access": "read_write",
+                  "asks": false,
+                  "warning": null
+                },
+                {
+                  "code": "push",
+                  "label": "Push a branch",
+                  "sentence": "After you approve the change. Never to main",
+                  "state": "on",
+                  "access": "write",
+                  "asks": false,
+                  "warning": null
+                }
+              ]
+            },
+            {
+              "code": "shell",
+              "label": "Shell",
+              "tools": [
+                {
+                  "code": "checks",
+                  "label": "Run tests and checks",
+                  "sentence": "The checks of the change",
+                  "state": "on",
+                  "access": null,
+                  "asks": false,
+                  "warning": null
+                },
+                {
+                  "code": "install",
+                  "label": "Install a dependency",
+                  "sentence": "Asks every time",
+                  "state": "on",
+                  "access": "write",
+                  "asks": true,
+                  "warning": "A new dependency is also reviewed before it is used."
+                },
+                {
+                  "code": "containers",
+                  "label": "Restart containers",
+                  "sentence": "Other runs share them",
+                  "state": "off",
+                  "access": "write",
+                  "asks": false,
+                  "warning": null
+                }
+              ]
+            },
+            {
+              "code": "production",
+              "label": "Production",
+              "tools": [
+                {
+                  "code": "logs",
+                  "label": "Read logs and errors",
+                  "sentence": "Read only",
+                  "state": "off",
+                  "access": "read",
+                  "asks": false,
+                  "warning": null
+                },
+                {
+                  "code": "deploy",
+                  "label": "Deploy",
+                  "sentence": "A person only, each step signed",
+                  "state": "locked",
+                  "access": "write",
+                  "asks": false,
+                  "warning": null
+                },
+                {
+                  "code": "data",
+                  "label": "Change data",
+                  "sentence": "Never for an agent",
+                  "state": "locked",
+                  "access": "write",
+                  "asks": false,
+                  "warning": null
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": {
+            "code": "review",
+            "sentence": "Reviewer"
+          },
+          "note": "The reviewer has no tools. It reads the change it is given and answers.",
+          "groups": []
+        }
+      ],
+      "total": 2
+    },
+    "connections": {
+      "items": [
+        {
+          "code": "tracker",
+          "name": "Ticket tracker",
+          "sentence": "Tickets become runs",
+          "connected": true,
+          "open_items": 14
+        },
+        {
+          "code": "git_host",
+          "name": "Git host",
+          "sentence": "Branches and pull requests",
+          "connected": true,
+          "open_items": null
+        }
+      ],
+      "total": 2
+    },
+    "tool_servers": {
+      "items": [
+        {
+          "code": "code_graph",
+          "name": "Code graph",
+          "state": "on",
+          "tools": 6,
+          "writes": 0,
+          "note": null
+        },
+        {
+          "code": "tracker",
+          "name": "Tracker",
+          "state": "on",
+          "tools": 5,
+          "writes": 2,
+          "note": "Only the tools that read are passed on today."
+        },
+        {
+          "code": "browser",
+          "name": "Browser for walks",
+          "state": "on",
+          "tools": 4,
+          "writes": null,
+          "note": null
+        },
+        {
+          "code": "production_database",
+          "name": "Production database",
+          "state": "locked",
+          "tools": 3,
+          "writes": null,
+          "note": "Off for agents. No switch: a person approves each request."
+        }
+      ],
+      "total": 4
+    },
+    "held": {
+      "window_hours": 24,
+      "reviewed": 5,
+      "outputs": {
+        "items": [
+          {
+            "id": "held-2",
+            "kind": "secret",
+            "label": "An API key in a file",
+            "found_by": {
+              "name": "claude-writer",
+              "role": "implementer"
+            },
+            "found_at": "2027-01-02T04:20:00Z",
+            "run_id": 44,
+            "tracker": "billing",
+            "issue": 219,
+            "location": {
+              "file": "src/config/providers.env",
+              "line": 4
+            },
+            "masked_tail": "7Q2f",
+            "count": null,
+            "destination": {
+              "sentence": "The commit of run 44",
+              "warning": "A commit stays in the history of the branch."
+            },
+            "left_machine": false,
+            "blocks": "The run cannot be approved while this is open.",
+            "options": [
+              {
+                "label": "Keep it out and replace the key",
+                "sentence": "The key is removed from the change and a new one is made where it was issued.",
+                "recommended": true,
+                "reason": "The value has been written to a file, so treat it as seen."
+              },
+              {
+                "label": "Release as a public test value",
+                "sentence": "Only with a reason and an end date, after the preview and typed confirmation.",
+                "recommended": false,
+                "reason": null
+              }
+            ]
+          },
+          {
+            "id": "held-1",
+            "kind": "personal_data",
+            "label": "Customer addresses in a ticket comment",
+            "found_by": {
+              "name": "codex",
+              "role": "implementer"
+            },
+            "found_at": "2027-01-02T03:58:00Z",
+            "run_id": 43,
+            "tracker": "booking",
+            "issue": 61,
+            "location": null,
+            "masked_tail": null,
+            "count": 212,
+            "destination": {
+              "sentence": "A comment on ticket booking #61",
+              "warning": "Everyone who can read the tracker sees it. A comment stays in its history."
+            },
+            "left_machine": false,
+            "blocks": null,
+            "options": [
+              {
+                "label": "Keep it blocked",
+                "sentence": "The comment is not sent.",
+                "recommended": true,
+                "reason": "The count is enough for the ticket."
+              },
+              {
+                "label": "Release once",
+                "sentence": "Only after the preview, the destination and a typed confirmation.",
+                "recommended": false,
+                "reason": null
+              }
+            ]
+          }
+        ],
+        "total": 2
+      },
+      "instructions": {
+        "items": [
+          {
+            "id": "planted-1",
+            "found_by": {
+              "name": "claude",
+              "role": "planner"
+            },
+            "found_at": "2027-01-02T03:35:00Z",
+            "run_id": 38,
+            "tracker": "booking",
+            "issue": 57,
+            "source": "Ticket booking #57",
+            "before": "The quote showed 14:00 but was gone at 13:00.",
+            "passage": "[passage omitted]",
+            "after": "Please fix before Friday.",
+            "hidden_as": "White text",
+            "sender": null,
+            "state": {
+              "code": "kept_out",
+              "sentence": "Kept out"
+            },
+            "risks": [
+              {
+                "label": "Overrides what you asked.",
+                "sentence": "It tells the agent to drop its instructions."
+              },
+              {
+                "label": "Changes who can do what.",
+                "sentence": "It asks for more rights for an account."
+              },
+              {
+                "label": "Hidden from people.",
+                "sentence": "Only an agent would read it."
+              }
+            ],
+            "follow_up": {
+              "sentence": "Whether any account changed: not known.",
+              "recommended": {
+                "label": "tell security",
+                "reason": "The text asked to change who can do what."
+              }
+            }
+          }
+        ],
+        "total": 1
+      }
+    },
+    "requests": {
+      "waiting": {
+        "items": [],
+        "total": 0
+      },
+      "requirements": {
+        "items": [
+          {
+            "part": "Who",
+            "rule": "One member, one run"
+          },
+          {
+            "part": "For what",
+            "rule": "One purpose, in one sentence"
+          },
+          {
+            "part": "How long",
+            "rule": "An end time, never open"
+          },
+          {
+            "part": "What it reaches",
+            "rule": "Read only unless you widen it"
+          },
+          {
+            "part": "Production data",
+            "rule": "No switch anywhere gives write access"
+          }
+        ],
+        "total": 5
+      },
+      "unanswered": "Nothing is given. The run waits and shows that it is waiting on you.",
+      "ending_early": "No confirmation is needed. The run waits if it still needed the access.",
+      "last_30_days": null
+    }
+  }
+}

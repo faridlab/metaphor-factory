@@ -34,7 +34,7 @@ impl Incident {
         })
     }
 
-    fn available(&self, store: &Store, id: i64, task: &TaskRef) -> Result<()> {
+    fn available(&self, store: &Store, id: i64, issue: Option<u32>) -> Result<()> {
         let db = &store.connection;
         let active: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM hotfixes WHERE (incident=?1 OR target=?2)
@@ -56,15 +56,17 @@ impl Incident {
             !spent,
             "a hotfix already reached production or deployment was interrupted. Inspect deploy show"
         );
-        let unfinished:bool=db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runs r WHERE tracker=?1 AND issue=?2
-             AND status NOT IN ('failed','cancelled','not_reproduced','approved','recovered','report_ready')
-             AND NOT EXISTS(SELECT 1 FROM approvals a WHERE a.run_id=r.id
-                 AND a.attempt_id=(SELECT max(id) FROM attempts WHERE run_id=r.id))
-             AND NOT EXISTS(SELECT 1 FROM run_coordination c WHERE c.predecessor=r.id)
-             AND NOT EXISTS(SELECT 1 FROM hotfix_runs x JOIN hotfixes h ON h.run=x.root
-                 WHERE x.id=r.id AND h.cancelled IS NOT NULL))",
-            (&self.tracker,task.issue().get()),|r|r.get(0))?;
+        let unfinished: bool = db.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM runs r LEFT JOIN run_coordination c ON c.run_id=r.id
+                  LEFT JOIN queue_entries q ON q.run_id=r.id
+                  WHERE r.tracker=?1 AND (r.issue=?2 OR (?2 IS NULL AND
+                  (c.issue_id=?3 OR q.issue_id=?3 OR (c.issue_id IS NULL AND q.issue_id IS NULL)))) AND {})",
+                crate::queue::unfinished(crate::store::SCHEMA_VERSION)
+            ),
+            (&self.tracker, issue, &self.ticket),
+            |r| r.get(0),
+        )?;
         ensure!(!unfinished, "the ticket has an unfinished run");
         Ok(())
     }
@@ -243,7 +245,7 @@ impl<'a> Controls<'a> {
             issue.id == *ticket && matches!(issue.status.as_str(), "backlog" | "todo"),
             "incident ticket unavailable"
         );
-        incident.available(store, id, &task)?;
+        incident.available(store, id, Some(task.issue().get()))?;
         let facts = json!({"target":name,"running":running,"base":base,"next_patch":patch,"version_file":pins.version.file,"lines":rules.lines,"files":rules.files});
         let (task_file, hash) = incident.task(store, &facts)?;
         let (request, identity) = prepare(cfg, &source, &base, &task_file, &task)?;
@@ -265,7 +267,7 @@ impl<'a> Controls<'a> {
             current.ticket == *ticket && current.target == *name,
             "incident changed"
         );
-        incident.available(store, id, &task)?;
+        incident.available(store, id, Some(task.issue().get()))?;
         let run = store.register(task)?.id;
         store.bind_issue(run, ticket)?;
         tx.execute(
@@ -285,4 +287,13 @@ impl<'a> Controls<'a> {
             json!({"hotfix":id,"run":run,"base":base,"version":running,"next_patch":patch,"next":"queue work"}),
         )
     }
+}
+
+pub(crate) fn can_start(store: &Store, id: i64) -> bool {
+    let Ok(incident) = Incident::open(store, id) else {
+        return false;
+    };
+    // The tracker resolves the ticket number at start. Unbound live runs
+    // on that tracker can be the same ticket, so withhold the option.
+    incident.available(store, id, None).is_ok()
 }

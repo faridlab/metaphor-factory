@@ -156,6 +156,7 @@
             "finished_at": null,
             "by_hand": {
               "label": "Go back by hand",
+              "refused": true,
               "command": null,
               "sentence": "Not offered: 2.3.1 passed its checks, so no restore is proposed. Going back by hand restores the database from the backup taken before the update, and everything written since is lost."
             }

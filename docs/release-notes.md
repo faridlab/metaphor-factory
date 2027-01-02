@@ -5,6 +5,7 @@
 - Gate repair prompts explain how to rerun checks without edits for an unrelated failure.
 
 - The optional [local service](service.md) keeps the read-only console, app and JSON data available after the terminal closes.
+- `run audit` and each `console usage` group now show how many started calls lack a known cost (`without_cost`) and whether the cost is complete (`cost_complete`). [Progress and usage](local-audit.md#progress-and-usage)
 
 - Optional [team handovers](teamwork.md) return incomplete reports before commit and record how reviewers settle disagreements. Schema 55 stores private messages for `run messages`.
 

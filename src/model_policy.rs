@@ -197,6 +197,30 @@ impl ProviderPolicy {
     }
 
     #[cfg(unix)]
+    fn probe_model(
+        &self,
+        adapter: &dyn Adapter,
+        role: Role,
+        timeout: std::time::Duration,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool, WorkflowError> {
+        use WorkflowError::ProviderCompatibility;
+        let selection = self.current.selection(role);
+        let caps = crate::provider::probe_for_run(adapter, timeout, cancel)
+            .map_err(ProviderCompatibility)?;
+        caps.require(role)
+            .and_then(|()| selection.check_version(&caps.version))
+            .map_err(|error| match error {
+                ProviderError::AuthenticationUnavailable => {
+                    ProviderCompatibility(selection.failure("sign-in required"))
+                }
+                other => ProviderCompatibility(other.into()),
+            })?;
+        Ok(self.fallback.is_none()
+            || caps.authentication == crate::provider::AuthStatus::ReportedAvailable)
+    }
+
+    #[cfg(unix)]
     pub(crate) fn validate_models(
         &self,
         implementer: &mut impl Adapter,
@@ -208,30 +232,18 @@ impl ProviderPolicy {
     ) -> Result<(), WorkflowError> {
         use WorkflowError::ProviderCompatibility;
         let store = context.map(|(db, _, _)| db);
-        if let Some(db) = store {
-            db.check_accounts([implementer.availability(), reviewer.availability()])?;
-        }
-
-        let probe = |adapter: &dyn Adapter, role| {
-            let selection = self.current.selection(role);
-            let caps = crate::provider::probe_for_run(adapter, timeout, cancel)
-                .map_err(ProviderCompatibility)?;
-            caps.require(role)
-                .and_then(|()| selection.check_version(&caps.version))
-                .map_err(|error| match error {
-                    ProviderError::AuthenticationUnavailable => {
-                        ProviderCompatibility(selection.failure("sign-in required"))
-                    }
-                    other => ProviderCompatibility(other.into()),
-                })?;
-            Ok::<_, WorkflowError>(
-                self.fallback.is_none()
-                    || caps.authentication == crate::provider::AuthStatus::ReportedAvailable,
-            )
+        let metered = if let Some((db, _, project)) = context {
+            let pair = [implementer.availability(), reviewer.availability()];
+            let limits = db.project_limits(project).map_err(StoreError::from)?;
+            db.check_account_limits(pair, &limits)?;
+            !limits.is_empty()
+        } else {
+            false
         };
+
         let cacheable = [
-            probe(implementer, Role::Implement)?,
-            probe(reviewer, Role::Review)?,
+            self.probe_model(implementer, Role::Implement, timeout, cancel)?,
+            self.probe_model(reviewer, Role::Review, timeout, cancel)?,
         ];
         let fixture = tempfile::tempdir()?;
         let mut passed = Vec::new();
@@ -261,9 +273,9 @@ impl ProviderPolicy {
                 continue;
             }
             let duration = std::time::Duration::from_secs(self.compatibility_timeout_seconds);
-            if let Some((db, id, project)) = context.filter(|(db, _, _)| {
-                adapter.local_model() || !db.limits.is_empty() || adapter.extra_limits().is_some()
-            }) {
+            if let Some((db, id, project)) = context
+                .filter(|_| adapter.local_model() || metered || adapter.extra_limits().is_some())
+            {
                 let _lock = db.lock_attempt(id)?;
                 db.execute_prepared(
                     adapter,

@@ -72,10 +72,13 @@ pub(super) struct Floor {
 
 impl Floor {
     pub fn sentence(&self) -> String {
+        self.with_services(0)
+    }
+    pub fn with_services(&self, services: usize) -> String {
         format!(
             "Moving now: {} · Waiting on you: {} · Queued: {} · Held: {}{}",
             self.moving.len(),
-            self.decisions.len(),
+            self.decisions.len() + services,
             self.queued.len(),
             self.held.len(),
             if self.queue_stopped {

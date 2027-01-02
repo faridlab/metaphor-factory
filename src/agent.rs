@@ -16,23 +16,29 @@ use crate::registry::{Entry, Registry};
 use crate::secret_scan::Scanner;
 use crate::workflow::{Policy, WorkflowError, digest};
 
-const SHIPPED: &[&[u8]] = &[
-    include_bytes!("../agents/quality/finding-critic.json"),
-    include_bytes!("../agents/architecture/architecture-critic.json"),
-    include_bytes!("../agents/product/product-analyst.json"),
-    include_bytes!("../agents/architecture/lead-architect.json"),
-    include_bytes!("../agents/product/domain-expert.json"),
-    include_bytes!("../agents/engineering/backend-engineer.json"),
-    include_bytes!("../agents/engineering/frontend-engineer.json"),
-    include_bytes!("../agents/engineering/mobile-engineer.json"),
-    include_bytes!("../agents/engineering/database-engineer.json"),
-    include_bytes!("../agents/operations/infrastructure-engineer.json"),
-    include_bytes!("../agents/quality/security-engineer.json"),
-    include_bytes!("../agents/quality/quality-engineer.json"),
-    include_bytes!("../agents/quality/code-reviewer.json"),
-    include_bytes!("../agents/operations/release-manager.json"),
-    include_bytes!("../agents/operations/incident-responder.json"),
-    include_bytes!("../agents/writing/technical-writer.json"),
+macro_rules! shipped {
+    ($path:literal) => {
+        ($path, include_bytes!(concat!("../", $path)))
+    };
+}
+
+const SHIPPED: &[(&str, &[u8])] = &[
+    shipped!("agents/quality/finding-critic.json"),
+    shipped!("agents/architecture/architecture-critic.json"),
+    shipped!("agents/product/product-analyst.json"),
+    shipped!("agents/architecture/lead-architect.json"),
+    shipped!("agents/product/domain-expert.json"),
+    shipped!("agents/engineering/backend-engineer.json"),
+    shipped!("agents/engineering/frontend-engineer.json"),
+    shipped!("agents/engineering/mobile-engineer.json"),
+    shipped!("agents/engineering/database-engineer.json"),
+    shipped!("agents/operations/infrastructure-engineer.json"),
+    shipped!("agents/quality/security-engineer.json"),
+    shipped!("agents/quality/quality-engineer.json"),
+    shipped!("agents/quality/code-reviewer.json"),
+    shipped!("agents/operations/release-manager.json"),
+    shipped!("agents/operations/incident-responder.json"),
+    shipped!("agents/writing/technical-writer.json"),
 ];
 
 #[derive(Debug, Error)]
@@ -337,6 +343,18 @@ impl Agent {
         })
     }
 
+    #[must_use]
+    pub fn definition(&self) -> Option<&'static str> {
+        SHIPPED
+            .iter()
+            .find_map(|(path, bytes)| (digest(bytes) == self.sha256).then_some(*path))
+    }
+
+    #[must_use]
+    pub fn responsibilities(&self) -> &str {
+        &self.responsibilities
+    }
+
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
@@ -421,7 +439,7 @@ impl Catalogue {
         let mut agents = BTreeMap::new();
         for item in SHIPPED
             .iter()
-            .map(|bytes| Agent::parse(bytes))
+            .map(|(_, bytes)| Agent::parse(bytes))
             .chain(imports.iter().map(Import::load))
         {
             let agent = item?;

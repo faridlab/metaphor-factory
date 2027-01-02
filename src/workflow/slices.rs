@@ -1,4 +1,4 @@
-//! One approved plan, executed in order as separately reviewed runs.
+//! One technical plan, executed in order as separately reviewed runs.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -210,8 +210,7 @@ impl Target {
     }
 }
 
-// Reject obvious layer-only descriptions. The owner judges whether the
-// proposed behaviour is useful before any part of the series can start.
+// Reject obvious layer-only descriptions, including in automatic plans.
 fn visible(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let words: BTreeSet<_> = lower
@@ -353,7 +352,9 @@ impl Store {
             .technical_plan(root)
             .map_err(StoreError::from)?
             .ok_or(WorkflowError::StalePlan)?;
-        if !saved.authorized() || saved.digest != digest(saved.document.as_bytes()) {
+        if (saved.decision != "automatic" && !saved.authorized())
+            || saved.digest != digest(saved.document.as_bytes())
+        {
             return Err(WorkflowError::StalePlan);
         }
         Ok(saved)
@@ -429,7 +430,7 @@ impl Store {
              JOIN reviews v ON v.run_id=?1 AND v.policy=t.policy
              JOIN approvals a ON a.run_id=v.run_id AND a.attempt_id=v.attempt_id AND a.revision=v.revision AND a.policy=v.policy
              JOIN run_coordination c ON c.run_id=v.run_id
-             WHERE p.run_id=?2 AND t.decision='approved'
+             WHERE p.run_id=?2 AND t.decision IN ('approved','automatic')
                AND (c.publication_key IS NULL OR c.published_at IS NOT NULL)
                AND v.attempt_id=(SELECT MAX(id) FROM attempts WHERE run_id=?1)",
             (run.get(), link.root),

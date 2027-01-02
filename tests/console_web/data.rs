@@ -1,8 +1,12 @@
 use super::*;
 use serde_json::Value;
 
+#[path = "accounts.rs"]
+mod accounts;
 #[path = "decide.rs"]
 mod decide;
+#[path = "operations.rs"]
+mod operations;
 #[path = "paused.rs"]
 mod paused;
 
@@ -239,7 +243,11 @@ fn compare(root: &Path, server: &Server, cookie: &str, path: &str, args: &[&str]
         assert!(answer["read_at"].as_str().unwrap().ends_with('Z'));
         assert_eq!(answer["person"], json!({"name":null,"role":null}));
         assert!(!answer.to_string().contains("uncommitted"));
-        scrub_clock(answer);
+        if matches!(path, "spend" | "team" | "production" | "releases") {
+            answer["read_at"] = Value::Null;
+        } else {
+            scrub_clock(answer);
+        }
     }
     assert_eq!(web, local);
     read(&response, 200)
@@ -317,13 +325,14 @@ fn commands(root: &Path, value: &Value) -> Result<()> {
         }
         Value::Object(fields) => {
             for (key, item) in fields {
-                if key == "command" && !item.is_null() {
-                    let path = root.join("factory.json");
+                if matches!(key.as_str(), "command" | "check_command") && !item.is_null() {
+                    let path = root.canonicalize()?.join("factory.json");
                     let prefix = format!(
                         "metaphor-factory --config {} ",
                         metaphor_factory::commands::quote(path.to_str().unwrap())
                     );
-                    let args = item.as_str().unwrap().strip_prefix(&prefix).unwrap();
+                    let raw = item.as_str().unwrap();
+                    let args = raw.strip_prefix(&prefix).unwrap();
                     assert!(
                         !args.contains(['<', '>'])
                             && !args.contains("REV")
@@ -557,12 +566,149 @@ mod shape {
             .join("webapp/src/factory/fixtures")
             .join(format!("{name}.json"));
         let fixture: Value = serde_json::from_slice(&fs::read(path)?)?;
-        visit("", &[&fixture], actual);
+        visit(name, "", &[&fixture], actual);
+        if name == "team" && actual["data"]["configuration"]["state"]["code"] != "missing" {
+            let codes = |answer: &Value, list: &str| {
+                answer["data"][list]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["code"].as_str().unwrap().to_owned())
+                    .filter(|code| !code.starts_with("guide_"))
+                    .collect::<BTreeSet<_>>()
+            };
+            for list in ["limits", "actions", "rules"] {
+                assert_eq!(codes(actual, list), codes(&fixture, list));
+            }
+            for action in actual["data"]["actions"]["items"].as_array().unwrap() {
+                assert!(matches!(
+                    action["answer"]["code"].as_str(),
+                    Some("always_owner" | "asks_when" | "no_ask" | "by_policy" | "not_done")
+                ));
+            }
+        }
         Ok(())
     }
 
-    fn visit(path: &str, samples: &[&Value], actual: &Value) {
+    fn operation_null(page: &str, path: &str, field: &str) {
+        assert!(
+            matches!(path, "person.name" | "person.role")
+                || match page {
+                    "releases" => matches!(
+                        field,
+                        "project"
+                            | "workspace"
+                            | "previous_version"
+                            | "checked_at"
+                            | "database"
+                            | "tracker"
+                            | "run_id"
+                            | "title"
+                            | "by"
+                            | "signed_at"
+                            | "target"
+                            | "environment"
+                            | "started_at"
+                            | "duration_seconds"
+                            | "backup_finished_at"
+                            | "approved_by"
+                            | "way_back"
+                            | "removes_fixes"
+                            | "approved_at"
+                            | "weekly"
+                            | "revision"
+                    ),
+                    _ => matches!(
+                        field,
+                        "heartbeat_at"
+                            | "stale_after_seconds"
+                            | "off_reason"
+                            | "action"
+                            | "project"
+                            | "workspace"
+                            | "last_reading_at"
+                            | "blind_since"
+                            | "version"
+                            | "deployed_at"
+                            | "until"
+                            | "answers_again_at"
+                            | "watching_until"
+                            | "closed_at"
+                            | "close_reason"
+                            | "cause"
+                            | "step"
+                            | "fix"
+                            | "still_wrong"
+                            | "written_by"
+                            | "confidence"
+                            | "from"
+                            | "to"
+                            | "database"
+                            | "goes_with_it"
+                            | "prepared_at"
+                            | "authority"
+                            | "approved_by"
+                            | "approved_at"
+                            | "started_at"
+                            | "finished_at"
+                            | "by_hand"
+                            | "by"
+                            | "at"
+                            | "method"
+                            | "sent_at"
+                            | "state"
+                            | "ticket"
+                            | "url"
+                            | "run_id"
+                            | "command"
+                            | "name"
+                    ),
+                },
+            "{path}"
+        );
+    }
+
+    fn scalar(page: &str, path: &str, field: &str, samples: &[&Value], actual: &Value) {
+        let extra = (page == "production"
+            && matches!(
+                field,
+                "off_reason"
+                    | "blind_since"
+                    | "close_reason"
+                    | "approved_at"
+                    | "command"
+                    | "name"
+                    | "method"
+            ))
+            || (page == "releases"
+                && matches!(field, "signed_at" | "by" | "approved_by" | "approved_at"))
+            || (page == "team" && path == "roles.items[].agent.sha256")
+            || (page == "spend" && path == "limits.items[].provider")
+            || matches!(field, "options_note" | "topic" | "advice" | "binds")
+            || path == "filter.only";
+        assert!(
+            samples
+                .iter()
+                .any(|v| std::mem::discriminant(*v) == std::mem::discriminant(actual))
+                || (page == "spend"
+                    && path.ends_with(".account_checks.cost.usd")
+                    && actual.is_number())
+                || (actual.is_string()
+                    && (extra || path == "filter.project" || path == "run.finished_at")),
+            "{path} {actual}"
+        );
+    }
+
+    fn visit(page: &str, path: &str, samples: &[&Value], actual: &Value) {
         let field = path.rsplit('.').next().unwrap();
+        if actual.is_null() && matches!(page, "releases" | "production") {
+            operation_null(page, path, field);
+            return;
+        }
+        if actual.is_null() && matches!(page, "team" | "spend") {
+            assert!(super::accounts::nullable(page, path), "{page} {path}");
+            return;
+        }
         if actual.is_null() {
             assert!(
                 (path.ends_with("options[].command") || path.ends_with("options[].reason"))
@@ -582,12 +728,25 @@ mod shape {
                     .flatten()
                     .collect();
                 for item in items {
-                    visit(&format!("{path}[]"), &examples, item);
+                    visit(page, &format!("{path}[]"), &examples, item);
                 }
             }
             Value::Object(map) => {
                 let words = json!({"code":"","sentence":""});
                 let mut objects: Vec<_> = samples.iter().filter_map(|v| v.as_object()).collect();
+                if path == "groups.blocking.items[]" {
+                    let service = matches!(
+                        actual["kind"].as_str(),
+                        Some("recovery_approval" | "watcher_stopped")
+                    );
+                    objects.retain(|o| {
+                        (o.get("kind") == Some(&json!("recovery_approval"))) == service
+                    });
+                }
+                let action = json!({"label":"","sentence":"","command":"","refused":false});
+                if objects.is_empty() && path == "watcher.action" {
+                    objects.push(action.as_object().unwrap());
+                }
                 if objects.is_empty() && path == "run.held" {
                     objects.push(words.as_object().unwrap());
                 }
@@ -614,21 +773,19 @@ mod shape {
                     } else {
                         format!("{path}.{key}")
                     };
-                    let examples: Vec<_> = objects.iter().filter_map(|m| m.get(key)).collect();
-                    visit(&child, &examples, value);
+                    let mut examples: Vec<_> = objects.iter().filter_map(|m| m.get(key)).collect();
+                    if page == "production"
+                        && path == "data"
+                        && matches!(key.as_str(), "open" | "closed")
+                    {
+                        let other = if key == "open" { "closed" } else { "open" };
+                        examples.extend(objects.iter().filter_map(|m| m.get(other)));
+                    }
+                    visit(page, &child, &examples, value);
                 }
             }
             _ => {
-                let extra = matches!(field, "options_note" | "topic" | "advice" | "binds")
-                    || path == "filter.only";
-                assert!(
-                    samples
-                        .iter()
-                        .any(|v| std::mem::discriminant(*v) == std::mem::discriminant(actual))
-                        || (actual.is_string()
-                            && (extra || path == "filter.project" || path == "run.finished_at")),
-                    "{path} {actual}"
-                );
+                scalar(page, path, field, samples, actual);
             }
         }
     }
@@ -644,6 +801,9 @@ fn untrusted_fields_do_not_escape_into_data() -> Result<()> {
         INSERT INTO limit_holds(run_id,reason) VALUES(5,'/private/example/limit');
         UPDATE run_stops SET reason='/private/example/worktree';
         UPDATE attempts SET role='private-role' WHERE id=6;
+        UPDATE attempt_models SET provider='codex@work', requested_model='/private/example/sign-in';
+        UPDATE queue_entries SET request=json_set(request,'$.spec.policy','/private/example/missing.json') WHERE run_id=3;
+        INSERT OR REPLACE INTO run_retention(run_id) VALUES(3);
         INSERT INTO team_messages(run_id,kind,sender,receiver,topic,reason,evidence)
             VALUES(1,'objection','reviewer','implementer','handover','<script>private-markup</script>','{}')",
     )?;
@@ -662,6 +822,10 @@ fn untrusted_fields_do_not_escape_into_data() -> Result<()> {
     let server = Server::configured(&root.join("factory.json"), &[])?;
     let cookie = server.cookie()?;
     for question in [
+        "production",
+        "releases",
+        "spend",
+        "team",
         "now",
         "decisions",
         "work",
@@ -678,6 +842,7 @@ fn untrusted_fields_do_not_escape_into_data() -> Result<()> {
         let raw = data.to_string();
         assert!(!raw.contains(root.join("state").to_str().unwrap()));
         for hidden in [
+            "codex@work",
             "private-",
             "/private/example",
             "ghp_",

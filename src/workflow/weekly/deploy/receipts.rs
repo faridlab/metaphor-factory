@@ -441,7 +441,7 @@ pub(crate) fn hotfix_receipt(state: &Path, name: &str, release: &str) -> Result<
         return Ok(Value::Null);
     }
     let mut last = None;
-    snapshots(&root, name, release, |record| {
+    snapshots(&root, name, Some(release), |record| {
         let key = (
             record.started_ms,
             record.duration_ms,
@@ -456,14 +456,20 @@ pub(crate) fn hotfix_receipt(state: &Path, name: &str, release: &str) -> Result<
     Ok(last.map_or(Value::Null, |(_, view)| view))
 }
 
-fn snapshots(
+pub(super) fn snapshots(
     root: &Path,
     name: &str,
-    release: &str,
+    release: Option<&str>,
     mut visit: impl FnMut(Record) -> Result<()>,
-) -> Result<()> {
+) -> Result<usize> {
+    // The history reader counts each bad file. Commands that use a specific
+    // release still stop on a read error.
+    let mut damaged = 0;
     for entry in fs::read_dir(root)? {
         let path = entry?.path();
+        if release.is_none() && path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
         let Some(id) = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -471,14 +477,26 @@ fn snapshots(
         else {
             continue;
         };
-        if let Some(record) = load(&path, name)?
-            && record.release.digest == release
-            && record.view()?["digest"] == id
-        {
-            visit(record)?;
+        let record = match load(&path, name) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                if release.is_some() {
+                    return Err(error);
+                }
+                damaged += 1;
+                continue;
+            }
+        };
+        if release.is_none_or(|expected| record.release.digest == expected) {
+            if record.view()?["digest"] == id {
+                visit(record)?;
+            } else if release.is_none() {
+                damaged += 1;
+            }
         }
     }
-    Ok(())
+    Ok(damaged)
 }
 
 // One approval pays for one attempt. Its pending and verified snapshots
@@ -492,7 +510,7 @@ pub(crate) fn production_restored(state: &Path, name: &str, release: &str) -> Re
     if let Some(id) = latest["record"]["production_approval"].as_str() {
         attempts.insert(id.to_owned(), true);
     }
-    snapshots(&folder(name, state)?, name, release, |record| {
+    snapshots(&folder(name, state)?, name, Some(release), |record| {
         if let Some(id) = record.production_approval {
             *attempts.entry(id).or_default() |= record.phase == Phase::Restored;
         }

@@ -177,6 +177,10 @@ fn unchanged(source: &Path, base: &Revision) -> Result<(), WorkflowError> {
     Ok(())
 }
 
+pub(super) const ARCHITECTURE_PAIR: [&str; 2] = ["lead-architect", "architecture-critic"];
+pub(super) const SECURITY_PAIR: [&str; 2] = ["security-engineer", "finding-critic"];
+pub(super) const PRODUCT_PAIR: [&str; 2] = ["product-analyst", "domain-expert"];
+
 struct Session<'a> {
     store: &'a Store,
     run: RunId,
@@ -326,6 +330,11 @@ pub(super) fn dispatch(
     if matches!(dispatch, Dispatch::Resume(_)) {
         return Err(WorkflowError::AlreadyStarted);
     }
+    let event = if matches!(dispatch, Dispatch::Direct | Dispatch::Queue) {
+        super::resume::lifted::dispatch(store, input)?.2
+    } else {
+        None
+    };
     store.ensure_resources_released(run)?;
     if dispatch == Dispatch::Direct {
         store.require_direct_run(run)?;
@@ -342,11 +351,14 @@ pub(super) fn dispatch(
             return Err(DitError::IssueIdentity.into());
         }
     } else {
-        store.check_accounts(providers)?;
+        store.check_account_limits(providers, &store.run_limits(run).map_err(StoreError::from)?)?;
     }
     store.bind_issue(run, ready.issue_id())?;
     store.ensure_current(run)?;
     let _watch = crate::supervisor::watch_run(store, run, cancel)?;
+    if let Some(entry) = event {
+        crate::history::append(&store.connection, &entry).map_err(StoreError::from)?;
+    }
     let result = generate(store, input, author, critic, cancel, tracker);
     if let Err(failure @ WorkflowError::Store(error @ StoreError::Paused { provider, .. })) =
         &result

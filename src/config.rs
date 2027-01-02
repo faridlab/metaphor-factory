@@ -19,6 +19,9 @@ pub(crate) struct Config {
     #[serde(skip)]
     pub(crate) read_projects: Option<Vec<(String, String)>>,
     #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) source_path: PathBuf,
+    #[cfg(unix)]
     pub(crate) approval: Option<metaphor_factory::presence::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -53,6 +56,12 @@ pub(crate) struct Config {
     #[cfg(unix)]
     #[serde(default, alias = "limits")]
     pub(crate) provider_limits: metaphor_factory::limits::Limits,
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) limits_key: &'static str,
+    #[cfg(unix)]
+    #[serde(default)]
+    pub(crate) workspace_limits: metaphor_factory::limits::WorkspaceLimits,
     #[cfg(unix)]
     #[serde(default)]
     pub(crate) limit_checks: metaphor_factory::limits::wait::Checks,
@@ -162,6 +171,7 @@ impl Config {
             })?;
         #[cfg(unix)]
         {
+            config.source_path.clone_from(&path);
             config.history_input = metaphor_factory::history::Configuration::new(&path, &contents);
         }
         if config.version != VERSION {
@@ -251,6 +261,16 @@ impl Config {
 
     #[cfg(unix)]
     fn validate_services(&mut self, path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+        #[derive(Deserialize)]
+        struct Keys {
+            limits: Option<serde::de::IgnoredAny>,
+        }
+        self.limits_key =
+            if serde_json::from_slice::<Keys>(contents).is_ok_and(|keys| keys.limits.is_some()) {
+                "limits"
+            } else {
+                "provider_limits"
+            };
         for (name, target) in &mut self.deployments {
             target
                 .configure_recovery(path, contents, name, self.watch.as_ref())

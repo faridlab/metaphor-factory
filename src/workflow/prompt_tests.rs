@@ -288,7 +288,7 @@ fn interrupted_run_rejects_new_wording_even_if_policy_digest_is_unchanged() -> R
         issue_id: "fixture".into(),
     };
     store.bind_issue(run, &claim.issue_id)?;
-    resume::start(&store, &input, &claim, false)?;
+    resume::start(&store, &input, &claim, false, None)?;
     assert_eq!(policy.previous_fingerprint(), resume::ORIGINAL);
     store.check_workflow(run, &policy)?;
     // A fresh dispatch of the same run replaces the checkpoint after a limit release.
@@ -301,7 +301,7 @@ fn interrupted_run_rejects_new_wording_even_if_policy_digest_is_unchanged() -> R
             rusqlite::params![run.get(), digest],
         )?;
         store.restart_dispatch(run)?;
-        resume::start(&store, &input, &claim, false)?;
+        resume::start(&store, &input, &claim, false, None)?;
         assert!(store.check_workflow(run, &policy)? == expected);
     }
     store.set_status(run, RunStatus::Interrupted)?;

@@ -22,6 +22,7 @@ mod package;
 pub(crate) use changes::semver;
 pub(crate) use package::{executable, reject_shell};
 mod record;
+mod recorded;
 mod signing;
 #[cfg(test)]
 pub(super) mod tests;
@@ -189,9 +190,12 @@ impl Action {
 }
 
 fn operator_input(job: &Job<'_>, path: &Path) -> Result<Vec<u8>> {
-    let file = job.batch.parent.join(path);
+    input_bytes(&job.batch.parent.join(path))
+}
+
+fn input_bytes(file: &Path) -> Result<Vec<u8>> {
     ensure!(
-        extensions::operator_file(&file) && file.metadata()?.len() <= 16 * 1024 * 1024,
+        extensions::operator_file(file) && file.metadata()?.len() <= 16 * 1024 * 1024,
         "expected small operator input outside Git"
     );
     Ok(fs::read(file)?)
@@ -543,7 +547,8 @@ impl Settings {
     pub(crate) fn branch(&self) -> &str {
         &self.checks.branch
     }
-    pub(crate) fn checkout(&self) -> &Path {
+    #[must_use]
+    pub fn checkout(&self) -> &Path {
         &self.checks.checkout
     }
 }

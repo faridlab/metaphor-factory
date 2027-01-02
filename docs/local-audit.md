@@ -11,6 +11,8 @@ The export identifies the run and DIT reference. It includes attempt roles, outc
 
 The allowlist excludes prompts, provider output, findings text, local checkout and artifact paths, environment variable values and operator aliases. The operator identity remains in the local approval record. Treat a tracker name, environment, or Git revision as internal project metadata when sharing the export.
 
+With [`planning.topics`](planning.md#ask-only-for-the-agreed-topics), a plan waits for a topic, an open question or an extra policy rule. A new topic in the actual change stops the run with code `plan_topic`. The implementation event `plan_topic_held` records just the topic names for the next plan on that issue.
+
 ## Progress and usage
 
 See [spending and time estimates](spending.md) for local daily totals, budgets and ranges based on earlier runs.
@@ -24,6 +26,8 @@ See [spending and time estimates](spending.md) for local daily totals, budgets a
 Run `console follow <run> --after <id>` with the last displayed event ID to resume. IDs are shared across runs, so gaps are normal. Each attempt keeps up to 768 events with summaries of at most 256 bytes. The runner combines consecutive identical provider updates and stops recording routine progress after 253 entries to leave space for completion and checks. Gate and approval events remain in the timeline when a workflow resumes. They do not change the original attempt counts. Treat progress as untrusted status information. Use the review and gate receipts to verify outcomes.
 
 Run `console usage` to total the fields providers reported across attempts, including failures and cancellations. The groups cover runs, tracker and issue numbers, projects, providers and UTC weeks starting on Monday. Match the project ID to the one in `run audit`. It hashes the source root, so moving the repository changes the ID. A total can be partial when providers omit fields. Each field stays null until a provider supplies it. Claude Code’s USD cost is an estimate. Factory does not infer quota.
+
+Beside `cost`, `run audit` and each `console usage` group show `without_cost`, the number of started calls with no known cost. This includes calls that reported tokens only and calls that reported no usage. Calls marked `not_started` are excluded. `cost_complete` is true when `without_cost` is zero, including for a run with no calls.
 
 `input_tokens` counts all input, including cache reads and writes once. Factory uses the Codex input total directly. For Claude Code it adds the final result’s input, cache read and cache creation counts. If any of those three counts is missing, the attempt’s input total is null. `cached_input_tokens` shows the cache reads separately. Reasoning tokens are part of output. Factory ignores interim thinking estimates and per-model breakdowns. Rate-limit events carry no token or price information.
 
@@ -46,10 +50,12 @@ Each scope accepts any combination of the fields above and `sessions`, the maxim
 
 The approved workflow policy still sets `timeout_seconds`, retries through `attempts`, and gate repairs through `remediation.gate_attempts`. Those settings depend on the task. A shared allowance must cover different policies, including successive runs on the same issue. Changing an operator limit leaves the policy digest intact. The worker's `--jobs` and repository writer lease still bound simultaneous work.
 
-- A run covers all its provider attempts, including retries, repairs and independent review. With limits enabled, uncached synthetic model calls made by the workflow count too. Local installation and sign-in probes consume no attempt. Standalone `check-providers` runs outside a workflow and reads the registry only when selecting a space.
+- A run covers all its provider attempts, including retries, repairs and independent review. With limits enabled, uncached synthetic model calls made by the workflow count too. Local installation and sign-in probes consume no attempt. Standalone `check-providers` runs outside a workflow. It checks configured workspace names and uses the selected space’s limits to check provider requirements.
 - An issue combines the tracker name and issue number across runs. A project uses the same hashed source root as `console usage`. These scopes cover retained local history. Attempts from before project telemetry have no project key.
 - A day spans local midnight to the next local midnight on the runner. Attempts, tokens and prices belong to the start day. Wall time sums provider elapsed seconds, including active attempts, with only the portion since midnight counted for the day. Parallel calls each contribute time.
 - Tokens are input plus output. Only reported USD prices count as usage. An incomplete total is a lower bound. Factory reports missing data in `run audit` and `console show`. Set attempts and time as fallbacks for providers that omit usage.
+
+Use [`workspace_limits`](workspaces.md#set-a-shared-workspace-limit) to share a total or local daily limit across registered spaces. A hold names the workspace and reports how many calls lacked a price when cost is incomplete. A raise applies to one run in that workspace.
 
 Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A provider process that could not start releases its attempt reservation. Waiting for a run slot or a shared gate resource uses no provider time. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. For [parallel review passes](run-slots.md#parallel-work-inside-one-run), running estimates also count toward token and price limits during admission.
 
@@ -63,7 +69,11 @@ metaphor-factory --config "$CONFIG" run raise-limit "$RUN" \
 
 The value is an absolute ceiling. Usage still counts toward everyone else's totals. The local record includes the operator, timestamp, old and new values and reason. The audit export omits the operator alias. Keep sensitive data out of reasons. To retry without a raise, for example after midnight, use `run release-limit <id>`. These commands refuse piped input and known agent or CI environments.
 
-Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
+Before confirmation, Factory explains what the next queue pass or repeat of the same `run execute` command can keep. It estimates the remaining work from the next call, or the whole run for a fresh start. Time, tokens and cost each need complete records from at least five comparable finished runs. Missing prices can make cost unknown. If the hold or decision changes during confirmation, repeat the command.
+
+With unchanged inputs, Factory keeps the committed implementation, proof or pending repair. Checks follow the [same reuse rules as `run resume`](recovery.md#continue-the-same-run). An unfinished review starts at its first pass. Paid calls still count toward every limit, even when repeated. A clean checkout stays in place. Factory archives partial edits and restores the saved revision without refunding repairs or handover returns.
+
+Without saved work, or if the task, policy, providers, environment or saved revision changed, a direct run starts again from the approved base. Reports start again too. The queue holds changed inputs. Restore a moved source checkout or changed workflow, route or prompt set before retrying. Review private `run-<id>-held-*` archives under the state directory for retention.
 
 ### Waiting for a provider
 
@@ -80,7 +90,7 @@ A rate limit ending a role or compatibility call closes the account for all entr
 
 Checks respect the pause. A notice followed by a successful call starts only a short pause. Queued runs continue when it expires.
 
-The 35-day reset cutoff applies only to scheduling. A [Codex plan clock](provider-fallback.md#rate-limits) can guide scheduling when `TZ` is unset. Only a successful check reopens the account. A queue worker checks only for waiting work. It restarts eligible held runs from the approved base and leaves other holds intact. A direct run needs `run release-limit` if held. Direct execution or resume can perform a due check inline.
+The 35-day reset cutoff applies only to scheduling. A [Codex plan clock](provider-fallback.md#rate-limits) can guide scheduling when `TZ` is unset. Only a successful check reopens the account. A queue worker checks only for waiting work. After a successful check it automatically releases eligible holds. The next queue pass uses the same saved work and gate rules as a manual release. Other holds stay in place. A direct run needs `run release-limit` if held. Direct execution or resume can perform a due check inline.
 
 The optional `factory.json` setting `"limit_checks": {"per_day": 24, "timeout_seconds": 60}` shows the defaults. Allow 1 to 96 checks per adapter account per local day and 10 to 300 seconds each. Each check uses the compatibility prompt in an empty folder. Codex and Claude run with tools disabled. Generic adapters use their configured preflight and worker. Configure their CLI to disable tools. A reported tool operation fails the check. It may cost tokens or money. Factory can limit the number, tools and time of calls. It cannot cap the size of one call. Checks have their own budget outside `provider_limits` and run attempts.
 
@@ -100,6 +110,8 @@ Use `queue pause "$RUN"` to keep a held run back and `queue resume "$RUN"` to le
 Keep `review.mode` unset or use `patch_only` for sensitive projects. Set it to `context` to let the reviewer inspect a temporary copy in the run’s artifact directory. Factory reads regular UTF-8 text blobs up to 8 MiB from the tested commit. It skips symlinks, Git links, ignored files, Git metadata, agent instructions, sensitive filenames and files flagged by the secret scanner. For recognized source extensions, words such as `token` or `password` in a path are allowed. The content scan and explicit exclusions such as `.env` and `.ssh` still apply. The copy uses no secret exceptions. These filters cannot recognize every credential. The separately scanned patch still includes all changes.
 
 The plan and the saved `plan.json` list the provider and access for each reviewer under `review_access`. When an agent is assigned, the entry also names its ID and version. `reads_files` means the reviewer can read the filtered copy of the tested commit. `patch_only` means the reviewer receives the patch with file tools disabled. If the assigned agent disables file access requested by `review.mode`, Factory emits a `review_access_warning` JSON event on stderr during planning, queueing, and run start. It names each place that assigns the agent, including policy `agents.review`, a workflow review step's `agent`, or `routing.<tier>.agents.review` for the selected tier.
+
+When an assigned agent disables file tools, its prompt includes committed repository guidance, as in policy `patch_only` mode. An agent with `context: "patch_only"` omits that guidance.
 
 In context mode Factory starts Claude Code in that directory with no additional working directories. It checks the CLI help before implementation and before each review call. Missing options or missing documentation of file confinement hold the run.
 
@@ -324,7 +336,7 @@ Set `remediation.review_rounds` to 1, 2 or 3 to let Factory repair blocking find
 
 The [same test rules](#gate-repairs) apply after a review. For example, a repair can correct the expected text in a test this run added. Bug fix and refactoring runs keep tests locked even when a finding asks for a change. The owner must then register a new run. Read the full finding in `round-N/review-details.json` under the run's artifacts. The stop uses the finding ID and location when space permits.
 
-One run slot covers all rounds. When dependency review is enabled, Factory checks the full proposal after every commit, before other checks and gates. An owner acceptance still applies if the dependency inputs are unchanged. A dependency hold stops the run before review and releases the slot. Its finding belongs to the implementation attempt and does not enter the review blocker count.
+One run slot covers all rounds. When dependency review is enabled, Factory checks the full proposal after any plan topic and migration checks and before the remaining gates. An owner acceptance still applies if the dependency inputs are unchanged. A dependency hold stops the run before review and releases the slot. Its finding belongs to the implementation attempt and does not enter the review blocker count.
 
 The implementer receives only blockers as untrusted data. Unproven required acceptance criteria always block. The reviewer receives the full change from the approved base, all findings from the preceding review and the implementation reports since that review. Each pass must return a `resolutions` array with exactly one row per previous ID, for example `{"id":"…","status":"still_open"}`. Missing, repeated or unknown IDs invalidate the review. A `still_open` from any pass that saw the file overrides `fixed`. Findings without a file apply to all groups. The final synthesis covers every ID. A new finding with the same ID or an unproven criterion keeps that ID open.
 

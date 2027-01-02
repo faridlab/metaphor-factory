@@ -85,6 +85,15 @@ pub(crate) fn mark_started(
         )
         .optional()?;
     if let Some((from, reason)) = changed {
+        // Consume the scope reset with the first admitted call. A limit can
+        // still refuse the substitute before it spends this switch.
+        if role == "implement" {
+            db.execute(
+                "UPDATE run_checkpoints SET progress=json_remove(progress,'$[0].named_paths')
+                 WHERE run_id=?1 AND json_type(progress,'$[0].named_paths') IS NOT NULL",
+                [run.get()],
+            )?;
+        }
         // Event details have a 256-byte limit. Keep the complete IDs in the audit.
         let mut text = format!("{role}: {from} -> {provider} ({reason})");
         if text.len() > 256 {
@@ -149,7 +158,18 @@ impl Policy {
             .is_some_and(|p| p.fallback.is_some())
     }
 
-    pub(super) fn substitute_plan(&self) -> Option<serde_json::Value> {
+    #[must_use]
+    pub fn substitute_model(&self, role: Role, id: &str) -> Option<&str> {
+        self.choices
+            .as_ref()?
+            .list(role)
+            .iter()
+            .find(|choice| choice.id() == id)
+            .map(|choice| choice.model.model.as_str())
+    }
+
+    #[must_use]
+    pub fn substitute_plan(&self) -> Option<serde_json::Value> {
         use serde_json::json;
 
         let lists = self.document.providers.as_ref()?.fallback.as_ref()?;
@@ -253,7 +273,8 @@ impl Policy {
         id: RunId,
         registry: &'a Registry,
     ) -> Result<Option<[&'a Entry; 2]>, WorkflowError> {
-        let history = switches(&store.connection, id).map_err(StoreError::from)?;
+        let version = crate::store::schema_version(&store.connection).map_err(StoreError::from)?;
+        let history = audit(&store.connection, version, id).map_err(StoreError::from)?;
         let Some(choices) = &self.choices else {
             if !history.is_empty() {
                 return Err(WorkflowError::Resume(
@@ -472,6 +493,9 @@ impl Choices {
 
 impl Store {
     pub(super) fn pending_switches(&self, run: RunId) -> Result<(bool, bool), StoreError> {
+        if crate::store::schema_version(&self.connection)? < crate::store::SWITCH_VERSION {
+            return Ok((false, false));
+        }
         Ok(self.connection.query_row(
             "SELECT COALESCE((SELECT started_attempt IS NULL FROM provider_switches
              WHERE run_id=?1 ORDER BY id DESC LIMIT 1),0),
@@ -655,9 +679,10 @@ impl Inputs<'_> {
         cancel: &AtomicBool,
     ) -> anyhow::Result<bool> {
         let sign_in = crate::spaces::Account::for_root(store, self.source)?;
-        match store
-            .check_accounts(entries.map(|e| (Some(e.adapter), sign_in.key(e.adapter.as_str()))))
-        {
+        match store.check_account_limits(
+            entries.map(|e| (Some(e.adapter), sign_in.key(e.adapter.as_str()))),
+            &store.project_limits(self.source)?,
+        ) {
             Ok(()) => Ok(true),
             Err(error @ StoreError::Paused { .. }) if self.policy.has_fallback() => {
                 let adapters = entries.map(|entry| entry.install(&sign_in));

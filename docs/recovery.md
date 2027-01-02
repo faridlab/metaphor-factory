@@ -17,11 +17,17 @@ metaphor-factory --config "$CONFIG" run audit "$RUN"
 
 Factory checks the workflow lease, runner PID, start time and process group, and recorded child groups. A live process blocks the restart. If identity is uncertain, inspect the host and workers before adding `--confirmed-stopped` to `run resume`. This flag cannot override a live process, a safety stop, a cancellation, a lost claim or changed inputs. Restore any changed inputs before retrying. The queue can retry interrupted review publication only when it can establish that the old processes stopped.
 
-Factory checks the original detached worktree and revision. For a [sliced plan](planning.md), the slice position and the original approved plan must still match the checkpoint. The runner restores the same slice and its checks. With `change_size` enabled, it measures the restored revision again against the original base. An interrupted provider attempt stays in the audit as recovered. Factory moves its checkout, including uncommitted edits, into a `run-<id>-held-*` directory and starts a new attempt at the saved commit. It never continues a provider session. Outside a provider call, uncommitted edits block resumption.
+Factory checks the original detached worktree and revision. For a [sliced plan](planning.md), the slice position and the original plan (automatic or approved) must still match the checkpoint. The runner restores the same slice and its checks. With `change_size` enabled, it measures the restored revision again against the original base. An interrupted provider attempt stays in the audit as recovered. Factory moves its checkout, including uncommitted edits, into a `run-<id>-held-*` directory and starts a new attempt at the saved commit. It never continues a provider session. Outside a provider call, uncommitted edits block resumption.
 
 During verification, a native gate runs again by default. Add `"reuse_on_resume": true` to a gate only if its passing result remains valid across restarts. Factory checks the receipt, revision, policy digest, environment, worker image and slot before reuse. Orcargo, migration, browser and hidden checks always run again during verification. [GitHub Actions gates](ci.md) query the server again during verification and before finishing a saved review, even if receipt reuse is enabled. Repeating verification discards any unpublished review. After publication, Factory can finish the completion check or use its existing receipt for the reviewed revision.
 
 A run in `needs_input` waits across restarts. Use [`run questions` and `run answer`](questions.md) and repeat the original dispatch. Factory preserves the held worktree and restores the scoped edits for a fresh implementation session.
+
+## After a provider limit
+
+Use [`run raise-limit` or `run release-limit`](local-audit.md#provider-limits), then repeat the same `run execute` command or let the queue work. An automatic queue release follows the same rules. Factory takes a new claim, keeps a matching implementation or proof and continues any pending repair. It reuses gates as described above. A partial review runs again from the beginning. Earlier calls and repair charges still count.
+
+Factory reopens a clean checkout. It archives dirty work or an unfinished correction and continues from the saved commit. Missing work or changed inputs can require a fresh start. The queue holds changed requests. If the source moved or the workflow, route or templates changed, restore them and retry. Factory keeps the saved work while the start is refused.
 
 ## Clear a hold without continuing
 
@@ -53,7 +59,7 @@ metaphor-factory --config "$CONFIG" run attempts "$RUN"
 dit -W "$TRACKER" issue show "#$ISSUE"
 ```
 
-After clearing a hold on a task with no completed approval, check the worktree and claim before requeuing it. Release your own claim or coordinate with its owner. Return the issue to `todo`, check `dit ready`, and register a new run for the same tracker and issue. The new run gets fresh worktree and artifact paths. Use the archived history to explain the earlier interruption.
+After closing an interruption with `run recover` on a task with no completed approval, check the worktree and claim before requeuing it. Release your own claim or coordinate with its owner. Return the issue to `todo`, check `dit ready`, and register a new run for the same tracker and issue. The new run gets fresh worktree and artifact paths. Use the archived history to explain the earlier interruption.
 
 Declining an approval leaves the run awaiting approval without a stop reason. Approve again at the terminal when ready.
 

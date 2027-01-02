@@ -154,7 +154,7 @@ fn scenario(mut policy: Value, resume: bool, limits: Value) -> Result<Case> {
         issue_id: "fixture".into(),
     };
     store.bind_issue(run, &claim.issue_id)?;
-    resume::start(&store, &input, &claim, false)?;
+    resume::start(&store, &input, &claim, false, None)?;
     let _control = safety::for_store(&store)?;
     let _run = safety::for_run(run);
     let cancel = AtomicBool::new(false);

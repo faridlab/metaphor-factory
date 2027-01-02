@@ -120,7 +120,7 @@ struct Breakdown {
 }
 
 impl Breakdown {
-    fn record(&mut self, row: &rusqlite::Row<'_>) -> rusqlite::Result<()> {
+    fn record(&mut self, row: &rusqlite::Row<'_>, public: bool) -> rusqlite::Result<()> {
         let call = Usage::read(row)?;
         let requested: Label = row.get(7)?;
         let reported: Label = row.get(8)?;
@@ -135,8 +135,13 @@ impl Breakdown {
             .entry((row.get(4)?, row.get(5)?))
             .or_default()
             .add(&call);
+        // Merge account labels before grouping and rounding the amounts.
+        let mut provider: Label = row.get(6)?;
+        if public && let Some(label) = &mut provider {
+            label.truncate(crate::commands::provider_label(label).len());
+        }
         self.models
-            .entry((row.get(6)?, requested.or(reported), source))
+            .entry((provider, requested.or(reported), source))
             .or_default()
             .add(&call);
         self.projects
@@ -151,14 +156,14 @@ impl Breakdown {
         Ok(())
     }
 
-    fn load(db: &Connection, from: i64, until: i64) -> rusqlite::Result<Self> {
+    fn load(db: &Connection, from: i64, until: i64, public: bool) -> rusqlite::Result<Self> {
         let mut totals = Self::default();
         let version = schema_version(db)?;
         if version >= 2 {
             let mut query = db.prepare(&calls(version))?;
             let mut rows = query.query((from, until))?;
             while let Some(row) = rows.next()? {
-                totals.record(row)?;
+                totals.record(row, public)?;
             }
         }
         if version >= WAIT_VERSION {
@@ -186,7 +191,8 @@ pub(crate) fn calls(version: u32) -> String {
     };
     let (usage, agent, usage_join) = if version >= TELEMETRY_VERSION {
         ("u.input_tokens,u.output_tokens,u.cost_usd",
-         "(SELECT json_extract(d.summary,'$.id') FROM attempt_events e JOIN event_details d ON d.event_id=e.id
+         "(SELECT CASE WHEN json_type(d.summary,'$.id')='text' THEN json_extract(d.summary,'$.id') END
+           FROM attempt_events e JOIN event_details d ON d.event_id=e.id
            WHERE e.attempt_id=a.id AND e.name='agent' AND json_valid(d.summary))",
          "LEFT JOIN attempt_usage u ON u.attempt_id=a.id")
     } else {
@@ -351,6 +357,25 @@ pub(crate) fn budget(
     Ok(result)
 }
 
+fn snapshot(
+    store: Option<&Store>,
+    read: impl FnOnce(&Connection, i64) -> Result<Value>,
+) -> Result<Value> {
+    let empty;
+    let connection = if let Some(store) = store {
+        &store.connection
+    } else {
+        empty = Connection::open_in_memory()?;
+        &empty
+    };
+    let _snapshot = connection
+        .is_autocommit()
+        .then(|| connection.unchecked_transaction())
+        .transpose()?;
+    let now = limits::clock(connection)?;
+    read(connection, now)
+}
+
 /// Summarize a local day or month. An absent store has no recorded calls.
 ///
 /// # Errors
@@ -363,16 +388,51 @@ pub fn report(
     registry: &Registry,
 ) -> Result<Value> {
     ensure!(day.is_none() || month.is_none(), "choose a day or a month");
-    let empty;
-    let connection = if let Some(store) = store {
-        &store.connection
-    } else {
-        empty = Connection::open_in_memory()?;
-        &empty
-    };
-    let db = connection.unchecked_transaction()?;
-    let now = limits::clock(&db)?;
-    let local = today(&db, now)?;
+    snapshot(store, |db, now| {
+        let mut result = period(db, now, day, month, false)?;
+        result["budget"] = budget(db, now, limits, registry)?;
+        Ok(result)
+    })
+}
+
+/// Read both local periods and the live limits at one instant.
+///
+/// # Errors
+/// Returns an error if the history or calendar cannot be read.
+pub fn console(store: Option<&Store>, limits: &Limits, registry: &Registry) -> Result<Value> {
+    snapshot(store, |db, now| {
+        let local = today(db, now)?;
+        let day = period(db, now, Some(&local), None, true)?;
+        let month = period(db, now, None, Some(&local[..7]), true)?;
+        let mut unreadable = Vec::new();
+        let view = budget_view(
+            Scope::Day,
+            limits,
+            registry,
+            |cap, provider| match limits::daily(db, now, provider) {
+                Ok(total) => Ok(metrics(&total, now, cap)),
+                Err(rusqlite::Error::FromSqlConversionFailure(10, ..)) => {
+                    unreadable.push(provider.map(str::to_owned));
+                    Ok(metrics(&limits::Total::default(), now, cap))
+                }
+                Err(error) => Err(error),
+            },
+        )?;
+        Ok(
+            json!({"today":day,"month":month,"budget":view,"unreadable":unreadable,
+        "live":limits::live::rows(db,now,limits,registry)?}),
+        )
+    })
+}
+
+fn period(
+    db: &Connection,
+    now: i64,
+    day: Option<&str>,
+    month: Option<&str>,
+    public: bool,
+) -> Result<Value> {
+    let local = today(db, now)?;
     let (kind, value, date, step) = if let Some(month) = month {
         ("month", month, format!("{month}-01"), "+1 month")
     } else {
@@ -384,8 +444,8 @@ pub fn report(
         valid && date.len() == 10,
         "expected a valid local day YYYY-MM-DD or month YYYY-MM"
     );
-    let (from, until, start, end) = bounds(&db, &date, step)?;
-    let usage = Breakdown::load(&db, from, until)?;
+    let (from, until, start, end) = bounds(db, &date, step)?;
+    let usage = Breakdown::load(db, from, until, public)?;
     let features = groups(
         usage.features,
         |key| json!({"tracker":key.0,"issue":key.1,"runs":usage.runs[&key].len()}),
@@ -396,6 +456,6 @@ pub fn report(
       "by_role":groups(usage.roles,|(role,agent)|json!({"role":role,"agent":agent})),
       "by_model":groups(usage.models,|(provider,model,source)|json!({"provider":provider,"model":model,"model_source":source})),
       "by_project":groups(usage.projects,|(workspace,project)|json!({"workspace":workspace,"project":project})),
-      "by_feature":features,"budget":budget(&db,now,limits,registry)?}),
+      "by_feature":features}),
     )
 }

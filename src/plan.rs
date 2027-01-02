@@ -53,6 +53,8 @@ pub struct Plan<'a> {
     explanation: Option<&'a crate::explanation::Settings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     planning: Option<&'a crate::workflow::planning::Settings>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    planning_warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     change_size: Option<&'a crate::workflow::change_size::Settings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -379,6 +381,9 @@ impl<'a> Plan<'a> {
             questions: implementation.questions,
             explanation: implementation.explanation,
             planning: implementation.planning,
+            planning_warnings: implementation
+                .planning
+                .map_or_else(Vec::new, crate::workflow::planning::Settings::warnings),
             change_size: implementation.change_size,
             agents: BTreeMap::new(),
             templates: Vec::new(),

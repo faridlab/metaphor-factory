@@ -40,6 +40,7 @@ mod agents;
 mod baseline_reuse;
 pub(crate) mod browser;
 mod comparison;
+mod roster;
 pub use comparison::compare_fixture;
 mod bugfix;
 #[cfg(test)]
@@ -63,6 +64,7 @@ mod morse;
 pub(crate) mod parallel;
 #[cfg(test)]
 mod parallel_tests;
+mod plan_topics;
 pub(crate) mod planning;
 mod preview;
 #[cfg(test)]
@@ -86,9 +88,14 @@ mod steps;
 mod team;
 #[cfg(test)]
 mod team_tests;
-pub use resume::resume;
+pub use resume::{
+    lifted::{LimitPlan, LimitStep},
+    resume,
+};
 pub(crate) mod review_access;
 mod review_copy;
+#[cfg(test)]
+mod review_guidance_tests;
 mod review_passes;
 mod review_repair;
 mod review_team;
@@ -280,6 +287,7 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Return the policy's ceiling for reviewer file access before agent restrictions.
     pub(crate) fn allows_review_files(&self) -> bool {
         self.document.review.mode == ReviewMode::Context
     }
@@ -1029,6 +1037,8 @@ pub enum WorkflowError {
     Cancelled,
     #[error("technical plan needs an owner decision. Inspect it with console show")]
     PlanPending,
+    #[error("{0}")]
+    PlanTopic(String),
     #[error("implementation needs an owner decision. Inspect it with run questions")]
     NeedsInput { comment: String, over_limit: bool },
     #[error(
@@ -1168,7 +1178,7 @@ fn execute_with_dispatch(
         return reports::dispatch(store, tracker, input, adapters, cancel, dispatch);
     }
     let writer = RepositoryWriter::acquire_at(input.source, pinned)?;
-    let (claim, progress, archive) = match dispatch {
+    let (claim, progress, archive, event) = match dispatch {
         Dispatch::Resume(_) | Dispatch::Substitute => {
             let mut restart = resume::check_dispatch(store, input, item.status, dispatch)?;
             let confirmed = matches!(dispatch, Dispatch::Resume(true));
@@ -1178,12 +1188,11 @@ fn execute_with_dispatch(
             if restart.reviewed {
                 return restart.publish(store, tracker, input, cancel);
             }
-            (Some(restart.claim), restart.progress, restart.archive)
+            (Some(restart.claim), restart.progress, restart.archive, None)
         }
         Dispatch::Direct | Dispatch::Queue => {
-            let saved = resume::after_answer(store, input)?;
-            let archive = saved.is_some();
-            (None, saved, archive)
+            let (saved, archive, event) = resume::lifted::dispatch(store, input)?;
+            (None, saved, archive, event)
         }
     };
     store.ensure_resources_released(input.run)?;
@@ -1203,7 +1212,7 @@ fn execute_with_dispatch(
         if !resuming {
             store.bind_issue(input.run, claim.issue_id())?;
             store.ensure_current(input.run)?;
-            resume::start(store, input, &claim, archive)?;
+            resume::start(store, input, &claim, progress.is_some(), event.as_ref())?;
         }
         safety::check()?;
         let task = prepare_criteria(
@@ -1548,6 +1557,7 @@ fn error_status(error: &WorkflowError) -> RunStatus {
             over_limit: true, ..
         }
         | WorkflowError::GateHeld(_)
+        | WorkflowError::PlanTopic(_)
         | WorkflowError::PlanPending
         | WorkflowError::ReviewHeld(_)
         | WorkflowError::Secret(_)
@@ -1572,7 +1582,10 @@ fn claim_for_dispatch(
         Dispatch::Resume(_) | Dispatch::Substitute => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
-            store.check_accounts(providers)?;
+            store.check_account_limits(
+                providers,
+                &store.run_limits(run).map_err(StoreError::from)?,
+            )?;
             store.issue_binding(run)?
         }
         Dispatch::Queue => Some(store.dispatch_queued_for(run, providers)?),
@@ -2039,11 +2052,6 @@ fn stages(
             step.resuming = true;
             round.number = step.number;
             round.history = history;
-            if archive && recheck && step.implementation.is_none() {
-                // Persist the new writer's scope history before its first attempt
-                // consumes the pending switch, in case that attempt is interrupted.
-                step.save(&round)?;
-            }
             step
         } else {
             resume::Progress::initial(&round, task[input.task.len()..].to_owned())?
@@ -2070,7 +2078,7 @@ fn prepare_checkout(
                 crate::clean::HeldWork::ArchiveTree,
             )
             .map_err(std::io::Error::other)?;
-            Worktree::allocate_at(writer, &trees, input.run, Some(progress.revision()))?
+            Worktree::allocate_at(writer, &trees, input.run, Some(progress.revision()), false)?
         } else {
             let path = trees
                 .canonicalize()?
@@ -2078,7 +2086,8 @@ fn prepare_checkout(
             Worktree::reopen(writer, path, progress.revision())?
         }
     } else {
-        Worktree::allocate_with_writer(writer, &trees, input.run)?
+        let missing = archive && resume::lifted::recorded_tree(store, input)?;
+        Worktree::allocate_at(writer, &trees, input.run, None, missing)?
     };
     crate::clean::record_worktree(store, input.run, checkout.path())?;
     if checkout.base() != input.expected_base {
@@ -2248,6 +2257,7 @@ impl Candidate {
         // Fresh and restored implementations both pass through this point.
         crate::hotfix::guard_change(round.store, input.run, checkout.path(), &changes.tested)?;
         input.policy.check_route_paths(&changes.files)?;
+        round.check_plan_topics(&changes.files, report.attempt)?;
         round.store.record_size(input, checkout.path(), &changes)?;
         let health = crate::health::Job::start(checkout.path(), &changes);
         let migration = migrations::GateRun::new(round, &changes);

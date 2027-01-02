@@ -692,6 +692,9 @@ fn detail(
             "Technical plan {} · base {} · digest {}",
             plan.decision, plan.base, plan.digest
         ));
+        if let Some(evidence) = plan.topic_files() {
+            h.note(format_args!("Plan topics  {}", super::printable(&evidence)));
+        }
     }
     if let Some(review) = &audit.review {
         h.note(format_args!(
@@ -1067,6 +1070,10 @@ fn limits(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
     ));
     h.heading("Provider budgets");
     budgets(h, &config.provider_limits)?;
+    for (name, budget) in &config.workspace_limits {
+        h.heading(&format!("Workspace {name}"));
+        budgets(h, &budget.limits())?;
+    }
     for entry in config.providers.entries() {
         if let Some(extra) = entry
             .install(&metaphor_factory::spaces::Account::default())

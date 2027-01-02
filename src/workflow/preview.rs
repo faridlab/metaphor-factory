@@ -161,7 +161,7 @@ impl Policy {
                         ],
                     )?;
                     let (mut review, _) =
-                        context::review_prompt(&source, &body, self.allows_review_files())?;
+                        context::review_prompt(&source, &body, self.review_with_files())?;
                     if let Some(settings) = self.decisions() {
                         let base = review.snapshot.revision.clone();
                         review.add_decisions(root, &base, task, &[], settings)?;

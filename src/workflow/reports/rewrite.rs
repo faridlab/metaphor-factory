@@ -86,11 +86,11 @@ pub(super) fn start(
     critic: &mut impl Adapter,
 ) -> Result<(Value, Option<String>), WorkflowError> {
     let mut data = json!({"task":task,"files":files});
-    let (first, _) = session.ask(author, "product-analyst", prompts::INVENTORY, &data)?;
+    let (first, _) = session.ask(author, super::PRODUCT_PAIR[0], prompts::INVENTORY, &data)?;
     let mut items = Vec::new();
     merge(&mut items, first, files, "author")?;
     data["items"] = json!(items);
-    let (second, _) = session.ask(critic, "domain-expert", prompts::OMISSIONS, &data)?;
+    let (second, _) = session.ask(critic, super::PRODUCT_PAIR[1], prompts::OMISSIONS, &data)?;
     merge(&mut items, second, files, "critic")?;
     if items.is_empty() {
         return Err(InvalidReport);

@@ -22,6 +22,7 @@ pub(super) struct Choice {
     label: String,
     sentence: String,
     command: Option<String>,
+    refused: bool,
     recommended: bool,
     reason: Option<String>,
 }
@@ -33,8 +34,30 @@ impl Choice {
             label: label.into(),
             sentence: sentence.into(),
             command: None,
+            refused: false,
             recommended: false,
             reason: None,
+        }
+    }
+
+    pub(super) fn service(
+        label: &str,
+        sentence: &str,
+        command: Option<String>,
+        reason: Option<&str>,
+    ) -> Self {
+        Self {
+            command,
+            recommended: reason.is_some(),
+            reason: reason.map(str::to_owned),
+            ..Self::explain(label, sentence)
+        }
+    }
+
+    pub(super) fn refused(label: impl Into<String>, sentence: impl Into<String>) -> Self {
+        Self {
+            refused: true,
+            ..Self::explain(label, sentence)
         }
     }
 
@@ -95,7 +118,7 @@ impl Response {
     }
 }
 
-fn argument(value: &str) -> Option<String> {
+pub(super) fn argument(value: &str) -> Option<String> {
     (!value.trim().is_empty()
         && !value.starts_with('-')
         && !value.contains("--confirmed-stopped")
@@ -105,6 +128,7 @@ fn argument(value: &str) -> Option<String> {
 
 pub(super) struct Context<'a> {
     pub config: &'a Config,
+    pub history: Option<&'a metaphor_factory::estimate::rest::Remaining>,
     pub store: &'a Store,
     pub path: &'a Path,
     pub item: &'a Decision,
@@ -273,8 +297,17 @@ impl Context<'_> {
         );
         let run = self.audit.run.id;
         let id = run.get();
-        let restart = "Use an interactive terminal and confirm the run number. Unfinished work is archived and the run restarts from the approved base.";
         if let Some(NextCommand::ReleaseLimit(_)) = self.store.next_command(self.audit)? {
+            let restart = format!(
+                "Use an interactive terminal and confirm the run number. {}",
+                crate::limit_cli::preview::console(
+                    self.config,
+                    self.store,
+                    run,
+                    self.history
+                        .ok_or_else(|| anyhow::anyhow!("missing history for limit estimate"))?
+                )?
+            );
             if let Some((limit, value)) = self
                 .audit
                 .limit_hold
@@ -282,6 +315,7 @@ impl Context<'_> {
                 .and_then(|text| self.store.higher_limit(run, text))
             {
                 let scope = limit.scope;
+                let label = limit.label();
                 let metric = limit.metric;
                 let currency = if metric == "cost_usd" { "$" } else { "" };
                 let args = format!(
@@ -289,12 +323,17 @@ impl Context<'_> {
                 );
                 result.options.push(self.action(
                     format!("Raise the limit to {currency}{value}"),
-                    format!("Raises the {scope} {metric} limit for this run and releases the hold. {restart}"),
+                    format!("Raises the {label} {metric} limit for this run and releases the hold. {restart}"),
                     &args,
                 ));
-                if scope != metaphor_factory::limits::Scope::Day && metric != "sessions" {
+                if !matches!(
+                    scope,
+                    metaphor_factory::limits::Scope::Day
+                        | metaphor_factory::limits::Scope::WorkspaceDay
+                ) && metric != "sessions"
+                {
                     result.recommend_last(format!(
-                        "The recorded {scope} total for {metric} was {} against a limit of {}. This total does not reset.",
+                        "The recorded {label} total for {metric} was {} against a limit of {}. This total does not reset.",
                         limit.used, limit.limit
                     ));
                 }
