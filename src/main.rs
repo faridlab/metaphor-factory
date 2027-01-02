@@ -22,6 +22,8 @@ mod health_cli;
 #[cfg(unix)]
 mod history_cli;
 #[cfg(unix)]
+mod hotfix_cli;
+#[cfg(unix)]
 mod instruction_cli;
 #[cfg(unix)]
 mod intake;
@@ -278,6 +280,12 @@ enum Command {
     Release {
         #[command(subcommand)]
         action: metaphor_factory::workflow::weekly::release::Action,
+    },
+    /// Start and track a guarded bug fix for an incident.
+    #[cfg(unix)]
+    Hotfix {
+        #[command(subcommand)]
+        action: hotfix_cli::Action,
     },
     /// Manage limited service recovery.
     #[cfg(unix)]
@@ -615,7 +623,11 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-fn check_config(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+fn check_config(config: &Config, path: &std::path::Path, stdout: impl Write) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    hotfix_cli::validate(config, path)?;
+    #[cfg(not(unix))]
+    let _ = path;
     #[cfg(unix)]
     for target in config.deployments.values() {
         target.validate_restart()?;
@@ -651,7 +663,7 @@ fn dispatch(
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Solution(args) => solution(&args, &config()?, stdout),
-        Command::CheckConfig => check_config(&config()?, stdout),
+        Command::CheckConfig => check_config(&config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
         #[cfg(unix)]
@@ -716,6 +728,8 @@ fn dispatch(
         Command::Weekly { action } => weekly_cli::run(action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Release { action } => release(&action, &config()?, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Hotfix { action } => hotfix_cli::run(&action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Recovery { action } => recovery_cli::run(&action, &config()?, stdout),
         #[cfg(unix)]

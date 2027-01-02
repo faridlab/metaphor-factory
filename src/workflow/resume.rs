@@ -328,7 +328,9 @@ impl Progress {
         )
         .map_err(StoreError::from)?;
         let status = if let Some(done) = &self.implementation {
-            if round.input.policy.document.remediation.review_rounds > 0 {
+            if round.input.policy.document.remediation.review_rounds > 0
+                || round.store.hotfix_root(id)?.is_some()
+            {
                 crate::store::append_event(
                     &tx,
                     done.attempt,
@@ -472,7 +474,7 @@ fn check_bindings(
     }
     let head = crate::git::text(input.source, &["rev-parse", "HEAD"])
         .map_err(super::WorktreeError::from)?;
-    if head.trim() != input.expected_base.as_str() {
+    if head.trim() != input.expected_base.as_str() && store.hotfix_root(input.run)?.is_none() {
         return Err(WorkflowError::Resume(format!(
             "source revision changed from {} to {}",
             input.expected_base.as_str(),
@@ -761,6 +763,7 @@ impl Restart {
                 .join(format!("worktrees/run-{}", input.run.get()));
             let changes =
                 super::Changes::between(&path, input.expected_base, step.revision().clone())?;
+            crate::hotfix::guard_change(store, input.run, &path, &changes.tested)?;
             store.record_size(input, &path, &changes)?;
         }
         let _attempt = store.lock_and_reconcile(input.run)?;

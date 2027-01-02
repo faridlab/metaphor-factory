@@ -25,6 +25,8 @@ pub(super) struct Work {
     pub ticket: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_event: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hotfix_event: Option<i64>,
     pub status: String,
     pub failure: Option<String>,
     pub explanation: Option<Value>,
@@ -263,6 +265,14 @@ impl Job {
                 return Ok(false);
             }
         }
+        let follow = {
+            let _scope = safety::enter(state, &config.watchdog, None);
+            let Ok(follow) = self.hotfix_comments(store, config) else {
+                self.failed("hotfix follow-up unavailable");
+                return Ok(false);
+            };
+            follow
+        };
         if self.work.explanation.is_none() {
             self.estimate(store, config, cancel)?;
         }
@@ -285,15 +295,40 @@ impl Job {
             self.save(&store.connection, false)?;
         }
         if let Some(at) = self.closed
+            && follow.complete
             && self.recovery_complete(store)?
         {
-            let text = self.closure(&store.connection, at)?;
+            let mut text = self.closure(&store.connection, at)?;
+            if let Some(review) = follow.review {
+                text.push('\n');
+                text.push_str(&review);
+            }
             if self.comment("closed", &text).is_ok() {
                 return Ok(true);
             }
             self.failed("closure comment unavailable");
         }
         Ok(false)
+    }
+
+    fn hotfix_comments(
+        &mut self,
+        store: &Store,
+        config: &Monitor,
+    ) -> Result<crate::hotfix::stage::Follow> {
+        let follow = crate::hotfix::stage::follow(
+            store,
+            config,
+            self.id,
+            &self.marker,
+            self.work.hotfix_event.unwrap_or_default(),
+        )?;
+        for (event, text) in &follow.events {
+            self.comment(&format!("hotfix{event}"), text)?;
+            self.work.hotfix_event = Some(*event);
+            self.save(&store.connection, false)?;
+        }
+        Ok(follow)
     }
 
     fn estimate(&mut self, store: &Store, config: &Monitor, cancel: &AtomicBool) -> Result<()> {

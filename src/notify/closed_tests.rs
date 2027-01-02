@@ -210,3 +210,53 @@ fn old_incidents_and_uncertain_recovery_handoffs_stay_silent() -> Result<()> {
     assert_eq!(f.store.notices()?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn healed_incident_with_open_hotfix_sends_one_closure() -> Result<()> {
+    let mut f = Fixture::new()?;
+    crate::hotfix::tests::seed(&f.store, f.dir.path(), "base")?;
+    f.store.connection.execute_batch(
+        "INSERT INTO watcher(session,started,beat,stale_after) VALUES(1,1,1,200000);
+        UPDATE incidents SET details=json_object('started_at',60,'opened_at',150);
+        UPDATE runs SET status='awaiting_approval' WHERE id=2;
+        INSERT INTO hotfix_events(run,stage,reason) VALUES(2,'approval','review');",
+    )?;
+    f.tick(150, 600)?;
+    f.tick(160, 600)?;
+    assert_eq!(f.messages().matches("run audit 2").count(), 1);
+    f.store
+        .connection
+        .execute_batch("UPDATE incidents SET details=json_set(details,'$.recovered_at',2580)")?;
+    assert!(
+        f.store.facts(2600)?["incident:1"]
+            .text
+            .contains("Incident settling.")
+    );
+    f.store
+        .connection
+        .execute_batch("UPDATE incidents SET closed_at=2700")?;
+    f.tick(2701, 600)?;
+    f.store = Store::open_for_write(&f.dir.path().join("factory.sqlite3"))?;
+    f.tick(2900, 600)?;
+    f.tick(3100, 600)?;
+    assert_eq!(
+        f.messages().matches("Healthy again after 42 min").count(),
+        1
+    );
+    assert_eq!(
+        f.store
+            .notices()?
+            .iter()
+            .filter(|n| n.kind == "incident_closed")
+            .count(),
+        1
+    );
+    assert_eq!(
+        f.store
+            .connection
+            .query_row("SELECT finished FROM incidents", [], |row| row
+                .get::<_, u32>(0))?,
+        0
+    );
+    Ok(())
+}

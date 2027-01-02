@@ -61,7 +61,8 @@ pub(crate) const SETTLE_VERSION: u32 = 52;
 pub(crate) const RECOVERY_VERSION: u32 = 53;
 pub(crate) const CHANGE_SET_VERSION: u32 = 54;
 pub(crate) const TEAM_VERSION: u32 = 55;
-pub(crate) const SCHEMA_VERSION: u32 = TEAM_VERSION;
+pub(crate) const HOTFIX_VERSION: u32 = 56;
+pub(crate) const SCHEMA_VERSION: u32 = HOTFIX_VERSION;
 pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
@@ -505,6 +506,7 @@ const ADDED_TABLES: &[(u32, &str)] = &[
     (RECOVERY_VERSION, include_str!("recovery/schema.sql")),
     (CHANGE_SET_VERSION, include_str!("change_set/schema.sql")),
     (TEAM_VERSION, include_str!("team.sql")),
+    (HOTFIX_VERSION, include_str!("hotfix/schema.sql")),
 ];
 
 #[derive(Debug, Error)]

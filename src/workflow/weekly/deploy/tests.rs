@@ -2,6 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
+mod hotfix;
 mod signing;
 
 fn proof(version: &str) -> Release {
@@ -519,12 +520,12 @@ fn execute(root: &Path, config: Target, action: &Action) -> Result<Value> {
     let file = root.join("factory.json");
     let repository: release::Settings = serde_json::from_slice(&fs::read(&file)?)?;
     let operator = Operator {
+        approval: None,
         config: &file,
         state: root,
         limits: &crate::workflow::ResourceLimits::default(),
         worker: None,
         workflows: &[],
-        approval: None,
         notifications: None,
         retention_days: None,
     };

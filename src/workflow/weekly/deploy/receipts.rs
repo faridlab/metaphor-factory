@@ -106,6 +106,7 @@ impl Record {
 pub(super) struct Session<'a> {
     pub name: &'a str,
     pub host: Host<'a>,
+    pub scope: Option<(&'a super::Store, PathBuf, String)>,
     pub authority: Option<Authority<'a>>,
     pub root: PathBuf,
     _lease: LocalLease,
@@ -182,6 +183,7 @@ impl<'a> Session<'a> {
             root,
             _lease: lease,
             authority: None,
+            scope: None,
         })
     }
 
@@ -266,6 +268,27 @@ impl<'a> Session<'a> {
             "previous":previous})
     }
 
+    pub(super) fn deployment<'b>(
+        &'b self,
+        release: &'b Release,
+    ) -> Option<(&'b super::Store, crate::hotfix::approval::Deployment<'b>)> {
+        let (store, source, commit) = self.scope.as_ref()?;
+        Some((
+            *store,
+            crate::hotfix::approval::Deployment {
+                target: self.name,
+                repository: &self.host.config.repository,
+                source,
+                commit,
+                release: &release.digest,
+                version: &release.version,
+                configuration: &self.host.binding,
+                production: self.host.config.production(),
+                settings: self.authority.as_ref().map(|a| a.settings),
+            },
+        ))
+    }
+
     pub fn approve(
         &self,
         release: &Release,
@@ -282,7 +305,16 @@ impl<'a> Session<'a> {
         let mut receipt = self.binding(release, &previous);
         receipt["operator_hash"] =
             json!(fingerprint(Some(&self.root), &format!("operator {owner}"))?);
-        receipt["at_ms"] = json!(now()?);
+        let at = now()?;
+        receipt["at_ms"] = json!(at);
+        let coverage = if let Some((store, action)) = self.deployment(release) {
+            action.coverage(store, &previous, i64::try_from(at / 1000)?)?
+        } else {
+            None
+        };
+        if let Some(extra) = &coverage {
+            extra.insert(&mut receipt);
+        }
         let id = hash(&receipt)?;
         let mut saved = json!({"approval":receipt});
         let mut view = json!({"state":"approved","digest":id,"approval":receipt});
@@ -294,7 +326,7 @@ impl<'a> Session<'a> {
                 id: &id,
                 choice: Choice::Approve,
             };
-            let (proof, summary) = subject.confirm(authority, owner)?;
+            let (proof, summary) = subject.confirm(authority, owner, coverage.as_ref())?;
             ensure!(
                 !self.pending()? && self.host.version()? == previous,
                 "deployment changed during confirmation"
@@ -313,6 +345,9 @@ impl<'a> Session<'a> {
         }
         confirm(&id)?;
         saved["signature"] = json!(fingerprint(Some(&self.root), &format!("approval {id}"))?);
+        if let Some((store, action)) = self.deployment(release) {
+            action.record_approval(store, &saved, &previous)?;
+        }
         self.write("approval.json", &saved)?;
         Ok(view)
     }
@@ -338,6 +373,22 @@ impl<'a> Session<'a> {
         };
         self.unspent(&id)?;
         let confirmation = subject.approval(&view)?;
+        let operator_config = if approval.get("hotfixes").is_some() {
+            ensure!(self.scope.is_some(), "missing hotfix deployment context");
+            let authority = self
+                .authority
+                .as_ref()
+                .context("hotfix requires Touch ID")?;
+            Some((
+                authority.config,
+                super::digest(&fs::read(authority.config)?),
+            ))
+        } else {
+            None
+        };
+        if let Some((store, action)) = self.deployment(release) {
+            action.check_pending(store, &view, previous)?;
+        }
         let used = if confirmation.is_some() {
             self.root.join(format!("used-approve-deployment-{id}.json"))
         } else {
@@ -348,6 +399,12 @@ impl<'a> Session<'a> {
             self.name, release.version
         );
         confirm(&release.digest)?;
+        if let Some((file, before)) = operator_config {
+            ensure!(
+                super::digest(&fs::read(file)?) == before,
+                "deployment configuration changed during confirmation"
+            );
+        }
         if confirmation.is_some() {
             ensure!(
                 read(&path)? == view
@@ -359,8 +416,93 @@ impl<'a> Session<'a> {
             subject.approval(&view)?;
             super::safety::check()?;
         }
+        // Spend the database links first. If the process dies before the
+        // rename, the still-present file has no unspent links and cannot run.
+        // Both writes must finish before prepare can start the backup.
+        if let Some((store, action)) = self.deployment(release) {
+            action.authorize(store, Some(&view), || Ok(previous.into()))?;
+        }
         fs::rename(path, used)?;
         fs::File::open(&self.root)?.sync_all()?;
         Ok((id, confirmation))
     }
+}
+
+// A newer release may already have replaced current.json. Keep using the
+// digest-named snapshots as evidence, never an unverified JSON fragment.
+pub(crate) fn hotfix_receipt(state: &Path, name: &str, release: &str) -> Result<Value> {
+    let root = folder(name, state)?;
+    if let Some(record) = load(&root.join("current.json"), name)?
+        && record.release.digest == release
+    {
+        return record.view();
+    }
+    if !root.try_exists()? {
+        return Ok(Value::Null);
+    }
+    let mut last = None;
+    snapshots(&root, name, release, |record| {
+        let key = (
+            record.started_ms,
+            record.duration_ms,
+            !record.phase.pending(),
+            record.rollback.is_some(),
+        );
+        if last.as_ref().is_none_or(|(old, _)| *old < key) {
+            last = Some((key, record.view()?));
+        }
+        Ok(())
+    })?;
+    Ok(last.map_or(Value::Null, |(_, view)| view))
+}
+
+fn snapshots(
+    root: &Path,
+    name: &str,
+    release: &str,
+    mut visit: impl FnMut(Record) -> Result<()>,
+) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        let Some(id) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            continue;
+        };
+        if let Some(record) = load(&path, name)?
+            && record.release.digest == release
+            && record.view()?["digest"] == id
+        {
+            visit(record)?;
+        }
+    }
+    Ok(())
+}
+
+// One approval pays for one attempt. Its pending and verified snapshots
+// remain on disk even when that same attempt has since been rolled back.
+pub(crate) fn production_restored(state: &Path, name: &str, release: &str) -> Result<bool> {
+    let latest = hotfix_receipt(state, name, release)?;
+    if latest["record"]["phase"] != "restored" {
+        return Ok(false);
+    }
+    let mut attempts = std::collections::BTreeMap::new();
+    if let Some(id) = latest["record"]["production_approval"].as_str() {
+        attempts.insert(id.to_owned(), true);
+    }
+    snapshots(&folder(name, state)?, name, release, |record| {
+        if let Some(id) = record.production_approval {
+            *attempts.entry(id).or_default() |= record.phase == Phase::Restored;
+        }
+        Ok(())
+    })?;
+    Ok(!attempts.is_empty() && attempts.values().all(|restored| *restored))
+}
+
+pub(crate) fn pending_matches(state: &Path, target: &str, raw: &str) -> bool {
+    folder(target, state)
+        .and_then(|root| read(&root.join("approval.json")))
+        .is_ok_and(|v| serde_json::to_string(&v).is_ok_and(|text| text == raw))
 }

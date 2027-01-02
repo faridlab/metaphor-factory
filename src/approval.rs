@@ -706,7 +706,9 @@ impl Store {
         } else {
             None
         };
-        let tx = self.connection.unchecked_transaction()?;
+        // A monitor may write between the reads and the insert. Waiting for the
+        // write lock first avoids an immediate "database is locked" refusal.
+        let tx = crate::history::immediate(&self.connection)?;
         let settings = presence.map(|(config, _)| config);
         let mut approval = self.approve_current(request, true, settings)?;
         let attempt = approval.attempt;

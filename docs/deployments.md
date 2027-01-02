@@ -149,12 +149,26 @@ metaphor-factory deploy approve primary --release "$RELEASE_DIGEST" --operator "
 metaphor-factory deploy start primary --release "$RELEASE_DIGEST"
 ```
 
-Approval, start and any restore each require a human at an interactive
-terminal. With `approval` configured, review the target, kind, versions and
-short digest. Confirm approval by Touch ID or by typing the approval digest.
-Factory verifies the operator hash and proof against the current release,
-host binding, environment and running version before the start prompt.
-Start still requires typing the **release** digest and has no signature of its own.
+Approval, start and any restore require a human at an interactive terminal.
+For `deploy approve`, `deploy back` and `deploy settle`, review the target,
+versions and digest. Touch ID completes confirmation. In terminal mode or
+without approval settings, type the requested digest once. Production
+`deploy start` always asks for the **release** digest.
+
+For a production [hotfix](hotfix.md), `deploy approve` requires one Touch ID
+signature. Check every incident in the prompt. The signed statement and receipt
+include `hotfixes` (incident, run, base and revision in run order) and
+`expires_at` (signing time plus the shortest approval lifetime). A changed list
+or expired approval requires a fresh signature. Start checks the operator,
+enrolment, proof, release, environment, settings and running version. It checks
+the list and expiry again after the prompt.
+
+Factory checks Git and incident history even for an ordinary release, a merge
+or a cancelled fix. A separate test target can stage the fix. Changing the
+incident’s production target to test is refused. Only the original target
+deploying the exact fix revision must still run the incident base. Otherwise
+sign for the actual running version. The watcher measures recovery.
+
 The local approval uses a private per-target HMAC key. It binds the target,
 release, running version, settings and programs. It is consumed before
 backup, even if a later step fails. Repeat approval for a new attempt.

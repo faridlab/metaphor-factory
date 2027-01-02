@@ -85,6 +85,8 @@ pub(super) struct Incident {
     pub opened_at: i64,
     pub recovered_at: Option<i64>,
     pub returns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_return_at: Option<i64>,
     pub signals: Signals,
     settling: i64,
 }
@@ -182,6 +184,7 @@ impl State {
                         opened_at: now,
                         recovered_at: None,
                         returns: 0,
+                        last_return_at: None,
                         signals: std::mem::take(&mut self.pending),
                         settling: 0,
                     });

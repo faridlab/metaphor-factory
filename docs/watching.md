@@ -4,8 +4,7 @@ Factory reads service checks, records incidents, opens backlog bugs in DIT
 and alerts the owner. Optionally it asks a model for an estimate. Without
 [service recovery](service-recovery.md) on a target, its watcher never
 calls Orcargo. With recovery enabled, a separate worker can propose or
-carry out one limited restart or rollback. Incidents never start an
-update, fix or queue job.
+carry out one limited restart or rollback. A person or agent can explicitly [start a hotfix](hotfix.md) for an open incident. The watcher never starts a fix, queue job or update by itself.
 
 ## Set up
 

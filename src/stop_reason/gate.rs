@@ -34,6 +34,11 @@ fn named(name: &str, suffix: &str) -> Reason {
 }
 
 pub(super) fn summary(message: &str, policy: Option<&Policy>) -> Reason {
+    if message.starts_with("Hotfix refused at ")
+        || message.starts_with("The version was not raised to ")
+    {
+        return Reason::fixed("protected_change", message);
+    }
     let known = policy
         .into_iter()
         .flat_map(Policy::gate_names)

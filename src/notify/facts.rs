@@ -28,6 +28,7 @@ pub(super) enum Kind {
     IncidentClosed(bool),
     Proposed(bool),
     Stopped(bool),
+    Hotfix(bool, &'static str),
 }
 
 impl Kind {
@@ -48,6 +49,7 @@ impl Kind {
             Self::IncidentClosed(_) => "incident_closed",
             Self::Proposed(_) => "recovery_proposed",
             Self::Stopped(_) => "recovery_stopped",
+            Self::Hotfix(_, kind) => kind,
         }
     }
 
@@ -61,6 +63,7 @@ impl Kind {
                 | Self::IncidentClosed(true)
                 | Self::Proposed(true)
                 | Self::Stopped(true)
+                | Self::Hotfix(true, _)
         )
     }
 
@@ -81,6 +84,9 @@ impl Kind {
             Self::IncidentClosed(_) => "Healthy again",
             Self::Proposed(_) => "Recovery step waits for approval.",
             Self::Stopped(_) => "Recovery stopped. A person is needed.",
+            Self::Hotfix(_, "hotfix_approval") => "Production hotfix needs Touch ID.",
+            Self::Hotfix(_, "hotfix_main") => "Production hotfix needs confirmation in main.",
+            Self::Hotfix(..) => "Hotfix needs a person.",
         }
     }
 }
@@ -210,6 +216,11 @@ impl Store {
                     report_fact(&mut facts, id.get(), &summary);
                 }
             } else {
+                if let Some(root)=self.hotfix_root(id)?
+                    && db.query_row("SELECT cancelled IS NOT NULL OR completed IS NOT NULL FROM hotfixes WHERE run=?1",
+                        [root],|r|r.get::<_,bool>(0))? {
+                    continue;
+                }
                 add_run(&mut facts, row, id.get(), grouped.contains(&id.get()))?;
             }
         }
@@ -224,6 +235,9 @@ impl Store {
         watch(db, &mut facts, now)?;
         closed::collect(db, &mut facts, now)?;
         recovery(db, &mut facts)?;
+        if crate::store::schema_version(db)? >= crate::store::HOTFIX_VERSION {
+            hotfix(db, &mut facts)?;
+        }
         Ok(facts)
     }
 }
@@ -465,6 +479,37 @@ fn recovery(db: &Connection, facts: &mut Facts) -> rusqlite::Result<()> {
                 ),
             },
         );
+    }
+    Ok(())
+}
+
+fn hotfix(db: &Connection, facts: &mut Facts) -> rusqlite::Result<()> {
+    let mut stmt=db.prepare("SELECT h.incident,h.target,i.production OR coalesce(t.production,0),e.stage,
+        coalesce(json_extract(h.main,'$.state'),'waiting')!='included',e.id,(SELECT max(id) FROM hotfix_runs WHERE root=h.run)
+        FROM hotfixes h JOIN incidents i ON h.incident=i.id LEFT JOIN watch_targets t ON t.name=h.target
+        JOIN hotfix_events e ON e.id=(SELECT max(id) FROM hotfix_events WHERE run=h.run)
+        WHERE h.cancelled IS NULL AND h.completed IS NULL")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let urgent: bool = row.get(2)?;
+        let name: String = row.get(1)?;
+        let run: i64 = row.get(6)?;
+        let has_run_notice = facts.values().any(|fact| fact.run == run);
+        let kind = Kind::Hotfix(
+            urgent,
+            match row.get::<_, String>(3)?.as_str() {
+                "production-approval" => "hotfix_approval",
+                "needs-owner" if has_run_notice => continue,
+                "needs-owner" | "ineffective" => "hotfix_owner",
+                "restored" | "measuring" if urgent && row.get::<_, bool>(4)? => "hotfix_main",
+                _ => continue,
+            },
+        );
+        let key = format!("{}:{id}:{}", kind.name(), row.get::<_, i64>(5)?);
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM notices WHERE fact=?1 AND closed_at IS NOT NULL AND state IN ('sent','reminded','unknown'))",[&key],|r|r.get::<_,bool>(0))?{
+            facts.insert(key,Fact{kind,run:0,text:format!("{} {} metaphor-factory hotfix show {id}",project(&name),kind.sentence())});
+        }
     }
     Ok(())
 }

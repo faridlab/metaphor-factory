@@ -47,6 +47,8 @@ pub mod handoff;
 pub mod health;
 pub mod history;
 #[cfg(unix)]
+pub mod hotfix;
+#[cfg(unix)]
 pub mod integration;
 #[cfg(unix)]
 pub mod isolation;

@@ -49,6 +49,7 @@ struct Responder {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
+    hotfix: Option<crate::hotfix::Settings>,
     recovery: Option<crate::recovery::Settings>,
     tracker: String,
     for_seconds: u32,
@@ -82,6 +83,19 @@ fn now() -> i64 {
 }
 
 impl Settings {
+    /// Return the operator settings for one monitored target.
+    #[must_use]
+    pub fn hotfix(&self, name: &str) -> Option<&crate::hotfix::Settings> {
+        self.targets.get(name)?.hotfix.as_ref()
+    }
+
+    /// Resolve operator-owned policy paths relative to the configuration.
+    pub fn bind_hotfixes(&mut self, parent: &Path) {
+        for rule in self.targets.values_mut().filter_map(|r| r.hotfix.as_mut()) {
+            rule.policy = parent.join(&rule.policy);
+        }
+    }
+
     pub(crate) fn recovery(&self, name: &str) -> Option<&crate::recovery::Settings> {
         self.targets.get(name)?.recovery.as_ref()
     }
@@ -102,6 +116,9 @@ impl Settings {
             "invalid watch configuration or operator file"
         );
         for (name, rule) in &self.targets {
+            if let Some(hotfix) = &rule.hotfix {
+                hotfix.validate(rule.recover_seconds, self.interval_seconds)?;
+            }
             ensure!(
                 valid_id(name)
                     && deployments.get(name).is_some_and(Target::watchable)
