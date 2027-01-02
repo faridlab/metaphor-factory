@@ -246,6 +246,8 @@ and client labels, so treat it as private. A value that must not be shown reads 
 sign-in folder is never included.
 
 - `runs_moving` and `decisions_waiting` count the same runs as `api/v1/now` and `api/v1/decisions`.
+  `decisions_waiting` counts runs only: a recovery approval or a stopped watcher belongs to no run, so the sum
+  over all spaces can be lower than the number of items on Needs you. That difference is right.
   Work that no registered space can be given is under `unassigned`.
 - `spend_today` counts calls and reported cost as described above.
 - `folder_state` says whether the folder still holds the same repository. Reading it runs Git in
