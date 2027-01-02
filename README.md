@@ -76,7 +76,7 @@ metaphor-factory policy diff policy.json --root ./project
 metaphor-factory --config factory.json policy init --root ./project --check
 ```
 
-The first command prints JSON with the resolved revision, detected project kinds, a proposed policy and notes. The defaults are the current directory and `HEAD`. Uncommitted changes are ignored. Only `--output` creates a policy file, and the path must be new. The file contains just the validated policy. If there is no safe write path or eligible gate, the report explains what is missing and no file is created. The diff lists changed policy fields with their old and proposed values.
+The first command prints JSON with the resolved revision, detected project kinds, a proposed policy and notes. The defaults are the current directory and `HEAD`. Uncommitted changes are ignored. Only `--output` creates a policy file, and the path must be new. The file contains just the validated policy. It allows one repair of review findings and up to two calls in which [a second agent settles small ones](docs/local-audit.md#settling-small-findings), so fewer technical questions reach you. Remove `remediation` to see every finding yourself. If there is no safe write path or eligible gate, the report explains what is missing and no file is created. The diff lists changed policy fields with their old and proposed values.
 
 Review the notes and repository rules before using the policy. Each gate cites its source. Factory considers standard Cargo checks, package and Composer check scripts, and simple single-line `run` steps in GitHub workflows. Shell expressions, multiline commands and steps requiring a different working directory need manual review. A project marker alone cannot supply a test command.
 
