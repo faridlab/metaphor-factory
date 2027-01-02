@@ -3,6 +3,7 @@ import {
   IconBuildingFactory2,
   IconInbox,
   IconLayoutKanban,
+  IconUsers,
 } from "@tabler/icons-react";
 import { setSuppliedSession } from "@/auth/suppliedSession";
 import { type MenuDefinition, setMenu } from "@/menu";
@@ -32,6 +33,10 @@ export const MENU: MenuDefinition = {
             { key: "now", label: "Factory now", to: "/now", icon: IconActivity },
             { key: "work", label: "Work", to: "/work", icon: IconLayoutKanban },
           ],
+        },
+        {
+          label: "Set up and limits",
+          items: [{ key: "team", label: "Team and rules", to: "/team", icon: IconUsers }],
         },
       ],
     },
