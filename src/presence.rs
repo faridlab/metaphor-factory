@@ -23,7 +23,7 @@ use crate::{
     store::{PRESENCE_VERSION, Store, schema_version},
 };
 #[cfg(test)]
-use helper::Signed;
+pub(crate) use helper::Signed;
 pub(crate) use helper::{Helper, Signer};
 pub use proof::{Audit, Check, Details};
 pub(crate) use proof::{Proof, skipped};
@@ -143,6 +143,10 @@ fn location(path: &Path, state: &Path) -> Result<PathBuf> {
 }
 
 impl Settings {
+    pub(crate) fn touch(&self) -> bool {
+        self.presence == Method::TouchId
+    }
+
     /// Resolve operator paths relative to the configuration.
     /// # Errors
     /// Rejects unsafe locations or missing Touch ID settings.

@@ -9,6 +9,7 @@ fn proof(version: &str) -> Release {
         version: version.into(),
         previous: "1.0.0".into(),
         migration: Some(digest(b"migration")),
+        migrations: None,
     }
 }
 
@@ -21,7 +22,7 @@ fn target(root: &Path, program: &Path) -> Result<Target> {
     }))?)
 }
 
-fn fake(root: &Path, mode: &str) -> Result<Target> {
+pub(crate) fn fake(root: &Path, mode: &str) -> Result<Target> {
     let script = root.join("orcargo");
     fs::write(&script, include_str!("fake.py"))?;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
@@ -35,7 +36,7 @@ fn fake(root: &Path, mode: &str) -> Result<Target> {
     target(root, &script)
 }
 
-fn calls(root: &Path, name: &str) -> Result<usize> {
+pub(crate) fn calls(root: &Path, name: &str) -> Result<usize> {
     let state: Value = serde_json::from_slice(&fs::read(root.join("state.json"))?)?;
     Ok(state["calls"]
         .as_array()
@@ -586,4 +587,77 @@ fn polling_records_only_receipt_changes() -> Result<()> {
     )?;
     assert_eq!(view["digest"], receipt);
     Ok(())
+}
+
+#[test]
+fn old_receipts_and_bindings_round_trip_without_optional_fields() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let config = fake(&root, "good")?;
+    let bytes = serde_json::to_string(&config)?;
+    assert!(!bytes.contains("restart"));
+    let stack = hash(&(
+        config.settings.canonicalize()?,
+        digest(&fs::read(&config.settings)?),
+    ))?;
+    let programs = BTreeMap::from([(&config.orcargo, release::executable(&config.orcargo)?)]);
+    let legacy = format!(
+        r#"[{bytes},"{stack}",{}]"#,
+        serde_json::to_string(&programs)?
+    );
+    assert_eq!(config.binding()?, digest(legacy.as_bytes()));
+    let session = Session::open("sample", &config, &root)?;
+    let view = session.start(&proof("1.1.0"), false, confirmed)?;
+    let mut old = view["record"].clone();
+    old.as_object_mut().unwrap().remove("incident");
+    old.as_object_mut().unwrap().remove("database");
+    old["release"].as_object_mut().unwrap().remove("migrations");
+    assert_eq!(hash(&old)?, view["digest"]);
+    assert_eq!(session.current()?.unwrap().view()?, view);
+    Ok(())
+}
+
+#[test]
+fn recovery_keeps_data_and_requires_a_proven_rollback() -> Result<()> {
+    for mode in ["good", "rollback-fail", "rollback-hang", "unproven"] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let mut config = fake(&root, mode)?;
+        if mode == "rollback-hang" {
+            config.seconds = 2;
+        }
+        let session = Session::open("sample", &config, &root)?;
+        session.start(&proof("1.1.0"), false, confirmed)?;
+        let mut record = session.current()?.unwrap();
+        let result = session.restore(
+            &mut record,
+            rollout::Database::Keep(1, &std::sync::atomic::AtomicBool::new(false)),
+        );
+        assert_eq!(result.is_ok(), mode == "good");
+        let saved = session.current()?.unwrap();
+        assert_eq!(saved.database.as_deref(), Some("keep"));
+        assert_eq!(saved.incident, Some(1));
+        assert!(saved.phase == Phase::Returning);
+        if mode == "good" {
+            assert_eq!(session.show()?["state"], "restored");
+        }
+        assert_eq!(calls(&root, "rollback")?, 1);
+    }
+    Ok(())
+}
+
+pub(crate) fn two_releases(root: &Path, config: &Target) -> Result<PathBuf> {
+    let session = Session::open("sample", config, root)?;
+    let mut first = proof("1.1.0");
+    first.migrations = Some("unchanged".into());
+    let earlier = session.start(&first, false, confirmed)?;
+    assert_eq!(earlier["state"], "verified");
+    let mut second = proof("1.2.0");
+    second.previous = "1.1.0".into();
+    second.migrations = Some("unchanged".into());
+    let current = session.start(&second, false, confirmed)?;
+    assert_eq!(current["record"]["update"]["ending"], "succeeded");
+    Ok(session
+        .root
+        .join(format!("{}.json", earlier["digest"].as_str().unwrap())))
 }

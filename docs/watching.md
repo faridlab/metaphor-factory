@@ -1,9 +1,11 @@
 # Watch a service
 
 Factory reads service checks, records incidents, opens backlog bugs in DIT
-and alerts the owner. Optionally it asks a model for an estimate. Factory
-never calls Orcargo from the watcher. No incident triggers a deployment,
-restart, rollback, fix or queue job.
+and alerts the owner. Optionally it asks a model for an estimate. Without
+[service recovery](service-recovery.md) on a target, its watcher never
+calls Orcargo. With recovery enabled, a separate worker can propose or
+carry out one limited restart or rollback. Incidents never start an
+update, fix or queue job.
 
 ## Set up
 
@@ -201,7 +203,10 @@ comments. An incident that opens during a model call must wait for that
 call to finish before the worker can collect evidence or open its ticket.
 The call is bounded by `watch.agent.seconds` (600 seconds in the example).
 Provider checks and tracker commands can add time to the overall wait.
-Readings and the owner's notice do not wait for the worker.
+Readings, recovery and the owner's notice do not wait for the worker.
+With recovery enabled, status and show include the recovery state.
+The worker posts marked recovery events before posting a pending
+estimate or closing the ticket.
 
 DIT receives measurements, deployment versions and state, UTC times and
 excerpt names, sizes and SHA-256 hashes. Keep Factory marker lines intact

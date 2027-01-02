@@ -65,13 +65,15 @@ Factory checks the returned key and signature, reads the facts again and records
 proof together. It checks the stored bytes and current facts before integration, before publishing
 approval or pull request evidence to the tracker and before completing the issue, including shared
 tracker retries. It also checks approvals used for slice progression, rewrite removal and solution
-origins. Release and deployment confirmations keep their own procedures.
+origins. Release and deployment confirmations keep their own procedures. [Service recovery](service-recovery.md) uses separate statements for test rules and single steps. Production recovery always requires Touch ID.
 
 `run audit RUN` shows each method, key, protection at approval, times and current verification result.
 A failed check gives a reason. Touch ID needs a valid signature and an enrolled key even after the
 requirement changes. Tracker approval comments name the method and, for a signature, the fingerprint.
 The operator name is a label supplied by the caller. Touch ID does not identify which enrolled finger
 was used.
+
+A [change set](change-sets.md) also requires one interactive confirmation of the full set digest or one Touch ID signature with operation `approve-change-set`, in addition to every run approval.
 
 ## When the integration target moves
 

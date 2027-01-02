@@ -503,6 +503,15 @@ impl Policy {
             .map(|policy| (policy, self.digest.as_str()))
     }
 
+    pub(crate) fn check_private_copy(
+        &self,
+        copy: &crate::worktree::Worktree,
+    ) -> Result<(), crate::worktree::WorktreeError> {
+        copy.check_links(&self.document.write_paths)?;
+        copy.link_targets(copy.base(), &self.document.write_paths)?;
+        Ok(())
+    }
+
     pub(crate) fn scanner<'a>(&'a self, state: &'a Path) -> Scanner<'a> {
         Scanner::new(state, &self.document.secret_exceptions)
     }

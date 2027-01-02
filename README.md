@@ -193,7 +193,7 @@ Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. 
 
 ### Service monitoring
 
-[Watch a deployment target](docs/watching.md) to detect sustained failures, open a backlog bug and notify the owner. Optional model estimates use redacted evidence. Monitoring never starts a recovery action.
+[Watch a deployment target](docs/watching.md) to detect sustained failures, open a backlog bug and notify the owner. Optional model estimates use redacted evidence. Monitoring is read-only by default. Optional [service recovery](docs/service-recovery.md) lets a test target use a time-limited rule. Production always requires a signed Touch ID approval for each step.
 
 ### Production faults
 
@@ -354,6 +354,8 @@ branch and use a `branch_prefix` starting with `factory/`. Remote modes require
 the Git `remote` name and its exact `approved_push_url`. Pull request mode also
 requires the GitHub `repository` as `owner/name`. Set `complete_on_merge` if DIT
 should close the issue after GitHub reports the matching PR merged.
+
+Use [change sets](docs/change-sets.md) to test and approve related revisions across repositories and integrate them in dependency order.
 
 To [recheck an approval against a moving target](docs/moved-target.md), add
 `"target_moved": {}` to `integration` and approve without `--complete-issue`.

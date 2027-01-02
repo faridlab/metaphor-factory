@@ -7,7 +7,13 @@ outside Git and out of reach of providers and gates. Use one private state
 directory and one target name per stack. Do not run other stack changes
 during a deployment or recovery.
 
-For continuous read-only checks, see [watching services](watching.md). Adding the separate `watch` section changes the operator file. Do it before preparing a release.
+For continuous checks see [watching services](watching.md). Configure
+optional [service recovery](service-recovery.md) and monitoring **before
+preparing a release**. Adding those sections changes the operator file.
+An optional `restart` argument list on the deployment, for example
+`["/opt/tools/restart-app"]`, binds the operator program and arguments
+to the deployment digest. It uses the same environment and time limit
+as checks. Only incident recovery invokes it.
 
 ## Configure a target
 
@@ -85,8 +91,16 @@ metaphor-factory deploy show staging
 
 Use the digest from release approval. Factory checks the prepared record,
 full checks, approval, tag and published artifact hashes. It records the
-migration gate receipt hash when present. It takes a target lease and the
-shared Orcargo lease, checks the running version, readiness, holds and
+migration gate receipt hash when present. For targets with watcher recovery,
+the deployment receipt can also contain `release.migrations`. Factory compares
+the release policy's migration paths in Git at the base tag and released
+revision. If any configured folder has no regular file in the released
+revision, Factory omits the field. Missing policy settings, a missing base
+tag or unavailable evidence also leave it absent. Otherwise a different tree
+gives `changed`. Only `unchanged` permits incident rollback. The gate hash
+alone proves no such comparison.
+
+Factory takes a target lease and the shared Orcargo lease, checks the running version, readiness, holds and
 history, then requires a new successful backup of the running version.
 The release version must be strictly higher than the running version.
 An existing backup cannot satisfy this step. Factory never ends a hold.
@@ -112,7 +126,9 @@ the **deployment** digest from the command and repeat it at the terminal.
 metaphor-factory deploy back staging --digest "$DEPLOYMENT_DIGEST"
 ```
 
-A release hold blocks updates. Rollback remains available during a hold.
+A release hold blocks updates. Manual deployment rollback remains available
+during a hold. Watcher recovery refuses holds and always keeps the current
+database. Its returning receipt includes the incident and `database: "keep"`.
 Factory rechecks history before asking Orcargo to roll back with database
 restore and its normal safety backup. It repeats the version and program
 checks on the old release.

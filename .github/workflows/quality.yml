@@ -11,17 +11,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  quality:
-    name: Factory quality (${{ matrix.platform }})
+  parts:
+    name: ${{ matrix.platform }} ${{ matrix.part }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: Linux
-            runner: ubuntu-24.04
-          - platform: macOS
-            runner: macos-15
+          - { platform: Linux, runner: ubuntu-24.04, part: all }
+          - { platform: macOS, runner: macos-15, part: core }
+          - { platform: macOS, runner: macos-15, part: delivery }
+          - { platform: macOS, runner: macos-15, part: system }
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_TERM_COLOR: never
@@ -38,23 +38,22 @@ jobs:
         run: |
           git config --global user.name "Factory CI Fixture"
           git config --global user.email "factory-ci@example.invalid"
-      - name: Run the Factory quality gate
-        shell: bash
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings -W clippy::pedantic
-          cargo test --locked
-          cargo deny check
-          run_fixture() {
-            cargo test --locked --test "$1" "$2" -- --ignored --exact | tee "$RUNNER_TEMP/$2.log"
-            grep -Fx "test $2 ... ok" "$RUNNER_TEMP/$2.log"
-          }
-          run_fixture dit blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open
-          run_fixture watch real_dit_watch_ticket
-          run_fixture workflow workflow_tests_gates_review_approval_retry_and_cancellation
-          run_fixture workflow metaphor_completion_runs_after_review_and_blocks_approval_on_failure
-          run_fixture workflow independent_weakened_check_finding_blocks_approval
-          cargo build --locked
-          python3 tests/shared_queue.py target/debug/metaphor-factory
-          python3 tests/continuation.py
-          python3 tests/benchmark.py target/debug/metaphor-factory
+      - name: Run this part of the quality gate
+        run: bash scripts/quality.sh ${{ matrix.part }}
+
+  # The branch rule requires these two names. A skipped job would count as
+  # passed, so this one always runs and reads the result of every part.
+  quality:
+    name: Factory quality (${{ matrix.platform }})
+    needs: parts
+    if: always()
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [Linux, macOS]
+    runs-on: ubuntu-24.04
+    env:
+      RESULT: ${{ needs.parts.result }}
+    steps:
+      - run: test "$RESULT" = success

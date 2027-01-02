@@ -46,7 +46,7 @@ impl Target {
     }
 
     pub(crate) fn production(&self) -> bool {
-        self.kind == Kind::Production
+        self.kind != Kind::Test
     }
 
     pub(crate) fn probes(&self) -> i64 {
