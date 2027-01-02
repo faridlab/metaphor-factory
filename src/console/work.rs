@@ -240,6 +240,16 @@ impl Place {
     }
 }
 
+pub(super) fn moving_stage(audit: &RunAudit, baseline: bool) -> Stage {
+    match audit.run.status {
+        RunStatus::Registered => Stage::Waiting,
+        RunStatus::Implementing if !baseline => Stage::Progress,
+        RunStatus::Reviewing => Stage::Review,
+        RunStatus::Cancelling => stopped_at(audit, ""),
+        _ => Stage::Checks,
+    }
+}
+
 pub(super) fn place(
     store: &Store,
     audit: &RunAudit,
@@ -254,10 +264,10 @@ pub(super) fn place(
     let mut note = None;
     let mut held = hold(audit, entry.hold_reason.as_deref());
     let stage = match audit.run.status {
-        RunStatus::Registered => Stage::Waiting,
-        RunStatus::Implementing => Stage::Progress,
-        RunStatus::Checking => Stage::Checks,
-        RunStatus::Reviewing => Stage::Review,
+        RunStatus::Registered
+        | RunStatus::Implementing
+        | RunStatus::Checking
+        | RunStatus::Reviewing => moving_stage(audit, store.baseline_open(&audit.run)?),
         RunStatus::ChangesRequired => {
             held = Some(stop_words("review_findings"));
             Stage::Review
@@ -292,7 +302,7 @@ pub(super) fn place(
         }
         RunStatus::Cancelling => {
             return Ok(Place {
-                stage: stopped_at(audit, ""),
+                stage: moving_stage(audit, false),
                 held: None,
                 page_hold: Some("It is being cancelled."),
                 note: None,

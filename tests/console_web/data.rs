@@ -16,9 +16,13 @@ fn read(response: &str, status: u16) -> Result<Value> {
 }
 
 fn terminal(root: &Path, args: &[&str], success: bool) -> Result<Value> {
+    cli(root, &[&["console", "data"][..], args].concat(), success)
+}
+
+fn cli(root: &Path, args: &[&str], success: bool) -> Result<Value> {
     let output = Command::new(BIN)
         .current_dir(root)
-        .args(["--config", "./factory.json", "console", "data"])
+        .args(["--config", "./factory.json"])
         .args(args)
         .output()?;
     ensure!(
@@ -56,7 +60,10 @@ fn empty_answers_and_errors_need_no_state() -> Result<()> {
                 for key in ["moving", "queued", "held", "waiting_on_you", "shared_work"] {
                     assert_eq!(data[key]["items"], json!([]));
                 }
-                assert!(data["spend_today"]["usd"].is_null());
+                assert_eq!(
+                    data["spend_today"],
+                    json!({"usd":0.0,"calls_with_cost":0,"calls_without_cost":0})
+                );
             }
         }
     }
@@ -355,17 +362,10 @@ mod shape {
     use super::{Path, Result, Value, fs, json};
     use std::collections::BTreeSet;
 
-    const MISSING_IN_OLD_FIXTURES: &[(&str, &str)] = &[
-        ("decisions[].sentence", "string"),
-        ("decisions[].command", "string"),
-        ("stages[].items[].decision", "words"),
-        ("moving.items[].active_seconds", "number"),
-        ("moving.items[].remaining", "estimate"),
-        ("run.active_seconds", "number"),
-        ("run.remaining", "estimate"),
-    ];
+    const DECISION_EXTRAS: [&str; 2] = ["sentence", "command"];
     const NULLABLE: &[&str] = &[
-        "title",
+        "person.name",
+        "person.role",
         "project",
         "workspace",
         "role",
@@ -388,6 +388,21 @@ mod shape {
         "waiting_since",
         "held_since",
         "since",
+        "started_at",
+        "finished_at",
+        "updated_at",
+        "created_at",
+        "recorded_at",
+        "queued_at",
+        "duration_seconds",
+        "in_stage_seconds",
+        "in_step_seconds",
+        "elapsed_seconds",
+        "active_seconds",
+        "summary.moving",
+        "summary.held",
+        "summary.waiting_on_you",
+        "summary.queued",
     ];
 
     pub(super) fn populated(name: &str, data: &Value) {
@@ -469,11 +484,9 @@ mod shape {
         let field = path.rsplit('.').next().unwrap();
         if actual.is_null() {
             assert!(
-                samples.iter().any(|v| v.is_null())
-                    || NULLABLE.contains(&path)
+                NULLABLE.contains(&path)
                     || NULLABLE.contains(&field)
-                    || field.ends_with("_at")
-                    || field.ends_with("_seconds"),
+                    || (field == "title" && path != "findings.items[].title"),
                 "{path}"
             );
             return;
@@ -493,7 +506,7 @@ mod shape {
             Value::Object(map) => {
                 let words = json!({"code":"","sentence":""});
                 let mut objects: Vec<_> = samples.iter().filter_map(|v| v.as_object()).collect();
-                if objects.is_empty() && matches!(path, "run.held" | "stages[].items[].decision") {
+                if objects.is_empty() && path == "run.held" {
                     objects.push(words.as_object().unwrap());
                 }
                 assert!(!objects.is_empty(), "{path}");
@@ -501,11 +514,8 @@ mod shape {
                     .iter()
                     .flat_map(|m| m.keys().map(String::as_str))
                     .collect();
-                for &(missing, _) in MISSING_IN_OLD_FIXTURES {
-                    let (parent, key) = missing.rsplit_once('.').unwrap();
-                    if path == parent {
-                        expected.insert(key);
-                    }
+                if path == "decisions[]" {
+                    expected.extend(DECISION_EXTRAS);
                 }
                 assert_eq!(
                     expected,
@@ -523,19 +533,13 @@ mod shape {
                 }
             }
             _ => {
-                let extra = MISSING_IN_OLD_FIXTURES
-                    .iter()
-                    .find(|(key, _)| *key == path)
-                    .map(|(_, kind)| *kind);
+                let extra = path.starts_with("decisions[].") && DECISION_EXTRAS.contains(&field);
                 assert!(
                     samples
                         .iter()
                         .any(|v| std::mem::discriminant(*v) == std::mem::discriminant(actual))
                         || (actual.is_string()
-                            && (extra == Some("string")
-                                || path == "filter.project"
-                                || field.ends_with("_at")))
-                        || (actual.is_number() && extra == Some("number")),
+                            && (extra || path == "filter.project" || path == "run.finished_at")),
                     "{path} {actual}"
                 );
             }
@@ -598,7 +602,11 @@ fn untrusted_fields_do_not_escape_into_data() -> Result<()> {
             assert!(!raw.contains(hidden), "{question} {hidden}");
         }
         match question {
-            "runs/1" => assert_eq!(data["findings"]["total"], 2),
+            "runs/1" => {
+                shape::check("run", &value)?;
+                assert_eq!(data["findings"]["total"], 2);
+                assert_eq!(data["findings"]["items"][0]["title"], "[withheld]");
+            }
             "runs/5" => {
                 shape::check("run", &value)?;
                 assert_eq!(data["run"]["held"]["code"], "limit");
@@ -743,5 +751,233 @@ fn cancel_needs_a_live_lease_and_closes_with_the_run() -> Result<()> {
             .contains("run cancel")
     );
     assert!(finished["data"]["run"]["finished_at"].is_string());
+    Ok(())
+}
+
+#[test]
+fn withheld_projects_never_reappear_in_the_filter() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = records(root)?;
+    db.execute_batch("UPDATE run_controls SET project='/private/sample-' || run_id")?;
+    for query in ["/private/sample-1", "[withheld]"] {
+        let board = terminal(root, &["work", "--project", query], true)?;
+        assert_eq!(board["data"]["filter"]["project"], "[withheld]");
+        assert!(!board.to_string().contains("/private/sample-"));
+        for index in [1, 4] {
+            assert_eq!(
+                board["data"]["stages"][index]["items"][0]["project"],
+                "[withheld]"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn spending_distinguishes_no_calls_from_unpriced_calls() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = records(root)?;
+    let empty = json!({"usd":0.0,"calls_with_cost":0,"calls_without_cost":0});
+    assert_eq!(
+        terminal(root, &["run", "3"], true)?["data"]["run"]["cost"],
+        empty
+    );
+    db.execute_batch("UPDATE attempt_usage SET cost_usd=NULL")?;
+    let now = terminal(root, &["now"], true)?;
+    let spend = cli(root, &["spend"], true)?;
+    let today = &now["data"]["spend_today"];
+    assert!(today["usd"].is_null());
+    assert_eq!(today["calls_with_cost"], 0);
+    assert_eq!(today["calls_without_cost"], spend["total"]["attempts"]);
+    db.execute_batch("UPDATE attempts SET started_at=datetime('now','-7 days')")?;
+    assert_eq!(
+        terminal(root, &["now"], true)?["data"]["spend_today"],
+        empty
+    );
+    Ok(())
+}
+
+#[test]
+fn an_open_baseline_is_in_checks_in_every_view() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = records(root)?;
+    db.execute_batch("INSERT INTO attempt_events(attempt_id,name) VALUES(6,'baseline_started')")?;
+    let now = terminal(root, &["now"], true)?;
+    let item = &now["data"]["moving"]["items"][0];
+    let work = terminal(root, &["work"], true)?;
+    let checks = &work["data"]["stages"][2];
+    assert_eq!(checks["code"], "checks");
+    assert_eq!(item["stage"]["code"], checks["code"]);
+    assert!(
+        checks["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|card| card["run_id"] == item["run_id"])
+    );
+    let run = terminal(root, &["run", "2"], true)?;
+    assert_eq!(run["data"]["run"]["stage"], item["stage"]);
+    Ok(())
+}
+
+#[test]
+fn checks_use_the_last_result_for_each_name() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = records(root)?;
+    let passed = || -> Result<Value> {
+        let answer = terminal(root, &["run", "2"], true)?;
+        Ok(answer["data"]["evidence"]["items"][0]["passed"].clone())
+    };
+    for (name, outcome, expected) in [
+        ("unit", "reused", true),
+        ("lint", "reused", true),
+        ("unit", "failed", false),
+        ("unit", "passed", true),
+        ("lint", "failed", false),
+        ("unit", "passed", false),
+        ("lint", "skipped", true),
+    ] {
+        db.execute(
+            "INSERT INTO attempt_events(attempt_id,name) VALUES(6,'gate_finished')",
+            [],
+        )?;
+        let id = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO event_details(event_id,summary) VALUES(?1,?2)",
+            (id, format!("{name} ({outcome})")),
+        )?;
+        db.execute(
+            "INSERT INTO event_results(event_id,result) VALUES(?1,?2)",
+            (id, outcome),
+        )?;
+        assert_eq!(passed()?, expected, "{name} {outcome}");
+    }
+    db.execute_batch(
+        "INSERT INTO gate_decisions(run_id,artifact,revision,gate,outcome,receipt_sha256)
+        VALUES(2,'result','current','unit','failed','hash')",
+    )?;
+    assert_eq!(passed()?, false);
+    db.execute_batch(
+        "INSERT INTO reviews(run_id,attempt_id,revision,environment,policy,worktree,findings)
+        VALUES(2,6,'newer','test','policy','test',0)",
+    )?;
+    assert_eq!(passed()?, true);
+    Ok(())
+}
+
+fn history(root: &Path) -> Result<Connection> {
+    fs::write(
+        root.join("factory.json"),
+        r#"{"version":1,"state_dir":"state"}"#,
+    )?;
+    fs::write(
+        root.join("policy.json"),
+        r#"{"version":1,"write_paths":["src"],"attempts":1,"timeout_seconds":20,
+        "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]}"#,
+    )?;
+    let path = root.join("state/factory.sqlite3");
+    drop(Store::open_for_write(&path)?);
+    let db = Connection::open(path)?;
+    // Cap the open interval so separate commands see the same active time.
+    db.execute_batch(r#"
+        WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<6)
+        INSERT INTO runs SELECT n,'tasks',n,CASE n WHEN 6 THEN 'reviewing' ELSE 'approved' END FROM ids;
+        INSERT INTO run_checkpoints(run_id,actor,inputs)
+            SELECT id,'test','{"workflow definition":"{\"id\":\"feature.v1\"}"}' FROM runs;
+        INSERT INTO attempts(id,run_id,status,role,started_at,finished_at)
+            SELECT id*2-1,id,'completed','implement',datetime('now','-300 seconds'),datetime('now','-280 seconds') FROM runs
+            UNION ALL SELECT id*2,id,CASE id WHEN 6 THEN 'running' ELSE 'completed' END,'review',
+                datetime('now','-120 seconds'),CASE WHEN id<6 THEN datetime('now','-30 seconds') END FROM runs;
+        INSERT INTO attempt_timeouts VALUES(12,5);
+        INSERT INTO attempt_models SELECT id,CASE role WHEN 'implement' THEN 'codex' ELSE 'claude' END,
+            'v','unknown','unknown','unknown','v' FROM attempts;
+        INSERT INTO attempt_usage(attempt_id,project,source,cost_usd,cost_source)
+            SELECT id,'sample','reported',0.25,'estimated' FROM attempts WHERE run_id<6;
+    "#)?;
+    Ok(db)
+}
+
+fn forecasts(root: &Path) -> Result<Value> {
+    let now = terminal(root, &["now"], true)?;
+    let detail = terminal(root, &["run", "6"], true)?;
+    shape::check("now", &now)?;
+    shape::check("run", &detail)?;
+    let card = &now["data"]["moving"]["items"][0];
+    let run = &detail["data"]["run"];
+    for key in ["estimate", "cost_estimate", "active_seconds", "remaining"] {
+        assert_eq!(card[key], run[key], "{key}");
+    }
+    Ok(run.clone())
+}
+
+#[test]
+fn forecasts_match_plan_and_show_and_require_comparable_runs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = history(root)?;
+    let estimate = &cli(root, &["plan", "--policy", "policy.json"], true)?["estimate"];
+    let left = &cli(root, &["run", "show", "6"], true)?["remaining"];
+    let run = forecasts(root)?;
+    assert_eq!(run["active_seconds"], 25);
+    assert_eq!(
+        run["active_seconds"],
+        20 + left["step"]["active_seconds"].as_u64().unwrap()
+    );
+    assert!(run["cost"]["usd"].is_null());
+    for (key, source, unit) in [
+        ("estimate", &estimate["active_seconds"], "seconds"),
+        ("remaining", &left["seconds"], "seconds"),
+        ("cost_estimate", &estimate["cost_usd"], "usd"),
+    ] {
+        assert_eq!(run[key]["runs_compared"], 5);
+        assert_eq!(run[key]["runs_compared"], source["runs"]);
+        for bound in ["low", "high"] {
+            assert_eq!(run[key][format!("{bound}_{unit}")], source[bound]);
+        }
+    }
+    db.execute_batch("UPDATE attempt_models SET provider='other' WHERE attempt_id=2")?;
+    let four = forecasts(root)?;
+    for key in ["estimate", "remaining", "cost_estimate"] {
+        assert!(four[key].is_null());
+    }
+    db.execute_batch(
+        "UPDATE attempt_models SET provider='claude' WHERE attempt_id=2;
+        UPDATE attempt_usage SET cost_usd=NULL WHERE attempt_id%2=0",
+    )?;
+    let partial = forecasts(root)?;
+    assert_eq!(partial["estimate"], run["estimate"]);
+    assert!(partial["cost_estimate"].is_null());
+    db.execute_batch("UPDATE attempts SET status='completed',finished_at=datetime(started_at,'+5 seconds') WHERE id=12;
+        UPDATE runs SET status='approved' WHERE id=6")?;
+    let done = terminal(root, &["run", "6"], true)?;
+    assert_eq!(done["data"]["run"]["estimate"], run["estimate"]);
+    assert_eq!(done["data"]["run"]["active_seconds"], 25);
+    assert!(done["data"]["run"]["remaining"].is_null());
+    Ok(())
+}
+
+#[test]
+fn a_first_step_is_compared_as_in_run_show() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = history(root)?;
+    db.execute_batch(
+        "UPDATE attempts SET status='not_started' WHERE id=12;
+        UPDATE attempts SET status='running',finished_at=NULL WHERE id=11;
+        INSERT INTO attempt_timeouts VALUES(11,5);
+        UPDATE runs SET status='implementing' WHERE id=6;
+        UPDATE attempt_models SET provider='other' WHERE attempt_id=2",
+    )?;
+    let run = forecasts(root)?;
+    let left = &cli(root, &["run", "show", "6"], true)?["remaining"]["seconds"];
+    assert_eq!(run["active_seconds"], 5);
+    assert_eq!(run["estimate"]["runs_compared"], 5);
+    assert_eq!(run["remaining"]["runs_compared"], left["runs"]);
+    assert_eq!(run["remaining"]["low_seconds"], left["low"]);
+    assert_eq!(run["remaining"]["high_seconds"], left["high"]);
     Ok(())
 }

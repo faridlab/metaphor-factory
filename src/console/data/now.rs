@@ -1,6 +1,9 @@
-use crate::console::{now as floor, work::Stage};
-use metaphor_factory::{overlap::Mode, run::RunStatus};
-use rusqlite::{Connection, OpenFlags};
+use crate::console::{
+    now as floor,
+    work::{self, Stage},
+};
+use metaphor_factory::{estimate::rest::Remaining, overlap::Mode, run::RunStatus, spend};
+use serde::Deserialize;
 
 use super::{
     Agent, Clock, Config, Cost, Identity, List, Path, Serialize, Store, Words, command,
@@ -64,20 +67,14 @@ struct Moving {
 
 fn moving(
     row: &floor::Moving,
-    config: &Config,
+    history: &Remaining,
     store: &Store,
     path: &Path,
     clock: &Clock,
 ) -> anyhow::Result<Moving> {
     let audit = &row.audit;
     let run = &audit.run;
-    let stage = match run.status {
-        RunStatus::Checking => Stage::Checks,
-        RunStatus::Reviewing => Stage::Review,
-        RunStatus::Registered => Stage::Waiting,
-        _ if row.baseline => Stage::Checks,
-        _ => Stage::Progress,
-    };
+    let stage = work::moving_stage(audit, row.baseline);
     let step = if stage == Stage::Checks {
         steps::GATE
     } else if let Some(step) = row.attempt().and_then(steps::kind) {
@@ -100,7 +97,7 @@ fn moving(
         agent: Agent::from_attempt(row.attempt()),
         started_at: steps::first(audit).and_then(|at| clock.time(at)),
         in_step_seconds: row.step_start().and_then(|at| clock.elapsed(at, None)),
-        forecast: forecast(store, config, run),
+        forecast: forecast(history, run),
         cost: Cost::run(audit),
         command: command(path, &args),
     })
@@ -185,19 +182,31 @@ pub(super) fn overview(
     clock: &Clock,
 ) -> anyhow::Result<Overview> {
     let floor = floor::collect(config, store)?;
-    let (moving, shared_work, spend_today) = if let Some(store) = store {
-        let items = floor
+    let moving = if let Some(store) = store.filter(|_| !floor.moving.is_empty()) {
+        let history = Remaining::load(store);
+        floor
             .moving
             .iter()
-            .map(|row| moving(row, config, store, path, clock))
-            .collect::<anyhow::Result<List<_>>>()?;
-        (
-            items,
-            shared(config, &floor),
-            today(&config.database_path())?,
-        )
+            .map(|row| moving(row, &history, store, path, clock))
+            .collect::<anyhow::Result<List<_>>>()?
     } else {
-        (List::empty(), List::empty(), Cost::default())
+        List::empty()
+    };
+    let shared_work = store.map_or_else(List::empty, |_| shared(config, &floor));
+    let report = spend::report(
+        store,
+        None,
+        None,
+        &config.provider_limits,
+        &config.providers,
+    )?;
+    let total = &report["total"];
+    let attempts = u64::deserialize(&total["attempts"])?;
+    let calls_without_cost = u64::deserialize(&total["without_cost"])?;
+    let spend_today = Cost {
+        usd: total["cost_usd"].as_f64(),
+        calls_with_cost: attempts - calls_without_cost,
+        calls_without_cost,
     };
     let waiting_on_you = floor
         .decisions
@@ -251,32 +260,5 @@ pub(super) fn overview(
         queued,
         held,
         shared_work,
-    })
-}
-
-// One aggregate, independent of the open runs. Old histories may predate usage.
-fn today(path: &Path) -> rusqlite::Result<Cost> {
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if !db.table_exists(None, "attempts")? {
-        return Ok(Cost::default());
-    }
-    let usage = if db.table_exists(None, "attempt_usage")? {
-        "LEFT JOIN attempt_usage u ON u.attempt_id=a.id"
-    } else {
-        "LEFT JOIN (SELECT NULL AS cost_usd) u ON 0"
-    };
-    let query = format!(
-        "SELECT sum(u.cost_usd),count(u.cost_usd),count(*)-count(u.cost_usd)
-        FROM attempts a {usage} WHERE a.status!='not_started'
-        AND date(CASE
-            WHEN CAST(CAST(a.started_at AS INTEGER) AS TEXT)=a.started_at THEN datetime(a.started_at,'unixepoch')
-            WHEN datetime(unixepoch(a.started_at),'unixepoch')=a.started_at THEN a.started_at
-        END,'localtime')=date('now','localtime')");
-    db.query_row(&query, [], |row| {
-        Ok(Cost {
-            usd: row.get(0)?,
-            calls_with_cost: row.get(1)?,
-            calls_without_cost: row.get(2)?,
-        })
     })
 }

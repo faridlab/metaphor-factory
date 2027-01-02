@@ -248,6 +248,9 @@ impl Cost {
                 cost.calls_without_cost += 1;
             }
         }
+        if cost.calls_with_cost == 0 && cost.calls_without_cost == 0 {
+            cost.usd = Some(0.0);
+        }
         cost
     }
 }

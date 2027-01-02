@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::Result;
 use metaphor_factory::{
     audit::{AttemptAudit, RunAudit},
+    estimate::gate_name,
     overlap::Mode,
     queue::{Decision, QueueItem},
     run::{Run, RunId, RunStatus},
@@ -271,9 +272,9 @@ fn open_check(store: &Store, id: RunId) -> Result<Option<(String, Option<String>
                     pending.push((event.observed_at, event.summary));
                 }
                 "gate_finished" | "baseline_finished" => {
-                    if let Some(index) =
-                        pending.iter().rposition(|(_, name)| name == &event.summary)
-                    {
+                    if let Some(index) = pending.iter().rposition(|(_, name)| {
+                        name.as_deref().map(gate_name) == event.summary.as_deref().map(gate_name)
+                    }) {
                         pending.remove(index);
                     } else if !matches!(event.result.as_deref(), Some("skipped" | "reused")) {
                         let _ = pending.pop();

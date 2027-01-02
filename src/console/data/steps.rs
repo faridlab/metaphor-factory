@@ -1,5 +1,9 @@
 use super::{Agent, AttemptAudit, Clock, List, RunAudit, Serialize, Store, Words};
-use metaphor_factory::audit::{AuditEvent, PublicationStatus};
+use metaphor_factory::{
+    audit::{AuditEvent, PublicationStatus},
+    estimate::gate_name,
+};
+use std::collections::BTreeMap;
 
 const PLAN: Words = Words::new("plan", "Planning the work");
 pub(super) const IMPLEMENT: Words = Words::new("implement", "Writing the change");
@@ -82,6 +86,15 @@ impl Step {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Outcome {
+    Open,
+    Passed,
+    Failed,
+    Interrupted,
+    Unknown,
+}
+
 #[derive(Default)]
 pub(super) struct Checks {
     pub recorded: bool,
@@ -89,10 +102,8 @@ pub(super) struct Checks {
     pub at: Option<String>,
     started: Option<String>,
     attempts: usize,
-    open: usize,
-    interrupted: bool,
+    latest: BTreeMap<String, Outcome>,
     millis: Option<i64>,
-    unknown: bool,
 }
 
 impl Checks {
@@ -119,39 +130,58 @@ impl Checks {
                 cursor = page[63].id;
             }
         }
-        for decision in &audit.gate_decisions {
-            checks.outcome(Some(&decision.outcome));
-        }
         if !checks.recorded {
             for baseline in &audit.baseline {
-                checks.outcome(Some(
-                    baseline.after_change.as_ref().unwrap_or(&baseline.outcome),
-                ));
+                checks.outcome(
+                    &baseline.name,
+                    Some(baseline.after_change.as_ref().unwrap_or(&baseline.outcome)),
+                );
             }
         }
-        if checks.passed != Some(false) && (checks.open > 0 || checks.unknown) {
-            checks.passed = None;
+        let revision = audit
+            .rounds
+            .last()
+            .and_then(|round| round.revision.as_ref())
+            .or_else(|| audit.review.as_ref().map(|review| &review.revision))
+            .or_else(|| {
+                audit
+                    .gate_decisions
+                    .last()
+                    .map(|decision| &decision.revision)
+            });
+        for decision in &audit.gate_decisions {
+            if revision.is_none_or(|current| current == &decision.revision) {
+                checks.outcome(&decision.gate, Some(&decision.outcome));
+            }
         }
+        checks.passed = if checks.latest.values().any(|v| *v == Outcome::Failed) {
+            Some(false)
+        } else if !checks.latest.is_empty() && checks.latest.values().all(|v| *v == Outcome::Passed)
+        {
+            Some(true)
+        } else {
+            None
+        };
         Ok(checks)
     }
 
-    fn outcome(&mut self, result: Option<&str>) {
+    fn outcome(&mut self, name: &str, result: Option<&str>) {
         self.recorded = true;
-        match result {
-            Some("passed") => {
-                self.passed.get_or_insert(true);
+        let outcome = match result {
+            Some("passed" | "reused") => Outcome::Passed,
+            Some("failed" | "error" | "timed out" | "timed_out") => Outcome::Failed,
+            Some("cancelled" | "interrupted") => Outcome::Interrupted,
+            Some("skipped") => {
+                self.latest.remove(name);
+                return;
             }
-            Some("failed" | "error" | "timed out" | "timed_out") => self.passed = Some(false),
-            Some("cancelled" | "interrupted") => {
-                self.interrupted = true;
-                self.unknown = true;
-            }
-            Some("skipped" | "reused") => {}
-            _ => self.unknown = true,
-        }
+            _ => Outcome::Unknown,
+        };
+        self.latest.insert(name.to_owned(), outcome);
     }
 
     fn event(&mut self, event: &AuditEvent, clock: &Clock) {
+        let name = gate_name(event.summary.as_deref().unwrap_or_default());
         match event.name.as_str() {
             "gate_started" | "baseline_started" => {
                 if self.attempts == 0 {
@@ -159,17 +189,17 @@ impl Checks {
                     self.millis = Some(0);
                 }
                 self.attempts += 1;
-                self.open += 1;
+                self.latest.insert(name.to_owned(), Outcome::Open);
                 self.recorded = true;
             }
             "gate_finished" | "baseline_finished" => {
                 let result = event.result.as_deref();
-                self.outcome(result);
-                if !matches!(result, Some("skipped" | "reused")) || self.open > 0 {
-                    if self.open == 0 {
+                let open = self.latest.get(name) == Some(&Outcome::Open);
+                self.outcome(name, result);
+                if open || !matches!(result, Some("skipped" | "reused")) {
+                    if !open {
                         self.attempts += 1;
                     }
-                    self.open = self.open.saturating_sub(1);
                     self.millis = self
                         .millis
                         .zip(event.duration_ms)
@@ -182,18 +212,19 @@ impl Checks {
     }
 
     fn step(&self, active: bool) -> Step {
+        let open = self.latest.values().any(|v| *v == Outcome::Open);
         let mut step = Step::new(GATE);
         step.attempts = self.attempts;
         step.started_at.clone_from(&self.started);
         step.duration_seconds = self
             .millis
-            .filter(|&ms| self.open == 0 && ms >= 0)
+            .filter(|&ms| !open && ms >= 0)
             .map(|ms| ms / 1000);
-        step.state = if self.open > 0 && active {
+        step.state = if open && active {
             RUNNING
         } else if self.passed == Some(false) {
             FAILED
-        } else if self.open > 0 || self.interrupted {
+        } else if open || self.latest.values().any(|v| *v == Outcome::Interrupted) {
             STOPPED
         } else if self.recorded {
             DONE

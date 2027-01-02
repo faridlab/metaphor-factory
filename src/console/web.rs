@@ -21,6 +21,7 @@ use super::{
     pages,
 };
 
+const POLL_MS: u16 = 250;
 const CONNECTIONS: usize = 32;
 const READERS: usize = 4;
 const SEND: Duration = Duration::from_secs(10);
@@ -159,6 +160,14 @@ pub(super) fn serve(
     listen(&listener, &session)
 }
 
+fn broken_listener(error: &io::Error) -> bool {
+    use nix::libc;
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
+    )
+}
+
 fn listen(listener: &TcpListener, session: &Session<'_>) -> anyhow::Result<()> {
     thread::scope(|scope| -> anyhow::Result<()> {
         let mut workers: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::with_capacity(CONNECTIONS);
@@ -172,21 +181,26 @@ fn listen(listener: &TcpListener, session: &Session<'_>) -> anyhow::Result<()> {
             } else {
                 &mut []
             };
-            match poll(fds, 250_u16) {
+            let accepted = match poll(fds, POLL_MS) {
                 Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
-                Err(error) => return Err(error.into()),
-                Ok(_) => {}
-            }
-            match listener.accept() {
+                Err(error) => Err(io::Error::from(error)),
+                Ok(_) => listener.accept(),
+            };
+            match accepted {
                 Ok((socket, _)) => {
-                    workers.push(thread::Builder::new().spawn_scoped(scope, move || {
+                    if let Ok(worker) = thread::Builder::new().spawn_scoped(scope, move || {
                         let _monitor = session.config.monitor();
                         let _ = session.respond(socket);
-                    })?);
+                    }) {
+                        workers.push(worker);
+                        continue;
+                    }
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error.into()),
+                Err(error) if broken_listener(&error) => return Err(error.into()),
+                Err(_) => {}
             }
+            // A full file or thread table can leave the listener readable.
+            thread::sleep(Duration::from_millis(u64::from(POLL_MS)));
         }
         session.mode.stop.store(true, Ordering::Relaxed);
         for worker in workers {
@@ -491,6 +505,17 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_bad_listeners_end_the_accept_loop() {
+        use nix::libc;
+        for code in [libc::ECONNABORTED, libc::EMFILE, libc::EINTR] {
+            assert!(!broken_listener(&io::Error::from_raw_os_error(code)));
+        }
+        for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK] {
+            assert!(broken_listener(&io::Error::from_raw_os_error(code)));
+        }
+    }
 
     #[test]
     fn a_panicking_reader_releases_its_place() {

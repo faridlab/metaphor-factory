@@ -9,6 +9,7 @@ use crate::console::{pages, status, work};
 use metaphor_factory::{
     audit::{RunEntry, StageRecord},
     commands::console_text,
+    estimate::rest::Remaining,
     findings::FindingSummary,
     run::RunStatus,
 };
@@ -137,7 +138,7 @@ fn summary(
         started_at: start.and_then(|at| clock.time(at)),
         finished_at,
         elapsed_seconds,
-        forecast: forecast(store, config, run),
+        forecast: forecast(&Remaining::load(store), run),
         cost: Cost::run(audit),
         held,
         decision,
@@ -146,7 +147,7 @@ fn summary(
 
 #[derive(Serialize)]
 struct Finding {
-    title: Option<String>,
+    title: String,
     severity: &'static str,
     state: &'static str,
     sentence: Option<&'static str>,
@@ -184,7 +185,7 @@ fn findings(audit: &RunAudit, rows: &[FindingSummary]) -> anyhow::Result<List<Fi
                 _ => None,
             };
             Some(Finding {
-                title: console_text(&row.title),
+                title: console_text(&row.title).unwrap_or_else(|| "[withheld]".into()),
                 severity,
                 state: if sentence.is_some() {
                     "settled"

@@ -40,10 +40,15 @@ A successful read has version 1 and a UTC read time. For example, with no pendin
 ```
 
 An unknown value is `null`. Zero means a known count or measurement. Times use UTC with a trailing `Z`.
-The daily spend counts calls started on the machine's local calendar day. Its USD amount sums recorded costs
-and is null when no cost was reported. The call counts distinguish calls with and without cost.
-Times for queue entry, task titles and forecasts are unavailable. Time estimates refer to active work over
-the whole run, excluding waits.
+Daily spend counts calls started on the machine's local calendar day. For both a day and a run, zero
+calls means zero dollars. If calls were made but none reported a cost, `usd` is null. Otherwise it sums
+reported costs. The counts show how many calls had a price. Queue entry times and task titles are unavailable.
+
+`estimate` covers active work for the whole run, excluding waits. `active_seconds` measures work so far.
+`remaining` compares the current step with the same step in earlier runs and is null once the run finishes.
+Ranges need at least five comparable results. The console uses recorded workflow and model selections only.
+It does not resolve a policy from disk or run Git, so a run that has not started can have no range. A started
+run is compared by the roles it has called so far, as in `run show`. `cost_estimate` requires complete cost coverage.
 
 Lists with `items` include a numeric `total`. A stage shows up to ten cards, stopped work first. A finding
 can count toward the total even when its title was withheld. A card waiting for the owner carries a
