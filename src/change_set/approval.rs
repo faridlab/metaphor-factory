@@ -148,7 +148,7 @@ impl ChangeSets<'_> {
             hash == record.hash()? && bytes == serde_json::to_string(&record)?,
             "check evidence or definition changed since approval"
         );
-        proof.check_set(self.settings, |method, key, time| {
+        Proof::check_digest(Some(&proof), self.settings, |method, key, time| {
             record.statement(&operator, method, key, time)
         })?;
         Ok(hash)
@@ -176,10 +176,14 @@ impl ChangeSets<'_> {
         }
         let db = &self.store.connection;
         let now = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
-        let mut proof = Proof::for_set(self.settings, now, |method, key, time| {
-            record.statement(operator, method, key, time)
-        })?;
-        proof.confirm_set(self.settings, name, expected)?;
+        let proof = Proof::confirm_digest(
+            self.settings,
+            now,
+            &format!("Approve Factory change set {name} at {}", &expected[..12]),
+            "the change set digest",
+            expected,
+            |method, key, time| record.statement(operator, method, key, time),
+        )?;
         let tx = history::immediate(db)?;
         let fresh = self.load(name)?;
         fresh.approvals()?;
@@ -188,7 +192,7 @@ impl ChangeSets<'_> {
             current.hash()? == expected,
             history::Refused::Evidence("change set changed during confirmation")
         );
-        proof.check_set(self.settings, |method, key, time| {
+        Proof::check_digest(Some(&proof), self.settings, |method, key, time| {
             current.statement(operator, method, key, time)
         })?;
         tx.execute("INSERT INTO change_set_approvals(name,digest,record,operator,proof) VALUES(?1,?2,?3,?4,?5)",

@@ -118,6 +118,7 @@ fn run(root: &Path, action: &Action) -> Result<Value> {
         limits: &ResourceLimits::default(),
         worker: None,
         workflows: &[],
+        approval: None,
         notifications: None,
         retention_days: None,
     };
@@ -190,6 +191,12 @@ fn practice_release_survives_main_advancing_but_rejects_changed_evidence() -> Re
     git(&repo, &["tag", "-d", "v1.1.0"])?;
     let approved = run(root, &request)?;
     assert!(approved["commands"].is_array());
+    assert_eq!(approved.as_object().unwrap().len(), 5);
+    let legacy =
+        json!({"at":approved["approval"]["at"],"operator":"owner","digest":prepared["digest"]});
+    assert_eq!(approved["approval"], legacy);
+    let file = Path::new(record["directory"].as_str().unwrap()).join("approval.json");
+    assert_eq!(fs::read(file)?, serde_json::to_vec_pretty(&legacy)?);
     assert_eq!(snapshot(&repo)?, before);
     git(&repo, &["commit", "--allow-empty", "-qm", "new work"])?;
     assert_eq!(show(root)?, approved);
@@ -416,6 +423,7 @@ fn deployment_requires_the_approved_digest_tag_and_published_bytes() -> Result<(
         limits: &ResourceLimits::default(),
         worker: None,
         workflows: &[],
+        approval: None,
         notifications: None,
         retention_days: None,
     };
@@ -441,7 +449,57 @@ fn deployment_requires_the_approved_digest_tag_and_published_bytes() -> Result<(
     assert!(verify(Some("wrong")).is_err());
     assert_eq!(verify(Some(id))?["verified"], true);
     assert_eq!(verify(None)?["digest"], id);
+    let fields = last_approval(root)?;
+    assert_eq!(fields, json!({"receipt":id,"state":null,"key":null}));
+
+    let settings = crate::presence::tests::software(root, 7)?;
+    let secured = Operator {
+        approval: Some(&settings),
+        ..operator
+    };
+    let published = || repo.for_deployment("demo", Some(id), &secured, false);
+    assert!(
+        published()
+            .unwrap_err()
+            .to_string()
+            .contains("unsigned approval")
+    );
+    git(&root.join("repo"), &["tag", "-d", "v1.1.0"])?;
+    let approved = repo.process(
+        &Action::Approve {
+            repository: "demo".into(),
+            operator: "owner".into(),
+            digest: id.into(),
+        },
+        &secured,
+        |_| panic!("early prompt"),
+    )?;
+    let fields = last_approval(root)?;
+    assert_eq!(fields["method"], "touch-id");
+    assert_eq!(fields["key"], approved["confirmation"]["key"]);
+    git(&root.join("repo"), &["tag", "v1.1.0"])?;
+    let first = published()?;
+    assert_eq!(first["approval"], approved["approval"]);
+    assert_eq!(published()?["approval"], first["approval"]);
+    fs::write(root.join("keys"), r#"{"format":1,"keys":[]}"#)?;
+    assert!(
+        published()
+            .unwrap_err()
+            .to_string()
+            .contains("no longer enrolled")
+    );
     Ok(())
+}
+
+fn last_approval(root: &Path) -> Result<Value> {
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    let document: String = db.query_row(
+        "SELECT document FROM history_entries JOIN history_details USING(seq)
+        WHERE action='release-approval' AND decision='succeeded' ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(serde_json::from_str::<Value>(&document)?["fields"].clone())
 }
 
 #[test]
@@ -471,5 +529,136 @@ fn release_checks_precede_history() -> Result<()> {
         Some(crate::history::Refused::Evidence(_))
     ));
     assert_eq!(crate::history::verify(&path, &[])?, before);
+    Ok(())
+}
+
+#[test]
+fn release_statement_binds_ordered_files() -> Result<()> {
+    let view = json!({"digest":"record","record":{"version":"1.1.0","tag":"v1.1.0","commit":"abc",
+        "build":{"files":{"a":{"sha256":"second"},"z":{"sha256":"first"}}}}});
+    let files = ["z".into(), "a".into()];
+    let subject = super::signing::Subject::new("demo", &files, &view)?;
+    crate::presence::tests::check_operations(
+        crate::presence::tests::RELEASE,
+        |method, key, time| subject.bytes("owner", method, key, time),
+    )
+}
+
+#[test]
+fn release_confirmation_rechecks_files_before_history_and_can_replace_a_lost_key() -> Result<()> {
+    use crate::presence::{self, tests::software};
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    setup(&root)?;
+    let prepared = prepare(&root)?;
+    let folder = Path::new(prepared["record"]["directory"].as_str().unwrap());
+    let path = root.join("factory.json");
+    let repo: Settings = serde_json::from_slice(&fs::read(&path)?)?;
+    let request = Action::Approve {
+        repository: "demo".into(),
+        digest: prepared["digest"].as_str().unwrap().into(),
+        operator: "owner".into(),
+    };
+    let run_with = |action: &Action, settings: &presence::Settings| {
+        let operator = Operator {
+            config: &path,
+            state: &root.join("state"),
+            limits: &ResourceLimits::default(),
+            approval: Some(settings),
+            worker: None,
+            workflows: &[],
+            notifications: None,
+            retention_days: None,
+        };
+        repo.process(action, &operator, |_| panic!("early confirmation"))
+    };
+    let settings = software(&root, 7)?;
+    rejected_prompts(&root, &settings, &request, &run_with, folder)?;
+    let approved = run_with(&request, &settings)?;
+    let inspect = Action::Show {
+        repository: "demo".into(),
+    };
+    assert_eq!(approved, run_with(&inspect, &settings)?);
+    let status = &approved["confirmation"];
+    assert_eq!(status["method"], "touch-id");
+    assert_eq!(status["verified"], true);
+    assert!(status["key"].is_string());
+    let other = Action::Approve {
+        repository: "demo".into(),
+        digest: prepared["digest"].as_str().unwrap().into(),
+        operator: "other".into(),
+    };
+    assert!(
+        run_with(&other, &settings)
+            .unwrap_err()
+            .to_string()
+            .contains("another operator")
+    );
+    let saved = folder.join("approval.json");
+    let mut unsigned = approved["approval"].clone();
+    unsigned.as_object_mut().unwrap().remove("proof");
+    fs::write(&saved, unsigned.to_string())?;
+    let denied = run_with(&inspect, &settings)?;
+    assert!(denied.get("commands").is_none());
+    assert!(
+        denied["confirmation"]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("unsigned approval")
+    );
+    fs::write(&saved, approved["approval"].to_string())?;
+    fs::write(root.join("keys"), r#"{"format":1,"keys":[]}"#)?;
+    let invalid = run_with(&inspect, &settings)?;
+    assert_eq!(invalid["confirmation"]["verified"], false);
+    assert!(invalid.get("commands").is_none());
+    let verify = Action::Verify {
+        repository: "demo".into(),
+        folder: Some(folder.join("files")),
+    };
+    assert!(
+        run_with(&verify, &settings)
+            .unwrap_err()
+            .to_string()
+            .contains("no longer enrolled")
+    );
+    let refreshed = software(&root, 9)?;
+    let replaced = run_with(&other, &refreshed)?;
+    assert_eq!(replaced["confirmation"]["verified"], true);
+    assert_ne!(replaced["confirmation"]["key"], status["key"]);
+    Ok(())
+}
+
+fn rejected_prompts(
+    root: &Path,
+    settings: &crate::presence::Settings,
+    request: &Action,
+    run_with: &impl Fn(&Action, &crate::presence::Settings) -> Result<Value>,
+    folder: &Path,
+) -> Result<()> {
+    use crate::presence::tests::DuringPrompt;
+    let artifact = folder.join("files/sample");
+    let original = fs::read(&artifact)?;
+    let mut declined = settings.clone();
+    declined.test_signer = None;
+    script(&root.join("helper"), "/bin/cat >/dev/null\nexit 1")?;
+    let history = root.join("state/factory.sqlite3");
+    let before = crate::history::verify(&history, &[])?;
+    assert!(
+        run_with(request, &declined)
+            .unwrap_err()
+            .to_string()
+            .contains("not confirmed")
+    );
+    assert!(!folder.join("approval.json").exists());
+    assert_eq!(before, crate::history::verify(&history, &[])?);
+    let mut changed = settings.clone();
+    let file = artifact.clone();
+    changed.test_signer = Some(std::sync::Arc::new(DuringPrompt {
+        signer: settings.test_signer.clone().unwrap(),
+        edit: Box::new(move || Ok(fs::write(&file, "changed")?)),
+    }));
+    assert!(run_with(request, &changed).is_err());
+    assert!(!folder.join("approval.json").exists());
+    fs::write(artifact, original)?;
     Ok(())
 }

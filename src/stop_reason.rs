@@ -434,8 +434,12 @@ impl Store {
         &self,
         audit: &RunAudit,
         version: u32,
+        approval_required: bool,
     ) -> Result<Option<Stop>, StoreError> {
         let run = &audit.run;
+        if approval_required && run.status == RunStatus::Approved {
+            return Ok(approval_stop(audit));
+        }
         if !matches!(
             run.status,
             RunStatus::Failed
@@ -479,4 +483,36 @@ impl Store {
             next_step,
         }))
     }
+}
+
+// Current settings and enrolment can change after delivery. Never persist this stop.
+fn approval_stop(audit: &RunAudit) -> Option<Stop> {
+    let attempt = audit.attempts.last()?.id;
+    let approval = audit.approvals.iter().find(|row| row.attempt == attempt)?;
+    let error = approval.presence.error.as_deref()?;
+    let reason = Reason::fixed(
+        "approval_invalid",
+        &format!("Approval check failed ({error})."),
+    )
+    .checked(Scanner::default());
+    let revision = audit
+        .review
+        .as_ref()
+        .filter(|review| review.attempt == attempt)
+        .and_then(|review| crate::handoff::Revision::try_from(review.revision.clone()).ok());
+    let revision = revision
+        .as_ref()
+        .map_or("REV", crate::handoff::Revision::as_str);
+    let id = audit.run.id.get();
+    let command = factory(&format!(
+        "run approve {id} --revision {revision} --operator \"$OPERATOR\""
+    ));
+    Some(Stop {
+        code: reason.code.into(),
+        reason: reason.sentence,
+        worktree: None,
+        next_step: format!(
+            "If this run still needs delivery, review it and run `{command}` at the terminal."
+        ),
+    })
 }
