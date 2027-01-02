@@ -15,6 +15,7 @@ import { OneRun } from "./OneRun";
 import { Production } from "./Production";
 import { Releases } from "./Releases";
 import { Team } from "./Team";
+import { Tools } from "./Tools";
 import { Work } from "./Work";
 import { Workspaces } from "./Workspaces";
 
@@ -38,6 +39,7 @@ export function buildRouter(history?: RouterHistory, basepath = "/app") {
     page("/releases", Releases),
     page("/team", Team),
     page("/workspaces", Workspaces),
+    page("/tools", Tools),
     page("/production", Production),
     // The rail's button for the app leads here.
     createRoute({

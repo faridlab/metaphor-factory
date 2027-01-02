@@ -10,6 +10,7 @@ import releasesFile from "./fixtures/releases.json";
 import runFile from "./fixtures/run.json";
 import spendFile from "./fixtures/spend.json";
 import teamFile from "./fixtures/team.json";
+import toolsFile from "./fixtures/tools.json";
 import workFile from "./fixtures/work.json";
 import workspacesFile from "./fixtures/workspaces.json";
 import type { Now } from "./now.types";
@@ -42,6 +43,7 @@ const files = [
   workspacesFile,
   knowledgeFile,
   intakeFile,
+  toolsFile,
 ];
 
 /** Every object anywhere inside a value. */

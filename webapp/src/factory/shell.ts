@@ -5,6 +5,7 @@ import {
   IconBuildingFactory2,
   IconCoin,
   IconInbox,
+  IconKey,
   IconLayoutKanban,
   IconMailbox,
   IconRocket,
@@ -63,6 +64,8 @@ export const MENU: MenuDefinition = {
           items: [
             { key: "workspaces", label: "Workspaces", to: "/workspaces", icon: IconBriefcase },
             { key: "team", label: "Team and rules", to: "/team", icon: IconUsers },
+            { key: "team", label: "Team and rules", to: "/team", icon: IconUsers },
+            { key: "tools", label: "Tools and access", to: "/tools", icon: IconKey },
           ],
         },
       ],

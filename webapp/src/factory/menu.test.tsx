@@ -63,6 +63,7 @@ describe("the menu", () => {
       "Set up",
       "Workspaces",
       "Team and rules",
+      "Tools and access",
     ]);
   });
 
