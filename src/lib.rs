@@ -13,6 +13,7 @@ pub mod claude;
 #[cfg(unix)]
 pub mod clean;
 pub mod codex;
+pub mod commands;
 #[cfg(unix)]
 mod completion;
 pub mod context;
@@ -69,10 +70,15 @@ pub mod review;
 pub mod run;
 #[cfg(unix)]
 pub mod safety;
+#[cfg(all(test, unix))]
+#[path = "../tests/fixtures/scoped_prompt.rs"]
+mod scoped_prompt;
 #[cfg(unix)]
 mod secret_scan;
 #[cfg(unix)]
 pub mod solutions;
+#[cfg(unix)]
+pub mod stop_reason;
 pub mod store;
 #[cfg(unix)]
 pub mod supervisor;

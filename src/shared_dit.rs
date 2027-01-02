@@ -234,18 +234,18 @@ impl SharedTracker {
             return Err(DitError::StaleClaim);
         }
         self.update(|snapshot| {
-            let receipt = self.require_receipt(
-                &claim.issue_id,
-                matches!(disposition, Disposition::ReadyForReview),
-            )?;
+            let receipt = self.require_receipt(&claim.issue_id, disposition.is_reviewed())?;
             let current = snapshot.issue_context(&claim.issue_id)?;
-            let failed_run =
-                (!matches!(disposition, Disposition::ReadyForReview)).then_some(run.get());
+            let failed_run = (!disposition.is_reviewed()).then_some(run.get());
             if failed_run.is_some() && receipt.failed_run == failed_run && current.status == "todo"
             {
                 return Ok(());
             }
-            if receipt.tested.as_ref() == tested && tested.is_some() && current.status == "review" {
+            if disposition.is_reviewed()
+                && receipt.tested.as_ref() == tested
+                && tested.is_some()
+                && current.status == "review"
+            {
                 return Ok(());
             }
             self.check_live_claim(&current)?;

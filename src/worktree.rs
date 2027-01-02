@@ -2,6 +2,8 @@
 
 #[cfg(unix)]
 mod links;
+#[cfg(unix)]
+mod scope;
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path, PathBuf};

@@ -159,6 +159,7 @@ fn report_policies_have_a_closed_sequence_and_scope() -> Result<()> {
             .filter_map(|step| step["kind"].as_str())
             .collect();
         assert_eq!(plan["implementation_attempts"], 0);
+        assert!(plan.get("blocking_severity").is_none());
         if security {
             assert_eq!(
                 kinds,
@@ -600,7 +601,8 @@ fn ordinary_policy_has_no_report_steps_or_new_fields() -> Result<()> {
     let source = &fixture.source;
     let scope = Path::new(".");
     let base = fixture.base.as_str();
-    let expected = crate::context::implementation(source, scope, base, "task", None, 0)?;
+    let mut expected = crate::context::implementation(source, scope, base, "task", None, 0)?;
+    crate::scoped_prompt::add(&mut expected, "src");
     let actual = policy.implementation_context(source, scope, base, "task", None)?;
     assert_eq!(actual.prompt, expected.prompt);
     let audit = serde_json::to_value(fixture.store.audit(fixture.id)?)?;

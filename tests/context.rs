@@ -84,6 +84,10 @@ fn context_uses_scoped_committed_instructions_in_role_order() -> Result<()> {
 }
 
 #[cfg(unix)]
+#[path = "fixtures/scoped_prompt.rs"]
+mod scoped_prompt;
+
+#[cfg(unix)]
 mod selection {
     use super::{Command, Path, Result, context, ensure, fs};
     use serde_json::Value;
@@ -343,7 +347,8 @@ mod selection {
                 .implementation_context(root, Path::new("."), "HEAD", task, None)
                 .map_err(anyhow::Error::from)
         };
-        let defaults = select(root, "HEAD", task, context::DEFAULT_BUDGET)?;
+        let mut defaults = select(root, "HEAD", task, context::DEFAULT_BUDGET)?;
+        super::scoped_prompt::add(&mut defaults, "src/ledger.rs");
         let no_sources = assemble(&serde_json::json!({}))?;
         assert_eq!(no_sources.prompt, defaults.prompt);
         assert_eq!(
@@ -355,7 +360,8 @@ mod selection {
                 .get("decisions")
                 .is_none()
         );
-        let required = select(root, "HEAD", task, 0)?;
+        let mut required = select(root, "HEAD", task, 0)?;
+        super::scoped_prompt::add(&mut required, "src/ledger.rs");
         let zero =
             assemble(&serde_json::json!({"budget_bytes":0,"decision_paths":["docs/decisions"]}))?;
         assert_eq!(zero.prompt, required.prompt);

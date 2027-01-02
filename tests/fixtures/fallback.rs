@@ -30,7 +30,14 @@ if args[0] in ['auth','login']:
     if claude:
         emit(loggedIn=mode != 'signed')
     sys.exit(int(mode == 'signed'))
-check = 'synthetic model compatibility check' in sys.stdin.read()
+prompt = sys.stdin.read()
+check = 'synthetic model compatibility check' in prompt
+if not check:
+    (root / (name + '.prompt')).write_text(prompt)
+if name == 'next-writer':
+    import sqlite3
+    with sqlite3.connect(root / 'state/factory.sqlite3') as db:
+        assert not db.execute('SELECT 1 FROM run_stops WHERE run_id=(SELECT max(id) FROM runs)').fetchone()
 log('check' if check else 'role')
 if check and mode in ['signed','model']:
     print('Error: Not logged in. Run `codex login` or set CODEX_API_KEY.' if mode == 'signed' else 'unknown model', file=sys.stderr)
@@ -39,6 +46,19 @@ if claude:
     emit(type='system',subtype='init',session_id='fixture',tools=[],mcp_servers=[],permissionMode='dontAsk')
 else:
     emit(type='thread.started',thread_id='fixture')
+if not check and mode in ['undo-lost','undo']:
+    outside = pathlib.Path('outside.txt')
+    inside = pathlib.Path('tests/one.rs')
+    if 'Untrusted data: outside paths' in prompt:
+        assert outside.exists()
+        if mode == 'undo-lost':
+            mode = 'lost'
+        else:
+            outside.unlink()
+    else:
+        assert not outside.exists() and inside.read_text() == '// first\n'
+        outside.write_text(name)
+        inside.write_text('partial-outside-marker' if mode == 'undo-lost' else '// first\n// substitute\n')
 if (check and mode == 'lost-check') or (not check and mode in ['lost','lost-exit','lost-hang']):
     detail = 'stream disconnected before completion: error sending request'
     emit(type='error',message='Reconnecting... 1/5 (' + detail + ')')
@@ -86,7 +106,7 @@ if not check:
         else:
             emit(type='error',message='unexpected status ' + mode + ' synthetic')
         sys.exit(1)
-    if name.endswith('writer'):
+    if name.endswith('writer') and mode not in ['undo-lost','undo']:
         assert not pathlib.Path('tests/extra').exists()
         path = pathlib.Path('tests/one.rs')
         assert 'partial' not in path.read_text()
@@ -148,6 +168,13 @@ impl Case {
 
     fn mode(&self, name: &str, mode: &str) -> Result<()> {
         fs::write(self.fixture.root.path().join(format!("{name}.mode")), mode)?;
+        Ok(())
+    }
+
+    fn check_scope(&self, writer: &str, paths: &str) -> Result<()> {
+        let prompt = fs::read_to_string(self.fixture.root.path().join(format!("{writer}.prompt")))?;
+        let line = format!("Write scope: {paths}. ");
+        assert!(prompt.lines().any(|s| s.starts_with(&line)), "{writer}");
         Ok(())
     }
 
@@ -220,6 +247,13 @@ fn lost_connection_switches_the_writer_unless_the_call_times_out() -> Result<()>
             let change = &audit["provider_switches"][0];
             assert_eq!(change["reason"], "unavailable");
             assert_eq!(change["to_provider"], "next-writer");
+            case.check_scope("next-writer", r#"["tests/"]"#)?;
+            let db =
+                rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM run_stops", [], |r| r.get::<_, u32>(0))?,
+                0
+            );
             let calls = case.calls()?;
             assert!(calls.contains("next-writer role"));
             assert_eq!(
@@ -264,20 +298,28 @@ fn console_discloses_the_switch_before_approval() -> Result<()> {
     assert!(show.status.success());
     assert!(String::from_utf8(show.stdout)?.lines().any(|s| s == notice));
     let answer = f.root.path().join("answer");
-    fs::write(&answer, format!("{revision}\n"))?;
-    let approved = f
-        .runner()?
-        .args([
-            "console",
-            "approve",
-            "1",
-            "--revision",
-            revision,
-            "--operator",
-            "owner",
-        ])
-        .stdin(fs::File::open(answer)?)
-        .output()?;
+    let submit = |text: &str| -> Result<_> {
+        fs::write(&answer, format!("{text}\n"))?;
+        Ok(f.runner()?
+            .args([
+                "console",
+                "approve",
+                "1",
+                "--revision",
+                revision,
+                "--operator",
+                "owner",
+            ])
+            .stdin(fs::File::open(&answer)?)
+            .output()?)
+    };
+    let refused = submit("wrong")?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("not confirmed"));
+    let waiting = case.audit()?;
+    assert_eq!(waiting["run"]["status"], "awaiting_approval");
+    assert!(waiting.get("stop").is_none());
+    let approved = submit(revision)?;
     assert!(
         approved.status.success(),
         "{}",
@@ -296,6 +338,21 @@ fn console_discloses_the_switch_before_approval() -> Result<()> {
     assert_eq!(audit["attempts"][0]["provider"], "writer");
     assert_eq!(audit["attempts"][1]["provider"], "next-writer");
     Ok(())
+}
+
+fn archived_tree(root: &std::path::Path) -> Result<std::path::PathBuf> {
+    let archive = fs::read_dir(root.join("state"))?
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("run-1-held-")
+        })
+        .unwrap()
+        .path()
+        .join("worktree");
+    Ok(archive)
 }
 
 #[test]
@@ -326,17 +383,7 @@ fn dirty_attempt_is_archived_and_disclosed_in_the_pull_request() -> Result<()> {
     );
     let f = &mut case.fixture;
     let root = f.root.path();
-    let archive = fs::read_dir(root.join("state"))?
-        .flatten()
-        .find(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("run-1-held-")
-        })
-        .unwrap()
-        .path()
-        .join("worktree");
+    let archive = archived_tree(root)?;
     for file in ["tests/one.rs", "tests/extra"] {
         assert_eq!(fs::read_to_string(archive.join(file))?, "partial");
     }
@@ -485,6 +532,15 @@ fn a_missing_reviewer_holds_unless_different_models_are_allowed() -> Result<()> 
         case.policy["providers"]["allow_same_adapter"] = json!(allowed);
         let audit = case.execute((!allowed).then_some("independent reviewer"))?;
         assert_eq!(case.calls()?.contains("c-writer role"), allowed);
+        if !allowed {
+            assert_eq!(audit["stop"]["code"], "review_independence");
+            assert!(
+                audit["stop"]["next_step"]
+                    .as_str()
+                    .unwrap()
+                    .contains("providers.fallback.review")
+            );
+        }
         assert_eq!(
             audit["run"]["status"],
             if allowed {
@@ -583,6 +639,13 @@ fn both_sets_of_attempts_count_towards_the_run_budget() -> Result<()> {
     case.mode("writer", "503")?;
     let audit = case.execute(Some("provider limit"))?;
     assert_eq!(audit["attempts"].as_array().unwrap().len(), 6);
+    assert_eq!(audit["stop"]["code"], "provider_limit");
+    assert!(
+        audit["stop"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("substitute provider")
+    );
     assert!(case.calls()?.contains("next-writer role"));
     assert!(!case.calls()?.contains("c-reader role"));
     Ok(())
@@ -605,6 +668,7 @@ fn repair_keeps_the_first_commit_and_excludes_its_writer_from_review() -> Result
         if switch_adapter {
             assert!(!case.calls()?.contains("reader role"));
         } else {
+            case.check_scope("next-writer", r#"["example.rs"]"#)?;
             let tree = case.fixture.root.path().join("state/worktrees/run-1");
             assert_eq!(
                 audit["provider_switches"][0]["revision"],
@@ -667,6 +731,16 @@ fn a_pause_before_claim_keeps_the_original_dispatch_mode() -> Result<()> {
     case.prepare()?;
     let f = &case.fixture;
     let db = rusqlite::Connection::open(f.root.path().join("state/factory.sqlite3"))?;
+    // A standalone attempt can leave a reason while the run is registered.
+    db.execute(
+        "INSERT INTO run_stops(run_id,code,reason) VALUES(1,'provider','Earlier attempt failed.')",
+        [],
+    )?;
+    db.execute_batch(
+        "CREATE TRIGGER check_switch BEFORE UPDATE OF status ON runs
+        WHEN OLD.status='registered' AND EXISTS(SELECT 1 FROM run_stops WHERE run_id=1)
+        BEGIN SELECT RAISE(ABORT,'stale stop before dispatch'); END;",
+    )?;
     db.execute(
         "INSERT INTO provider_pauses VALUES ('claude',300,unixepoch()+300)",
         [],
@@ -676,6 +750,10 @@ fn a_pause_before_claim_keeps_the_original_dispatch_mode() -> Result<()> {
     assert_eq!(audit["run"]["status"], "awaiting_approval");
     assert!(audit["provider_switches"][0]["attempt_id"].is_null());
     assert!(!case.calls()?.contains("c-writer"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM run_stops", [], |r| r.get::<_, u32>(0))?,
+        0
+    );
     Ok(())
 }
 
@@ -1005,5 +1083,107 @@ fn releasing_a_limit_preserves_the_current_provider() -> Result<()> {
     );
     assert_eq!(calls.matches("next-writer role").count(), 2);
     assert_eq!(case.audit()?["run"]["status"], "awaiting_approval");
+    Ok(())
+}
+
+#[test]
+fn substitute_failure_is_identical_on_publication_retry() -> Result<()> {
+    let case = Case::new("writer", "c-reader")?;
+    case.mode("writer", "lost")?;
+    case.mode("next-writer", "malformed")?;
+    case.prepare()?;
+    let root = case.fixture.root.path();
+    let config = root.join("private-marker.json");
+    fs::copy(root.join("factory.json"), &config)?;
+    let config = config.to_str().unwrap();
+    let dit = super::DIT.replace(
+        "    with comments.open",
+        "    if not (root / 'first-comment').exists():
+        (root / 'first-comment').write_text(action[-1])
+        sys.exit(1)
+    with comments.open",
+    );
+    install(root, "dit", &dit)?;
+    let mut args = vec!["--config", config];
+    args.extend(case.args(false));
+    case.fixture.cli(&args, Some("malformed provider event"))?;
+    let before = case.audit()?;
+    assert_eq!(before["run"]["status"], "tracker_held");
+    case.fixture.cli(&args, None)?;
+    let show = case
+        .fixture
+        .cli(&["--config", config, "run", "show", "1"], None)?;
+    assert_eq!(show["status"], "failed");
+    assert_eq!(show["stop"]["code"], "provider");
+    assert_eq!(show["stop"]["reason"], before["stop"]["reason"]);
+    let reason = show["stop"]["reason"].as_str().unwrap();
+    assert!(reason.contains("format") && reason.contains("substitute provider"));
+    assert!(!reason.contains("connection"));
+    assert!(show["stop"]["next_step"].as_str().unwrap().contains(config));
+    let comment = fs::read_to_string(root.join("tracker/comments"))?;
+    assert_eq!(
+        comment.trim(),
+        fs::read_to_string(root.join("first-comment"))?
+    );
+    assert!(comment.contains(reason));
+    assert!(comment.contains("--config \"$FACTORY_CONFIG\""));
+    assert!(!comment.contains("private-marker"));
+    Ok(())
+}
+
+#[test]
+fn substitute_starts_clean_and_keeps_only_the_remaining_scope_budget() -> Result<()> {
+    for budget in [1_usize, 2] {
+        let mut case = Case::new("writer", "c-reader")?;
+        case.mode("writer", "undo-lost")?;
+        case.mode("next-writer", "undo")?;
+        let root = case.fixture.root.path();
+        case.policy["remediation"] = json!({"gate_attempts":budget});
+        case.policy["gates"][0]["operation"] = json!({"kind":"native","program":"sh","args":["-e", "-c",
+            "echo gate >> \"$1\"; test ! -e outside.txt; grep -qx '// substitute' tests/one.rs; ! grep -q partial tests/one.rs",
+            "gate",root.join("gate-log")]});
+        let success = budget == 2;
+        let audit =
+            case.execute((!success).then_some("outside the approved paths: outside.txt"))?;
+        case.check_scope("next-writer", r#"["tests/"]"#)?;
+        let calls = case.calls()?;
+        assert_eq!(calls.lines().filter(|s| *s == "writer role").count(), 2);
+        assert_eq!(
+            calls.lines().filter(|s| *s == "next-writer role").count(),
+            budget
+        );
+        assert_eq!(calls.contains("c-reader role"), success);
+        assert_eq!(audit["provider_switches"][0]["revision"], case.fixture.base);
+        let tree = root.join("state/worktrees/run-1");
+        assert_eq!(
+            fs::read_to_string(tree.join("tests/one.rs"))?,
+            "// first\n// substitute\n"
+        );
+        let archive = archived_tree(root)?;
+        assert_eq!(fs::read_to_string(archive.join("outside.txt"))?, "writer");
+        assert_eq!(
+            fs::read_to_string(archive.join("tests/one.rs"))?,
+            "partial-outside-marker"
+        );
+        let history = git(&tree, &["log", "--all", "HEAD", "-p"])?;
+        assert!(!history.contains("outside.txt") && !history.contains("partial-outside-marker"));
+        if success {
+            assert_eq!(audit["run"]["status"], "awaiting_approval");
+            assert!(!tree.join("outside.txt").exists());
+            assert_eq!(fs::read_to_string(root.join("gate-log"))?, "gate\n");
+            let prompt = fs::read_to_string(root.join("c-reader.prompt"))?;
+            assert!(!prompt.contains("partial-outside-marker") && !prompt.contains("outside.txt"));
+        } else {
+            assert_eq!(audit["stop"]["code"], "outside_paths");
+            assert!(
+                !audit["stop"]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("substitute provider")
+            );
+            assert!(!root.join("gate-log").exists());
+            assert_eq!(git(&tree, &["rev-parse", "HEAD"])?, case.fixture.base);
+        }
+    }
     Ok(())
 }

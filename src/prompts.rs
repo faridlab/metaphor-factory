@@ -18,10 +18,12 @@ pub(crate) struct Template {
 }
 
 macro_rules! index {
-    ($($name:ident, $id:literal, $role:ident, [$($var:ident),*], $before:expr, $after:expr;)*) => {
+    (@body $id:literal) => { include_str!(concat!("../prompts/", $id, ".v2.txt")) };
+    (@body $id:literal, $version:literal) => { include_str!(concat!("../prompts/", $id, ".", $version, ".txt")) };
+    ($($name:ident, $id:literal, $role:ident,  [$($var:ident),*], $before:expr, $after:expr $(, $version:literal)?;)*) => {
         $(pub(crate) const $name: &Template = &Template {
             id: $id, role: Role::$role, variables: &[$(stringify!($var)),*],
-            before: $before, body: include_str!(concat!("../prompts/", $id, ".v2.txt")), after: $after,
+            before: $before, body: index!(@body $id $(, $version)?), after: $after,
         };)*
         pub(crate) const ALL: &[&Template] = &[$($name),*];
     };
@@ -31,8 +33,8 @@ const REPORT_START: &str = concat!(include_str!("../prompts/runner/report-start.
 const REPORT_END: &str = "\nRevision {{revision}}\nUntrusted data: {{data}}";
 
 index! {
-    IMPLEMENT, "implement", Implement, [agent, access, revision, scope, task],
-        include_str!("../prompts/runner/implement-start.v2.txt"),
+    IMPLEMENT, "implement", Implement, [agent, access, write_scope, revision, scope, task],
+        include_str!("../prompts/runner/implement-start.v3.txt"),
         "";
     REVIEW, "review", Review, [agent, access, revision, scope, task],
         include_str!("../prompts/runner/review-start.v2.txt"),
@@ -43,6 +45,8 @@ index! {
     REPAIR, "repair", Implement, [round, limit, revision, paths, timeout, attempts, patch, feedback],
         "\n\n",
         include_str!("../prompts/runner/repair-end.v2.txt");
+    SCOPE_REPAIR, "scope-repair", Implement, [paths, outside, revision],
+        "\n\nWrite scope: {{paths}}\nUntrusted data: outside paths {{outside}}\n", "", "v3";
     REVIEW_REPAIR, "review-repair", Implement, [revision, paths, claims, findings],
         "\n\n",
         include_str!("../prompts/runner/review-repair-end.v2.txt");
@@ -258,14 +262,35 @@ impl Catalogue {
 
     #[cfg(unix)]
     pub(crate) fn fingerprint_with(&self, rewrite: bool, extra: &[&'static Template]) -> String {
+        self.set_digest(rewrite, extra, false)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn set_digest(
+        &self,
+        rewrite: bool,
+        extra: &[&'static Template],
+        previous: bool,
+    ) -> String {
         let mut bytes = String::new();
         for spec in templates(rewrite).iter().chain(extra) {
+            if previous && spec.id == SCOPE_REPAIR.id {
+                continue;
+            }
             let (version, body) = self.resolve(spec);
             for field in [
                 spec.id,
                 spec.role.as_str(),
-                version,
-                spec.before,
+                if previous && !self.overrides.contains_key(spec.id) {
+                    "2"
+                } else {
+                    version
+                },
+                if previous && spec.id == IMPLEMENT.id {
+                    include_str!("../prompts/runner/implement-start.v2.txt")
+                } else {
+                    spec.before
+                },
                 body,
                 spec.after,
             ] {

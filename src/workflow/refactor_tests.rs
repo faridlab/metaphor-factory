@@ -136,6 +136,9 @@ fn refactor_proves_the_same_examples_and_resumes_after_description() -> Result<(
     for scripts in [&[DESCRIBE, GOOD][..], &[DESCRIBE, "interrupt", GOOD]] {
         let case = scenario(document(), scripts)?;
         let ready = case.result?;
+        for prompt in &case.prompts {
+            assert!(prompt.contains(r#"Write scope: ["answer","lib.rs","tests"]"#));
+        }
         assert!(case.prompts[0].contains("today's behaviour"));
         assert!(!case.prompts[0].contains("Refactor production code only"));
         assert!(

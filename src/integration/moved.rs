@@ -76,7 +76,7 @@ impl Store {
         let (policy, digest) = execution_policy
             .integration()
             .ok_or(IntegrationError::Policy)?;
-        self.check_workflow(run, execution_policy)
+        self.check_stored_workflow(run, execution_policy)
             .map_err(|_| IntegrationError::Evidence)?;
         let approved = self.approved_integration(run, digest, policy)?;
         if let Some(settings) = &policy.target_moved {
@@ -670,6 +670,7 @@ fn held_message(outcome: &str, target: &str, detail: &Value) -> String {
         items
             .iter()
             .filter_map(Value::as_str)
+            .map(crate::commands::public_field)
             .collect::<Vec<_>>()
             .join(", ")
     });
