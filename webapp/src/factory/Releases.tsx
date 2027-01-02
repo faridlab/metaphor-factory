@@ -1,4 +1,5 @@
 import { Anchor } from "@mantine/core";
+import { IconAlertTriangle, IconCheck, IconCircleDashed, IconCircleX } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { LoadError } from "@/components/LoadError";
@@ -50,6 +51,7 @@ const TONES: Record<string, Tone> = {
   restored: "warn",
   practised: "good",
   practice_failed: "bad",
+  deployed: "good",
   started: "warn",
   proposed: "bad",
   returning: "warn",
@@ -148,9 +150,9 @@ function NeedsLook({ items }: { items: Look[] }) {
       {items.length === 0 ? (
         <p className={s.quiet}>Nothing here needs a look.</p>
       ) : (
-        <ul className={s.list}>
+        <ul className={s.rows}>
           {items.map((item) => (
-            <li key={item.key}>
+            <li key={item.key} className={`${s.split} ${s.look}`}>
               <p className={s.strong}>{item.sentence}</p>
               {item.decide ? <NeedsYouLink /> : null}
             </li>
@@ -161,68 +163,61 @@ function NeedsLook({ items }: { items: Look[] }) {
   );
 }
 
-function Contents({ release }: { release: Prepared }) {
+const changes = (total: number) => (total === 1 ? "1 change" : `${total} changes`);
+
+/** The mark beside a check. The words beside it say the same, so colour and shape are never alone. */
+const MARKS = {
+  good: IconCheck,
+  warn: IconAlertTriangle,
+  bad: IconCircleX,
+  neutral: IconCircleDashed,
+} as const;
+
+function Check({ state, label, said }: { state: Tone; label: string; said?: string }) {
+  const Icon = MARKS[state];
   return (
-    <section aria-label={`In ${release.version}`}>
-      <h3 className={s.heading}>In this release ({release.contents.total})</h3>
-      {release.contents.total === 0 ? <p className={s.quiet}>Nothing is listed.</p> : null}
-      <ul className={s.list}>
-        {release.contents.items.map((item) => (
-          <li key={item.commit}>
-            <p className={s.strong}>{item.title ?? "Title not known"}</p>
-            <p className={s.quiet}>
-              {item.run_id === null ? (
-                "Run not known"
-              ) : (
-                <RunLink id={item.run_id}>Run {item.run_id}</RunLink>
-              )}
-              {` · ${item.tracker ?? "issue"} #${item.issue} · ${item.kind.sentence}`}
-            </p>
-          </li>
-        ))}
-      </ul>
-      <More list={release.contents} />
-    </section>
+    <li className={s.check} data-tone={state}>
+      <Icon size={16} stroke={1.6} aria-hidden />
+      <span className={s.checkLabel}>{label}</span>
+      {said ? <span className={s.said}>{said}</span> : null}
+    </li>
   );
 }
 
-function Gates({ list }: { list: List<GateResult> }) {
-  return (
-    <ul className={s.gates}>
-      {list.items.map((gate) => (
-        <li key={gate.name}>
-          <span>{gate.label}</span>
-          <StatusPill status={gate.outcome.sentence} tone={tone(gate.outcome.code)} />
-        </li>
-      ))}
-    </ul>
-  );
+const HOTFIX_HEADINGS: Record<string, string> = {
+  all_included: "Includes every hotfix now running",
+  missing: "Leaves out a hotfix that is running",
+};
+
+const HOTFIX_TONES: Record<string, Tone> = { all_included: "good", missing: "bad" };
+
+function gateCount(gates: List<GateResult>): string {
+  const passed = gates.items.filter((gate) => gate.outcome.code === "passed").length;
+  // A list that was cut short cannot say how many of the rest passed.
+  return gates.total > gates.items.length
+    ? `${passed} of ${gates.items.length} listed gates passed`
+    : `${passed} of ${gates.total} ${gates.total === 1 ? "gate" : "gates"} passed`;
 }
 
-function Step({ step }: { step: SignedStep }) {
+function Step({ step, number }: { step: SignedStep; number: number }) {
+  const { code } = step.state;
   return (
-    <li>
-      <p className={s.strong}>{step.label}</p>
-      <p className={s.line}>
-        <StatusPill
-          status={
-            step.state.code === "signed"
-              ? "Signed"
-              : step.state.code === "invalid"
-                ? "Not valid"
-                : "Not signed"
-          }
-          tone={tone(step.state.code)}
-        />
-        {step.target ? <span className={s.quiet}>Target {step.target}</span> : null}
-      </p>
-      {step.state.code === "signed" ? (
-        <p className={s.quiet}>
-          By {step.by ?? NOT_KNOWN}, {timeText(step.signed_at)}
+    <li className={s.step}>
+      <span className={s.number} aria-hidden>
+        {number}
+      </span>
+      <div className={s.grow}>
+        <p className={s.strong}>{step.label}</p>
+        <p className={s.small}>
+          {code === "signed"
+            ? `By ${step.by ?? NOT_KNOWN}, ${timeText(step.signed_at)}`
+            : step.state.sentence}
         </p>
-      ) : (
-        <p className={s.quiet}>{step.state.sentence}</p>
-      )}
+        {step.target ? <p className={s.small}>Target {step.target}</p> : null}
+      </div>
+      <span className={s.said} data-tone={code === "signed" ? "good" : tone(code)}>
+        {code === "signed" ? "Signed" : code === "invalid" ? "Not valid" : "Not signed"}
+      </span>
     </li>
   );
 }
@@ -241,18 +236,13 @@ function fixName(fix: Fix) {
   );
 }
 
-const HOTFIX_HEADINGS: Record<string, string> = {
-  all_included: "Includes every hotfix now running",
-  missing: "Leaves out a hotfix that is running",
-};
-
 function PreparedCard({ release }: { release: Prepared }) {
   const name = `${release.repository} ${release.version}`;
   return (
     <Card
       title={`Prepared: ${name}`}
       aria-label={`Prepared: ${name}`}
-      description={`${release.workspace ?? "Workspace not known"} · commit ${release.commit} · tag ${release.tag} · after ${release.previous_version ?? NOT_KNOWN}`}
+      description={`${release.workspace ?? "Workspace not known"} · ${changes(release.contents.total)} · commit ${release.commit} · tag ${release.tag} · after ${release.previous_version ?? NOT_KNOWN}`}
       actions={
         <StatusPill
           status={STATES[release.state.code] ?? release.state.sentence}
@@ -260,69 +250,123 @@ function PreparedCard({ release }: { release: Prepared }) {
         />
       }
     >
-      <p className={s.strong}>Nothing ships unless approved.</p>
-      {tone(release.state.code) === "bad" ? (
-        <p className={s.line}>{release.state.sentence}</p>
-      ) : null}
-      {release.database?.code === "changed" ? (
-        <Callout
-          tone="warn"
-          compact
-          title="Cannot go back automatically: this release changes the database"
-        />
-      ) : (
-        <p className={s.line}>
-          {release.database?.sentence ??
-            "Whether this release changes the database is not known until a deployment reads it"}
-        </p>
-      )}
-      <p className={s.quiet}>
-        Checked when a deployment starts: the evidence and the signature. Opening this page does not
-        check them again.
-      </p>
-      <div className={s.columns}>
-        <Contents release={release} />
-        <section aria-label={`Gates of ${release.version}`}>
-          <h3 className={s.heading}>Gates</h3>
-          <Gates list={release.gates} />
+      <div className={s.stack}>
+        {tone(release.state.code) === "bad" ? (
+          <p className={s.line}>{release.state.sentence}</p>
+        ) : null}
+        <section className={s.panel} aria-label={`Gates of ${release.version}`}>
+          <div className={s.split}>
+            <h3 className={s.label}>{gateCount(release.gates)}</h3>
+            <span className={s.small}>None can be waived</span>
+          </div>
+          <ul className={s.checks}>
+            {release.gates.items.map((gate) => (
+              <Check
+                key={gate.name}
+                state={tone(gate.outcome.code)}
+                label={gate.label}
+                said={gate.outcome.sentence}
+              />
+            ))}
+            <Check
+              state={HOTFIX_TONES[release.hotfixes.code] ?? "neutral"}
+              label={HOTFIX_HEADINGS[release.hotfixes.code] ?? "Hotfixes now running: not known"}
+            />
+          </ul>
           <More list={release.gates} />
-          <p className={s.quiet}>Every gate must pass: a release cannot waive one.</p>
         </section>
+        {release.database?.code === "changed" ? (
+          <Callout
+            tone="warn"
+            compact
+            title="Cannot go back automatically: this release changes the database"
+          />
+        ) : (
+          <p className={s.line}>
+            {release.database?.sentence ??
+              "Whether this release changes the database is not known until a deployment reads it"}
+          </p>
+        )}
         <section aria-label={`Signatures for ${release.version}`}>
-          <h3 className={s.heading}>Two signed steps</h3>
-          <ol className={s.list}>
-            {release.steps.map((step) => (
-              <Step key={step.code} step={step} />
+          <h3 className={s.label}>Two signed steps</h3>
+          <ol className={s.rows}>
+            {release.steps.map((step, index) => (
+              <Step key={step.code} step={step} number={index + 1} />
             ))}
           </ol>
-          <p className={s.quiet}>The Factory starts no timer: a person starts the deployment.</p>
-          <h3 className={s.heading}>
-            {HOTFIX_HEADINGS[release.hotfixes.code] ?? "Hotfixes now running: not known"}
-          </h3>
-          {release.hotfixes.items.length ? (
-            <ul className={s.list}>{release.hotfixes.items.map(fixName)}</ul>
-          ) : null}
-          <More list={release.hotfixes} />
-          <p className={s.quiet}>{release.hotfixes.sentence}</p>
         </section>
+        <div>
+          <p className={s.split}>
+            <span className={s.strong}>Nothing ships unless approved.</span>
+            {release.state.code === "waiting_for_approval" ? <NeedsYouLink /> : null}
+          </p>
+          <p className={s.small}>The Factory starts no timer: a person starts the deployment.</p>
+          <p className={s.small}>
+            Checked when a deployment starts: the evidence and the signature. Opening this page does
+            not check them again.
+          </p>
+        </div>
+        <div>
+          <details className={s.fold}>
+            <summary>Files in the package ({release.files.total})</summary>
+            <ul className={s.rows}>
+              {release.files.items.map((file) => (
+                <li key={file.name}>
+                  {file.name} · {file.size_bytes.toLocaleString("en")} bytes · SHA-256{" "}
+                  <code>{file.sha256}</code>
+                </li>
+              ))}
+            </ul>
+            <More list={release.files} />
+          </details>
+          <details className={s.fold}>
+            <summary>Check it again in a terminal</summary>
+            <p className={s.line}>Rechecks the evidence and the signature. Publishes nothing.</p>
+            <CommandBox command={release.check_command} label={`check command for ${name}`} />
+          </details>
+        </div>
       </div>
-      <details className={s.fold}>
-        <summary>Files in the package ({release.files.total})</summary>
-        <ul className={s.list}>
-          {release.files.items.map((file) => (
-            <li key={file.name}>
-              {file.name} · {file.size_bytes.toLocaleString("en")} bytes · SHA-256{" "}
-              <code>{file.sha256}</code>
-            </li>
-          ))}
-        </ul>
-        <More list={release.files} />
-      </details>
-      <details className={s.fold}>
-        <summary>Check it again in a terminal</summary>
-        <p className={s.line}>Rechecks the evidence and the signature. Publishes nothing.</p>
-        <CommandBox command={release.check_command} label={`check command for ${name}`} />
-      </details>
+    </Card>
+  );
+}
+
+function ContentsCard({ release }: { release: Prepared }) {
+  return (
+    <Card
+      title="In this release"
+      aria-label={`In ${release.repository} ${release.version}`}
+      description={`${release.repository} ${release.version} · ${changes(release.contents.total)}`}
+    >
+      {release.contents.total === 0 ? <p className={s.quiet}>Nothing is listed.</p> : null}
+      <ul className={s.rows}>
+        {release.contents.items.map((item) => (
+          <li key={item.commit}>
+            <div className={s.split}>
+              <p className={s.strong}>
+                {item.title ?? "Title not known"} <span className={s.quiet}>#{item.issue}</span>
+              </p>
+              <span className={s.small}>{item.kind.sentence}</span>
+            </div>
+            <p className={s.small}>
+              {item.run_id === null ? (
+                "Run not known"
+              ) : (
+                <RunLink id={item.run_id}>Run {item.run_id}</RunLink>
+              )}
+              {` · ${item.tracker ?? "issue"} #${item.issue} · commit ${item.commit}`}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <More list={release.contents} />
+      <section className={s.part} aria-label="Hotfixes already running">
+        <h3 className={s.heading}>Hotfixes already running</h3>
+        {release.hotfixes.items.length ? (
+          <ul className={s.bare}>{release.hotfixes.items.map(fixName)}</ul>
+        ) : null}
+        <More list={release.hotfixes} />
+        <p className={s.small}>{release.hotfixes.sentence}</p>
+      </section>
     </Card>
   );
 }
@@ -331,8 +375,15 @@ function GoingBack({ deployment }: { deployment: Deployment }) {
   const way = deployment.way_back;
   if (!way) return null;
   return (
-    <section className={s.back} aria-label="Going back">
-      <h4 className={s.heading}>Going back from {deployment.version}</h4>
+    <section className={s.part} aria-label="Going back">
+      <div className={s.split}>
+        <h4 className={s.heading}>Going back from {deployment.version}</h4>
+        {way.offered ? (
+          <span className={s.said} data-tone="warn">
+            Proposed
+          </span>
+        ) : null}
+      </div>
       <p className={s.line}>{way.sentence}</p>
       <dl className={s.pairs}>
         <div>
@@ -351,7 +402,7 @@ function GoingBack({ deployment }: { deployment: Deployment }) {
             ) : way.removes_fixes.total === 0 ? (
               "None recorded"
             ) : (
-              <ul className={s.list}>{way.removes_fixes.items.map(fixName)}</ul>
+              <ul className={s.bare}>{way.removes_fixes.items.map(fixName)}</ul>
             )}
             {way.removes_fixes ? <More list={way.removes_fixes} /> : null}
           </dd>
@@ -363,26 +414,36 @@ function GoingBack({ deployment }: { deployment: Deployment }) {
 }
 
 function DeploymentRow({ item }: { item: Deployment }) {
+  const facts: [string, string][] = [
+    ["From", item.previous_version ?? NOT_KNOWN],
+    ["Started", timeText(item.started_at)],
+    ["Took", durationText(item.duration_seconds)],
+    ["Backup", timeText(item.backup_finished_at)],
+  ];
+  if (item.kind === "production") facts.push(["Approved by", item.approved_by ?? NOT_KNOWN]);
   return (
     <li>
-      <p className={s.line}>
-        <span className={s.strong}>
+      <div className={s.split}>
+        <h3 className={s.heading}>
           {item.repository} {item.version} on {item.target} ({item.kind})
-        </span>
+        </h3>
         {item.way_back?.offered ? (
           <StatusPill status="Waiting on you" tone="bad" />
         ) : (
           <StatusPill status={PHASES[item.phase.code] ?? NOT_KNOWN} tone={tone(item.phase.code)} />
         )}
-      </p>
+      </div>
       <p className={s.line}>{item.phase.sentence}</p>
-      <p className={s.quiet}>
-        From {item.previous_version ?? NOT_KNOWN} · started {timeText(item.started_at)} · took{" "}
-        {durationText(item.duration_seconds)} · backup {timeText(item.backup_finished_at)}
-        {item.kind === "production" ? ` · approved by ${item.approved_by ?? NOT_KNOWN}` : ""}
-        {" · checked when a deployment starts"}
-      </p>
-      <p className={s.quiet}>{item.database.sentence}</p>
+      <dl className={s.facts}>
+        {facts.map(([term, value]) => (
+          <div key={term}>
+            <dt>{term}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className={s.small}>{item.database.sentence}</p>
+      <p className={s.small}>Evidence and signature: checked when a deployment starts.</p>
       <GoingBack deployment={item} />
     </li>
   );
@@ -401,7 +462,7 @@ function Deployments({ list }: { list: List<Deployment> }) {
       }
     >
       {list.total === 0 ? <p className={s.quiet}>Nothing has been deployed.</p> : null}
-      <ul className={s.list}>
+      <ul className={s.rows}>
         {list.items.map((item) => (
           <DeploymentRow key={`${item.target} ${item.digest}`} item={item} />
         ))}
@@ -414,8 +475,8 @@ function Deployments({ list }: { list: List<Deployment> }) {
 function weeklyRow(item: WeeklyRepository) {
   return (
     <li key={item.repository}>
-      <p className={s.line}>
-        <span className={s.strong}>{item.repository}</span>
+      <div className={s.split}>
+        <h3 className={s.heading}>{item.repository}</h3>
         <StatusPill
           status={
             item.status.code === "green"
@@ -426,12 +487,22 @@ function weeklyRow(item: WeeklyRepository) {
           }
           tone={tone(item.status.code)}
         />
-      </p>
-      <p className={s.quiet}>
-        {item.status.sentence} Commit {item.revision ?? NOT_KNOWN} ·{" "}
+      </div>
+      <p className={s.line}>{item.status.sentence}</p>
+      <p className={s.small}>
+        Commit {item.revision ?? NOT_KNOWN} ·{" "}
         {item.checked_at ? `checked ${timeText(item.checked_at)}` : "time of check not recorded"}
       </p>
-      <Gates list={item.gates} />
+      <ul className={s.checks}>
+        {item.gates.items.map((gate) => (
+          <Check
+            key={gate.name}
+            state={tone(gate.outcome.code)}
+            label={gate.label}
+            said={gate.outcome.sentence}
+          />
+        ))}
+      </ul>
       <More list={item.gates} />
     </li>
   );
@@ -446,7 +517,7 @@ function Weekly({ weekly }: { weekly: Answer["weekly"] }) {
     >
       {weekly ? (
         <>
-          <ul className={s.list}>{weekly.repositories.items.map(weeklyRow)}</ul>
+          <ul className={s.rows}>{weekly.repositories.items.map(weeklyRow)}</ul>
           <More list={weekly.repositories} />
         </>
       ) : (
@@ -458,16 +529,41 @@ function Weekly({ weekly }: { weekly: Answer["weekly"] }) {
 
 function pastRow(item: PastRelease) {
   return (
-    <li key={`${item.repository} ${item.version}`}>
-      <p className={s.strong}>
+    <li key={`${item.repository} ${item.version}`} className={s.past}>
+      <span className={s.small}>{timeText(item.approved_at)}</span>
+      <span className={s.strong}>
         {item.repository} {item.version}
-      </p>
-      <p className={s.quiet}>
-        {item.outcome.sentence} · approved {timeText(item.approved_at)} by{" "}
-        {item.approved_by ?? NOT_KNOWN}
-      </p>
+      </span>
+      <span className={s.small}>Approved by {item.approved_by ?? NOT_KNOWN}</span>
+      <span className={s.said} data-tone={tone(item.outcome.code)}>
+        {item.outcome.sentence}
+      </span>
     </li>
   );
+}
+
+function Past({ list }: { list: List<PastRelease> }) {
+  return (
+    <Card
+      title="Past releases"
+      aria-label="Past releases"
+      description={list.total === 1 ? "1 release" : `${list.total} releases`}
+    >
+      {list.total === 0 ? <p className={s.quiet}>No past releases.</p> : null}
+      <ul className={s.rows}>{list.items.map(pastRow)}</ul>
+      <More list={list} />
+    </Card>
+  );
+}
+
+/** What is prepared, said in one line under the title. */
+function summary({ prepared }: Answer): string {
+  const [first] = prepared.items;
+  if (!first) return "What is about to go out, what has gone out, and is it safe?";
+  if (prepared.total > 1) {
+    return `${prepared.total} releases are prepared. Nothing ships unless approved.`;
+  }
+  return `${first.repository} ${first.version} is prepared with ${changes(first.contents.total)}: ${gateCount(first.gates)}.`;
 }
 
 const isEmpty = (data: Answer) =>
@@ -484,7 +580,12 @@ export function Releases() {
   });
   const releases = data?.data;
   return (
-    <Page title="Releases" sub="What is about to go out, what has gone out, and is it safe?">
+    <Page
+      title="Releases"
+      width="full"
+      sub={releases ? summary(releases) : undefined}
+      actions={data ? <p className={s.small}>Read {timeText(data.readAt)}</p> : undefined}
+    >
       {error && data ? (
         <Callout tone="warn" title="Could not refresh" role="alert">
           This is what was read {timeText(data.readAt)}.
@@ -506,24 +607,32 @@ export function Releases() {
         ) : (
           <>
             <NeedsLook items={looks(releases)} />
-            {releases.prepared.total === 0 ? (
-              <p className={s.quiet}>No release is prepared.</p>
-            ) : null}
-            {releases.prepared.items.map((release) => (
-              <PreparedCard key={release.digest} release={release} />
-            ))}
-            <More list={releases.prepared} />
-            <Deployments list={releases.deployments} />
-            <Weekly weekly={releases.weekly} />
-            <Card title="Past releases" aria-label="Past releases">
-              {releases.past.total === 0 ? <p className={s.quiet}>No past releases.</p> : null}
-              <ul className={s.list}>{releases.past.items.map(pastRow)}</ul>
-              <More list={releases.past} />
-            </Card>
+            <div className={s.columns}>
+              <div className={s.column}>
+                {releases.prepared.total === 0 ? (
+                  <Card aria-label="Prepared release">
+                    <p className={s.quiet}>No release is prepared.</p>
+                  </Card>
+                ) : null}
+                {releases.prepared.items.map((release) => (
+                  <PreparedCard key={release.digest} release={release} />
+                ))}
+                <More list={releases.prepared} />
+              </div>
+              <div className={s.column}>
+                {releases.prepared.items.map((release) => (
+                  <ContentsCard key={release.digest} release={release} />
+                ))}
+                <Weekly weekly={releases.weekly} />
+              </div>
+              <div className={s.column}>
+                <Deployments list={releases.deployments} />
+              </div>
+            </div>
+            <Past list={releases.past} />
           </>
         )
       ) : null}
-      {data ? <p className={s.quiet}>Read {timeText(data.readAt)}</p> : null}
     </Page>
   );
 }
