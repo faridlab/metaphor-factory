@@ -113,9 +113,7 @@ pub(crate) fn end_day(date: &str) -> Option<u64> {
     )
 }
 
-/// Source names often describe the credentials their code handles. Always scan
-/// file contents, even when the name is safe to include in provider context.
-pub(crate) fn sensitive_path(path: &Path) -> bool {
+pub(crate) fn source_path(path: &Path) -> bool {
     const SOURCE: &[&str] = &[
         "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "cs", "go", "java", "kt", "kts", "scala",
         "swift", "m", "mm", "dart", "py", "pyi", "rb", "php", "pl", "lua", "ex", "exs", "erl",
@@ -123,6 +121,18 @@ pub(crate) fn sensitive_path(path: &Path) -> bool {
         "svelte", "astro", "html", "css", "scss", "sass", "less", "sql", "sh", "bash", "zsh",
         "fish", "ps1", "r", "zig", "sol", "graphql", "proto",
     ];
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            SOURCE
+                .iter()
+                .any(|item| extension.eq_ignore_ascii_case(item))
+        })
+}
+
+/// Source names often describe the credentials their code handles. Always scan
+/// file contents, even when the name is safe to include in provider context.
+pub(crate) fn sensitive_path(path: &Path) -> bool {
     const WORDS: &[&str] = &[
         "secret",
         "credential",
@@ -166,14 +176,7 @@ pub(crate) fn sensitive_path(path: &Path) -> bool {
     if raw.chars().any(char::is_control) || Scanner::default().check("file name", raw).is_err() {
         return true;
     }
-    let source = path
-        .extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|extension| {
-            SOURCE
-                .iter()
-                .any(|item| extension.eq_ignore_ascii_case(item))
-        });
+    let source = source_path(path);
     path.components().any(|part| {
         let std::path::Component::Normal(name) = part else {
             return true;
@@ -262,7 +265,7 @@ impl<'a> Scanner<'a> {
     }
 
     pub(crate) fn line(self, file: &str, line: usize, text: &str) -> Result<(), ScanError> {
-        let found = |rule: &'static str, value: &str| {
+        visit_matches(text, |rule, value| {
             let fingerprint = fingerprint(self.state, value).map_err(|_| ScanError::Key)?;
             // A private key header identifies a format shared by many unrelated keys.
             if rule != "private-key" && self.exceptions.iter().any(|item| item.active(&fingerprint))
@@ -279,47 +282,60 @@ impl<'a> Scanner<'a> {
                 rule,
                 fingerprint,
             })
-        };
-        let lower = text.to_ascii_lowercase();
-        if lower.split("-----begin ").skip(1).any(|header| {
-            header
-                .split_once("private key-----")
-                .is_some_and(|(kind, _)| {
-                    kind.bytes()
-                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b' ')
-                })
-        }) {
-            found("private-key", text)?;
-        }
-        let authorization = lower.contains("authorization");
-        let mut rest = lower.as_str();
-        while let Some(start) = rest.find(token_char) {
-            let next = &rest[start..];
-            let end = next.find(|ch| !token_char(ch)).unwrap_or(next.len());
-            let (word, tail) = next.split_at(end);
-            rest = tail;
-            let word = word.trim_start_matches(['-', '_']);
-            let original = &text[text.len() - tail.len() - word.len()..];
-            if let Some(prefix) = provider_prefix(word) {
-                if word.len() >= prefix.len() + 12 {
-                    found("provider", &original[..word.len()])?;
-                }
-            } else if product_token(word) {
-                found("product", &original[..word.len()])?;
-            } else if word == "bearer" && tail.starts_with(char::is_whitespace) {
-                let value = literal(original[word.len()..].trim_start());
-                if value.len() >= 8
-                    && value.starts_with(token_char)
-                    && (authorization || !value.bytes().all(|ch| ch.is_ascii_alphabetic()))
-                {
-                    found("bearer", value)?;
-                }
-            } else if let Some(value) = credential(word, &original[word.len()..]) {
-                found("credential", value)?;
-            }
-        }
-        Ok(())
+        })
     }
+}
+
+pub(crate) const KEY_BEGIN: &str = "-----begin ";
+pub(crate) const KEY_END: &str = "-----end ";
+
+// Both marker kinds use the same ASCII format name and trailing dashes.
+pub(crate) fn last_key_marker(lower: &str, marker: &str) -> Option<usize> {
+    lower.rmatch_indices(marker).find_map(|(start, _)| {
+        let header = &lower[start + marker.len()..];
+        let end = header.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != ' ')?;
+        (header[..end].ends_with("private key") && header[end..].starts_with("-----"))
+            .then_some(start)
+    })
+}
+
+// Pass raw values only to local consumers. Scan errors contain safe metadata.
+pub(crate) fn visit_matches<'a, E>(
+    text: &'a str,
+    mut found: impl FnMut(&'static str, &'a str) -> Result<(), E>,
+) -> Result<(), E> {
+    let lower = text.to_ascii_lowercase();
+    if last_key_marker(&lower, KEY_BEGIN).is_some() {
+        found("private-key", text)?;
+    }
+    let authorization = lower.contains("authorization");
+    let mut rest = lower.as_str();
+    while let Some(start) = rest.find(token_char) {
+        let next = &rest[start..];
+        let end = next.find(|ch| !token_char(ch)).unwrap_or(next.len());
+        let (word, tail) = next.split_at(end);
+        rest = tail;
+        let word = word.trim_start_matches(['-', '_']);
+        let original = &text[text.len() - tail.len() - word.len()..];
+        if let Some(prefix) = provider_prefix(word) {
+            if word.len() >= prefix.len() + 12 {
+                found("provider", &original[..word.len()])?;
+            }
+        } else if product_token(word) {
+            found("product", &original[..word.len()])?;
+        } else if word == "bearer" && tail.starts_with(char::is_whitespace) {
+            let value = literal(original[word.len()..].trim_start());
+            if value.len() >= 8
+                && value.starts_with(token_char)
+                && (authorization || !value.bytes().all(|ch| ch.is_ascii_alphabetic()))
+            {
+                found("bearer", value)?;
+            }
+        } else if let Some(value) = credential(word, &original[word.len()..]) {
+            found("credential", value)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn hunk_start(ranges: &str) -> Option<(usize, usize)> {

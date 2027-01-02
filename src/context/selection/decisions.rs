@@ -363,15 +363,9 @@ impl Record {
                 score,
             )
         };
-        Some(Candidate {
-            blob: &self.blob,
-            layer,
-            reason,
-            score,
-            changes: 0,
-            together: 0,
-            document: true,
-        })
+        let mut candidate = Candidate::new(&self.blob, (layer, reason, score), 0);
+        candidate.document = true;
+        Some(candidate)
     }
 }
 
