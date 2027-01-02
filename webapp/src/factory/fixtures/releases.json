@@ -1,0 +1,324 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "prepared": {
+      "items": [
+        {
+          "repository": "invoices",
+          "project": "invoices",
+          "workspace": "harbour",
+          "version": "2.4.0",
+          "previous_version": "2.3.0",
+          "tag": "v2.4.0",
+          "commit": "b7d41e9",
+          "digest": "9f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a609f3a1c7e4b2d8a60",
+          "state": {
+            "code": "waiting_for_approval",
+            "sentence": "Waiting for your approval."
+          },
+          "checked_at": "2027-01-02T04:12:00Z",
+          "contents": {
+            "items": [
+              {
+                "issue": 208,
+                "tracker": "billing",
+                "run_id": 33,
+                "title": "Send the invoice as a file by mail",
+                "commit": "b7d41e9",
+                "kind": {
+                  "code": "feature",
+                  "sentence": "New feature"
+                }
+              },
+              {
+                "issue": 205,
+                "tracker": "billing",
+                "run_id": 31,
+                "title": "Keep the invoice date when a draft is saved",
+                "commit": "3a90c2f",
+                "kind": {
+                  "code": "fix",
+                  "sentence": "Fix"
+                }
+              },
+              {
+                "issue": 204,
+                "tracker": "billing",
+                "run_id": null,
+                "title": null,
+                "commit": "e15a7b0",
+                "kind": {
+                  "code": "maintenance",
+                  "sentence": "Maintenance"
+                }
+              }
+            ],
+            "total": 3
+          },
+          "files": {
+            "items": [
+              {
+                "name": "invoices-2.4.0.tar.gz",
+                "size_bytes": 4812600,
+                "sha256": "c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2c4d2"
+              }
+            ],
+            "total": 1
+          },
+          "gates": {
+            "items": [
+              {
+                "name": "suite",
+                "label": "Full test suite on the exact commit",
+                "outcome": {
+                  "code": "passed",
+                  "sentence": "Passed"
+                }
+              },
+              {
+                "name": "migrations",
+                "label": "All database changes replayed from an empty database",
+                "outcome": {
+                  "code": "passed",
+                  "sentence": "Passed"
+                }
+              },
+              {
+                "name": "browser",
+                "label": "Browser walk",
+                "outcome": {
+                  "code": "passed",
+                  "sentence": "Passed"
+                }
+              },
+              {
+                "name": "build",
+                "label": "Package built and its version read back",
+                "outcome": {
+                  "code": "passed",
+                  "sentence": "Passed"
+                }
+              },
+              {
+                "name": "install",
+                "label": "Fresh install of the package",
+                "outcome": {
+                  "code": "passed",
+                  "sentence": "Passed"
+                }
+              },
+              {
+                "name": "upgrade",
+                "label": "Upgrade from the previous package",
+                "outcome": {
+                  "code": "passed",
+                  "sentence": "Passed"
+                }
+              }
+            ],
+            "total": 6
+          },
+          "database": {
+            "code": "changed",
+            "sentence": "This release changes the database."
+          },
+          "hotfixes": {
+            "code": "all_included",
+            "sentence": "No approved fix was running outside this release when it was prepared. Approval checks this again and refuses a release that leaves one out.",
+            "items": [],
+            "total": 0
+          },
+          "steps": [
+            {
+              "code": "release_approval",
+              "label": "Approve the release",
+              "target": null,
+              "state": {
+                "code": "not_signed",
+                "sentence": "No one has signed it yet."
+              },
+              "by": null,
+              "signed_at": null
+            },
+            {
+              "code": "deployment_approval",
+              "label": "Approve the production deployment",
+              "target": "primary",
+              "state": {
+                "code": "not_signed",
+                "sentence": "It can be signed only after the release is approved."
+              },
+              "by": null,
+              "signed_at": null
+            }
+          ],
+          "check_command": "metaphor-factory --config ~/.metaphor-factory/factory.toml release show invoices"
+        }
+      ],
+      "total": 1
+    },
+    "deployments": {
+      "items": [
+        {
+          "target": "primary",
+          "kind": "production",
+          "environment": "harbour-live",
+          "repository": "invoices",
+          "project": "invoices",
+          "workspace": "harbour",
+          "version": "2.3.0",
+          "previous_version": "2.2.1",
+          "digest": "5e075e075e075e075e075e075e075e075e075e075e075e075e075e075e075e07",
+          "phase": {
+            "code": "verified",
+            "sentence": "Passed its checks after the update."
+          },
+          "started_at": "2026-12-26T02:10:00Z",
+          "duration_seconds": 214,
+          "backup_finished_at": "2026-12-26T02:11:00Z",
+          "database": {
+            "code": "unchanged",
+            "sentence": "This release did not change the database."
+          },
+          "approved_by": "owner",
+          "checked_at": "2027-01-02T04:12:00Z",
+          "way_back": {
+            "sentence": "The Factory offers no way back by hand for this deployment: it passed its checks. A way back is offered only for a deployment that did not.",
+            "returns": "If the watcher records an incident soon after an update, it can propose going back to 2.2.1 and keeping the database. You approve that first.",
+            "loses": "Keeping the database loses no data. The changes that came with 2.3.0 stop running.",
+            "removes_fixes": {
+              "items": [],
+              "total": 0
+            },
+            "offered": false
+          }
+        },
+        {
+          "target": "staging",
+          "kind": "test",
+          "environment": "demo",
+          "repository": "invoices",
+          "project": "invoices",
+          "workspace": "harbour",
+          "version": "2.3.0",
+          "previous_version": "2.2.1",
+          "digest": "a81ba81ba81ba81ba81ba81ba81ba81ba81ba81ba81ba81ba81ba81ba81ba81b",
+          "phase": {
+            "code": "practised",
+            "sentence": "Recovery practised: a planted failure was put back and the data matched."
+          },
+          "started_at": "2026-12-24T09:00:00Z",
+          "duration_seconds": 388,
+          "backup_finished_at": "2026-12-24T09:01:00Z",
+          "database": {
+            "code": "not_known",
+            "sentence": "Whether this release changed the database is not known."
+          },
+          "approved_by": null,
+          "checked_at": null,
+          "way_back": null
+        }
+      ],
+      "total": 5
+    },
+    "past": {
+      "items": [
+        {
+          "repository": "invoices",
+          "version": "2.3.0",
+          "approved_at": "2026-12-26T01:58:00Z",
+          "approved_by": "owner",
+          "outcome": {
+            "code": "deployed",
+            "sentence": "Deployed to production"
+          }
+        },
+        {
+          "repository": "invoices",
+          "version": "2.2.1",
+          "approved_at": "2026-12-12T03:20:00Z",
+          "approved_by": "owner",
+          "outcome": {
+            "code": "deployed",
+            "sentence": "Deployed to production"
+          }
+        },
+        {
+          "repository": "invoices",
+          "version": "2.2.0",
+          "approved_at": null,
+          "approved_by": null,
+          "outcome": {
+            "code": "not_known",
+            "sentence": "Where it went is not known"
+          }
+        }
+      ],
+      "total": 9
+    },
+    "weekly": {
+      "week_of": "2026-12-28",
+      "repositories": {
+        "items": [
+          {
+            "repository": "invoices",
+            "status": {
+              "code": "green",
+              "sentence": "All checks passed."
+            },
+            "revision": "b7d41e9",
+            "checked_at": "2027-01-02T04:12:00Z",
+            "gates": {
+              "items": [
+                {
+                  "name": "suite",
+                  "label": "Full test suite",
+                  "outcome": {
+                    "code": "passed",
+                    "sentence": "Passed"
+                  }
+                },
+                {
+                  "name": "migrations",
+                  "label": "Database changes replayed",
+                  "outcome": {
+                    "code": "passed",
+                    "sentence": "Passed"
+                  }
+                },
+                {
+                  "name": "browser",
+                  "label": "Browser walk",
+                  "outcome": {
+                    "code": "passed",
+                    "sentence": "Passed"
+                  }
+                }
+              ],
+              "total": 3
+            }
+          },
+          {
+            "repository": "rate-quotes",
+            "status": {
+              "code": "did_not_run",
+              "sentence": "Did not run: a port the checks need was busy."
+            },
+            "revision": null,
+            "checked_at": null,
+            "gates": {
+              "items": [],
+              "total": 0
+            }
+          }
+        ],
+        "total": 2
+      }
+    }
+  }
+}
