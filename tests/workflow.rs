@@ -52,6 +52,9 @@ impl Adapter for FixtureProvider<'_> {
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
+        if line.trim_end() == r#"{"fixture":"disconnected"}"# {
+            return Ok(Some(Event::Disconnected { usage: None }));
+        }
         let event = serde_json::from_str(line)?;
         if matches!(event, Event::Started { .. })
             && let Some(cancel) = self.cancel_on_start
@@ -1006,6 +1009,7 @@ else
     edit) echo '// edit' >> src/base.test.ts ;;
     config) echo '# changed' >> src/Cargo.toml ;;
     retry) printf '%s\n' '{"event":"started","session":"retry"}' '{"event":"failed"}'; exit 1 ;;
+    disconnect) printf '%s\n' '{"event":"started","session":"retry"}' '{"fixture":"disconnected"}'; exit 1 ;;
     *) echo '/* trying */' >> src/main.c ;;
     esac
 fi
@@ -1040,6 +1044,7 @@ fn repair_cases() -> Result<()> {
     exercise_repair("limit", &fail, &[1, 2, 3])?;
     exercise_repair("repeated", &fail, &[1, 2])?;
     exercise_repair("retry", &fail, &[1, 2, 2])?;
+    exercise_repair("disconnect", &fail, &[1, 2, 2])?;
     exercise_repair("lost", &fail, &[1])?;
     exercise_repair("stale-peer", &fail, &[1])?;
     exercise_repair("takeover", &fail, &[1])?;
@@ -1390,7 +1395,7 @@ fn check_repair_case(
             assert!(artifacts.join("round-3/protected-path.json").is_file());
             assert!(!artifacts.join("round-3/gate-0.json").exists());
         }
-        "retry" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
+        "retry" | "disconnect" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
         "scope" => assert!(matches!(
             result,
             Err(WorkflowError::Worktree(

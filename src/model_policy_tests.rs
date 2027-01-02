@@ -401,6 +401,24 @@ fn compatibility_reports_only_safe_causes_and_bounds_the_timeout() -> Result<()>
 }
 
 #[test]
+fn compatibility_reports_connection_loss_before_cli_diagnostics() {
+    use crate::supervisor::ExecutionError;
+
+    let error = selection(Provider::Codex, "fixture-model").compatibility_error(
+        ProviderError::ConnectionLost.into(),
+        b"",
+        b"not logged in",
+    );
+    assert!(matches!(
+        error,
+        ExecutionError::Protocol(ProviderError::Compatibility {
+            reason: "connection lost",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn shared_adapter_requires_opt_in_and_distinct_resolved_models() -> Result<()> {
     use crate::registry::Registry;
     use crate::workflow::WorkflowError;

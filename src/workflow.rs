@@ -2702,7 +2702,10 @@ impl Round<'_> {
                 }
                 Err(
                     error @ StoreError::Execution(
-                        ExecutionError::TimedOut | ExecutionError::Protocol(ProviderError::Failed),
+                        ExecutionError::TimedOut
+                        | ExecutionError::Protocol(
+                            ProviderError::Failed | ProviderError::ConnectionLost,
+                        ),
                     ),
                 ) => {
                     if attempt == limit || input.worker.is_some() {

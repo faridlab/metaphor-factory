@@ -372,6 +372,12 @@ impl ModelSelection {
     ) -> ExecutionError {
         if matches!(
             error,
+            ExecutionError::Protocol(ProviderError::ConnectionLost)
+        ) {
+            return self.failure("connection lost");
+        }
+        if matches!(
+            error,
             ExecutionError::Cancelled
                 | ExecutionError::Cleanup { .. }
                 | ExecutionError::TimedOut

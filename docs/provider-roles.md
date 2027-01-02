@@ -15,7 +15,11 @@ Factory defaults to Codex for implementation and Claude Code for review. Each bu
 
 Claude Code has **no OS sandbox** in these profiles. Administrator-managed settings and managed plugin hooks can still apply. Factory checks the tools and configuration reported at startup and the names of tools used during editing. A permission denial can accompany a successful Claude result. Factory still checks the actual changes and runs the gates.
 
-The Codex reviewer uses `exec --output-schema` with the same schema as Claude review. It accepts only message, reasoning and error items. A top-level error, including a reconnect error, still fails the attempt. Read-only access can permit host file reads. Factory supplies no checkout to this command, but the sandbox does not guarantee host file secrecy or the absence of every other Codex tool.
+The Codex reviewer uses `exec --output-schema` with the same schema as Claude review. It accepts only message, reasoning and error items. Read-only access can permit host file reads. Factory supplies no checkout to this command, but the sandbox does not guarantee host file secrecy or the absence of every other Codex tool.
+
+For both Codex roles, Factory records a reconnect notice as waiting when the top-level error contains only a type and message and follows the wording recorded from Codex CLI 0.180.0. It recognizes counted retries for a disconnected stream, an HTTP 5xx error, a high-demand message, or a WebSocket 404. It also recognizes the uncounted `Reconnecting... waiting for network` notice for a failed connection.
+
+Rate limits, usage limits, quota and sign-in problems inside a notice still end the attempt. Codex can wait for the network indefinitely, so Factory's time limit ends the attempt if the network never returns. If Codex gives up or exits while it is still reconnecting, Factory reports that the connection was lost. If a later CLI version changes the wording, Factory treats it as an unknown provider error and fails the attempt until the new wording is recorded and added.
 
 Tool events describe activity after it starts. Rejecting an event cannot undo a side effect. Do not rely on the CLI to contain arbitrary symbolic links. Factory separately checks tracked links, and the live probe tests a link to a sibling file. No profile here guarantees isolation of the provider process from the network or confines independent host gates.
 
