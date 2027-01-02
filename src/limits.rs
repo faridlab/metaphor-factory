@@ -1,5 +1,7 @@
 //! Operator budgets over the existing attempt history.
 mod holds;
+mod lift;
+pub use lift::{LimitAction, LimitOption, LimitSettings};
 pub(crate) mod live;
 mod workspace;
 pub use workspace::{WorkspaceBudget, WorkspaceLimits, WorkspaceUsage};
@@ -171,6 +173,24 @@ impl Reached {
     pub fn label(&self) -> String {
         self.scope.label(self.workspace.as_deref())
     }
+
+    fn new(
+        scope: Scope,
+        workspace: Option<&str>,
+        metric: &'static str,
+        (used, limit): (String, String),
+    ) -> Self {
+        Self {
+            scope,
+            workspace: workspace
+                .filter(|_| scope.is_workspace())
+                .map(str::to_owned),
+            metric,
+            used,
+            limit,
+            warning: String::new(),
+        }
+    }
 }
 
 fn reached<T: PartialOrd + ToString>(used: &T, limit: Option<&T>) -> Option<(String, String)> {
@@ -208,31 +228,9 @@ fn decide(
             }
         }
     }
-    for (&scope, cap) in limits {
-        let total = &totals[&scope];
-        for (metric, values) in [
-            ("sessions", reached(&total.sessions, cap.sessions.as_ref())),
-            ("attempts", reached(&total.attempts, cap.attempts.as_ref())),
-            (
-                "wall_seconds",
-                reached(&total.wall_seconds(now), cap.wall_seconds.as_ref()),
-            ),
-            ("tokens", reached(&total.tokens, cap.tokens.as_ref())),
-            ("cost_usd", reached(&total.cost, cap.cost_usd.as_ref())),
-        ] {
-            if let Some((used, limit)) = values {
-                return Err(Reached {
-                    scope,
-                    workspace: workspace
-                        .filter(|_| scope.is_workspace())
-                        .map(str::to_owned),
-                    metric,
-                    used,
-                    limit,
-                    warning,
-                });
-            }
-        }
+    if let Some(mut reason) = lift::spent(limits, totals, now, workspace).next() {
+        reason.warning = warning;
+        return Err(reason);
     }
     Ok(warning)
 }
@@ -483,6 +481,7 @@ impl Store {
     pub fn with_limits(mut self, mut limits: Limits) -> Self {
         limits.retain(|_, cap| cap.configured());
         self.limits = limits;
+        self.limits_configured = true;
         self
     }
 

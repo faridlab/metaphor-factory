@@ -59,7 +59,7 @@ Use [`workspace_limits`](workspaces.md#set-a-shared-workspace-limit) to share a 
 
 Immediately before dispatch, Factory checks the recorded totals and reserves the attempt in a single SQLite transaction. A provider process that could not start releases its attempt reservation. Waiting for a run slot or a shared gate resource uses no provider time. A running call may finish even if a total crosses a threshold. The existing per-call timeout still applies. For [parallel review passes](run-slots.md#parallel-work-inside-one-run), running estimates also count toward token and price limits during admission.
 
-A refused call creates no attempt. Earlier reservations in the same batch become `not_started` if admission fails. Inspect `queue decisions` and `run audit <id>` for the scope, amount used and threshold. A held workflow returns the issue to `todo` and stays `gate_held` until an operator acts. To raise one configured threshold for a single run, use an interactive operator terminal and confirm the run ID.
+A refused call creates no attempt. Earlier reservations in the same batch become `not_started` if admission fails. Inspect `run audit <id>` for the scope, amount used and threshold. A held workflow returns the issue to `todo` and stays `gate_held` until an operator acts. The stop text in `run show` and the tracker comment name the raises for the global limits that block the retry. Enter each named command in your own terminal, confirm the run ID each time and apply all the raises before restarting.
 
 ```sh
 metaphor-factory --config "$CONFIG" run raise-limit "$RUN" \
@@ -67,7 +67,7 @@ metaphor-factory --config "$CONFIG" run raise-limit "$RUN" \
   --operator "$USER" --reason "Allow a fresh implementation and review"
 ```
 
-The value is an absolute ceiling. Usage still counts toward everyone else's totals. The local record includes the operator, timestamp, old and new values and reason. The audit export omits the operator alias. Keep sensitive data out of reasons. To retry without a raise, for example after midnight, use `run release-limit <id>`. These commands refuse piped input and known agent or CI environments.
+The value is an absolute ceiling. Usage still counts toward everyone else's totals. The local record includes the operator, timestamp, old and new values and reason. The audit export omits the operator alias. Keep sensitive data out of reasons. When the current budget permits another call, the stop text names `run release-limit <id>` and explains why. For a provider's own limit, the owner adjusts it in the operator settings before releasing the hold. These commands refuse piped input and known agent or CI environments.
 
 Before confirmation, Factory explains what the next queue pass or repeat of the same `run execute` command can keep. It estimates the remaining work from the next call, or the whole run for a fresh start. Time, tokens and cost each need complete records from at least five comparable finished runs. Missing prices can make cost unknown. If the hold or decision changes during confirmation, repeat the command.
 

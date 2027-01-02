@@ -471,7 +471,7 @@ fn show_status(audit: &metaphor_factory::audit::RunAudit, out: &mut impl Write) 
 }
 
 fn show(config: &Config, id: RunId, findings: bool, out: &mut impl Write) -> anyhow::Result<()> {
-    let store = Store::open_for_read(&config.database_path())?;
+    let store = config.configure_limits(Store::open_for_read(&config.database_path())?);
     let audit = config.audit(&store, id)?;
     show_status(&audit, out)?;
     show_overlap(config, &store, Some(id), out)?;

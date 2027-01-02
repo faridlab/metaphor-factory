@@ -325,7 +325,7 @@ fn list(config: &Config, decisions: bool, stdout: impl Write) -> anyhow::Result<
     if !path.try_exists()? {
         return write_json(stdout, &json!([]));
     }
-    let store = Store::open_for_read(&path)?;
+    let store = config.configure_limits(Store::open_for_read(&path)?);
     store.read_snapshot(|| list_snapshot(config, decisions, &store, stdout))
 }
 
@@ -447,7 +447,7 @@ pub(crate) fn queue_counts(
 ) -> anyhow::Result<Vec<QueueItem>> {
     let path = config.database_path();
     if path.try_exists()? {
-        let store = Store::open_for_read(&path)?;
+        let store = config.configure_limits(Store::open_for_read(&path)?);
         let decisions = store.queue_decisions_with_presence(config.approval.as_ref())?;
         if config.overlap.mode != Mode::Off {
             summary.overlap_estimates = store.overlap_estimates(None)?;

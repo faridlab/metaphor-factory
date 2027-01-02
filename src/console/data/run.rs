@@ -65,6 +65,7 @@ pub(super) fn detail(
                     item,
                     audit: &audit,
                     action: &context.action,
+                    next: context.next.as_ref(),
                     passed: checks.passed,
                 },
                 clock,
@@ -438,7 +439,7 @@ fn messages(rows: &[serde_json::Value], audit: &RunAudit, clock: &Clock) -> Mess
 #[derive(Serialize)]
 struct Action {
     sentence: &'static str,
-    label: &'static str,
+    label: String,
     command: String,
 }
 
@@ -451,9 +452,9 @@ fn commands(
 ) -> Vec<Action> {
     let number = audit.run.id.get();
     let mut commands = Vec::new();
-    let mut add = |label, sentence, args: &str| {
+    let mut add = |label: &str, sentence, args: &str| {
         commands.push(Action {
-            label,
+            label: label.to_owned(),
             sentence,
             command: command(path, args),
         });
@@ -482,11 +483,17 @@ fn commands(
         add(label, sentence, args);
     }
     if let Some(command) = next {
-        let text = match command {
-            NextCommand::ReleaseLimit(_) => Some((
-                "Release the limit",
-                "The command explains whether work continues before you confirm the run number in an interactive terminal.",
-            )),
+        let text = match &command {
+            NextCommand::Limit(id, guidance) => {
+                for option in guidance.options(*id) {
+                    add(
+                        &option.label,
+                        "Use your own terminal and confirm the run ID.",
+                        &option.args,
+                    );
+                }
+                None
+            }
             NextCommand::Resume(_) => Some(("Resume the run", "Removes the manual pause.")),
             NextCommand::Questions(_) => Some((
                 "Show the questions",

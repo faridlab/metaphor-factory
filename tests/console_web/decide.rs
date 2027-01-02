@@ -96,6 +96,35 @@ fn seed(root: &Path, db: &Connection) -> Result<()> {
     questions(root, db)
 }
 
+#[test]
+fn limit_commands_match_run_show() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    seed(&root, &db)?;
+    let run = cli(&root, &["run", "show", "11"], true)?;
+    let detail = terminal(&root, &["run", "11"], true)?;
+    let stop = run["stop"]["next_step"].as_str().unwrap();
+    let args = r#"run raise-limit 11 --scope run --metric attempts --value 8 --operator "$OPERATOR" --reason "$REASON""#;
+    assert!(stop.contains(args), "{stop}");
+    assert!(!stop.contains("release-limit"), "{stop}");
+    for rows in [
+        &detail["data"]["run"]["decision"]["options"],
+        &detail["data"]["commands"],
+    ] {
+        assert!(
+            rows.as_array().unwrap().iter().any(|row| {
+                row["command"]
+                    .as_str()
+                    .is_some_and(|command| command.ends_with(args))
+            }),
+            "{rows}"
+        );
+        assert!(!rows.to_string().contains("release-limit"), "{rows}");
+    }
+    Ok(())
+}
+
 fn identity(path: &Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::symlink_metadata(path)?;
