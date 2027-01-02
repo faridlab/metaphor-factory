@@ -181,7 +181,11 @@ export function OptionList({
             ) : null}
             <p className={s.says}>{option.sentence}</p>
             {option.command ? (
-              <CommandBox command={option.command} label={`command: ${option.label}, ${about}`} />
+              // Only the recommended option's command is open: a list of seven open commands hides the choice.
+              <details className={s.fold} open={option.recommended || undefined}>
+                <summary>Command</summary>
+                <CommandBox command={option.command} label={`command: ${option.label}, ${about}`} />
+              </details>
             ) : null}
           </li>
         ))}
