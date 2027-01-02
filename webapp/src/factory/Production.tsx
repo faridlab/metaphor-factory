@@ -20,11 +20,13 @@ import {
   pageEvery,
   RunLink,
   runNumbers,
+  sentences,
   timeText,
   words,
 } from "./common";
 import s from "./production.module.css";
 import type {
+  Fix,
   Followup,
   Incident,
   List,
@@ -71,11 +73,7 @@ function More({ list }: { list: List<unknown> }) {
 /** An action the program sent: what it does, and its command folded away when it can be done now. */
 function Action({ option }: { option: Option }) {
   if (!option.command) {
-    return (
-      <p className={s.quiet}>
-        {option.label}. {option.sentence}
-      </p>
-    );
+    return <p className={s.quiet}>{sentences(option.label, option.sentence)}</p>;
   }
   return (
     <details className={s.fold}>
@@ -116,7 +114,11 @@ function WatcherLine({
   const gap = watcher.gaps.items[0];
   const title = watch.live
     ? `Watching. Last reading ${age}.`
-    : `${watcher.state.code === "watching" ? "The watcher has gone quiet" : watcher.state.sentence}. Last reading: ${age}. The state of every target is not known.`;
+    : sentences(
+        watcher.state.code === "watching" ? "The watcher has gone quiet" : watcher.state.sentence,
+        `Last reading: ${age}`,
+        "The state of every target is not known",
+      );
   return (
     <section className={s.watcher} aria-label="Watcher">
       <p className={s.status} role="status">
@@ -161,7 +163,7 @@ function TargetCard({ target, watch }: { target: Target; watch: Watch }) {
           ? `Read ${last}`
           : target.health.code === "unknown"
             ? `No fresh reading. Last read ${last}`
-            : `No fresh reading. Last seen ${target.health.sentence.toLowerCase()}, ${last}`}
+            : `No fresh reading. Last seen ${target.health.sentence.replace(/\.$/, "").toLowerCase()}, ${last}`}
         {target.blind_since
           ? `. Readings not coming through since ${formatDateTime(target.blind_since)}`
           : ""}
@@ -253,6 +255,13 @@ function Known({ incident }: { incident: Incident }) {
 
 const WAITING = "proposed";
 
+/** One step of a fix: when who or how follows, the step's sentence does not end before it. */
+function stepText(done: Fix["steps"]["items"][number]): string {
+  const by = done.by ? ` by ${who(done.by)}` : "";
+  const how = done.method === "touch-id" ? " with Touch ID" : "";
+  return by || how ? `${done.sentence.replace(/\.$/, "")}${by}${how}` : done.sentence;
+}
+
 /** What was prepared, and what was done and with whose approval. The two are never mixed. */
 function Steps({ incident }: { incident: Incident }) {
   const { step, fix } = incident;
@@ -263,8 +272,10 @@ function Steps({ incident }: { incident: Incident }) {
         <Panel title="Waiting on you" actions={<StatusPill status="Not done" tone="warn" />}>
           <p className={s.name}>{step.sentence}</p>
           <p className={s.text}>
-            {step.state.sentence} Nothing has been done
-            {step.prepared_at ? `; prepared ${formatDateTime(step.prepared_at)}` : ""}.
+            {sentences(
+              step.state.sentence,
+              `Nothing has been done${step.prepared_at ? `; prepared ${formatDateTime(step.prepared_at)}` : ""}`,
+            )}
           </p>
           {step.database ? <p className={s.text}>{step.database.sentence}</p> : null}
           {step.goes_with_it?.items.map((later) => (
@@ -297,9 +308,7 @@ function Steps({ incident }: { incident: Incident }) {
       <Panel title="Done">
         {step && !waiting ? (
           <>
-            <p className={s.text}>
-              {step.sentence} {step.state.sentence}
-            </p>
+            <p className={s.text}>{sentences(step.sentence, step.state.sentence)}</p>
             <p className={s.quiet}>
               {step.authority === "standing_rule"
                 ? `Without a new approval, under the standing rule of ${who(step.approved_by)}`
@@ -321,11 +330,7 @@ function Steps({ incident }: { incident: Incident }) {
               {fix.steps.items.map((done) => (
                 <li key={done.sentence} className={s.step}>
                   <IconCheck className={s.good} size={16} stroke={2} aria-hidden />
-                  <span className={s.grow}>
-                    {done.sentence}
-                    {done.by ? ` by ${who(done.by)}` : ""}
-                    {done.method === "touch-id" ? " with Touch ID" : ""}
-                  </span>
+                  <span className={s.grow}>{stepText(done)}</span>
                   <span className={s.when}>{done.at ? formatDayTime(done.at) : NOT_KNOWN}</span>
                 </li>
               ))}

@@ -57,6 +57,10 @@ export function PageLoadError({
   );
 }
 
+/** Sentences one after another: a full stop is added only to a part that does not end already. */
+export const sentences = (...parts: string[]) =>
+  parts.map((part) => (/[.!?]$/.test(part) ? part : `${part}.`)).join(" ");
+
 /** "billing #212": enough to name a run that has no title. */
 export const runLabel = (run: { tracker: string; issue: number }) => `${run.tracker} #${run.issue}`;
 
@@ -235,14 +239,6 @@ export function whoText(who: Who | null | undefined): string | null {
   return parts.length ? `Who can decide: ${parts.join(", ")}` : null;
 }
 
-/**
- * Whether the program refuses this option now. The service says so itself; an answer from a version that does
- * not send the field yet is read the old way, by an option with no command whose sentence says it is not possible.
- */
-const refused = (option: Option) =>
-  (option as Option & { refused?: boolean }).refused ??
-  (!option.command && /^(not possible|cannot be done)/i.test(option.sentence));
-
 /** The ways to decide: what each does, the command to copy when there is one, and the one recommended. */
 export function OptionList({
   options,
@@ -276,14 +272,12 @@ export function OptionList({
           <li
             key={option.label}
             data-recommended={option.recommended || undefined}
-            data-refused={(cards && refused(option)) || undefined}
+            data-refused={(cards && option.refused) || undefined}
           >
             <p className={s.label}>
               {option.label}
               {option.recommended ? <StatusPill status="Recommended" tone="good" /> : null}
-              {cards && refused(option) ? (
-                <StatusPill status="Not possible" tone="neutral" />
-              ) : null}
+              {cards && option.refused ? <StatusPill status="Not possible" tone="neutral" /> : null}
             </p>
             {/* A card says what the option does first; the plain list leads with why it is recommended. */}
             {cards ? <p className={s.says}>{option.sentence}</p> : null}

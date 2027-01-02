@@ -148,6 +148,22 @@ describe("Cost", () => {
     expect(screen.queryByRole("radio")).toBeNull();
   });
 
+  it("keeps apart the same limit of two runs", async () => {
+    const limit = spend.limits.items.find((one) => one.run);
+    if (!limit?.run) throw new Error("the example has no run limit");
+    const other = { ...limit, run: { ...limit.run, run_id: limit.run.run_id + 1 } };
+    const error = vi.spyOn(console, "error");
+    open(
+      changed({ limits: { items: [limit, other], total: 2 } }),
+      decisions,
+      "/app/cost?section=limits",
+    );
+    const limits = within(await screen.findByRole("region", { name: "Limits" }));
+    expect(limits.getAllByRole("listitem")).toHaveLength(2);
+    expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
+    error.mockRestore();
+  });
+
   it("shows a run stopped by a limit as the inbox words it, and decides nothing itself", async () => {
     open(fixture);
     await screen.findByText("Export invoices as a file", { selector: "p" });
