@@ -8,6 +8,7 @@ import {
 import { AppLayout } from "@/components/AppLayout";
 import { Cost } from "./Cost";
 import { FactoryNow } from "./FactoryNow";
+import { Intake } from "./Intake";
 import { NeedsYou } from "./NeedsYou";
 import { OneRun } from "./OneRun";
 import { Production } from "./Production";
@@ -26,6 +27,7 @@ export function buildRouter(history?: RouterHistory, basepath = "/app") {
     createRoute({ getParentRoute: () => root, path, component });
   const routes = [
     page("/", NeedsYou),
+    page("/intake", Intake),
     page("/now", FactoryNow),
     page("/work", Work),
     page("/run", OneRun),

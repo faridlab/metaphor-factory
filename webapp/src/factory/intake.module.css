@@ -1,0 +1,322 @@
+.quiet,
+.small,
+.time,
+.source {
+  margin: 0;
+  color: var(--bb-muted);
+}
+
+.small,
+.time,
+.source,
+.over,
+.state,
+.doubt {
+  font-size: 12px;
+}
+
+.name,
+.title {
+  margin: 0;
+  color: var(--bb-ink);
+}
+
+.name {
+  font-weight: 600;
+}
+
+.state,
+.doubt {
+  margin: 2px 0 0;
+  color: var(--bb-warn);
+}
+
+.reason {
+  margin: 2px 0 0;
+  color: var(--bb-good);
+}
+
+.over {
+  margin: 14px 0 4px;
+  font-weight: 400;
+  color: var(--bb-muted);
+}
+
+.big {
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.rows,
+.looks,
+.plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plain > * + * {
+  margin-top: 4px;
+}
+
+.rows > li {
+  padding: 9px 0;
+  overflow-wrap: anywhere;
+}
+
+.rows > li + li {
+  border-top: 1px solid var(--bb-rule);
+}
+
+.looks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 12px;
+}
+
+.look {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bb-surface-sunken);
+  overflow-wrap: anywhere;
+}
+
+.look p,
+.panel p {
+  margin: 2px 0 0;
+}
+
+.foot {
+  margin-top: auto;
+}
+
+.decide {
+  align-self: flex-start;
+  margin-top: 8px;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  align-items: stretch;
+  gap: 16px;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* The last card of a column takes the rest of it, so the two columns end level. */
+.column > section:last-of-type {
+  flex: 1 0 auto;
+}
+
+.arrival {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.arrival p {
+  margin: 0;
+}
+
+.time {
+  flex: none;
+  min-width: 40px;
+}
+
+.grow {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.arrival .outcome {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--bb-muted);
+}
+
+.arrival .outcome[data-code="waiting"] {
+  color: var(--bb-warn);
+}
+
+.arrival .outcome[data-code="run"] {
+  color: var(--bb-good);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  margin: 12px 0 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bb-surface-sunken);
+  overflow-wrap: anywhere;
+}
+
+.panel .over {
+  margin-top: 0;
+}
+
+p.panel {
+  margin-top: 0;
+  color: var(--bb-ink);
+}
+
+.quoted {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--bb-muted);
+  border-radius: 0 10px 10px 0;
+  background: var(--bb-surface-sunken);
+  overflow-wrap: anywhere;
+}
+
+.quoted:first-child {
+  margin-top: 0;
+}
+
+.quoted figcaption {
+  font-size: 12px;
+  color: var(--bb-muted);
+}
+
+.quoted blockquote {
+  margin: 0;
+  color: var(--bb-text);
+}
+
+.quoted p {
+  margin: 2px 0 0;
+}
+
+.facts {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr) auto;
+  gap: 0 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--bb-rule);
+}
+
+.facts dt {
+  font-size: 12px;
+  color: var(--bb-muted);
+}
+
+.facts dd {
+  margin: 0;
+  color: var(--bb-ink);
+}
+
+.facts dd > span {
+  display: block;
+}
+
+.facts .source {
+  max-width: 80px;
+  text-align: right;
+  color: var(--bb-muted);
+}
+
+.pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin: 8px 0;
+}
+
+.square {
+  width: 11px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--bb-muted);
+}
+
+.square[data-unread] {
+  border: 2px solid var(--bb-warn);
+  background: none;
+}
+
+.query {
+  margin: 12px 0 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bb-surface-sunken);
+  font-family: var(--bb-mono);
+  font-size: 12px;
+  color: var(--bb-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.scroll {
+  margin: 8px 0;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--bb-rule);
+  text-align: left;
+}
+
+.table th {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--bb-muted);
+}
+
+.table th + th,
+.table td + td {
+  text-align: right;
+}
+
+.bars {
+  margin: 0;
+}
+
+.bars > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  padding: 4px 0;
+}
+
+.bars dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.bars progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 8px;
+  accent-color: var(--bb-muted);
+}
+
+.rows > li.pair {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
