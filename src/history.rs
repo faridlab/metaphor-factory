@@ -175,6 +175,14 @@ pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
 }
 
 impl Entry {
+    #[cfg(unix)]
+    pub(crate) fn change_set(name: &str) -> Self {
+        let mut entry = Self::factory("change-set-approval", "factory");
+        entry.actor = "operator";
+        entry.target = format!("change-set:{}", identifier(name));
+        entry.decision("approved")
+    }
+
     fn factory(action: &'static str, target: &'static str) -> Self {
         Self {
             actor: "factory",
@@ -224,6 +232,22 @@ impl Entry {
     pub(crate) fn details(mut self, data: Value) -> Self {
         self.data = Some(data);
         self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn service(
+        action: &'static str,
+        name: &str,
+        revision: &str,
+        reason: &'static str,
+    ) -> Self {
+        let mut event = Self::factory(action, "factory");
+        if matches!(action, "recovery-rule" | "recovery-approval") {
+            event.actor = "operator";
+        }
+        event.target = format!("deployment:{}", identifier(name));
+        event.reason = reason;
+        event.revision(revision)
     }
 
     fn document(&self, db: &Connection) -> Result<Option<(Option<String>, String)>> {

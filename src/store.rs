@@ -58,7 +58,9 @@ pub(crate) const WATCH_VERSION: u32 = 49;
 pub(crate) const STEPS_VERSION: u32 = 50;
 pub(crate) const WAIT_VERSION: u32 = 51;
 pub(crate) const SETTLE_VERSION: u32 = 52;
-pub(crate) const SCHEMA_VERSION: u32 = SETTLE_VERSION;
+pub(crate) const RECOVERY_VERSION: u32 = 53;
+pub(crate) const CHANGE_SET_VERSION: u32 = 54;
+pub(crate) const SCHEMA_VERSION: u32 = CHANGE_SET_VERSION;
 pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
@@ -449,7 +451,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 40] = [
+const ADDED_TABLES: [(u32, &str); 42] = [
     (6, QUEUE_SCHEMA),
     (REVIEW_FINDINGS_VERSION, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -499,6 +501,8 @@ const ADDED_TABLES: [(u32, &str); 40] = [
     (STEPS_VERSION, include_str!("store/steps.sql")),
     (WAIT_VERSION, include_str!("limits/wait.sql")),
     (SETTLE_VERSION, include_str!("outcomes.sql")),
+    (RECOVERY_VERSION, include_str!("recovery/schema.sql")),
+    (CHANGE_SET_VERSION, include_str!("change_set/schema.sql")),
 ];
 
 #[derive(Debug, Error)]

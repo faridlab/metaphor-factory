@@ -7,14 +7,14 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Write};
 
-#[derive(Serialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 pub struct Details {
-    method: String,
-    key: Option<String>,
+    pub(crate) method: String,
+    pub(crate) key: Option<String>,
     enrolment: Option<String>,
 }
 
@@ -28,8 +28,9 @@ pub struct Audit {
     error: Option<String>,
 }
 
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Proof {
-    details: Details,
+    pub(crate) details: Details,
     statement: String,
     signature: Option<Vec<u8>>,
 }
@@ -165,9 +166,22 @@ impl Proof {
         approval: &Approval,
         settings: &Settings,
     ) -> Result<Self> {
-        let (method, key, enrolment) = match settings.presence {
+        Self::prepare_statement(Some(settings), |details| {
+            let now = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+            Ok(serde_json::to_string(
+                &Subject::from_approval(approval).statement(db, details, now)?,
+            )?)
+        })
+    }
+
+    pub(crate) fn prepare_statement(
+        settings: Option<&Settings>,
+        bytes: impl FnOnce(&Details) -> Result<String>,
+    ) -> Result<Self> {
+        let (method, key, enrolment) = match settings.map_or(Method::Terminal, |s| s.presence) {
             Method::Terminal => ("terminal", None, None),
             Method::TouchId => {
+                let settings = settings.context("missing Touch ID settings")?;
                 let (id, _) = settings
                     .keys()?
                     .pop()
@@ -184,9 +198,7 @@ impl Proof {
             key,
             enrolment,
         };
-        let now = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
-        let statement =
-            serde_json::to_string(&Subject::from_approval(approval).statement(db, &details, now)?)?;
+        let statement = bytes(&details)?;
         Ok(Self {
             details,
             statement,
@@ -196,32 +208,84 @@ impl Proof {
 
     pub(crate) fn confirm(&mut self, approval: &Approval, signer: &dyn Signer) -> Result<()> {
         let revision = approval.tested.as_str();
-        match &self.details.key {
-            None => {
-                let mut out = io::stderr().lock();
-                writeln!(out, "Type the tested revision to confirm: {revision}")?;
-                confirm_text(revision, &mut out)?;
-            }
-            Some(expected) => {
-                let reason = format!(
-                    "Approve Factory run {} at {}",
-                    approval.run.get(),
-                    &revision[..12]
-                );
-                let response = signer.sign(self.statement.as_bytes(), &reason)?;
-                ensure!(response.format == 1, "invalid helper signature format");
-                let public = public_key(&response.public_key)?;
-                ensure!(
-                    expected == &digest(&public),
-                    "helper key is not the active enrolled key. Check approval status"
-                );
-                let raw =
-                    decode::<64>(&response.signature).context("invalid signature from helper")?;
-                verify(&public, self.statement.as_bytes(), &raw)?;
-                self.signature = Some(raw.to_vec());
-            }
+        let reason = format!(
+            "Approve Factory run {} at {}",
+            approval.run.get(),
+            &revision[..12]
+        );
+        self.confirm_statement(signer, &reason, "the tested revision", revision)
+    }
+
+    pub(crate) fn confirm_statement(
+        &mut self,
+        signer: &dyn Signer,
+        reason: &str,
+        label: &str,
+        answer: &str,
+    ) -> Result<()> {
+        if self.details.key.is_some() {
+            return self.sign(reason, signer);
         }
+        let mut out = io::stderr().lock();
+        writeln!(out, "Type {label} to confirm: {answer}")?;
+        confirm_text(answer, &mut out)
+    }
+
+    pub(crate) fn sign(&mut self, reason: &str, signer: &dyn Signer) -> Result<()> {
+        let expected = self.details.key.as_ref().context("missing signing key")?;
+        let response = signer.sign(self.statement.as_bytes(), reason)?;
+        ensure!(response.format == 1, "invalid helper signature format");
+        let public = public_key(&response.public_key)?;
+        ensure!(
+            expected == &digest(&public),
+            "helper key is not the active enrolled key. Check approval status"
+        );
+        let raw = decode::<64>(&response.signature).context("invalid signature from helper")?;
+        verify(&public, self.statement.as_bytes(), &raw)?;
+        self.signature = Some(raw.to_vec());
         Ok(())
+    }
+
+    pub(crate) fn for_set(
+        settings: Option<&Settings>,
+        time: i64,
+        build: impl FnOnce(&str, Option<&str>, i64) -> Result<String>,
+    ) -> Result<Self> {
+        Self::prepare_statement(settings, |details| {
+            build(&details.method, details.key.as_deref(), time)
+        })
+    }
+
+    pub(crate) fn confirm_set(
+        &mut self,
+        settings: Option<&Settings>,
+        name: &str,
+        hash: &str,
+    ) -> Result<()> {
+        if self.details.key.is_some() {
+            let helper = super::Helper::new(settings.context("missing approval settings")?)?;
+            self.sign(
+                &format!("Approve Factory change set {name} at {}", &hash[..12]),
+                &helper,
+            )
+        } else {
+            let mut out = io::stderr().lock();
+            writeln!(out, "Type the change set digest to confirm: {hash}")?;
+            confirm_text(hash, &mut out)
+        }
+    }
+
+    pub(crate) fn check_set(
+        &self,
+        settings: Option<&Settings>,
+        build: impl FnOnce(&str, Option<&str>, i64) -> Result<String>,
+    ) -> Result<()> {
+        let stored: Value = serde_json::from_str(&self.statement)?;
+        let time = stored["signed_at"]
+            .as_i64()
+            .context("missing approval time")?;
+        let expected = build(&self.details.method, self.details.key.as_deref(), time)?;
+        self.verify_statement(&expected, settings)
     }
 
     pub(crate) fn save(
@@ -267,9 +331,7 @@ impl Proof {
 
     fn check(&self, db: &Connection, subject: Subject, settings: Option<&Settings>) -> Result<()> {
         let details = &self.details;
-        if details.method == "terminal" && settings.is_some_and(|s| s.presence == Method::TouchId) {
-            anyhow::bail!("terminal approval is insufficient. Approve again with Touch ID");
-        }
+        self.check_method(settings)?;
         let stored: Value = serde_json::from_str(&self.statement)
             .context("invalid approval statement. Approve again")?;
         let time = stored["signed_at"]
@@ -313,8 +375,27 @@ impl Proof {
             !changed,
             "review revision or policy changed. Review and approve again"
         );
+        self.verify_statement(&serde_json::to_string(&expected)?, settings)
+    }
+
+    fn check_method(&self, settings: Option<&Settings>) -> Result<()> {
         ensure!(
-            serde_json::to_string(&expected)? == self.statement,
+            self.details.method != "terminal"
+                || settings.is_none_or(|s| s.presence != Method::TouchId),
+            "terminal approval is insufficient. Approve again with Touch ID"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn verify_statement(
+        &self,
+        expected: &str,
+        settings: Option<&Settings>,
+    ) -> Result<()> {
+        self.check_method(settings)?;
+        let details = &self.details;
+        ensure!(
+            expected == self.statement,
             "approval bytes changed. Approve again"
         );
         match details.method.as_str() {
