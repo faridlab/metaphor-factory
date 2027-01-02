@@ -40,7 +40,7 @@ impl Entry {
             adapter,
             executable: None,
             model: None,
-            roles: adapter.roles().to_vec(),
+            roles: vec![adapter.roles()[0]],
             limits: Limits::new(),
             cli: None,
             receipt: None,
@@ -87,8 +87,12 @@ impl Entry {
     #[must_use]
     pub fn install_for_run(&self, worker: Option<&crate::isolation::Worker>) -> Registered<'_> {
         let inner = match self.adapter {
-            Provider::Codex => Installed::Codex(Codex::new(self.executable.clone())),
-            Provider::Claude => Installed::Claude(Claude::new(self.executable.clone())),
+            Provider::Codex => {
+                Installed::Codex(Codex::new(self.executable.clone(), self.assigned_role()))
+            }
+            Provider::Claude => {
+                Installed::Claude(Claude::new(self.executable.clone(), self.assigned_role()))
+            }
             Provider::Generic => {
                 let Some(cli) = &self.cli else {
                     unreachable!("registry requires a CLI definition");
@@ -193,8 +197,17 @@ impl Registry {
 }
 
 impl Entry {
+    // Only an exact single-role listing opts a built-in into its second profile.
+    pub(crate) fn assigned_role(&self) -> Role {
+        match self.roles.as_slice() {
+            [only] => *only,
+            _ => self.adapter.roles()[0],
+        }
+    }
+
     fn allows(&self, role: Role) -> bool {
-        self.roles.contains(&role) && self.adapter.roles().contains(&role)
+        self.roles.contains(&role)
+            && (self.adapter == Provider::Generic || self.assigned_role() == role)
     }
 }
 

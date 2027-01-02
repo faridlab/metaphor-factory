@@ -417,7 +417,14 @@ fn shared_adapter_requires_opt_in_and_distinct_resolved_models() -> Result<()> {
         Err(WorkflowError::ReviewIndependence)
     ));
     policy.allow_same_adapter = true;
-    // The policy exception cannot grant a review permission profile.
+    let [writer, reader] = registry.resolve(Some(&mut policy))?;
+    assert!(writer.install().supports_role(Role::Implement));
+    assert!(reader.install().supports_role(Role::Review));
+    // The policy exception cannot grant a review permission profile to a dual listing.
+    let registry: Registry = serde_json::from_value(json!([
+        {"id":"first","adapter":"codex","model":"a","roles":["implement"]},
+        {"id":"second","adapter":"codex","model":"b","roles":["implement","review"]}
+    ]))?;
     assert!(matches!(
         registry.resolve(Some(&mut policy)),
         Err(WorkflowError::ProviderRole(_, Role::Review))
@@ -429,5 +436,40 @@ fn shared_adapter_requires_opt_in_and_distinct_resolved_models() -> Result<()> {
     ));
     policy.current.review.provider = "first".into();
     assert!(!policy.valid());
+    Ok(())
+}
+
+#[test]
+fn compatibility_keys_preserve_original_roles_only() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::MetadataExt;
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let info = executable.metadata()?;
+    let invocation = Invocation {
+        command: Command::new(&executable),
+        stdin: Vec::new(),
+    };
+    for (kind, original, other) in [
+        (Provider::Claude, Role::Review, Role::Implement),
+        (Provider::Codex, Role::Implement, Role::Review),
+    ] {
+        let model = selection(kind, "model");
+        let adapter = Fixture {
+            provider: kind,
+            version: "1",
+            reported: None,
+            calls: std::cell::Cell::default(),
+        };
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(&model)?);
+        digest.update(executable.as_os_str().as_encoded_bytes());
+        digest.update(info.dev().to_le_bytes());
+        digest.update(info.ino().to_le_bytes());
+        digest.update(info.ctime().to_le_bytes());
+        digest.update(info.ctime_nsec().to_le_bytes());
+        let old: [u8; 32] = digest.finalize().into();
+        assert_eq!(model.cache_key(&adapter, &invocation, original), Some(old));
+        assert_ne!(model.cache_key(&adapter, &invocation, other).unwrap(), old);
+    }
     Ok(())
 }

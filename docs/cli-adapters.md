@@ -1,5 +1,7 @@
 # Register a CLI
 
+For the built-in adapters, see [provider roles and the required live probes](provider-roles.md) before enabling Claude Code implementation or Codex review.
+
 Copy the [OpenCode entry](opencode.json) into the `providers` array in the operator's `factory.json`. Keep the configuration and the real executable outside Git, as regular files without links. Replace the example executable with its absolute path. Keep the reviewer entry and any other providers you need. An explicit array replaces the built-in list.
 
 The example targets OpenCode **1.17.9**. Its version and help confirm `run --pure --format json --model provider/model`. **The event mapping and stdin behavior have not been verified with a live model.** The example assumes a `step_start` session, a `text` part and a `step_finish` with reason `stop`. Tool steps may precede the final answer. Check the mapping with the opt-in test below before using real work.

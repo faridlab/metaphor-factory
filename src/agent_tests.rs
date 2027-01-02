@@ -147,3 +147,23 @@ fn legacy_context_is_identical_and_text_imports_are_bound_once() -> anyhow::Resu
     );
     Ok(())
 }
+
+#[test]
+fn provider_permissions_follow_the_installed_role() -> anyhow::Result<()> {
+    use Permission::{Disabled, FilteredRead, WorkspaceWrite};
+    let registry: crate::registry::Registry = serde_json::from_value(json!([
+        {"id":"writer","adapter":"claude","roles":["implement"]},
+        {"id":"reader","adapter":"codex","roles":["review"]},
+        {"id":"codex","adapter":"codex","roles":["review","implement"]},
+        {"id":"claude","adapter":"claude","roles":["implement","review"]}
+    ]))?;
+    for (entry, expected) in
+        registry
+            .entries()
+            .iter()
+            .zip([WorkspaceWrite, Disabled, WorkspaceWrite, FilteredRead])
+    {
+        assert_eq!(super::provider_permission(entry)?, expected);
+    }
+    Ok(())
+}

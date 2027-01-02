@@ -221,8 +221,17 @@ fn show_overlap(
 
 fn agents(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
     use metaphor_factory::model_policy::Provider;
+    use metaphor_factory::provider::Role;
     for entry in config.providers.entries() {
+        let adapter = entry.install();
         let (label, limit) = match entry.adapter {
+            Provider::Codex if adapter.supports_role(Role::Review) => {
+                ("Codex  review in a read-only sandbox", "")
+            }
+            Provider::Claude if adapter.supports_role(Role::Implement) => (
+                "Claude Code  implementation with file edits in the worktree, no commands",
+                "",
+            ),
             Provider::Codex => ("Codex", "implementation with worktree writes"),
             Provider::Claude => ("Claude Code", "review with tools disabled"),
             Provider::Generic => ("Generic CLI", "operator-defined roles"),
@@ -232,7 +241,7 @@ fn agents(config: &Config, out: &mut impl Write) -> anyhow::Result<()> {
         } else {
             writeln!(out, "{label}  {limit}")?;
         }
-        match entry.install().probe() {
+        match adapter.probe() {
             Ok(capabilities) => super::write_json(&mut *out, &capabilities)?,
             Err(_) => writeln!(out, "Capability probe unavailable")?,
         }

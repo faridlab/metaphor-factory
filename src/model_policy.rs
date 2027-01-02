@@ -20,12 +20,12 @@ pub enum Provider {
 }
 
 impl Provider {
-    // Only these roles have a complete permission profile and output contract.
+    // The original built-in role comes first. Registry defaults and compatibility
+    // keys rely on that order. Generic entries use their configured role list.
     pub(crate) const fn roles(self) -> &'static [Role] {
         match self {
-            Self::Codex => &[Role::Implement],
-            Self::Claude => &[Role::Review],
-            Self::Generic => &[Role::Implement, Role::Review],
+            Self::Codex | Self::Generic => &[Role::Implement, Role::Review],
+            Self::Claude => &[Role::Review, Role::Implement],
         }
     }
 
@@ -194,7 +194,7 @@ impl ProviderPolicy {
             let invocation = adapter
                 .prepare_probed(&request, Some(selection), true)
                 .map_err(|error| ProviderCompatibility(error.into()))?;
-            let key = store.and_then(|_| selection.cache_key(adapter, &invocation));
+            let key = store.and_then(|_| selection.cache_key(adapter, &invocation, role));
             if let (Some(db), Some(profile)) = (store, &key)
                 && cached(db, profile)?
             {
@@ -304,7 +304,12 @@ fn check_unmetered(
 
 #[cfg(unix)]
 impl ModelSelection {
-    fn cache_key(&self, adapter: &dyn Adapter, invocation: &Invocation) -> Option<[u8; 32]> {
+    fn cache_key(
+        &self,
+        adapter: &dyn Adapter,
+        invocation: &Invocation,
+        role: Role,
+    ) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::MetadataExt;
         use std::path::Path;
@@ -337,6 +342,10 @@ impl ModelSelection {
         digest.update(serde_json::to_vec(self).ok()?);
         if kind.as_str() != self.provider {
             digest.update(kind.as_str());
+        }
+        // The first role is the original profile. Preserve its existing cache keys.
+        if role != kind.roles()[0] {
+            digest.update(role.as_str());
         }
         digest.update(executable.as_os_str().as_encoded_bytes());
         digest.update(info.dev().to_le_bytes());

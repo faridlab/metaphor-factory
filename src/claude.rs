@@ -1,4 +1,6 @@
-//! Claude Code review adapter. Only a context reviewer can use file tools.
+//! Claude Code review and opt-in file editing profiles.
+
+mod implement;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -72,6 +74,7 @@ const REVIEW_SCHEMA: &str = r#"{
 enum OutputMode {
     #[default]
     Review,
+    Implement,
     Plan,
     Report,
 }
@@ -143,13 +146,16 @@ impl Reads {
 }
 
 fn supports_context(help: &str) -> bool {
+    supports_restrictions(help) && help.split_whitespace().any(|word| word == "--json-schema")
+}
+
+fn supports_restrictions(help: &str) -> bool {
     let words = help.split_whitespace().collect::<Vec<_>>();
     [
         "--restricted",
         "--safe-mode",
         "--strict-mcp-config",
         "--no-session-persistence",
-        "--json-schema",
         "--tools",
         "--permission-mode",
         "--disable-slash-commands",
@@ -168,9 +174,21 @@ fn supports_context(help: &str) -> bool {
 }
 
 impl Claude {
+    fn role(&self) -> Role {
+        if self.mode == OutputMode::Implement {
+            Role::Implement
+        } else {
+            Role::Review
+        }
+    }
+
     #[cfg(unix)]
-    pub(crate) fn new(executable: Option<String>) -> Self {
+    pub(crate) fn new(executable: Option<String>, role: Role) -> Self {
         Self {
+            mode: match role {
+                Role::Implement => OutputMode::Implement,
+                Role::Review => OutputMode::Review,
+            },
             executable,
             ..Self::default()
         }
@@ -178,8 +196,14 @@ impl Claude {
 }
 
 impl Adapter for Claude {
-    fn permission_profile(&self, _preflight: bool) -> &'static str {
-        if self.reads.is_some() {
+    fn supports_role(&self, role: Role) -> bool {
+        role == self.role()
+    }
+
+    fn permission_profile(&self, preflight: bool) -> &'static str {
+        if self.mode == OutputMode::Implement && !preflight {
+            "worktree-edit"
+        } else if self.reads.is_some() {
             "filtered-read-only"
         } else {
             "tools-disabled"
@@ -187,6 +211,9 @@ impl Adapter for Claude {
     }
 
     fn review_decoder(&self) -> Option<Box<dyn Adapter + Send>> {
+        if self.mode == OutputMode::Implement {
+            return None;
+        }
         Some(Box::new(Self {
             reads: self.reads.as_ref().map(|_| Reads::default()),
             require_criteria: self.require_criteria,
@@ -196,6 +223,9 @@ impl Adapter for Claude {
     }
 
     fn context_reviewer(&self) -> Result<Self, ProviderError> {
+        if self.mode == OutputMode::Implement {
+            return Err(ProviderError::ReviewContext);
+        }
         Ok(Self {
             executable: self.executable.clone(),
             execution: self.execution.clone(),
@@ -215,6 +245,9 @@ impl Adapter for Claude {
     }
 
     fn require_plan(&mut self, enabled: bool) {
+        if self.mode == OutputMode::Implement {
+            return;
+        }
         self.mode = if enabled {
             OutputMode::Plan
         } else {
@@ -223,6 +256,9 @@ impl Adapter for Claude {
     }
 
     fn require_report(&mut self, enabled: bool) {
+        if self.mode == OutputMode::Implement {
+            return;
+        }
         self.mode = if enabled {
             OutputMode::Report
         } else {
@@ -270,17 +306,21 @@ impl Adapter for Claude {
         if self.reads.is_some() && !supports_context(&help) {
             return Err(ProviderError::ReviewContext);
         }
-        let available = [
-            "--restricted",
-            "--safe-mode",
-            "--strict-mcp-config",
-            "--no-session-persistence",
-            "--json-schema",
-            "--tools",
-            "stream-json",
-        ]
-        .iter()
-        .all(|flag| help.contains(flag));
+        let available = if self.mode == OutputMode::Implement {
+            implement::supported(&help)
+        } else {
+            [
+                "--restricted",
+                "--safe-mode",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--json-schema",
+                "--tools",
+                "stream-json",
+            ]
+            .iter()
+            .all(|flag| help.contains(flag))
+        };
         let status = probe(&["auth", "status", "--json"])?;
         let authentication = match (
             status.status.code(),
@@ -291,7 +331,7 @@ impl Adapter for Claude {
             _ => AuthStatus::Unknown,
         };
         let roles = if available {
-            Provider::Claude.roles().to_vec()
+            vec![self.role()]
         } else {
             Vec::new()
         };
@@ -300,7 +340,9 @@ impl Adapter for Claude {
             roles,
             authentication,
             features: Features {
-                structured_output: if help.contains("--json-schema") {
+                structured_output: if self.mode != OutputMode::Implement
+                    && help.contains("--json-schema")
+                {
                     Support::Supported
                 } else {
                     Support::Unsupported
@@ -314,7 +356,7 @@ impl Adapter for Claude {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Invocation, ProviderError> {
         self.probe()?.require(request.role)?;
-        self.invocation(request, None)
+        self.prepare_probed(request, None, false)
     }
 
     fn provider(&self) -> Option<Provider> {
@@ -325,25 +367,42 @@ impl Adapter for Claude {
         &self,
         request: &Request<'_>,
         selection: &ModelSelection,
-        _preflight: bool,
+        preflight: bool,
     ) -> Result<Invocation, ProviderError> {
         let capabilities = self.probe()?;
         capabilities.require(request.role)?;
         selection.check_version(&capabilities.version)?;
-        self.invocation(request, Some(selection))
+        self.prepare_probed(request, Some(selection), preflight)
     }
 
     fn prepare_probed(
         &self,
         request: &Request<'_>,
         selection: Option<&ModelSelection>,
-        _preflight: bool,
+        preflight: bool,
     ) -> Result<Invocation, ProviderError> {
+        if !self.supports_role(request.role) {
+            return Err(ProviderError::UnsupportedRole(request.role));
+        }
+        if self.mode == OutputMode::Implement {
+            let mut command = command(self.executable.as_deref());
+            command.args(["--print", "--output-format", "stream-json", "--verbose"]);
+            implement::configure(&mut command, preflight);
+            let access = if preflight {
+                Role::Review
+            } else {
+                Role::Implement
+            };
+            return self.finish_command(command, request, selection, access);
+        }
         self.invocation(request, selection)
     }
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
+        if self.mode == OutputMode::Implement {
+            implement::check(&event)?;
+        }
         if self.mode == OutputMode::Report && used_tool(&event) {
             return Err(ProviderError::ReviewOperation);
         }
@@ -366,7 +425,8 @@ impl Adapter for Claude {
         {
             "system" if subtype == Some("init") => {
                 // StructuredOutput returns the schema result and has no file access.
-                if (self.reads.is_some() || self.mode != OutputMode::Review)
+                if (self.reads.is_some()
+                    || matches!(self.mode, OutputMode::Plan | OutputMode::Report))
                     && (event["tools"].as_array().is_some_and(|tools| {
                         tools.iter().any(|name| {
                             name != "StructuredOutput"
@@ -379,18 +439,7 @@ impl Adapter for Claude {
                 {
                     return Err(ProviderError::ReviewContext);
                 }
-                let session = event
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .ok_or(ProviderError::InvalidField("session_id"))?
-                    .to_owned();
-                match event.get("model").and_then(Value::as_str) {
-                    Some(model) => Event::StartedWithModel {
-                        session,
-                        model: model.to_owned(),
-                    },
-                    None => Event::Started { session },
-                }
+                started(&event)?
             }
             "system" if subtype == Some("thinking_tokens") => Activity::Thinking.event(None),
             "assistant" if event["error"] == "rate_limit" => Event::RateLimited {
@@ -446,7 +495,7 @@ impl Adapter for Claude {
 impl Claude {
     fn result(&self, line: &str, event: &Value) -> Result<String, ProviderError> {
         match self.mode {
-            OutputMode::Report => event["result"]
+            OutputMode::Implement | OutputMode::Report => event["result"]
                 .as_str()
                 .map(str::to_owned)
                 .ok_or(ProviderError::InvalidField("result")),
@@ -481,26 +530,35 @@ impl Claude {
                 },
             ]);
         }
-        command
-            .args([
-                "--restricted",
-                "--safe-mode",
-                "--no-session-persistence",
-                "--strict-mcp-config",
-                "--tools",
-                if self.reads.is_some() {
-                    "Read,Grep,Glob"
-                } else {
-                    ""
-                },
-                "--permission-mode",
-                "dontAsk",
-                "--no-chrome",
-            ])
-            .current_dir(request.checkout);
+        command.args([
+            "--restricted",
+            "--safe-mode",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--tools",
+            if self.reads.is_some() {
+                "Read,Grep,Glob"
+            } else {
+                ""
+            },
+            "--permission-mode",
+            "dontAsk",
+            "--no-chrome",
+        ]);
         if self.reads.is_some() {
             command.arg("--disable-slash-commands");
         }
+        self.finish_command(command, request, selection, Role::Review)
+    }
+
+    fn finish_command(
+        &self,
+        mut command: Command,
+        request: &Request<'_>,
+        selection: Option<&ModelSelection>,
+        access: Role,
+    ) -> Result<Invocation, ProviderError> {
+        command.current_dir(request.checkout);
         if let Some(selection) = selection {
             command.args(["--model", &selection.model]);
             if let Some(effort) = &selection.effort {
@@ -508,7 +566,7 @@ impl Claude {
             }
         }
         Ok(Invocation {
-            command: self.execution.command(command, Role::Review)?,
+            command: self.execution.command(command, access)?,
             stdin: request.prompt.as_bytes().to_vec(),
         })
     }
@@ -602,6 +660,21 @@ fn usage(event: &Value) -> Usage {
             .as_f64()
             .filter(|cost| cost.is_finite() && *cost >= 0.0),
     }
+}
+
+fn started(event: &Value) -> Result<Event, ProviderError> {
+    let session = event
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or(ProviderError::InvalidField("session_id"))?
+        .to_owned();
+    Ok(match event.get("model").and_then(Value::as_str) {
+        Some(model) => Event::StartedWithModel {
+            session,
+            model: model.to_owned(),
+        },
+        None => Event::Started { session },
+    })
 }
 
 fn used_tool(event: &Value) -> bool {
