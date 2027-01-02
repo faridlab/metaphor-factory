@@ -167,6 +167,13 @@ pub(crate) struct Entry {
     removal: Option<String>,
 }
 
+#[cfg(unix)]
+pub(crate) fn automatic_release(db: &Connection, id: RunId) -> Result<()> {
+    let mut entry = Entry::run("limit-release", id);
+    entry.actor = "factory";
+    append(db, &entry)
+}
+
 impl Entry {
     fn factory(action: &'static str, target: &'static str) -> Self {
         Self {
@@ -453,7 +460,7 @@ fn preserve<T, E: From<F>, F: std::fmt::Display>(
         if result.is_ok() {
             return Err(error.into());
         }
-        eprintln!("warning: could not record action result: {error}");
+        crate::commands::diagnostic(format!("warning: could not record action result: {error}"));
     }
     result
 }

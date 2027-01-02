@@ -23,6 +23,7 @@ struct Activity {
     path: Option<String>,
     usage: Option<Usage>,
     at_least: u32,
+    reset: Option<crate::limits::wait::Reset>,
 }
 
 pub(crate) struct Finished {
@@ -62,6 +63,7 @@ impl Job {
                             path: event.path.filter(|p| p.len() <= 4096).map(str::to_owned),
                             usage: event.usage.cloned(),
                             at_least: event.at_least,
+                            reset: event.reset,
                         });
                     }
                     if forbidden {
@@ -184,20 +186,14 @@ impl Store {
                     path: event.path.as_deref(),
                     usage: event.usage.as_ref(),
                     at_least: event.at_least,
+                    reset: event.reset,
                 },
             );
             if recorded.is_err() {
                 break;
             }
         }
-        self.finish_attempt(
-            id,
-            attempt,
-            adapter,
-            started,
-            progress.rate_limited,
-            &outcome,
-        )?;
+        self.finish_attempt(id, attempt, adapter, started, &progress, &outcome)?;
         let completion = outcome?;
         recorded?;
         Ok((

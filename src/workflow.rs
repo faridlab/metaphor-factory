@@ -81,6 +81,7 @@ mod routing;
 mod routing_tests;
 mod scope;
 mod solutions;
+mod steps;
 pub use resume::resume;
 mod review_copy;
 mod review_passes;
@@ -1178,9 +1179,10 @@ fn execute_with_dispatch(
     let revision_input = input.with_task(revision_task.as_deref());
     crate::git::check_lfs(input.source, input.expected_base.as_str())
         .map_err(WorktreeError::from)?;
+    let providers = [implementation.provider(), reviewer.provider()];
     let claim = match claim {
         Some(claim) => claim,
-        None => claim_for_dispatch(store, tracker, input.run, item.task.issue(), dispatch)?,
+        None => claim_for_dispatch(store, tracker, &item, dispatch, providers)?,
     };
     let start = StageStart {
         writer,
@@ -1261,10 +1263,8 @@ fn finish_dispatch(
         store.stop_workflow(input, RunStatus::Interrupted, &error)?;
         return Err(error);
     }
-    if let Err(WorkflowError::Store(error @ StoreError::Paused { .. })) = &run {
-        store
-            .record_limit_hold(input.run, &error.to_string())
-            .map_err(StoreError::from)?;
+    if let Err(WorkflowError::Store(error @ StoreError::Paused { provider, .. })) = &run {
+        store.hold_for_provider(input.run, provider, &error.to_string())?;
     }
     let task = store.run(input.run)?.task;
     let (status, result, reason) =
@@ -1415,7 +1415,7 @@ fn publish_result(
                 Ok(None) => return Err(WorkflowError::ProviderSwitched),
                 Err(cause) => return Ok((RunStatus::Failed, Err(cause.into()), None)),
             };
-            next_step = crate::stop_reason::failure_action(failure.code, task, input.run);
+            next_step = store.failure_action(failure.code, task, input.run)?;
             Disposition::Failed {
                 code: failure.code,
                 reason: &failure.sentence,
@@ -1545,18 +1545,21 @@ fn error_status(error: &WorkflowError) -> RunStatus {
 fn claim_for_dispatch(
     store: &Store,
     tracker: &Tracker<'_>,
-    run: RunId,
-    issue: std::num::NonZeroU32,
+    item: &crate::run::Run,
     dispatch: Dispatch,
+    providers: [Option<crate::model_policy::Provider>; 2],
 ) -> Result<crate::dit::Claim, WorkflowError> {
     safety::check()?;
+    let run = item.id;
+    let issue = item.task.issue();
     let binding = match dispatch {
         Dispatch::Resume(_) | Dispatch::Substitute => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
+            store.check_providers_available(providers)?;
             store.issue_binding(run)?
         }
-        Dispatch::Queue => Some(store.dispatch_queued(run)?),
+        Dispatch::Queue => Some(store.dispatch_queued_for(run, providers)?),
     };
     match tracker.begin_bound(issue, binding.as_deref()) {
         Ok(claim) => Ok(claim),
@@ -1827,25 +1830,27 @@ fn check_completion(
 ) -> Result<(), WorkflowError> {
     safety::check()?;
     let _watch = crate::supervisor::watch_run(store, input.run, cancel)?;
-    store.gate_event(input.run, "gate_started", "Metaphor completion")?;
-    let result = completion::check(
-        tracker,
-        issue,
-        input.workspace_root,
-        tested.0,
-        (input.expected_base, tested.1),
-        (
-            input.environment,
-            &input.policy.document.completion_environment_variables,
-        ),
-        (
-            Duration::from_secs(input.policy.document.timeout_seconds),
-            cancel,
-            input.scanner(),
-        ),
-    );
-    store.gate_event(input.run, "gate_finished", "Metaphor completion")?;
-    let mut record = result?;
+    let mut record = steps::Step::new(store, input.run, input.expected_base, tested.1).check(
+        "Metaphor completion",
+        || {
+            completion::check(
+                tracker,
+                issue,
+                input.workspace_root,
+                tested.0,
+                (input.expected_base, tested.1),
+                (
+                    input.environment,
+                    &input.policy.document.completion_environment_variables,
+                ),
+                (
+                    Duration::from_secs(input.policy.document.timeout_seconds),
+                    cancel,
+                    input.scanner(),
+                ),
+            )
+        },
+    )?;
     let artifact = input
         .state_dir
         .join(format!("artifacts/run-{}/completion.json", input.run.get()));
@@ -2771,10 +2776,10 @@ impl Round<'_> {
                 )
                 .map_err(GateError::from)?;
             }
-            self.store
-                .gate_event(input.run, "gate_started", &gate.event_name(None))?;
+            let step = steps::Step::new(self.store, input.run, self.checkout.base(), revision);
+            step.start(&gate.event_name(None))?;
             let result = self.execute_gate(gate, revision);
-            self.finish_gate(gate, artifact, checkpoint, result)
+            self.finish_gate(step, gate, artifact, checkpoint, result)
         };
         let record = if self.slot.is_some() || !gate.resources().is_empty() {
             input.policy.resource_limits.run(

@@ -73,7 +73,7 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
     }
     if scripts.contains(&"interrupt") || scripts.contains(&"reuse") {
         let gates: u32 = store.connection.query_row(
-            "SELECT count(*) FROM attempt_events WHERE name='gate_finished'",
+            "SELECT count(*) FROM attempt_events WHERE name IN ('gate_finished','baseline_finished')",
             [],
             |row| row.get(0),
         )?;

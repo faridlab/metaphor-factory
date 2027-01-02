@@ -51,6 +51,9 @@ pub(crate) struct Config {
     pub(crate) provider_limits: metaphor_factory::limits::Limits,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) limit_checks: metaphor_factory::limits::wait::Checks,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) health_limits: Vec<crate::health_cli::Limit>,
     #[cfg(unix)]
     #[serde(default)]

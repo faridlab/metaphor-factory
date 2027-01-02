@@ -85,15 +85,22 @@ enum OutputMode {
     Report,
 }
 
+/// Extra fields a review reply must contain.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Required {
+    pub(crate) criteria: bool,
+    pub(crate) resolutions: bool,
+    pub(crate) verdicts: bool,
+}
+
 #[derive(Default)]
 pub struct Claude {
+    pub(crate) deny_tools: bool,
     executable: Option<String>,
     execution: ProviderExecution,
     reads: Option<Reads>,
     mode: OutputMode,
-    require_criteria: bool,
-    require_resolutions: bool,
-    require_verdicts: bool,
+    required: Required,
 }
 
 #[cfg(unix)]
@@ -223,9 +230,7 @@ impl Adapter for Claude {
         }
         Some(Box::new(Self {
             reads: self.reads.as_ref().map(|_| Reads::default()),
-            require_criteria: self.require_criteria,
-            require_resolutions: self.require_resolutions,
-            require_verdicts: self.require_verdicts,
+            required: self.required,
             ..Self::default()
         }))
     }
@@ -235,13 +240,12 @@ impl Adapter for Claude {
             return Err(ProviderError::ReviewContext);
         }
         Ok(Self {
+            deny_tools: self.deny_tools,
             executable: self.executable.clone(),
             execution: self.execution.clone(),
             reads: Some(Reads::default()),
             mode: OutputMode::Review,
-            require_criteria: self.require_criteria,
-            require_resolutions: self.require_resolutions,
-            require_verdicts: self.require_verdicts,
+            required: self.required,
         })
     }
 
@@ -276,15 +280,15 @@ impl Adapter for Claude {
     }
 
     fn require_criteria(&mut self, enabled: bool) {
-        self.require_criteria = enabled;
+        self.required.criteria = enabled;
     }
 
     fn require_resolutions(&mut self, enabled: bool) {
-        self.require_resolutions = enabled;
+        self.required.resolutions = enabled;
     }
 
     fn require_verdicts(&mut self, enabled: bool) {
-        self.require_verdicts = enabled;
+        self.required.verdicts = enabled;
     }
 
     fn probe(&self) -> Result<Capabilities, ProviderError> {
@@ -413,11 +417,11 @@ impl Adapter for Claude {
 
     fn decode(&mut self, line: &str) -> Result<Option<Event>, ProviderError> {
         let event: Value = serde_json::from_str(line)?;
+        if (self.deny_tools || self.mode == OutputMode::Report) && used_tool(&event) {
+            return Err(ProviderError::ReviewOperation);
+        }
         if self.mode == OutputMode::Implement {
             implement::check(&event)?;
-        }
-        if self.mode == OutputMode::Report && used_tool(&event) {
-            return Err(ProviderError::ReviewOperation);
         }
         if let Some(reads) = &mut self.reads {
             reads.observe(&event);
@@ -438,12 +442,14 @@ impl Adapter for Claude {
         {
             "system" if subtype == Some("init") => {
                 // StructuredOutput returns the schema result and has no file access.
-                if (self.reads.is_some()
+                if (self.deny_tools
+                    || self.reads.is_some()
                     || matches!(self.mode, OutputMode::Plan | OutputMode::Report))
                     && (event["tools"].as_array().is_some_and(|tools| {
                         tools.iter().any(|name| {
                             name != "StructuredOutput"
-                                && (self.mode != OutputMode::Review
+                                && (self.deny_tools
+                                    || self.mode != OutputMode::Review
                                     || !matches!(name.as_str(), Some("Read" | "Grep" | "Glob")))
                         })
                     }) || event["mcp_servers"]
@@ -517,13 +523,13 @@ impl Claude {
                 .ok_or(ProviderError::InvalidField("result")),
             OutputMode::Plan => plan_output(line, event),
             // Validation belongs to the round so malformed judgments consume the call.
-            OutputMode::Review if self.require_verdicts => {
+            OutputMode::Review if self.required.verdicts => {
                 let output = event
                     .get("structured_output")
                     .ok_or(ProviderError::InvalidField("structured_output"))?;
                 Ok(output.to_string())
             }
-            OutputMode::Review => review_output(event, self.require_criteria),
+            OutputMode::Review => review_output(event, self.required.criteria),
         }
     }
 
@@ -539,9 +545,9 @@ impl Claude {
             return Err(ProviderError::ReviewContext);
         }
         let schema = review_schema(
-            self.require_criteria,
-            self.require_resolutions,
-            self.require_verdicts,
+            self.required.criteria,
+            self.required.resolutions,
+            self.required.verdicts,
         )?;
         let mut command = command(self.executable.as_deref());
         command.args(["--print", "--output-format", "stream-json", "--verbose"]);

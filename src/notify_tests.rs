@@ -369,3 +369,26 @@ fn watch_notices_retry_until_the_channel_recovers() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn one_notification_per_account_and_wait() -> anyhow::Result<()> {
+    let fixture = Fixture::new()?;
+    let store = &fixture.store;
+    store.connection.execute(
+        "INSERT INTO provider_waits(provider,since,selection,next_check,seconds)
+        VALUES('codex',10,'{}',70,60)",
+        [],
+    )?;
+    for issue in 1..=3 {
+        let id = fixture.run(issue, "sample", RunStatus::GateHeld)?;
+        store.hold_for_provider(id, "codex", "limited")?;
+    }
+    let facts = store.facts(100)?;
+    assert_eq!(facts.len(), 1);
+    assert!(facts.contains_key("provider_limit:codex:10"));
+    store
+        .connection
+        .execute("UPDATE provider_waits SET since=200", [])?;
+    assert!(store.facts(201)?.contains_key("provider_limit:codex:200"));
+    Ok(())
+}

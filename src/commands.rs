@@ -2,6 +2,21 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+/// A diagnostic must be safe even when the caller has stopped reading stderr.
+pub fn diagnostic(message: String) {
+    use std::io::Write as _;
+    let (sent, done) = std::sync::mpsc::channel();
+    if std::thread::Builder::new()
+        .spawn(move || {
+            let _ = writeln!(std::io::stderr(), "{message}");
+            let _ = sent.send(());
+        })
+        .is_ok()
+    {
+        let _ = done.recv_timeout(std::time::Duration::from_millis(100));
+    }
+}
+
 static CONFIG: OnceLock<String> = OnceLock::new();
 
 /// Remember the spelling used by the caller, including relative directories.

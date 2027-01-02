@@ -49,7 +49,7 @@ pub(crate) fn retry_count(count: &str) -> bool {
     })
 }
 
-fn reconnect(text: &str) -> Option<&str> {
+pub(crate) fn reconnect(text: &str) -> Option<&str> {
     let (count, detail) = text.strip_prefix("Reconnecting... ")?.split_once(" (")?;
     detail.strip_suffix(')').filter(|_| retry_count(count))
 }
@@ -84,11 +84,15 @@ fn retry_seconds(text: &str) -> Option<u32> {
     (seconds <= MAX_RESET).then_some(seconds)
 }
 
-fn exhausted(text: &str) -> bool {
+pub(crate) fn plan_limit(text: &str) -> bool {
     text.starts_with("You’ve hit your usage limit.")
         || text
             .strip_prefix("You’ve hit your usage limit for ")
             .is_some_and(|rest| rest.contains(". Switch to another model now"))
+}
+
+fn exhausted(text: &str) -> bool {
+    plan_limit(text)
         || matches!(
             text,
             "Your workspace is out of credits. Add credits to continue."

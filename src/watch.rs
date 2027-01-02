@@ -66,6 +66,7 @@ pub struct Monitor {
     pub providers: Registry,
     pub watchdog: Watchdog,
     pub limits: crate::limits::Limits,
+    pub limit_checks: crate::limits::wait::Checks,
     pub retention_days: u32,
     pub database: PathBuf,
 }

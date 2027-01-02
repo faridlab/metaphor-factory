@@ -1,8 +1,10 @@
 //! Operator budgets over the existing attempt history.
+pub mod wait;
+
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -315,18 +317,15 @@ impl Store {
     }
 
     pub(crate) fn check_pause(&self, provider: &str, now: i64) -> Result<(), StoreError> {
-        let until = self
-            .connection
-            .query_row(
-                "SELECT until_time FROM provider_pauses WHERE provider=?1 AND until_time>?2",
-                (provider, now),
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(until) = until {
+        if let Some((until, waiting)) = wait::deadline(&self.connection, provider, now)? {
             return Err(StoreError::Paused {
                 provider: provider.into(),
                 until,
+                next_step: if waiting {
+                    "Waiting for a successful check. See `queue status`."
+                } else {
+                    "Wait for the short pause to end."
+                },
             });
         }
         Ok(())
@@ -361,6 +360,8 @@ impl Store {
              ON CONFLICT(run_id) DO UPDATE SET reason=excluded.reason,released=0",
             (id.get(), reason),
         )?;
+        self.connection
+            .execute("DELETE FROM limit_waits WHERE run_id=?1", [id.get()])?;
         // Low-level executions have no workflow finalizer. In a workflow,
         // publication and worker cleanup still determine the final status.
         if self.connection.execute(
@@ -655,6 +656,8 @@ impl Store {
                 "metric":metric, "value":value, "previous":previous
             })),
         )?;
+        self.connection
+            .execute("DELETE FROM limit_waits WHERE run_id=?1", [id.get()])?;
         if status == RunStatus::GateHeld {
             self.release_hold(id)?;
         }
@@ -694,6 +697,8 @@ impl Store {
     }
 
     pub(crate) fn restart_dispatch(&self, id: RunId) -> Result<(), StoreError> {
+        self.connection
+            .execute("DELETE FROM limit_waits WHERE run_id=?1", [id.get()])?;
         self.set_status(id, RunStatus::Registered)?;
         self.connection.execute(
             "UPDATE run_controls SET waiting_since=NULL WHERE run_id=?1",

@@ -101,6 +101,18 @@ impl<'a> Prepared<'a> {
         })
     }
 
+    pub(crate) fn monitor(
+        &self,
+        store: &Store,
+        id: RunId,
+        console: bool,
+    ) -> Option<crate::console::progress::Monitor> {
+        if !console && self.policy.is_report() {
+            return None;
+        }
+        crate::console::progress::Monitor::start(store, self.config, id, console)
+    }
+
     pub(crate) fn fingerprint(&self) -> anyhow::Result<[u8; 32]> {
         let orcargo = self
             .selected
@@ -174,7 +186,7 @@ impl<'a> Prepared<'a> {
             String::new()
         };
         if let Some(route) = self.policy.route() {
-            eprintln!("Factory route {route}");
+            metaphor_factory::commands::diagnostic(format!("Factory route {route}"));
         }
         let fingerprint = self.fingerprint()?;
         self.policy.bind_execution(request, fingerprint);
@@ -205,10 +217,28 @@ impl<'a> Prepared<'a> {
                 .policy
                 .select_providers(store, id, &self.config.providers)?
                 .unwrap_or(self.providers);
-            if (mode.is_none() || !self.policy.has_fallback())
-                && !self.inputs(id, None, None).available(store, pair, cancel)?
-            {
-                continue;
+            if mode.is_none() || !self.policy.has_fallback() {
+                match self.inputs(id, None, None).available(store, pair, cancel) {
+                    Ok(true) => (),
+                    Ok(false) => continue,
+                    Err(error) => {
+                        self.config.checker(cancel).blocked(
+                            store,
+                            id,
+                            &self.policy,
+                            pair,
+                            error,
+                            queued_tracker.is_some(),
+                        )?;
+                        continue;
+                    }
+                }
+            } else if queued_tracker.is_none() {
+                self.inputs(id, None, None).check_resume_wait(
+                    store,
+                    pair,
+                    &self.config.checker(cancel),
+                )?;
             }
             match self.dispatch(store, &record, cancel, queued_tracker, mode, pair) {
                 Ok(Some(ready)) => return Ok(ready),
@@ -221,7 +251,21 @@ impl<'a> Prepared<'a> {
                 {
                     mode = Some(false);
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    // A concurrent rejection at reservation still permits a pre-claim switch.
+                    if mode.is_none()
+                        && matches!(
+                            error.downcast_ref::<workflow::WorkflowError>(),
+                            Some(workflow::WorkflowError::Store(
+                                metaphor_factory::store::StoreError::Paused { .. }
+                            ))
+                        )
+                        && store.run(id)?.status == metaphor_factory::run::RunStatus::Registered
+                    {
+                        continue;
+                    }
+                    return Err(error);
+                }
             }
         }
     }
@@ -418,7 +462,9 @@ pub(crate) fn cancellation(terminal: bool) -> anyhow::Result<Arc<AtomicBool>> {
     let signal = Arc::clone(&cancel);
     ctrlc::set_handler(move || {
         if !signal.swap(true, Ordering::Relaxed) && terminal {
-            eprintln!("Cancellation requested. Waiting for the runner to stop.");
+            metaphor_factory::commands::diagnostic(
+                "Cancellation requested. Waiting for the runner to stop.".into(),
+            );
         }
     })?;
     Ok(cancel)

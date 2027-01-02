@@ -13,6 +13,12 @@ The allowlist excludes prompts, provider output, findings text, local checkout a
 
 ## Progress and usage
 
+`run execute` and `run resume` print new steps on standard error while they work. Standard output still contains the JSON result. The display polls about every 200 ms. It shows gate starts, results and elapsed times, resource waits, pending slot cleanup, provider attempts and requests for approval. A round appears only when recorded. Attempt times use whole seconds. Gate times come from check receipts. Skipped and reused checks have no new run time. A slow or disconnected reader may miss lines.
+
+`console follow <run>` and `console execute` show the steps alongside the numbered event history, including the usual provider activity and usage rows. Attempt lines come from the attempts table and have no event ID. `console execute` replays earlier events for the run before showing new ones. Short progress lines include the configured gate names and omit provider activity, file paths from provider events, command output and stop details. If slot cleanup fails, a separate diagnostic on standard error gives the full error. `queue work` and report generation have no new standard error display.
+
+`baseline_started` and `baseline_finished` mark checks on the approved base. During these checks `run show` adds `"step":"baseline"` to an implementing run and the console shows `implementing (baseline)`. Recovery still uses the recorded status. Attempt zero covers up to 256 steps before the first provider attempt.
+
 Run `console follow <run> --after <id>` with the last displayed event ID to resume. IDs are shared across runs, so gaps are normal. Each attempt keeps up to 768 events with summaries of at most 256 bytes. The runner combines consecutive identical provider updates and stops recording routine progress after 253 entries to leave space for completion and checks. Gate and approval events remain in the timeline when a workflow resumes. They do not change the original attempt counts. Treat progress as untrusted status information. Use the review and gate receipts to verify outcomes.
 
 Run `console usage` to total the fields providers reported across attempts, including failures and cancellations. The groups cover runs, tracker and issue numbers, projects, providers and UTC weeks starting on Monday. Match the project ID to the one in `run audit`. It hashes the source root, so moving the repository changes the ID. A total can be partial when providers omit fields. Each field stays null until a provider supplies it. Claude Code’s USD cost is an estimate. Factory does not infer quota.
@@ -57,11 +63,28 @@ The value is an absolute ceiling. Usage still counts toward everyone else's tota
 
 Releasing a hold allows the next queue pass or direct execution to start again from the approved base. Allow enough for a full dispatch. Earlier attempts still count. Factory preserves unfinished work and evidence in a private `run-<id>-held-*` directory under the state directory. These archives require manual retention review.
 
-A provider rate limit during a role or compatibility check pauses every entry using that adapter. The pause starts at 5 seconds and doubles on repeat rejections, up to 300 seconds. A Codex plan or model usage limit, exhausted workspace credits, a workspace spend cap or exhausted API quota starts at 300 seconds.
+### Waiting for a provider
 
-Codex can report these limits, HTTP 429 or a stream rate limit as plain text in an error or failed turn. Unknown wording stays a failed attempt. Only a [recognized stream delay](provider-fallback.md#rate-limits) in seconds can raise the minimum pause, up to 300 seconds. Codex prints plan clocks in its own local time without a zone. A container may use a different zone, and midnight or daylight saving changes can make the time ambiguous.
+A rate limit ending a role or compatibility call closes the account for all entries using that adapter. An [approved substitute](provider-fallback.md#rate-limits) can take over. Other queued runs wait without spending an attempt. The short pause still doubles from 5 to 300 seconds. Plan, model, workspace and quota exhaustion start at 300 seconds.
 
-A successful call after expiry resets the backoff. A new queue pass defers work until the deadline without sleeping under a claim or writer lock. A workflow already dispatched when the rejection arrives needs explicit release. Model messages, stderr and allowance warnings cannot set a deadline.
+| What happened | When Factory checks |
+| --- | --- |
+| A plausible reset was reported | At the reset, at most six hours away |
+| No reset, minimum pause of 300 seconds | After five minutes |
+| Other limit without a reset, including 429 | After one minute |
+| Check failed and the previous reset is still ahead | Use that reset unless the provider supplies a new one, at most six hours from now |
+| No future reset after a failed check, or real work hit another limit within an hour of success | Double the delay up to one hour |
+| Daily allowance spent | Next local midnight, once the short pause has expired |
+
+Checks respect the pause. A notice followed by a successful call starts only a short pause. Queued runs continue when it expires.
+
+The 35-day reset cutoff applies only to scheduling. A [Codex plan clock](provider-fallback.md#rate-limits) can guide scheduling when `TZ` is unset. Only a successful check reopens the account. A queue worker checks only for waiting work. It restarts eligible held runs from the approved base and leaves other holds intact. A direct run needs `run release-limit` if held. Direct execution or resume can perform a due check inline.
+
+The optional `factory.json` setting `"limit_checks": {"per_day": 24, "timeout_seconds": 60}` shows the defaults. Allow 1 to 96 checks per adapter account per local day and 10 to 300 seconds each. Each check uses the compatibility prompt in an empty folder. Codex and Claude run with tools disabled. Generic adapters use their configured preflight and worker. Configure their CLI to disable tools. A reported tool operation fails the check. It may cost tokens or money. Factory can limit the number, tools and time of calls. It cannot cap the size of one call. Checks have their own budget outside `provider_limits` and run attempts.
+
+Use `queue status` for the reason, start, reset, next check, outcome, waiting runs, daily count and reported tokens. Missing usage makes totals incomplete. Fix a missing installation, sign-in or version mismatch locally. These probes spend no check. Factory tries the limited selection first, then newer waiting selections if it cannot start locally.
+
+Use `queue pause "$RUN"` to keep a held run back and `queue resume "$RUN"` to let it continue. After buying credits, confirm `queue check-limit PROVIDER --operator NAME` in a terminal using the provider shown in status. This grants one early check even above budget. The command itself makes no call. A queue stop or emergency stop also stops checks.
 
 ## Execution boundaries
 
@@ -147,15 +170,19 @@ Set `context.budget_bytes` in the policy to an integer from 0 to 262144. An empt
 
 Factory reads optional files from the approved Git tree. The prompt marks file bodies and the path list as untrusted data. The snapshot separates three outcomes.
 
-- `selected` records files included in full, with their ranks, reasons, Git blobs and byte counts.
-- `listed` gives a ranked path and reason for each additional file the implementer can open in the checkout. It contains no file content. Files over 64 KiB and files that do not fit in full can appear here. The list uses at most one eighth of the available allowance, capped at 4 KiB, including its heading. The `paths` layer reports its actual size. Repairs can move files from full content to this list.
+- `selected` records file bodies included in the prompt, with their ranks, reasons, Git blobs and byte counts. `withheld_lines` lists the original one-based line numbers replaced by a possible-secret marker.
+- `listed` gives a ranked path and reason for each additional file the implementer can open in the checkout. It contains no file content. Files over 64 KiB and files that do not fit in the prompt can appear here. The list uses at most one eighth of the available allowance, capped at 4 KiB, including its heading. The `paths` layer reports its actual size. A listed file can carry `withheld_lines`, including after a repair moves it here.
 - `excluded` records filtered entries and candidates that fit in neither form. The selector can miss relevant files. It does not inventory unrelated files in the snapshot.
 
 Task paths and file names take priority, including explicitly named documents. Other source and test files come before documents. Within each group, Factory reserves shares for related files (50%), linked decisions (20%), handoffs (15%) and recent changes (15%), then fills spare room in rank order. Each matching word in the file name adds four points. The body adds one point per distinct matching word, up to four. A word in both places earns both scores. Factory also counts how many eligible files contain each word in either place. The four rarest matches each earn one extra point per halving of that frequency, up to six points each. A single body word can qualify a file on its own when it occurs in at most one eighth of eligible files. The score also includes up to five distinct identifiers, references to named modules and the best matching definition from the reuse scan. Matching a word does not establish a dependency.
 
 Factory looks back at most 32 first-parent commits, excluding the root. It counts commits shared with named files or, when none are named, the top three related code candidates. Changes touching over 100 paths do not count toward this signal. The five most recent changes also supply candidates. Renames count as separate paths. Factory prefers the most recently changed handoff in that window and breaks ties by path. If none changed in the window, it falls back to path order.
 
-Both forms exclude non-regular entries, unsafe paths, binary data, recognized generated and lock files, environment and key files, and content flagged by the secret scanner. Secret exceptions do not grant access to optional files. For large files, ranking uses the first 64 KiB through the next line ending. Factory checks the remaining content before listing a path. It excludes files if a scan chunk needs more than another 1 MiB to reach a line ending.
+Both forms exclude non-regular entries, unsafe paths, binary data, recognized generated and lock files, and environment and key files. For files with a recognized source extension that are at most 64 KiB, Factory can replace lines flagged by the secret scanner with one marker per line. This also covers complete private-key blocks and other lines that repeat a detected value. The whole file is excluded with reason `secret` if a private-key block lacks an end marker, a credential match is on a line that may continue (including a line ending in `+` after trimming whitespace), a scanner match remains after replacement, or a retained line in a file with a private-key header has a run of at least 40 base64 characters with an uppercase letter, a lowercase letter and a digit. The base64 check looks for possible key material stored apart from its markers. Scanner hits in other files also exclude the whole file. Secret exceptions do not grant access to optional files.
+
+A secret the scanner does not recognize now goes into the implementation prompt if it is on a retained line of a selected source file next to a recognized secret. Previously, Factory withheld the whole file when it found any secret.
+
+For large files, ranking uses the first 64 KiB through the next line ending. Factory checks the remaining content before listing a path. It excludes files if a scan chunk needs more than another 1 MiB to reach a line ending.
 
 With selection enabled, `context explain` warns on standard error if fewer than three files match the task. It counts files with a matching name, keyword, identifier or definition before using history or applying the budget. A low count is a reason to give a more specific path or symbol. The warning leaves the JSON and prompt unchanged.
 

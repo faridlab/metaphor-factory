@@ -1314,3 +1314,6 @@ fn unapproved_delivery_is_refused_with_and_without_recheck() -> anyhow::Result<(
 
 #[path = "fixtures/fallback.rs"]
 mod fallback;
+
+#[path = "integration/progress.rs"]
+mod progress;

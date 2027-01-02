@@ -97,6 +97,7 @@ fn attempt(command: &Command) -> Option<Attempt> {
             View::Work {
                 allow_p0: Some(id), ..
             } => ("priority-override", Some(*id)),
+            View::CheckLimit { .. } => ("limit-check", None),
             View::Stop { .. } => ("queue-stop", None),
             View::Start => ("queue-start", None),
             View::Pause { id } => ("queue-pause", Some(*id)),

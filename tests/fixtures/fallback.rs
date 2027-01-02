@@ -46,6 +46,38 @@ if claude:
     emit(type='system',subtype='init',session_id='fixture',tools=[],mcp_servers=[],permissionMode='dontAsk')
 else:
     emit(type='thread.started',thread_id='fixture')
+if check and mode in ['check-tools','recovered']:
+    assert args[args.index('--model') + 1] == name
+    if claude:
+        assert args[args.index('--tools') + 1] == ''
+        assert args[args.index('--permission-mode') + 1] == 'dontAsk'
+        assert '--restricted' in args and '--safe-mode' in args
+        assert ('--json-schema' in args) == (name == 'c-reader')
+        if mode == 'check-tools':
+            emit(type='assistant',message=dict(content=[dict(type='tool_use',name='Bash')]))
+    else:
+        assert args[args.index('--sandbox') + 1] == 'read-only'
+        for flag in ['features.shell_tool=false','features.unified_exec=false']:
+            assert args[args.index(flag) - 1] == '-c'
+        assert ('--output-schema' in args) == (name == 'reader')
+        if mode == 'check-tools':
+            emit(type='item.started',item=dict(type='command_execution'))
+if not check and mode == 'last-author':
+    marker = root / 'proposal'
+    mode = '429' if marker.exists() else 'report'
+    marker.touch()
+if not check and mode == 'report':
+    if claude:
+        critique = dict(challenge='Live updates may be needed',reason='Readers monitor runs')
+        emit(type='result',subtype='success',is_error=False,result=json.dumps(critique))
+    else:
+        options = [dict(id='html',description='Render on server',cost='templates',risk='reloads',tasks=['Build page']),
+                   dict(id='client',description='Render in browser',cost='bundle',risk='tooling',tasks=['Build client'])]
+        proposal = dict(options=options,assumption='Static pages suffice',recommendation='html',
+                        evidence=[dict(file='tests/one.rs',line=1)])
+        emit(type='item.completed',item=dict(type='agent_message',text=json.dumps(proposal)))
+        emit(type='turn.completed')
+    sys.exit()
 if not check and mode in ['undo-lost','undo']:
     outside = pathlib.Path('outside.txt')
     inside = pathlib.Path('tests/one.rs')
@@ -66,6 +98,8 @@ if (check and mode == 'lost-check') or (not check and mode in ['lost','lost-exit
     if mode == 'lost-hang': time.sleep(20)
     if mode != 'lost-exit': emit(type='error',message=detail)
     sys.exit(1)
+if check and mode == 'one-model' and args[args.index('--model')+1] == 'writer':
+    mode = 'usage-check'
 if mode == ('usage-check' if check else 'usage'):
     emit(type='error',message='You’ve hit your usage limit. Try again later.')
     sys.exit(1)
@@ -96,6 +130,9 @@ if not check:
         pathlib.Path('tests/one.rs').write_text('partial')
         pathlib.Path('tests/extra').write_text('partial')
         mode = '503'
+    if mode == 'distant':
+        emit(type='rate_limit_event',rate_limit_info=dict(status='rejected',resetsAt=int(time.time()) + 40*86400))
+        mode = '429'
     if mode in ['long','short','unknown']:
         if mode != 'unknown':
             emit(type='rate_limit_event',rate_limit_info=dict(status='rejected',resetsAt=int(time.time()) + (600 if mode == 'long' else 30)))
@@ -1110,6 +1147,7 @@ fn releasing_a_limit_preserves_the_current_provider() -> Result<()> {
     let path = case.fixture.root.path().join("state/factory.sqlite3");
     let db = rusqlite::Connection::open(&path)?;
     db.execute("UPDATE provider_pauses SET until_time=unixepoch()-1", [])?;
+    db.execute("UPDATE provider_waits SET next_check=unixepoch()-1", [])?;
     metaphor_factory::store::Store::open_for_write(&path)?.release_limit("1".parse()?)?;
     case.mode("c-reader", "ok")?;
     case.fixture.cli(&case.args(false), None)?;
@@ -1120,6 +1158,9 @@ fn releasing_a_limit_preserves_the_current_provider() -> Result<()> {
     );
     assert_eq!(calls.matches("next-writer role").count(), 2);
     assert_eq!(case.audit()?["run"]["status"], "awaiting_approval");
+    let outcome: String =
+        db.query_row("SELECT outcome FROM provider_wait_checks", [], |r| r.get(0))?;
+    assert_eq!(outcome, "passed");
     Ok(())
 }
 
@@ -1221,6 +1262,369 @@ fn substitute_starts_clean_and_keeps_only_the_remaining_scope_budget() -> Result
             assert!(!root.join("gate-log").exists());
             assert_eq!(git(&tree, &["rev-parse", "HEAD"])?, case.fixture.base);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn queue_checks_only_the_limited_account_and_retries_after_a_local_problem() -> Result<()> {
+    for (writer, reader, mode, seconds) in [
+        ("writer", "c-reader", "429", 60),
+        ("c-writer", "reader", "long", 600),
+        ("writer", "c-reader", "usage", 300),
+    ] {
+        let mut case = Case::new(writer, reader)?;
+        case.policy["providers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("fallback");
+        case.mode(writer, mode)?;
+        case.prepare()?;
+        let cli = |args: &[&str]| case.fixture.cli(args, None);
+        cli(&case.args(true))?;
+        cli(&["queue", "work"])?;
+        let db =
+            rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+        let delay: i64 = db.query_row("SELECT next_check-since FROM provider_waits", [], |r| {
+            r.get(0)
+        })?;
+        assert!((seconds - 5..=seconds).contains(&delay));
+        db.execute_batch(
+            "UPDATE provider_pauses SET until_time=0; UPDATE provider_waits SET next_check=0;",
+        )?;
+        case.mode(writer, "version")?;
+        let output = case.fixture.runner()?.args(["queue", "work"]).output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let status = cli(&["queue", "status"])?;
+        assert_eq!(status["provider_waits"][0]["checks_used"], 0);
+        assert_eq!(
+            status["provider_waits"][0]["last_outcome"],
+            "version changed"
+        );
+        case.mode(writer, "ok")?;
+        cli(&["queue", "work"])?;
+        assert_eq!(case.audit()?["run"]["status"], "awaiting_approval");
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM provider_wait_checks WHERE outcome='passed'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        let expected = format!("{writer} check");
+        assert_eq!(case.calls()?.lines().filter(|s| *s == expected).count(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn no_limit_keeps_queue_audit_and_provider_calls_unchanged() -> Result<()> {
+    let mut case = Case::new("writer", "c-reader")?;
+    case.policy["providers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fallback");
+    case.prepare()?;
+    case.fixture.cli(&case.args(true), None)?;
+    case.fixture.cli(&["queue", "work"], None)?;
+    let cli = |action| case.fixture.cli(&["queue", action], None);
+    assert!(cli("status")?.get("provider_waits").is_none());
+    let decisions = cli("decisions")?;
+    assert_eq!(decisions.as_array().unwrap().len(), 1);
+    let audit = case.audit()?;
+    assert!(audit.get("limit_hold").is_none());
+    assert_eq!(audit["attempts"].as_array().unwrap().len(), 2);
+    let calls = case.calls()?;
+    assert_eq!(calls.matches(" check").count(), 2);
+    assert_eq!(calls.matches(" role").count(), 2);
+    let db = rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+    for table in ["provider_waits", "provider_wait_checks", "limit_waits"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_successful_check_followed_by_a_real_limit_keeps_the_backoff() -> Result<()> {
+    let mut case = Case::new("writer", "c-reader")?;
+    case.policy["providers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fallback");
+    case.prepare()?;
+    case.mode("writer", "usage")?;
+    case.fixture.cli(&case.args(true), None)?;
+    let pass = || case.fixture.cli(&["queue", "work"], None);
+    pass()?;
+    let db = rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+    db.execute_batch(
+        "UPDATE provider_pauses SET until_time=0;
+        UPDATE provider_waits SET since=1,next_check=0;",
+    )?;
+    pass()?;
+    assert_eq!(case.audit()?["run"]["status"], "gate_held");
+    let (seconds, outcome, since): (i64, String, i64) = db.query_row(
+        "SELECT seconds,outcome,since FROM provider_waits JOIN provider_wait_checks USING(provider)
+         WHERE ended_at IS NULL",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    assert_eq!(seconds, 600);
+    assert_eq!(outcome, "passed");
+    assert!(since > 1);
+    Ok(())
+}
+
+#[test]
+fn a_working_model_is_only_tried_after_a_local_probe_failure() -> Result<()> {
+    use metaphor_factory::{
+        limits::wait::{Checker, Checks},
+        run::TaskRef,
+        store::Store,
+    };
+    use std::sync::atomic::AtomicBool;
+    let mut case = Case::new("writer", "c-reader")?;
+    case.policy["providers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fallback");
+    case.prepare()?;
+    case.mode("writer", "usage")?;
+    case.fixture.cli(&case.args(true), None)?;
+    case.fixture.cli(&["queue", "work"], None)?;
+    let path = case.fixture.root.path().join("state/factory.sqlite3");
+    let store = Store::open_for_write(&path)?;
+    let db = rusqlite::Connection::open(&path)?;
+    let second = store
+        .register(TaskRef::new("fixture".into(), 2.try_into()?)?)?
+        .id;
+    store.enqueue_run(second, "second", "{}")?;
+    db.execute_batch(
+        "UPDATE queue_entries SET hold_reason='rate_limited' WHERE run_id=2;
+        INSERT INTO limit_waits(run_id,provider,selection)
+            SELECT 2,provider,json_set(selection,'$.model','other') FROM provider_waits;
+        UPDATE provider_pauses SET until_time=0;
+        UPDATE provider_waits SET next_check=0;",
+    )?;
+    let registry = serde_json::from_value(case.config["providers"].clone())?;
+    let checker = Checker {
+        registry: &registry,
+        worker: None,
+        settings: Checks::default(),
+        cancel: &AtomicBool::new(false),
+    };
+    case.mode("writer", "one-model")?;
+    checker.queue(&store)?;
+    let waits = store.provider_waits(Checks::default())?;
+    assert_eq!(waits[0]["last_outcome"], "limited");
+    assert_eq!(waits[0]["checks_used"], 1);
+    assert_eq!(store.attempts(second)?.len(), 0);
+    assert_eq!(store.attempts("1".parse()?)?.len(), 1);
+    db.execute_batch("UPDATE limit_waits SET selection=json_set(selection,'$.accepted_tool_version','2') WHERE run_id=2;
+        UPDATE provider_pauses SET until_time=0;
+        UPDATE provider_waits SET next_check=0;")?;
+    case.mode("writer", "version")?;
+    checker.queue(&store)?;
+    assert_eq!(store.provider_waits(Checks::default())?.len(), 0);
+    assert_eq!(store.attempts("1".parse()?)?.len(), 1);
+    assert_eq!(case.calls()?.matches("writer check").count(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_queued_substitute_skips_a_due_check_before_claim() -> Result<()> {
+    let mut case = Case::new("c-writer", "reader")?;
+    case.policy["providers"]["allow_same_adapter"] = json!(true);
+    case.policy["providers"]["fallback"]["rate_limit_wait_seconds"] = json!(60);
+    case.prepare()?;
+    case.fixture.cli(&case.args(true), None)?;
+    let db = rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+    let mut selection = profile("c-writer");
+    selection["role"] = json!("implement");
+    db.execute(
+        "INSERT INTO provider_waits(provider,since,selection,reset_at,next_check,seconds)
+         VALUES('claude',unixepoch()-600,?1,unixepoch()+600,0,60)",
+        [selection.to_string()],
+    )?;
+    case.fixture.cli(&["queue", "work"], None)?;
+    let audit = case.audit()?;
+    assert_eq!(audit["run"]["status"], "awaiting_approval");
+    assert!(audit["provider_switches"][0]["attempt_id"].is_null());
+    let calls = case.calls()?;
+    assert!(!calls.contains("c-writer"));
+    assert!(calls.contains("next-writer role"));
+    let checks: u32 = db.query_row("SELECT count(*) FROM provider_wait_checks", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(checks, 0);
+    Ok(())
+}
+
+#[test]
+fn distant_reset_affects_substitution_but_not_check_scheduling() -> Result<()> {
+    let mut case = Case::new("c-writer", "reader")?;
+    case.policy["providers"]["allow_same_adapter"] = json!(true);
+    case.mode("c-writer", "distant")?;
+    let audit = case.execute(None)?;
+    let switch = &audit["provider_switches"][0];
+    assert_eq!(switch["reason"], "rate_limited");
+    assert!(switch["wait_seconds"].as_i64().unwrap() > 35 * 86400);
+    let status = case.fixture.cli(&["queue", "status"], None)?;
+    let wait = &status["provider_waits"][0];
+    assert!(wait["reported_reset"].is_null());
+    assert_eq!(wait["next_check"], wait["since"].as_i64().unwrap() + 60);
+    Ok(())
+}
+
+fn run_to_limit(case: &Case) -> Result<rusqlite::Connection> {
+    case.prepare()?;
+    case.fixture.cli(&case.args(true), None)?;
+    case.fixture.cli(&["queue", "work"], None)?;
+    assert_eq!(case.audit()?["run"]["status"], "gate_held");
+    Ok(rusqlite::Connection::open(
+        case.fixture.root.path().join("state/factory.sqlite3"),
+    )?)
+}
+
+fn make_due(db: &rusqlite::Connection) -> Result<()> {
+    db.execute_batch(
+        "UPDATE provider_pauses SET until_time=0; UPDATE provider_waits SET next_check=0;",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn paused_limit_hold_does_not_fill_decision_capacity() -> Result<()> {
+    let mut case = Case::new("writer", "c-reader")?;
+    case.policy["providers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fallback");
+    case.config["decision_limits"] = json!({"total":1});
+    case.mode("writer", "usage")?;
+    let db = run_to_limit(&case)?;
+    let cli = |args: &[&str]| case.fixture.cli(args, None);
+    cli(&["queue", "pause", "1"])?;
+    assert_eq!(cli(&["queue", "decisions"])?, json!([]));
+    let status = cli(&["queue", "status"])?;
+    assert_eq!(status["decisions"], 0);
+    assert!(status.get("decision_limit").is_none());
+    cli(&["queue", "resume", "1"])?;
+    make_due(&db)?;
+    case.mode("writer", "ok")?;
+    cli(&["queue", "work"])?;
+    assert_eq!(case.audit()?["run"]["status"], "awaiting_approval");
+    Ok(())
+}
+
+#[test]
+fn account_checks_refuse_tools_in_all_builtin_roles() -> Result<()> {
+    for (writer, reader) in [("writer", "c-reader"), ("c-writer", "reader")] {
+        for limited in [writer, reader] {
+            let mut case = Case::new(writer, reader)?;
+            case.policy["providers"]
+                .as_object_mut()
+                .unwrap()
+                .remove("fallback");
+            case.mode(limited, "429")?;
+            let db = run_to_limit(&case)?;
+            let attempts = case.audit()?["attempts"].as_array().unwrap().len();
+            case.mode(limited, "check-tools")?;
+            make_due(&db)?;
+            let output = case.fixture.runner()?.args(["queue", "work"]).output()?;
+            anyhow::ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let status = case.fixture.cli(&["queue", "status"], None)?;
+            let wait = &status["provider_waits"][0];
+            assert_eq!(wait["checks_used"], 1);
+            assert_eq!(wait["last_outcome"], "tool use refused", "{limited}");
+            let audit = case.audit()?;
+            assert_eq!(audit["run"]["status"], "gate_held");
+            assert_eq!(audit["attempts"].as_array().unwrap().len(), attempts);
+            case.mode(limited, "recovered")?;
+            make_due(&db)?;
+            case.fixture.cli(&["queue", "work"], None)?;
+            assert_eq!(case.audit()?["run"]["status"], "awaiting_approval");
+            let outcomes = db
+                .prepare("SELECT outcome FROM provider_wait_checks ORDER BY id")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(outcomes, ["tool use refused", "passed"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn queued_report_restarts_after_a_limit_at_the_final_author_or_critic() -> Result<()> {
+    for (limited, mode, attempts) in [("writer", "last-author", 6), ("c-reader", "429", 5)] {
+        let mut case = Case::new("writer", "c-reader")?;
+        let source = case.fixture.root.path().join("source");
+        fs::write(source.join("template.md"), "# Draft\n{{report}}\n")?;
+        git(&source, &["add", "template.md"])?;
+        git(&source, &["commit", "-qm", "Add template"])?;
+        case.fixture.base = git(&source, &["rev-parse", "HEAD"])?;
+        case.policy = json!({"version":1,"workflow":"architecture.v1",
+            "architecture":{"documents":["tests/one.rs"],"template":"template.md"},
+            "write_paths":[],"timeout_seconds":30,"attempts":1,"gates":[],
+            "providers":{"current":{"implement":profile("writer"),"review":profile("c-reader")}}});
+        case.mode("writer", "report")?;
+        case.mode("c-reader", "report")?;
+        case.mode(limited, mode)?;
+        let db = run_to_limit(&case)?;
+        let held = case.audit()?;
+        assert!(
+            held["limit_hold"]
+                .as_str()
+                .unwrap()
+                .contains("successful check")
+        );
+        assert_eq!(held["attempts"].as_array().unwrap().len(), attempts - 3);
+        let state = case.fixture.root.path().join("state");
+        let handoff = state.join("report-1.json");
+        let draft = state.join("report-1.md");
+        assert!(!handoff.exists() && !draft.exists());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM local_reports", [], |r| r
+                .get::<_, u32>(0))?,
+            0
+        );
+        make_due(&db)?;
+        case.mode(limited, "report")?;
+        case.fixture.cli(&["queue", "work"], None)?;
+        let audit = case.audit()?;
+        assert_eq!(audit["run"]["status"], "report_ready");
+        assert!(audit.get("limit_hold").is_none());
+        assert_eq!(audit["attempts"].as_array().unwrap().len(), attempts);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM provider_wait_checks WHERE outcome='passed'",
+                [],
+                |r| r.get::<_, u32>(0)
+            )?,
+            1
+        );
+        let saved: String = db.query_row(
+            "SELECT document FROM local_reports WHERE run_id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        let report: Value = serde_json::from_slice(&fs::read(handoff)?)?;
+        assert_eq!(report, serde_json::from_str::<Value>(&saved)?);
+        assert_eq!(report["kind"], "architecture");
+        assert!(fs::read_to_string(draft)?.contains("Readers monitor runs"));
     }
     Ok(())
 }

@@ -119,7 +119,7 @@ impl Store {
         } else {
             failure = self.audit(run)?.stop;
             let stop = failure.as_ref().ok_or(WorkflowError::ReviewMismatch)?;
-            next_step = crate::stop_reason::failure_action(&stop.code, &item.task, run);
+            next_step = self.failure_action(&stop.code, &item.task, run)?;
             Disposition::Failed {
                 code: &stop.code,
                 reason: &stop.reason,
