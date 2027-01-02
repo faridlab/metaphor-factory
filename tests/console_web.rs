@@ -14,6 +14,8 @@ use serde_json::json;
 
 #[path = "console_web/graph.rs"]
 mod graph;
+#[path = "console_web/now.rs"]
+mod now;
 #[path = "console_web/preview.rs"]
 mod preview;
 
@@ -394,6 +396,7 @@ fn renders_committed_evidence_without_touching_state() -> Result<()> {
     }
     for route in [
         "/",
+        "/now",
         "/projects",
         "/runs",
         "/runs/1",
