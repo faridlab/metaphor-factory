@@ -8,6 +8,8 @@ use metaphor_factory::provider::{
     Activity, Adapter, AuthStatus, Event, Request, Role, Stream, Usage,
 };
 
+mod live;
+
 #[cfg(unix)]
 #[path = "codex_adapter/limits.rs"]
 mod limits;
@@ -101,6 +103,7 @@ fn codex_uses_the_last_agent_message_at_turn_completion() -> Result<()> {
 #[test]
 #[ignore = "requires authenticated Codex and network access"]
 fn codex_can_run_a_bounded_fixture_edit() -> Result<()> {
+    live::requested("codex_can_run_a_bounded_fixture_edit")?;
     let fixture = tempfile::tempdir()?;
     ensure!(
         Command::new("git")

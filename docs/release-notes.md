@@ -8,6 +8,7 @@
 - A substitute implementer keeps the remaining repair budget and gets its own chance to undo an outside edit.
 - Stop reasons identify a failed substitute or a missing independent reviewer.
 - Implementation plans show the blocking review severity.
+- Tests that call signed-in providers need their own name in `FACTORY_LIVE_TEST`. `--ignored` alone no longer starts them.
 
 Factory lets Codex finish through recognized reconnect notices and reports connection loss when Codex gives up or exits while reconnecting.
 
