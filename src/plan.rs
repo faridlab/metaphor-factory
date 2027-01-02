@@ -9,6 +9,7 @@ use crate::gate_environment::{EnvironmentPlan, GateEnvironment};
 use crate::gates::{Baseline, Gate};
 use crate::isolation::{GateIsolation, GateLimits};
 use crate::workflow::definition::{Kind, Program};
+use crate::workflow::review_access::AccessPlan;
 use crate::workflow::slots::{Pool, SlotPlan};
 
 #[derive(Serialize)]
@@ -34,6 +35,8 @@ pub struct Plan<'a> {
     team: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     substitutes: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_access: Option<AccessPlan<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     slot: Option<SlotPlan<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -266,6 +269,11 @@ fn append_tracker<'a>(
 }
 
 impl<'a> Plan<'a> {
+    pub(crate) fn with_review_access(mut self, review_access: Option<AccessPlan<'a>>) -> Self {
+        self.review_access = review_access;
+        self
+    }
+
     pub(crate) fn with_substitutes(mut self, substitutes: Option<serde_json::Value>) -> Self {
         self.substitutes = substitutes;
         self
@@ -362,6 +370,7 @@ impl<'a> Plan<'a> {
             remediation: None,
             team: None,
             substitutes: None,
+            review_access: None,
             slot: None,
             parallel: None,
             selection: BTreeMap::new(),

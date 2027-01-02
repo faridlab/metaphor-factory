@@ -426,7 +426,10 @@ impl Program {
             if let Some(agent) = step.agent {
                 match step.kind {
                     Kind::Implement => policy.agents.implement = Some(agent),
-                    Kind::Review => policy.agents.review = Some(agent),
+                    Kind::Review => {
+                        policy.agents.review = Some(agent);
+                        policy.agents.review_step = Some(step.id.clone());
+                    }
                     _ => return Err(WorkflowError::Policy),
                 }
             }

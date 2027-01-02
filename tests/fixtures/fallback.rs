@@ -39,6 +39,9 @@ if name == 'next-writer':
     with sqlite3.connect(root / 'state/factory.sqlite3') as db:
         assert not db.execute('SELECT 1 FROM run_stops WHERE run_id=(SELECT max(id) FROM runs)').fetchone()
 log('check' if check else 'role')
+if not check and mode == 'verify-review-access':
+    assert args[args.index('--tools') + 1] == ''
+    assert pathlib.Path('.git').is_file()
 if check and mode in ['signed','model']:
     print('Error: Not logged in. Run `codex login` or set CODEX_API_KEY.' if mode == 'signed' else 'unknown model', file=sys.stderr)
     sys.exit(1)
@@ -344,12 +347,23 @@ fn disconnected_codex_reviewer_is_replaced_on_the_same_commit() -> Result<()> {
     let mut case = Case::new("c-writer", "reader")?;
     case.policy["providers"]["allow_same_adapter"] = json!(true);
     case.mode("reader", "lost")?;
+    case.mode("c-next-reader", "verify-review-access")?;
     let audit = case.execute(None)?;
     assert_eq!(audit["run"]["status"], "awaiting_approval");
     let change = &audit["provider_switches"][0];
     assert_eq!(change["role"], "review");
     assert_eq!(change["reason"], "unavailable");
     assert_eq!(change["revision"], audit["review"]["revision"]);
+    let path = case
+        .fixture
+        .root
+        .path()
+        .join("state/artifacts/run-1/plan.json");
+    let plan: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let reviewers = &plan["review_access"]["reviewers"];
+    assert_eq!(reviewers[0]["provider"], "reader");
+    assert_eq!(reviewers[1]["provider"], change["to_provider"]);
+    assert_eq!(reviewers[1]["access"], "patch_only");
     assert_eq!(
         case.calls()?
             .lines()

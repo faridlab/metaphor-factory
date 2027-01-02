@@ -580,6 +580,14 @@ fn merged_pull_request_cannot_close_a_new_review_during_a_retry() -> anyhow::Res
     Ok(())
 }
 
+fn sha256_hex(bytes: &[u8]) -> anyhow::Result<String> {
+    let mut digest = String::new();
+    for byte in Sha256::digest(bytes) {
+        write!(digest, "{byte:02x}")?;
+    }
+    Ok(digest)
+}
+
 fn check_comments(f: &Fixture, states: &[&str]) -> anyhow::Result<()> {
     let root = f.root.path();
     let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
@@ -589,10 +597,7 @@ fn check_comments(f: &Fixture, states: &[&str]) -> anyhow::Result<()> {
         |row| row.get(0),
     )?;
     assert_eq!(key.len(), 32);
-    let mut digest = String::new();
-    for byte in Sha256::digest(fs::read(root.join("policy.json"))?) {
-        write!(digest, "{byte:02x}")?;
-    }
+    let digest = sha256_hex(&fs::read(root.join("policy.json"))?)?;
     let revision = &f.revision;
     let mut expected = format!(
         "Factory run 1 is ready for review at tested revision {revision}. Inspect the local run history with `metaphor-factory run attempts 1`.\n\
@@ -1319,6 +1324,9 @@ mod fallback;
 
 #[path = "integration/progress.rs"]
 mod progress;
+
+#[path = "integration/review_access.rs"]
+mod review_access;
 
 #[path = "integration/hotfix.rs"]
 mod hotfix;

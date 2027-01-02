@@ -126,6 +126,10 @@ pub(super) struct Choices {
 }
 
 impl Choices {
+    pub(super) fn primary_review_provider(&self) -> &str {
+        self.review[0].id()
+    }
+
     fn list(&self, role: Role) -> &[Candidate] {
         match role {
             Role::Implement => &self.implement,
