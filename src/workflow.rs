@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
@@ -1343,8 +1342,11 @@ fn finish_run(
         // Owner decisions break a failure streak, even when stored as gate_held.
         let failure = match (&result, status) {
             (Err(error), RunStatus::Failed) => Some(safety::failure_signature(error)),
-            (Err(error @ WorkflowError::GateHeld(_)), RunStatus::GateHeld)
-                if !store.has_dependency_hold(id)? && !store.gate_decision_pending(id)? =>
+            (Err(error @ WorkflowError::GateHeld(reason)), RunStatus::GateHeld)
+                // A repeated diff holds only its own run.
+                if !reason.ends_with(crate::stop_reason::gate::EARLIER)
+                    && !store.has_dependency_hold(id)?
+                    && !store.gate_decision_pending(id)? =>
             {
                 Some(safety::failure_signature(error))
             }
@@ -2243,23 +2245,9 @@ impl Candidate {
         let patch = checkout.patch(&changes.tested)?;
         input.scanner().patch(&patch)?;
         if round.number.is_some() {
-            repair::record(
-                input,
-                checkout,
-                &directory,
-                &step.parent,
-                &changes,
-                &mut step.protected,
-                &patch,
-            )?;
-            // Review repairs hold this run for unchanged or repeated diffs.
-            // The watchdog checks Git tree cycles only after those local rules pass.
-            if input.policy.document.remediation.review_rounds > 0
-                && !step.patches.insert(Sha256::digest(&patch).into())
-            {
-                return Err(WorkflowError::ReviewHeld(
-                    "repair left the diff unchanged or repeated an earlier diff".into(),
-                ));
+            repair::record(input, checkout, &directory, step, &changes, &patch)?;
+            if input.policy.document.remediation.review_rounds > 0 {
+                repair::check_patch(step, &patch)?;
             }
             step.trees
                 .observe(checkout.path(), changes.tested.as_str())?;
@@ -3096,6 +3084,9 @@ fn review_body(
         .transpose()?;
     if let Some(report) = step.and_then(|s| s.bugfix.as_ref()) {
         report.review(&mut instructions)?;
+    }
+    if let Some(progress) = step {
+        repair::review_tests(&mut instructions, &progress.corrected_tests)?;
     }
     instructions.push_str(&history.instructions()?);
     if let Some(plan) = proposal {

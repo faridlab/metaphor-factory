@@ -26,6 +26,9 @@ mod support;
 #[path = "fixtures/hidden.rs"]
 mod hidden;
 
+#[path = "fixtures/repairs.rs"]
+mod repairs;
+
 #[path = "fixtures/settle.rs"]
 mod settle;
 
@@ -1414,10 +1417,10 @@ fn check_repair_case(
             ))
         )),
         "late" => {
-            assert!(matches!(result, Err(WorkflowError::GateHeld(_))));
+            assert!(matches!(result, Err(WorkflowError::GateHeld(name)) if name == "compile"));
             assert!(artifacts.join("round-2/gate-1.json").is_file());
-            assert!(artifacts.join("round-3/protected-path.json").is_file());
-            assert!(!artifacts.join("round-3/gate-0.json").exists());
+            assert!(!artifacts.join("round-3/protected-path.json").exists());
+            assert!(artifacts.join("round-3/gate-1.json").is_file());
         }
         "retry" | "disconnect" => assert!(matches!(result, Err(WorkflowError::Exhausted(_)))),
         "scope" => assert!(matches!(
@@ -2189,14 +2192,28 @@ fn exercise_review_rounds(case: &str) -> Result<()> {
         return retry_changes_required(&store, &tracker, &input);
     }
     if case == "cycle" {
-        assert!(
-            matches!(&result, Err(WorkflowError::ReviewHeld(reason)) if reason.contains("repeated"))
-        );
-        let dir = root.join("artifacts/run-1/round-3");
-        assert!(dir.join("changes.patch").is_file());
-        assert!(!dir.join("gate-0.json").exists());
+        check_gate_cycle(root, &store, run, &result)?;
     }
     check_review_rounds(case, root, &store, run, result)
+}
+
+fn check_gate_cycle(
+    root: &Path,
+    store: &Store,
+    run: metaphor_factory::run::RunId,
+    result: &Result<workflow::ReviewReady, WorkflowError>,
+) -> Result<()> {
+    assert!(matches!(result, Err(WorkflowError::GateHeld(reason)) if reason.contains("valid")));
+    let stop = store.audit(run)?.stop.unwrap();
+    assert_eq!(stop.code, "gate");
+    assert_eq!(
+        stop.reason,
+        r#"The gate "valid" failed and its repair returned to an earlier diff."#
+    );
+    let dir = root.join("artifacts/run-1/round-3");
+    assert!(dir.join("changes.patch").is_file());
+    assert!(!dir.join("gate-0.json").exists());
+    Ok(())
 }
 
 fn retry_changes_required(store: &Store, tracker: &Tracker<'_>, input: &Inputs<'_>) -> Result<()> {
@@ -2370,6 +2387,10 @@ fn check_review_rounds(
         assert_eq!(rounds[1]["blocking_findings"], 1);
         assert!(audit["review"].is_null());
         return Ok(());
+    }
+    if case == "unchanged" {
+        assert!(matches!(&result, Err(WorkflowError::ReviewHeld(_))));
+        assert_eq!(audit["stop"]["code"], "review_repeat");
     }
     let first = &rounds[0];
     assert_eq!(first["findings"].as_object().expect("findings").len(), 2);

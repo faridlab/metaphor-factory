@@ -333,3 +333,19 @@ fn check_detector_protects_files_outside_the_explicit_test_paths() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn refactoring_cannot_correct_a_characterization_test() -> Result<()> {
+    let case = scenario(
+        document(),
+        &[
+            "run echo '#[test] fn answer() { assert!(value() == 42); }' >tests/new.rs",
+            "run echo '#[test] fn answer() { assert_eq!(value(), 42); }' >tests/new.rs",
+        ],
+    )?;
+    assert!(
+        matches!(case.result, Err(WorkflowError::GateHeld(reason)) if reason.contains("Existing tests"))
+    );
+    assert_eq!(case.reviews, Vec::<String>::new());
+    Ok(())
+}

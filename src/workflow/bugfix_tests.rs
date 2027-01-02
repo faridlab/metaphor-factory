@@ -101,6 +101,8 @@ fn scenario(scripts: &[&str], repairs: u8, expected: &str) -> Result<()> {
     }
     if scripts.len() == 3 && scripts[1].ends_with("touch outside") {
         assert!(provider.prompts.borrow()[2].contains(r#"["outside"]"#));
+    } else if scripts.len() == 3 && scripts[0].starts_with("run ") {
+        assert!(provider.prompts.borrow()[2].contains("Failed mandatory gate"));
     } else if matches!(scripts, ["outside"]) {
         assert_eq!(provider.prompts.borrow().len(), 1);
     } else if repairs > 0 {
@@ -230,4 +232,20 @@ fn test_step_rejects_production_edits_and_oversized_reports() -> Result<()> {
     scenario(&["outside"], 0, "outside the approved paths")?;
     scenario(&["outside"], 2, "outside the approved paths")?;
     scenario(&["too long"], 0, "not proven")
+}
+
+#[test]
+fn gate_repair_cannot_correct_the_regression_test() -> Result<()> {
+    scenario(
+        &[
+            r#"run mkdir tests
+echo 'echo wrong answer; exit 1' >tests/check.sh
+echo '#[test] fn answer() { assert!(value() == 42); }' >tests/new.rs
+report {"status":"ready","root_cause":"off by one","reproduction":["read answer"]}"#,
+            FIX,
+            "echo 42 >answer; echo '#[test] fn answer() { assert_eq!(value(), 42); }' >tests/new.rs",
+        ],
+        1,
+        "protected test path",
+    )
 }

@@ -299,6 +299,8 @@ pub(super) struct Progress {
     pub gate_repairs: u8,
     pub previous: Option<(String, Option<i32>, String, [u8; 32])>,
     pub protected: BTreeSet<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub corrected_tests: BTreeSet<PathBuf>,
     pub patches: BTreeSet<[u8; 32]>,
     pub trees: safety::Trees,
     pub repair: Option<(Repair, Option<String>)>,
@@ -943,6 +945,7 @@ impl Progress {
             bugfix: None,
             refactor: None,
             previous: None,
+            corrected_tests: BTreeSet::new(),
             patches: BTreeSet::new(),
         };
         step.save(round)?;
