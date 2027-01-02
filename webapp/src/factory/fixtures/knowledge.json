@@ -1,0 +1,720 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "scope": {
+      "workspace": "harbour",
+      "project": "invoices"
+    },
+    "waiting": {
+      "items": [
+        {
+          "code": "report_claim",
+          "about": "report",
+          "kind": "blocking",
+          "urgency": "high",
+          "since": "2027-01-02T04:38:00Z",
+          "title": "The incident report has a wrong claim",
+          "detail": "It says the service works again. The incident is still open.",
+          "question": "Send the report back to correct, or fix it yourself?",
+          "options": [
+            {
+              "label": "Send it back",
+              "sentence": "The model writes it again from the sources.",
+              "command": null,
+              "recommended": true,
+              "reason": "The incident is still open, so the report needs a new reading of it."
+            },
+            {
+              "label": "Fix it myself",
+              "sentence": "You change the sentence and the report is checked again.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "handbook_stale",
+          "about": "sources",
+          "kind": "suggestion",
+          "urgency": null,
+          "since": null,
+          "title": "The handbook was not read for 19 days",
+          "detail": "It changed 4 times since agents read it.",
+          "question": "Read the handbook again now, or every night?",
+          "options": [
+            {
+              "label": "Read it again now",
+              "sentence": "Takes about 2 minutes.",
+              "command": null,
+              "recommended": true,
+              "reason": "Agents are answering from a copy that is out of date."
+            },
+            {
+              "label": "Read it every night",
+              "sentence": "Keeps it current without asking.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "memory_contradicted",
+          "about": "memories",
+          "kind": "suggestion",
+          "urgency": null,
+          "since": null,
+          "title": "A memory is contradicted by the payment guide",
+          "detail": "\"Each event only once\": page 12 says an event can be sent again.",
+          "question": "Replace the memory with what the guide says, forget it, or keep it?",
+          "options": [
+            {
+              "label": "Replace with the guide",
+              "sentence": "Agents are given the guide's sentence instead.",
+              "command": null,
+              "recommended": true,
+              "reason": "The guide is the provider's own statement."
+            },
+            {
+              "label": "Forget it",
+              "sentence": "Agents are no longer given the sentence.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            },
+            {
+              "label": "Keep it",
+              "sentence": "Agents go on being given a sentence the guide contradicts.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "questions_unanswered",
+          "about": "gaps",
+          "kind": "suggestion",
+          "urgency": null,
+          "since": null,
+          "title": "2 product questions have no answer",
+          "detail": "They are promises to customers, which Ines Moreau owns.",
+          "question": "Ask Ines to write the answers, or answer here?",
+          "options": [
+            {
+              "label": "Ask Ines",
+              "sentence": "The two questions go to Ines.",
+              "command": null,
+              "recommended": true,
+              "reason": "She owns what the product promises."
+            },
+            {
+              "label": "Answer here",
+              "sentence": "You write the answers yourself.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "rounding_rule",
+          "about": "notes",
+          "kind": "suggestion",
+          "urgency": null,
+          "since": null,
+          "title": "Write down how totals are rounded",
+          "detail": "Run 44 rounds each line and nothing written says how.",
+          "question": "Add the rounding rule to the project notes?",
+          "options": [
+            {
+              "label": "Add it",
+              "sentence": "The rule becomes part of what agents read.",
+              "command": null,
+              "recommended": true,
+              "reason": "The next run would otherwise have to guess."
+            },
+            {
+              "label": "Leave it",
+              "sentence": "Nothing is written down.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        }
+      ],
+      "total": 5
+    },
+    "sources": {
+      "items": [
+        {
+          "code": "code_graph",
+          "name": "Code graph",
+          "holds": "4,812 functions and types",
+          "read_at": "2027-01-02T04:20:00Z",
+          "stale": false,
+          "changes_since_read": null,
+          "on": true
+        },
+        {
+          "code": "handbook",
+          "name": "Handbook",
+          "holds": "38 pages",
+          "read_at": "2026-12-14T04:00:00Z",
+          "stale": true,
+          "changes_since_read": 4,
+          "on": true
+        },
+        {
+          "code": "tickets",
+          "name": "Tickets",
+          "holds": "418 tickets with their outcomes",
+          "read_at": "2027-01-02T04:26:00Z",
+          "stale": false,
+          "changes_since_read": null,
+          "on": true
+        },
+        {
+          "code": "decisions",
+          "name": "Decision records",
+          "holds": "22 decisions, never rewritten",
+          "read_at": "2026-12-22T09:00:00Z",
+          "stale": false,
+          "changes_since_read": null,
+          "on": true
+        },
+        {
+          "code": "incidents",
+          "name": "Past incidents",
+          "holds": "14 reports with cause and fix",
+          "read_at": null,
+          "stale": null,
+          "changes_since_read": null,
+          "on": true
+        },
+        {
+          "code": "payment_guide",
+          "name": "Payment provider guide.pdf",
+          "holds": "79 of 84 pages read",
+          "read_at": "2027-01-02T03:44:00Z",
+          "stale": false,
+          "changes_since_read": null,
+          "on": true
+        }
+      ],
+      "total": 6
+    },
+    "lookup": {
+      "run_id": 41,
+      "tracker": "billing",
+      "issue": 212,
+      "title": "Refund a partly paid invoice",
+      "at": "2027-01-02T03:52:00Z",
+      "question": "How do we handle a payment event that is delivered twice?",
+      "passages": {
+        "items": [
+          {
+            "source": "Handbook · Receiving events",
+            "quote": "Store the event id first. If it is already stored, answer OK and do nothing more.",
+            "used": true,
+            "closeness": {
+              "code": "very_close",
+              "sentence": "Very close"
+            },
+            "score": 91,
+            "from_read_at": "2026-12-14T04:00:00Z"
+          },
+          {
+            "source": "Payment provider guide.pdf · page 12",
+            "quote": "An event may be sent again if no answer arrives within 10 seconds.",
+            "used": true,
+            "closeness": {
+              "code": "close",
+              "sentence": "Close"
+            },
+            "score": 84,
+            "from_read_at": null
+          },
+          {
+            "source": "Ticket · Two emails for one invoice",
+            "quote": "Two notification emails went out for one invoice.",
+            "used": false,
+            "closeness": {
+              "code": "loose",
+              "sentence": "Loosely related"
+            },
+            "score": 58,
+            "from_read_at": null
+          },
+          {
+            "source": "Decision record 14 · Queue choice",
+            "quote": "Jobs are retried three times, then parked.",
+            "used": false,
+            "closeness": {
+              "code": "barely",
+              "sentence": "Barely related"
+            },
+            "score": null,
+            "from_read_at": null
+          }
+        ],
+        "total": 4
+      },
+      "answer": {
+        "text": "Store the event id first and ignore a repeat.",
+        "written_by": "model",
+        "rests_on": ["Handbook · Receiving events", "Payment provider guide.pdf · page 12"]
+      }
+    },
+    "memories": {
+      "items": [
+        {
+          "code": "check_on_copy",
+          "text": "Run the API check on a copy of production data before a release.",
+          "status": {
+            "code": "confirmed",
+            "sentence": "Confirmed"
+          },
+          "learned_by": "agent",
+          "agent": "claude",
+          "learned_at": "2027-01-01T14:40:00Z",
+          "accepted_by": "Tomas Adeyemi",
+          "times_used": 5,
+          "run_id": 36,
+          "tracker": "billing",
+          "issue": 210,
+          "used_by": [
+            {
+              "who": "Reviewer",
+              "times": 3
+            },
+            {
+              "who": "Implementer",
+              "times": 2
+            }
+          ],
+          "came_from": [
+            {
+              "relation": "learned from",
+              "label": "Incident 2",
+              "detail": "The API check failed"
+            },
+            {
+              "relation": "fixed by",
+              "label": "Run 36",
+              "detail": "billing #210"
+            }
+          ],
+          "check": {
+            "code": "not_built",
+            "sentence": "No check enforces it yet."
+          },
+          "note": null,
+          "options": [
+            {
+              "label": "Keep it",
+              "sentence": "Agents go on being given this sentence.",
+              "command": null,
+              "recommended": true,
+              "reason": "A person confirmed it and no check covers it yet."
+            },
+            {
+              "label": "Forget it",
+              "sentence": "Agents are no longer given it. It is kept for 30 days and can be restored.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "migrations_both_ways",
+          "text": "Run each migration forward and back before approving.",
+          "status": {
+            "code": "old",
+            "sentence": "Old"
+          },
+          "learned_by": "person",
+          "agent": null,
+          "learned_at": "2026-12-22T09:00:00Z",
+          "accepted_by": "Tomas Adeyemi",
+          "times_used": 41,
+          "run_id": null,
+          "tracker": null,
+          "issue": null,
+          "used_by": [
+            {
+              "who": "Reviewer",
+              "times": 41
+            }
+          ],
+          "came_from": [
+            {
+              "relation": "learned from",
+              "label": "Reviewer instructions",
+              "detail": "Version 6"
+            }
+          ],
+          "check": null,
+          "note": "Removed from the instructions in version 7.",
+          "options": [
+            {
+              "label": "Forget it",
+              "sentence": "Agents are no longer given it. It is kept for 30 days and can be restored.",
+              "command": null,
+              "recommended": true,
+              "reason": "The instructions no longer say it."
+            },
+            {
+              "label": "Keep it",
+              "sentence": "Agents go on being given this sentence.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "events_once",
+          "text": "The payment provider sends each event only once.",
+          "status": {
+            "code": "in_doubt",
+            "sentence": "In doubt"
+          },
+          "learned_by": "agent",
+          "agent": "codex",
+          "learned_at": "2027-01-02T03:55:00Z",
+          "accepted_by": null,
+          "times_used": 3,
+          "run_id": 41,
+          "tracker": "billing",
+          "issue": 212,
+          "used_by": [
+            {
+              "who": "Implementer",
+              "times": 3
+            }
+          ],
+          "came_from": [
+            {
+              "relation": "guessed on",
+              "label": "Run 41",
+              "detail": "billing #212"
+            }
+          ],
+          "check": null,
+          "note": "Page 12 of the payment provider guide says an event can be sent again.",
+          "options": [
+            {
+              "label": "Replace with the guide",
+              "sentence": "Agents are given the guide's sentence instead.",
+              "command": null,
+              "recommended": true,
+              "reason": "The guide is the provider's own statement."
+            },
+            {
+              "label": "Forget it",
+              "sentence": "Agents are no longer given it. It is kept for 30 days and can be restored.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "plain_words",
+          "text": "Ines wants customer notes in plain words, with no ticket numbers.",
+          "status": {
+            "code": "confirmed",
+            "sentence": "Confirmed"
+          },
+          "learned_by": "person",
+          "agent": null,
+          "learned_at": "2026-12-18T07:00:00Z",
+          "accepted_by": "Ines Moreau",
+          "times_used": 12,
+          "run_id": null,
+          "tracker": null,
+          "issue": null,
+          "used_by": [
+            {
+              "who": "Release notes writer",
+              "times": 12
+            }
+          ],
+          "came_from": [
+            {
+              "relation": "learned from",
+              "label": "Her correction",
+              "detail": "18 December"
+            }
+          ],
+          "check": null,
+          "note": null,
+          "options": [
+            {
+              "label": "Keep it",
+              "sentence": "Agents go on being given this sentence.",
+              "command": null,
+              "recommended": true,
+              "reason": "It is her own wording rule."
+            },
+            {
+              "label": "Forget it",
+              "sentence": "Agents are no longer given it. It is kept for 30 days and can be restored.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        },
+        {
+          "code": "cookie_bar",
+          "text": "The browser walk stops at the cookie bar.",
+          "status": {
+            "code": "suggestion",
+            "sentence": "Suggestion"
+          },
+          "learned_by": "agent",
+          "agent": "claude-writer",
+          "learned_at": "2027-01-02T04:30:00Z",
+          "accepted_by": null,
+          "times_used": 1,
+          "run_id": 44,
+          "tracker": "billing",
+          "issue": 219,
+          "used_by": null,
+          "came_from": [
+            {
+              "relation": "noticed on",
+              "label": "Run 44",
+              "detail": "billing #219"
+            }
+          ],
+          "check": null,
+          "note": null,
+          "options": [
+            {
+              "label": "Keep it",
+              "sentence": "Agents go on being given this sentence.",
+              "command": null,
+              "recommended": true,
+              "reason": "It was noticed once; keep it as a guess until a person has looked."
+            },
+            {
+              "label": "Forget it",
+              "sentence": "Agents are no longer given it. It is kept for 30 days and can be restored.",
+              "command": null,
+              "recommended": false,
+              "reason": null
+            }
+          ]
+        }
+      ],
+      "total": 48,
+      "new_this_week": 5
+    },
+    "report": {
+      "incident": 3,
+      "title": "Incident 3: invoices is failing",
+      "written_by": "claude",
+      "written_at": "2027-01-02T04:38:00Z",
+      "checked_by": "model",
+      "checked_by_person": null,
+      "claims": {
+        "items": [
+          {
+            "text": "Up to 6.2% of requests failed.",
+            "verdict": "supported",
+            "source": "Error-rate check, 11:12 to 11:41"
+          },
+          {
+            "text": "It started after version 2.3.1 was deployed.",
+            "verdict": "supported",
+            "source": "Deployment record and incident 3"
+          },
+          {
+            "text": "Going back to 2.3.0 keeps the database.",
+            "verdict": "supported",
+            "source": "2.3.1 changed no migration files"
+          },
+          {
+            "text": "2.3.1 may reject invoices that have no tax line.",
+            "verdict": "supported",
+            "source": "Incident 3 · a model's estimate, low confidence"
+          },
+          {
+            "text": "The service works again.",
+            "verdict": "contradicted",
+            "source": "The API check still failed at the last reading"
+          },
+          {
+            "text": "The review had no way to catch this.",
+            "verdict": "no_source",
+            "source": "Nothing in any source says so"
+          }
+        ],
+        "total": 6
+      },
+      "blocks": "The report cannot be shared until this is corrected."
+    },
+    "gaps": {
+      "since": "2026-12-28T00:00:00Z",
+      "lookups": 212,
+      "questions": {
+        "items": [
+          {
+            "question": "Which payment methods do we support for each country?",
+            "times": 4,
+            "asked_by": ["Implementer", "Support"]
+          },
+          {
+            "question": "What do we promise customers after a wrong invoice?",
+            "times": 2,
+            "asked_by": ["Support"]
+          },
+          {
+            "question": "Who approves a change to the tax table?",
+            "times": 1,
+            "asked_by": ["Reviewer"]
+          }
+        ],
+        "total": 3
+      }
+    },
+    "start": {
+      "reading": {
+        "items": [
+          {
+            "code": "handbook",
+            "name": "Handbook",
+            "holds": "38 pages of rules and patterns",
+            "warning": "Changed 4 times since agents read it.",
+            "opens": null
+          },
+          {
+            "code": "team",
+            "name": "Team and rules",
+            "holds": "What is enforced, and what is only advice to agents",
+            "warning": null,
+            "opens": "team"
+          },
+          {
+            "code": "decisions",
+            "name": "Decision records",
+            "holds": "22 decisions",
+            "warning": null,
+            "opens": null
+          },
+          {
+            "code": "memories",
+            "name": "Confirmed memories",
+            "holds": "Of 48. The others are guesses, old or not confirmed",
+            "warning": null,
+            "opens": "memories"
+          },
+          {
+            "code": "report",
+            "name": "Today's incident report",
+            "holds": "Draft, written by a model",
+            "warning": "One claim is wrong: do not quote it yet.",
+            "opens": "claims"
+          }
+        ],
+        "total": 5
+      },
+      "may": {
+        "items": [
+          {
+            "what": "Read the pages of invoices",
+            "allowed": true,
+            "who": null
+          },
+          {
+            "what": "Send a request",
+            "allowed": true,
+            "who": "It waits in the queue like any other."
+          },
+          {
+            "what": "Approve a plan or a run",
+            "allowed": false,
+            "who": "The owner"
+          },
+          {
+            "what": "Sign a release or a production step",
+            "allowed": false,
+            "who": "The owner or Priya Nair"
+          },
+          {
+            "what": "Change customer money or data",
+            "allowed": false,
+            "who": "Two people who may sign"
+          },
+          {
+            "what": "See another client's spaces",
+            "allowed": false,
+            "who": "They are not offered to you."
+          }
+        ],
+        "total": 6
+      },
+      "people": {
+        "items": [
+          {
+            "name": "Ines Moreau",
+            "about": "Product and what we promise",
+            "waiting": ["2 product questions have no answer"]
+          },
+          {
+            "name": "Tomas Adeyemi",
+            "about": "Architecture and plans",
+            "waiting": []
+          },
+          {
+            "name": "Priya Nair",
+            "about": "Releases and production",
+            "waiting": ["Release 2.4.0 of invoices is not signed"]
+          },
+          {
+            "name": "Jonas Weber",
+            "about": "Design",
+            "waiting": null
+          },
+          {
+            "name": null,
+            "about": "Approvals and your access",
+            "waiting": ["Run 41 waits for a decision", "Going back to 2.3.0 waits for approval"]
+          }
+        ],
+        "total": 5
+      },
+      "today": {
+        "items": [
+          {
+            "tone": "bad",
+            "sentence": "invoices is failing in production",
+            "detail": "Going back to 2.3.0 is prepared and waits for approval."
+          },
+          {
+            "tone": "warn",
+            "sentence": "New work is paused: 3 decisions are open",
+            "detail": "Runs already going continue."
+          },
+          {
+            "tone": "warn",
+            "sentence": "Release 2.4.0 of invoices waits for approval",
+            "detail": "6 of 6 checks passed. Not signed."
+          }
+        ],
+        "total": 3
+      }
+    }
+  }
+}

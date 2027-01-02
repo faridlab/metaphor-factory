@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Decisions, InboxItem, Option } from "./api";
 import decisionsFile from "./fixtures/decisions.json";
+import knowledgeFile from "./fixtures/knowledge.json";
 import nowFile from "./fixtures/now.json";
 import productionFile from "./fixtures/production.json";
 import releasesFile from "./fixtures/releases.json";
@@ -34,6 +35,7 @@ const files = [
   releasesFile,
   spendFile,
   teamFile,
+  knowledgeFile,
 ];
 
 /** Every object anywhere inside a value. */
