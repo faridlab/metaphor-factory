@@ -17,12 +17,12 @@ use super::{Config, ExecuteArgs, Target, execute_workflow, read_input};
 
 mod api;
 mod app;
-mod data;
+pub(crate) mod data;
 mod graph;
 mod html;
 mod now;
 pub(crate) mod outcomes;
-mod pages;
+pub(crate) mod pages;
 pub(crate) mod progress;
 mod status;
 mod web;

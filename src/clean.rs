@@ -1,5 +1,6 @@
 //! Retain audit evidence while removing checked, Factory-owned run data.
 
+use std::collections::HashMap;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -28,6 +29,8 @@ pub struct Report {
     paths: Vec<Entry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     history_details: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    summary: Vec<SummaryEntry>,
 }
 
 #[derive(Serialize)]
@@ -39,12 +42,43 @@ struct Entry {
     bytes: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
     Keep,
     Remove,
     Removed,
+}
+
+#[derive(Serialize)]
+struct SummaryEntry {
+    action: Action,
+    reason: String,
+    paths: usize,
+    bytes: u64,
+}
+
+fn summarize(paths: &[Entry]) -> Vec<SummaryEntry> {
+    let mut summary = Vec::new();
+    let mut indices = HashMap::new();
+    for entry in paths {
+        let index = *indices
+            .entry((entry.action, entry.reason.as_str()))
+            .or_insert_with(|| {
+                let index = summary.len();
+                summary.push(SummaryEntry {
+                    action: entry.action,
+                    reason: entry.reason.clone(),
+                    paths: 0,
+                    bytes: 0,
+                });
+                index
+            });
+        let group = &mut summary[index];
+        group.paths += 1;
+        group.bytes = group.bytes.saturating_add(entry.bytes);
+    }
+    summary
 }
 
 impl Report {
@@ -212,6 +246,7 @@ pub fn with_history(
         dry_run: !apply,
         bytes: 0,
         paths: Vec::new(),
+        summary: Vec::new(),
     };
     let Some(directory) = metadata(state)? else {
         return Ok(report);
@@ -262,6 +297,7 @@ pub fn with_history(
         cleanup.process(&mut report, &mut history);
     }
     report.history_details = history.complete(&store, settings, apply)?;
+    report.summary = summarize(&report.paths);
     Ok(report)
 }
 

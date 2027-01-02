@@ -181,7 +181,7 @@ DIT keeps both reviewed outcomes in `review`. For changes required, the comment 
 
 Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
 
-Set `retention_days` in `factory.json` to enable cleanup. `metaphor-factory clean` reports the recorded paths it can remove and estimates the bytes they occupy. Use `clean --apply` to remove them. Cleanup considers cancelled runs, runs explicitly superseded by a replacement, and approved runs with completed integration. A worktree must be detached, clean including ignored files, and have its revision reachable from a local branch. Audit history, handoff, reviews and receipts are retained. Gate and completion logs, browser galleries and screenshots named by their receipts can expire with the run.
+Set `retention_days` in `factory.json` to enable cleanup. `metaphor-factory clean` reports the recorded paths it can remove and estimates the bytes they occupy. Use `clean --apply` to remove them. Both commands include a `summary` with the `paths` count and total `bytes` for each `action` and `reason` pair, in the order the pairs first appear in the path list. Empty path lists omit the summary. Cleanup considers cancelled runs, runs explicitly superseded by a replacement, and approved runs with completed integration. A worktree must be detached, clean including ignored files, and have its revision reachable from a local branch. Audit history, handoff, reviews and receipts are retained. Gate and completion logs, browser galleries and screenshots named by their receipts can expire with the run.
 
 Review defaults to `"mode": "patch_only"` in the `review` section. To let Claude inspect callers, helpers and tests, set `"review": {"mode": "context"}` in the operator policy. Context review requires a Claude Code installation that documents file confinement. Read the [review permissions and evidence](docs/local-audit.md#review-permissions-and-evidence) before enabling it. Both modes split large patches by file and record each pass.
 
@@ -471,6 +471,8 @@ metaphor-factory queue work --watch --intake approved.json --jobs 2
 ```
 
 Intake registers and enqueues each approved issue together. Repeated imports return the existing run, including when the issue already has a manual run or its reviewed inputs have changed. Use explicit run registration for a retry or replacement. Watch mode rereads the catalog before each pass and reports rejected entries while advancing valid work. DIT still determines when each queued task can be claimed, and reviewed revisions still require operator approval.
+
+[Connect Codex or Claude Code](docs/agent-access.md) to inspect selected projects and prepare drafts. Review them with `metaphor-factory queue drafts` before importing an individual file.
 
 ## Shared DIT queue
 

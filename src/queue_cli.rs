@@ -98,6 +98,8 @@ pub(crate) enum View {
     Enqueue(ExecuteArgs),
     /// Print a catalog draft for one scoped task.
     Draft(crate::intake::DraftArgs),
+    /// List local drafts awaiting inspection.
+    Drafts,
     /// Register and enqueue tasks from an approved local catalog.
     Import { catalog: PathBuf },
     /// Dispatch queued runs in one pass or watch for more work.
@@ -220,6 +222,7 @@ pub(crate) fn operator_name(name: Option<String>) -> anyhow::Result<String> {
 pub(crate) fn run(view: View, config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     match view {
         View::Enqueue(args) => enqueue(args, config, stdout),
+        View::Drafts => crate::mcp_cli::draft::list(config, crate::console::Terminal(stdout)),
         View::Draft(args) => crate::intake::draft(args, config, stdout),
         View::Import { catalog } => {
             let store = config.limited_store(Store::open_for_write(&config.database_path())?)?;

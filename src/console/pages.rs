@@ -574,7 +574,7 @@ pub(super) fn collect(config: &Config, store: &Store, id: RunId, after: i64) -> 
     })
 }
 
-pub(super) fn visit_events(
+pub(crate) fn visit_events(
     store: &Store,
     id: RunId,
     first: &[AuditEvent],
@@ -622,7 +622,7 @@ pub(super) fn run_context(config: &Config, store: &Store, audit: &RunAudit) -> R
     let entry = store
         .run_page(before, Some(1))?
         .into_iter()
-        .find(|r| r.id.get() == id.get())
+        .find(|r| r.id.get() == id.get() && config.includes_project(r.project.as_ref()))
         .ok_or(StoreError::NotFound(id.get()))?;
     let record = store.stage_record(id)?;
     let closed = work::closed(audit.run.status, &record);

@@ -174,8 +174,10 @@ step shows `invalid`. No owner or approval time is shown for that step.
   version, start, duration, backup finish and approving role need the corresponding record.
   A test deployment can have no production approval. Each damaged snapshot gives
   one `unreadable` row. Other attempts and intact snapshots remain visible.
-- `database` is null at preparation. At deployment it describes the recorded migration
-  file comparison. A missing comparison means unknown. Only the newest attempt can
+- In `prepared`, `database` reports whether migration files `changed` or were
+  `unchanged` since the previous release. An `unknown` result explains why,
+  including for older or damaged records. Deployment rows use the comparison
+  in the deployment receipt. A missing comparison means unknown. Only the newest attempt can
   have a `way_back`. An open rollback proposal must match that receipt and both versions
   for `offered` to be true. A return stops the changes in the deployed version.
   An unchanged comparison means the database is kept. Otherwise the effect on

@@ -14,6 +14,10 @@ const VERSION: u32 = 1;
 pub(crate) struct Config {
     pub(crate) version: u32,
     state_dir: PathBuf,
+    // A per-call restriction supplied by the server, never by the file.
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) read_projects: Option<Vec<(String, String)>>,
     #[cfg(unix)]
     #[serde(skip)]
     pub(crate) source_path: PathBuf,

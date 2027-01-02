@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use super::{Action, Operator, Settings};
 use crate::workflow::ResourceLimits;
 
+mod database;
+
 fn git(root: &Path, args: &[&str]) -> Result<String> {
     let result = Command::new("git")
         .args([
@@ -192,7 +194,15 @@ fn practice_release_survives_main_advancing_but_rejects_changed_evidence() -> Re
     git(&repo, &["tag", "-d", "v1.1.0"])?;
     let approved = run(root, &request)?;
     assert!(approved["commands"].is_array());
-    assert_eq!(approved.as_object().unwrap().len(), 5);
+    assert_eq!(approved.as_object().unwrap().len(), 6);
+    assert_eq!(
+        approved["database"],
+        json!({"code":"unknown","sentence":"It is not known whether this release changes the database. The release policy has no migration rules."})
+    );
+    assert_eq!(
+        record["database"],
+        json!({"state":"unknown","reason":"no_migration_rules"})
+    );
     let legacy =
         json!({"at":approved["approval"]["at"],"operator":"owner","digest":prepared["digest"]});
     assert_eq!(approved["approval"], legacy);
@@ -308,7 +318,19 @@ exec ./build
 "#,
     )?;
     assert!(prepare(root).unwrap_err().to_string().contains("build"));
+    let mut entries = fs::read_dir(root.join("state/releases/demo"))?;
+    let interrupted = entries
+        .find_map(|entry| {
+            let path = entry.ok()?.path().join("database.json");
+            path.is_file().then_some(path)
+        })
+        .unwrap();
+    fs::write(&interrupted, r#"{"state":"changed"}"#)?;
     let prepared = prepare(root)?;
+    assert_eq!(
+        super::read(&interrupted)?,
+        json!({"state":"unknown","reason":"no_migration_rules"})
+    );
     assert_eq!(prepared["record"]["checks"]["run"], 1);
     assert_eq!(prepare(root)?, prepared);
     let directory = Path::new(prepared["record"]["directory"].as_str().unwrap());

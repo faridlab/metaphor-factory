@@ -693,6 +693,10 @@ fn check_pages(f: &Fixture, digest: &str) -> Result<()> {
     let prepared = &releases["data"]["prepared"]["items"][0];
     assert_eq!(prepared["state"]["code"], "approved");
     assert_eq!(prepared["digest"], digest);
+    assert_eq!(
+        prepared["database"]["sentence"],
+        "It is not known whether this release changes the database. The release policy has no migration rules."
+    );
     assert!(prepared["files"]["items"][0]["size_bytes"].is_number());
     assert_eq!(prepared["steps"][0]["by"], "owner");
     assert_eq!(prepared["workspace"], "sample");
