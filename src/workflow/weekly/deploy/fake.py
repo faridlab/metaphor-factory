@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""A local, persistent Orcargo fixture. No container runtime."""
+import json
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("orcargo 0.20.0")
+    sys.exit(0)
+
+file = Path("state.json")
+state = json.loads(file.read_text())
+mode = state["mode"]
+version = state["version"]
+history = state["history"]
+attempts = history["attempts"]
+now = 1000 + len(state["calls"])
+actor = {"user": "hidden-login"}
+if args == ["health"]:
+    sys.exit(int(mode == "health" and version == "1.1.0"))
+if args == ["rate"]:
+    print("0.8" if mode == "rate" and version == "1.1.0" else "0.01")
+    sys.exit(0)
+if args == ["data"]:
+    print("changed" if mode == "changed" and attempts else "original")
+    sys.exit(0)
+
+assert args[-4:] == ["--env", "demo", "--file", str(Path.cwd() / "orcargo.yaml")]
+cmd, *rest = args[:-4]
+state["calls"].append(cmd)
+reply = None
+code = 0
+
+
+def attempt(kind, old, new, ending):
+    attempts.append(dict(kind=kind, **{"from": old}, to=new, started=now, first=now,
+                         before=now, finished=now, ending=ending, proven=ending == "succeeded",
+                         message="failed hidden-output /private/example", by=actor))
+    if ending == "succeeded":
+        state["version"] = new
+
+
+if cmd in ("check", "status"):
+    assert rest == ["--json"]
+    reply = dict(format=1, command=cmd, name="sample", environment="demo", outcome="ok",
+                 findings=[dict(label="last update", outcome="ok", detail="hidden-output")])
+    if mode == "disk" or (mode == "disk-after" and attempts):
+        reply["outcome"] = "warn"
+        reply["findings"].append(dict(label="disk", outcome="warn", detail="nearly full"))
+    if attempts and attempts[-1].get("ending") == "restored":
+        reply["outcome"] = "warn"
+        reply["findings"][0]["outcome"] = "warn"
+    if cmd == "status":
+        if not history.get("backups") or mode == "stale":
+            code = 1
+            reply["outcome"] = "fail"
+            reply["findings"].append(dict(label="backup", outcome="fail", detail="backup due"))
+        reply["services"] = [
+            dict(service=name, container=name, version=number, state="running", health="healthy",
+                 since="now", ports=[18739], outcome="ok")
+            for name, number in [("app", version), ("db", "9.9.9"),
+                                 ("worker", "1.0.0" if mode == "wrong" else version)]]
+        if mode == "unhealthy":
+            reply["services"][0].update(state="exited", health="-", outcome="fail")
+            reply["outcome"] = "fail"
+            code = 1
+elif cmd == "hold":
+    assert rest == ["--json"]
+    reply = dict(format=1, hold={"started": now, "reason": "wait"} if mode == "held" else None,
+                 refusals=[])
+elif cmd == "history":
+    assert rest == ["--json"]
+    reply = history
+elif cmd == "backup":
+    assert not rest
+    if mode != "missing":
+        history.setdefault("backups", []).append(dict(started=now, finished=now,
+            succeeded=True, version=version, by=actor))
+elif cmd == "update":
+    assert rest == ["1.1.0", "-y"]
+    if mode == "verbose":
+        print("x" * (2 * 1024 * 1024), flush=True)
+    if mode == "unknown":
+        code = 2
+    elif mode in ("failed", "restored", "self"):
+        code = 1
+        attempt("update", version, rest[0], "restored" if mode == "restored" else "failed")
+        if mode == "self":
+            attempt("rollback", rest[0], version, "succeeded")
+            attempts[-1]["by_itself"] = True
+    else:
+        attempt("update", version, rest[0], "succeeded")
+elif cmd == "rollback":
+    assert rest == ["--database", "restore", "-y"]
+    attempt("rollback", attempts[-1]["to"], attempts[-1]["from"], "succeeded")
+elif cmd == "restore-drill":
+    assert not rest
+    history["drills"].append(dict(started=now, finished=now, succeeded=True))
+else:
+    raise AssertionError(cmd)
+file.write_text(json.dumps(state))
+if reply is not None:
+    print(json.dumps(reply))
+sys.exit(code)

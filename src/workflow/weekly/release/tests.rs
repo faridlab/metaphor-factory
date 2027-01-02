@@ -394,3 +394,52 @@ fn reads_committed_toml_and_rejects_unsafe_programs() -> Result<()> {
     assert_eq!(prepare(root)?["record"]["version"], "1.1.0");
     Ok(())
 }
+
+#[test]
+fn deployment_requires_the_approved_digest_tag_and_published_bytes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    setup(root)?;
+    let path = root.join("factory.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    script(
+        &root.join("download"),
+        r#"cp "$0.files" "$RELEASE_OUTPUT/sample""#,
+    )?;
+    settings["verify"] = json!([root.join("download")]);
+    fs::write(&path, settings.to_string())?;
+    let prepared = prepare(root)?;
+    let id = prepared["digest"].as_str().unwrap();
+    let operator = Operator {
+        config: &path,
+        state: &root.join("state"),
+        limits: &ResourceLimits::default(),
+        worker: None,
+        workflows: &[],
+        notifications: None,
+        retention_days: None,
+    };
+    let repo: Settings = serde_json::from_value(settings)?;
+    let verify = |expected: Option<&str>| repo.for_deployment("demo", expected, &operator);
+    assert!(verify(Some(id)).is_err());
+    run(
+        root,
+        &Action::Approve {
+            repository: "demo".into(),
+            operator: "owner".into(),
+            digest: id.into(),
+        },
+    )?;
+    assert!(verify(Some(id)).is_err());
+    git(&root.join("repo"), &["tag", "v1.1.0"])?;
+    fs::write(root.join("download.files"), "different")?;
+    assert!(verify(Some(id)).is_err());
+    fs::copy(
+        Path::new(prepared["record"]["directory"].as_str().unwrap()).join("files/sample"),
+        root.join("download.files"),
+    )?;
+    assert!(verify(Some("wrong")).is_err());
+    assert_eq!(verify(Some(id))?["verified"], true);
+    assert_eq!(verify(None)?["digest"], id);
+    Ok(())
+}

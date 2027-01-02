@@ -49,3 +49,18 @@ fn operator<'a>(config: &'a Config, path: &'a Path) -> Operator<'a> {
         retention_days: config.retention_days,
     }
 }
+
+pub(crate) fn deploy(
+    action: &metaphor_factory::workflow::weekly::deploy::Action,
+    config: Result<Config, crate::config::ConfigError>,
+    path: &Path,
+    stdout: impl Write,
+) -> Result<()> {
+    let config = config.map_err(|_| anyhow::anyhow!("invalid deployment configuration"))?;
+    let result = action.execute(
+        &config.deployments,
+        &config.releases,
+        &operator(&config, &std::path::absolute(path)?),
+    )?;
+    write_json(crate::console::Terminal(stdout), &result)
+}

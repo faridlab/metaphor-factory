@@ -15,9 +15,12 @@ use super::{
 };
 use crate::secret_scan::Scanner;
 
+mod approved;
 mod changes;
 mod components;
 mod package;
+pub(super) use changes::semver;
+pub(super) use package::executable;
 mod record;
 #[cfg(test)]
 mod tests;
@@ -202,6 +205,18 @@ impl Settings {
         operator: &Operator<'_>,
         confirm: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Value> {
+        self.with_selection(action, operator, confirm, |job, latest| {
+            action.select(job, latest)
+        })
+    }
+
+    fn with_selection(
+        &self,
+        action: &Action,
+        operator: &Operator<'_>,
+        confirm: impl FnOnce(&str) -> Result<()>,
+        select: impl FnOnce(&mut Job<'_>, &Path) -> Result<Selection>,
+    ) -> Result<Value> {
         let name = action.name();
         let root = state(operator, name)?;
         let _lease = LocalLease::open(&root.join("release.lock"))?;
@@ -219,7 +234,7 @@ impl Settings {
             store: None,
         };
         let mut job = batch.prepare(name, &self.checks)?;
-        let mut selection = action.select(&mut job, &latest)?;
+        let mut selection = select(&mut job, &latest)?;
         let store = Store::open_for_write(&operator.state.join("factory.sqlite3"))?;
         let _scope = safety::for_store(&store)?;
         ensure!(

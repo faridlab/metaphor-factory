@@ -65,6 +65,9 @@ pub(crate) struct Config {
     pub(crate) weekly: Option<metaphor_factory::workflow::weekly::Settings>,
     #[cfg(unix)]
     #[serde(default)]
+    pub(crate) deployments: BTreeMap<String, metaphor_factory::workflow::weekly::deploy::Target>,
+    #[cfg(unix)]
+    #[serde(default)]
     pub(crate) releases: BTreeMap<String, metaphor_factory::workflow::weekly::release::Settings>,
     #[cfg(unix)]
     pub(crate) shared_dit: Option<metaphor_factory::shared_dit::SharedConfig>,
@@ -119,6 +122,16 @@ pub(crate) enum ConfigError {
 }
 
 impl Config {
+    #[cfg(unix)]
+    pub(crate) fn load_monitored(
+        path: &Path,
+        scope: &std::cell::OnceCell<metaphor_factory::safety::Scope>,
+    ) -> Result<Self, ConfigError> {
+        let config = Self::load(path)?;
+        scope.get_or_init(|| config.monitor());
+        Ok(config)
+    }
+
     pub(crate) fn load(path: &Path) -> Result<Self, ConfigError> {
         let path = std::path::absolute(path).map_err(ConfigError::Resolve)?;
         let contents = fs::read(&path).map_err(|source| ConfigError::Read {
