@@ -24,6 +24,7 @@ pub mod coordination;
 #[cfg(unix)]
 mod dependency_changes;
 pub mod dit;
+pub mod estimate;
 #[cfg(unix)]
 pub mod explanation;
 #[cfg(unix)]

@@ -158,3 +158,44 @@ fn spend_groups_partial_usage_by_local_start_and_separates_checks() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn plan_survives_missing_configuration_database_and_bad_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(
+        root.join("policy.json"),
+        r#"{"version":1,"write_paths":["src"],"attempts":1,"timeout_seconds":20,
+      "gates":[{"name":"check","operation":{"kind":"native","program":"true","args":[]}}]}"#,
+    )?;
+    let args = ["plan", "--policy", "policy.json"];
+    let before = read(root, &args)?;
+    assert_eq!(before["estimate"]["known"], false);
+    assert_eq!(
+        before["estimate"]["basis"]["models"]["implement"],
+        json!({"provider":"codex","model":null})
+    );
+    config(root)?;
+    let empty = read(root, &args)?;
+    assert_eq!(empty["estimate"]["known"], false);
+    assert!(empty["estimate"]["reason"].is_string());
+    assert!(!root.join("state").exists());
+    fs::create_dir(root.join("state"))?;
+    fs::write(root.join("state/factory.sqlite3"), "invalid")?;
+    let broken = read(root, &args)?;
+    assert_eq!(broken["estimate"]["known"], false);
+    assert!(
+        broken["estimate"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("read")
+    );
+    let path = root.join("policy.json");
+    let mut policy: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    policy["context"] = json!({"solutions":true});
+    fs::write(path, serde_json::to_vec(&policy)?)?;
+    let output = command(root).args(args).output()?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("SQLite run store"));
+    Ok(())
+}
