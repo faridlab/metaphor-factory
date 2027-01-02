@@ -13,45 +13,55 @@ use metaphor_factory::{
     workflow::definition,
 };
 
-use super::{Config, directory, graph, html::Html, printable};
+use super::{Config, directory, graph, html::Html, now, printable, work};
 use crate::queue_cli;
 
 const UNKNOWN: &str = "unknown";
 const NOT_FOUND: &str = "404 Not Found";
-const NAV: [(&str, &str); 7] = [
-    ("/", "Start"),
-    ("/projects", "Projects"),
-    ("/runs", "Runs"),
-    ("/queue", "Queue"),
-    ("/agents", "Agents"),
-    ("/workflows", "Workflows"),
-    ("/limits", "Limits"),
+// Group, address and name. A group name is shown once, above its first page.
+const NAV: [(&str, &str, &str); 9] = [
+    ("", "/", "Needs you"),
+    ("", "/now", "Factory now"),
+    ("", "/work", "Work"),
+    ("", "/runs", "Runs"),
+    ("", "/queue", "Queue"),
+    ("Set up", "/projects", "Projects"),
+    ("Set up", "/agents", "Agents"),
+    ("Set up", "/workflows", "Workflows"),
+    ("Set up", "/limits", "Limits"),
 ];
 
 #[derive(Clone, Copy)]
 enum Page<'a> {
     Workflows(&'a str),
     Start,
+    Now,
     Projects,
     Runs(Option<RunId>),
     Detail(RunId, i64),
     Queue,
     Agents,
     Limits,
+    Work(Option<&'a str>),
 }
 
 fn route(target: &str) -> Option<Page<'_>> {
     match target {
         "/workflows" => Some(Page::Workflows("")),
         "/" => Some(Page::Start),
+        "/now" => Some(Page::Now),
         "/projects" => Some(Page::Projects),
         "/runs" => Some(Page::Runs(None)),
         "/queue" => Some(Page::Queue),
         "/agents" => Some(Page::Agents),
         "/limits" => Some(Page::Limits),
+        "/work" => Some(Page::Work(None)),
         _ => {
             if let Some(tail) = target.strip_prefix("/workflows/") {
                 return Some(Page::Workflows(tail));
+            }
+            if let Some(project) = target.strip_prefix("/work?project=") {
+                return Some(Page::Work(Some(project)));
             }
             if let Some(value) = target.strip_prefix("/runs?before=") {
                 return Some(Page::Runs(Some(value.parse().ok()?)));
@@ -75,25 +85,35 @@ pub(super) fn render(
     let mut h = Html::new(prefix);
     let title = match page {
         Page::Workflows(_) => "Workflows".into(),
-        Page::Start => "Overview".into(),
+        Page::Start => "Needs you".into(),
+        Page::Now => "Factory now".into(),
         Page::Projects => "Projects and environments".into(),
         Page::Runs(_) => "Runs".into(),
         Page::Detail(id, _) => format!("Run {}", id.get()),
         Page::Queue => "Queue".into(),
         Page::Agents => "Agents and workflows".into(),
         Page::Limits => "Limits and usage".into(),
+        Page::Work(_) => "Work".into(),
     };
     h.markup("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>");
     h.text(&title);
     h.markup(" · Metaphor Factory</title><style>");
     h.markup(include_str!("style.css"));
-    h.markup("</style></head><body><a class=\"skip\" href=\"#main\">Skip to content</a><header><div><strong>Metaphor Factory</strong><nav aria-label=\"Main\">");
-    for (url, name) in NAV {
+    h.markup("</style></head><body><a class=\"skip\" href=\"#main\">Skip to content</a><header><strong>Factory</strong><nav aria-label=\"Main\">");
+    let mut shown = "";
+    for (group, url, name) in NAV {
+        if group != shown {
+            shown = group;
+            h.markup("<small>");
+            h.text(group);
+            h.markup("</small>");
+        }
         h.markup("<a href=\"");
         h.url(url);
         h.markup("\"");
         if url == target
             || (url == "/workflows" && matches!(page, Page::Workflows(_)))
+            || (url == "/work" && matches!(page, Page::Work(_)))
             || (url == "/runs" && target.starts_with("/runs"))
         {
             h.markup(" aria-current=\"page\"");
@@ -102,7 +122,7 @@ pub(super) fn render(
         h.text(name);
         h.markup("</a>");
     }
-    h.markup("</nav></div></header><main id=\"main\" tabindex=\"-1\"><div class=\"bar\"><h1>");
+    h.markup("</nav></header><main id=\"main\" tabindex=\"-1\"><div class=\"bar\"><h1>");
     h.text(title);
     h.markup("</h1>");
     h.link(target, "Refresh");
@@ -147,8 +167,10 @@ fn content(
         }
         Page::Start => dashboard(h, config, read()?.as_ref())?,
         Page::Queue => queue(h, config, path)?,
+        Page::Now => now::page(h, config, path)?,
         Page::Runs(before) => runs(h, config, read()?.as_ref(), before)?,
         Page::Agents => agents(h, config, path),
+        Page::Work(project) => work::page(h, config, read()?.as_ref(), project)?,
     }
     Ok(())
 }
@@ -162,7 +184,7 @@ pub(super) fn factory(h: &mut Html, path: &Path, args: &str) {
     }
 }
 
-fn project_name(project: Option<&(String, String)>) -> String {
+pub(super) fn project_name(project: Option<&(String, String)>) -> String {
     project.map_or_else(
         || UNKNOWN.into(),
         |(workspace, name)| {
@@ -305,7 +327,7 @@ fn run_table(h: &mut Html, title: &str, rows: &[(RunAudit, RunEntry)], empty: &s
     h.table(&["Run / DIT", "Project", "Status"]);
     for (audit, entry) in rows {
         let run = &audit.run;
-        let mut status = label(run.status.as_str());
+        let mut status = label(super::status::label(audit));
         if let Some(hold) = &entry.hold_reason {
             status.push_str(" · ");
             status.push_str(hold);
@@ -383,8 +405,9 @@ fn projects(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> 
         if !latest.is_empty() {
             h.table(&["Latest run / DIT", "Workspace", "Project", "Status"]);
             for ((workspace, project), id) in &latest {
-                let run = config.audit(store, *id)?.run;
-                h.run_row(&run, &[workspace, project, &label(run.status.as_str())]);
+                let audit = config.audit(store, *id)?;
+                let status = super::status::brief(audit.run.status, audit.stop.as_ref());
+                h.run_row(&audit.run, &[workspace, project, &label(&status)]);
             }
             h.end_table();
         }
@@ -454,7 +477,7 @@ fn queue(h: &mut Html, config: &Config, path: &Path) -> Result<()> {
             h.run_row(
                 &item.run,
                 &[
-                    &label(item.run.status.as_str()),
+                    &label(&super::status::brief(item.run.status, item.stop.as_ref())),
                     if item.dispatched { "yes" } else { "no" },
                     item.hold_reason.as_deref().unwrap_or("none recorded"),
                 ],
@@ -562,7 +585,7 @@ fn detail(
     let task = &audit.run.task;
     h.note(format_args!(
         "{} · DIT {} #{}",
-        label(audit.run.status.as_str()),
+        label(super::status::label(&audit)),
         task.tracker(),
         task.issue()
     ));
@@ -591,10 +614,15 @@ fn detail(
         }
     }
     preview(h, config, path, store, &audit)?;
+    if let Some(note) = super::provider_note(&audit) {
+        h.note(note);
+    }
     for approval in &audit.approvals {
         h.note(format_args!(
-            "Approved {} at {}",
-            approval.revision, approval.recorded_at
+            "{} {} at {}",
+            super::status::approval(&audit, approval.attempt, "Approved"),
+            approval.revision,
+            approval.recorded_at
         ));
     }
     graph::run(h, store, &audit);

@@ -193,6 +193,8 @@ Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. 
 
 ### Service monitoring
 
+[Start a hotfix](docs/hotfix.md) from a monitored incident, verify the deployed base and require Touch ID for production.
+
 [Watch a deployment target](docs/watching.md) to detect sustained failures, open a backlog bug and notify the owner. Optional model estimates use redacted evidence. Monitoring is read-only by default. Optional [service recovery](docs/service-recovery.md) lets a test target use a time-limited rule. Production always requires a signed Touch ID approval for each step.
 
 ### Production faults

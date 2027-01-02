@@ -1,3 +1,5 @@
+mod run_providers;
+
 use super::*;
 use crate::{approval::Request, handoff::Revision, run::RunId};
 use p256::ecdsa::{SigningKey, signature::Signer as _};
@@ -181,6 +183,30 @@ impl Case {
         }
         Ok(())
     }
+}
+
+#[test]
+fn replacing_a_damaged_approval_clears_the_audit_stop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let case = Case::new(dir.path())?;
+    let audit = || {
+        case.store
+            .audit_with_presence(case.run, Some(&case.settings))
+    };
+    case.approve(&case.signer)?;
+    assert!(audit()?.stop.is_none());
+    let db = &case.store.connection;
+    db.execute("UPDATE approval_proofs SET signature=zeroblob(64)", [])?;
+    assert_eq!(audit()?.stop.unwrap().code, "approval_invalid");
+    assert!(case.store.audit(case.run)?.stop.is_none());
+    case.approve(&case.signer)?;
+    assert!(audit()?.stop.is_none());
+    db.execute_batch(
+        "DELETE FROM approval_proofs;
+        INSERT INTO attempts(run_id,status,role) VALUES(1,'completed','implement')",
+    )?;
+    assert!(audit()?.stop.is_none());
+    Ok(())
 }
 
 #[test]
@@ -588,17 +614,103 @@ fn change_set_proof_checks_active_key_and_exact_statement() -> Result<()> {
             &json!({"operation":"approve-change-set","method":method,"key":key,"signed_at":time,"digest":"current"}),
         )?)
     };
-    let mut proof = Proof::for_set(Some(&case.settings), 123, statement)?;
+    let mut proof = Proof::prepare_statement(Some(&case.settings), |details| {
+        statement(&details.method, details.key.as_deref(), 123)
+    })?;
     let foreign = Software(SigningKey::from_slice(&[9; 32]).unwrap());
     assert!(proof.sign("approve", &foreign).is_err());
     proof.sign("approve", &case.signer)?;
-    proof.check_set(Some(&case.settings), statement)?;
+    Proof::check_digest(Some(&proof), Some(&case.settings), statement)?;
     assert!(
-        proof
-            .check_set(Some(&case.settings), |_, _, _| Ok("changed".into()))
-            .is_err()
+        Proof::check_digest(Some(&proof), Some(&case.settings), |_, _, _| Ok(
+            "changed".into()
+        ))
+        .is_err()
     );
     keys(&case.settings, &[&foreign.public()])?;
-    assert!(proof.check_set(Some(&case.settings), statement).is_err());
+    assert!(Proof::check_digest(Some(&proof), Some(&case.settings), statement).is_err());
+    Ok(())
+}
+
+pub(crate) fn software(root: &Path, seed: u8) -> Result<Settings> {
+    let signer = Software(SigningKey::from_slice(&[seed; 32]).unwrap());
+    let mut config: Settings = serde_json::from_value(json!({"presence":"touch-id",
+        "enrolment":root.join("keys"),"key_file":root.join("blob"),"helper":root.join("helper")}))?;
+    keys(&config, &[&signer.public()])?;
+    config.test_signer = Some(std::sync::Arc::new(signer));
+    Ok(config)
+}
+
+pub(crate) struct DuringPrompt {
+    pub signer: std::sync::Arc<dyn Signer + Send + Sync>,
+    pub edit: Box<dyn Fn() -> Result<()> + Send + Sync>,
+}
+
+impl Signer for DuringPrompt {
+    fn sign(&self, message: &[u8], reason: &str) -> Result<Signed> {
+        ensure!(
+            !reason.is_empty() && !reason.contains(['\n', '\r']),
+            "expected a single line"
+        );
+        (self.edit)()?;
+        self.signer.sign(message, reason)
+    }
+}
+
+pub(crate) const RELEASE: &str = r#"{"purpose":"metaphor-factory approval","version":1,"operation":"approve-release","repository":"demo","release_version":"1.1.0","tag":"v1.1.0","commit":"abc","digest":"record","artifacts":[{"name":"z","sha256":"first"},{"name":"a","sha256":"second"}],"operator":"owner","method":"terminal","key":null,"signed_at":123}"#;
+pub(crate) const DEPLOY: &str = r#"{"purpose":"metaphor-factory approval","version":1,"operation":"approve-deployment","target":"sample","kind":"production","environment":"demo","configuration":"host","release":"package","release_version":"1.1.0","previous":"1.0.0","digest":"record","database":null,"observed":null,"reason":null,"operator":"owner","method":"terminal","key":null,"signed_at":123}"#;
+pub(crate) const BACK: &str = r#"{"purpose":"metaphor-factory approval","version":1,"operation":"approve-way-back","target":"sample","kind":"production","environment":"demo","configuration":"host","release":"package","release_version":"1.1.0","previous":"1.0.0","digest":"record","database":"restore","observed":null,"reason":null,"operator":"owner","method":"terminal","key":null,"signed_at":123}"#;
+pub(crate) const SETTLE: &str = r#"{"purpose":"metaphor-factory approval","version":1,"operation":"settle-deployment","target":"sample","kind":"production","environment":"demo","configuration":"host","release":"package","release_version":"1.1.0","previous":"1.0.0","digest":"record","database":null,"observed":"1.0.0","reason":"Checked","operator":"owner","method":"terminal","key":null,"signed_at":123}"#;
+
+pub(crate) fn check_operations(
+    snapshot: &str,
+    build: impl Fn(&str, Option<&str>, i64) -> Result<String>,
+) -> Result<()> {
+    assert_eq!(build("terminal", None, 123)?, snapshot);
+    let dir = tempfile::tempdir()?;
+    let case = Case::new(dir.path())?;
+    case.approve(&case.signer)?;
+    let run = Proof::read(&case.store.connection, case.run, 1)?.unwrap();
+    let settings = Some(&case.settings);
+    let check = |proof: Option<&Proof>| Proof::check_digest(proof, settings, &build);
+    assert!(
+        check(None)
+            .unwrap_err()
+            .to_string()
+            .contains("unsigned approval")
+    );
+    assert!(check(Some(&run)).is_err());
+    let terminal = Proof::prepare_statement(None, |details| build(&details.method, None, 123))?;
+    assert!(check(Some(&terminal)).is_err());
+    let signed = |text: &str| -> Result<Proof> {
+        let mut proof = Proof::prepare_statement(settings, |details| {
+            Ok(text.replace("terminal", &details.method).replace(
+                "null,\"signed_at\"",
+                &format!("\"{}\",\"signed_at\"", details.key.as_deref().unwrap()),
+            ))
+        })?;
+        proof.sign("confirm", &case.signer)?;
+        Ok(proof)
+    };
+    for other in [RELEASE, DEPLOY, BACK, SETTLE] {
+        assert_eq!(check(Some(&signed(other)?)).is_ok(), other == snapshot);
+    }
+    for field in [
+        "demo", "sample", "host", "1.1.0", "1.0.0", "owner", "package", "record", "abc", "first",
+        "Checked", "restore",
+    ] {
+        if snapshot.contains(field) {
+            assert!(
+                check(Some(&signed(&snapshot.replace(field, "other"))?)).is_err(),
+                "{field}"
+            );
+        }
+    }
+    let mut damaged = json!(signed(snapshot)?);
+    damaged["signature"][0] = json!(damaged["signature"][0].as_u64().unwrap() ^ 1);
+    assert!(check(Some(&serde_json::from_value(damaged)?)).is_err());
+    let original = signed(snapshot)?;
+    keys(&case.settings, &[])?;
+    assert!(check(Some(&original)).is_err());
     Ok(())
 }

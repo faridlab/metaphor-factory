@@ -391,6 +391,8 @@ pub(crate) struct Status {
     overlap_estimates: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     health: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hotfixes: Vec<serde_json::Value>,
 }
 
 fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
@@ -414,6 +416,15 @@ fn status(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
     write_json(stdout, &summary)
 }
 
+impl Status {
+    /// Whether a code health limit keeps this queued run from dispatch.
+    pub(crate) fn health_held(&self, id: i64) -> bool {
+        self.health
+            .iter()
+            .any(|report| report["run_id"] == id && report["held"] == true)
+    }
+}
+
 pub(crate) fn queue_counts(
     config: &Config,
     summary: &mut Status,
@@ -431,6 +442,7 @@ pub(crate) fn queue_counts(
         summary.stopped |= store.queue_stopped()?;
         summary.worker_active = store.queue_worker_active()?;
         summary.watch = store.watch_summary()?;
+        summary.hotfixes = store.active_hotfixes()?;
         summary.provider_waits = store.provider_waits(config.limit_checks)?;
         let items = store.queue_items_with_presence(config.approval.as_ref())?;
         for item in items.iter().filter(|item| item.current) {
@@ -439,11 +451,7 @@ pub(crate) fn queue_counts(
                 item.hold_reason.as_deref(),
                 item.run.status,
             ) {
-                (false, None, _)
-                    if summary.health.iter().any(|report| {
-                        report["run_id"] == item.run.id.get() && report["held"] == true
-                    }) =>
-                {
+                (false, None, _) if summary.health_held(item.run.id.get()) => {
                     summary.held += 1;
                 }
                 (false, None, _) => summary.pending += 1,
@@ -755,6 +763,55 @@ fn pending_requests(
     Ok(pending)
 }
 
+fn refresh_hotfixes(
+    config: &Config,
+    store: &Store,
+    pending: &mut VecDeque<(QueueRequest, Resources)>,
+) -> anyhow::Result<()> {
+    pending.retain(|(entry, _)| !entry.hotfix);
+    let urgent = store.hotfix_queue()?;
+    if urgent.is_empty() {
+        return Ok(());
+    }
+    for entry in store
+        .queued_requests()?
+        .into_iter()
+        .rev()
+        .filter(|e| e.hotfix)
+    {
+        let resources = Resources::for_request(config, &entry);
+        pending.push_front((entry, resources));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "hotfix/queue_tests.rs"]
+mod hotfix_tests;
+
+fn next_request(
+    pending: &VecDeque<(QueueRequest, Resources)>,
+    active: &[(RunId, Resources)],
+    seen: &std::collections::BTreeSet<i64>,
+    full: impl Fn(&Resources) -> bool,
+) -> Option<usize> {
+    pending.iter().position(|(entry, resource)| {
+        if seen.contains(&entry.run.get())
+            || active.iter().any(|(_, busy)| resource.conflicts(busy))
+        {
+            return false;
+        }
+        entry.hotfix
+            || (!pending.iter().any(|(waiting, r)| {
+                waiting.hotfix && !seen.contains(&waiting.run.get()) && resource.conflicts(r)
+            }) && (entry.resume_publication || entry.repair || !full(resource)))
+    })
+}
+
+fn dispatch_allowed(store: &Store, cancel: &AtomicBool) -> Result<bool, StoreError> {
+    Ok(!cancel.load(Ordering::Relaxed) && safety::check().is_ok() && !store.queue_stopped()?)
+}
+
 fn work_pass(
     config: &Config,
     store: &Store,
@@ -770,25 +827,22 @@ fn work_pass(
     inspector.begin();
     inspector.refresh(store)?;
     thread::scope(|scope| -> anyhow::Result<Vec<(RunId, bool)>> {
+        let mut seen = std::collections::BTreeSet::new();
         let mut active: Vec<(RunId, Resources)> = Vec::new();
         let mut results = Vec::new();
         let (sender, receiver) = mpsc::channel();
         loop {
-            while active.len() < jobs
-                && !cancel.load(Ordering::Relaxed)
-                && safety::check().is_ok()
-                && !store.queue_stopped()?
-                && !pending.is_empty()
-            {
+            while active.len() < jobs && dispatch_allowed(store, cancel)? {
+                refresh_hotfixes(config, store, &mut pending)?;
+                if pending.is_empty() {
+                    break;
+                }
                 let decisions = store.queue_decisions_with_presence(config.approval.as_ref())?;
-                let Some(index) = pending.iter().position(|(entry, resource)| {
-                    !active.iter().any(|(_, busy)| resource.conflicts(busy))
-                        && (entry.resume_publication
-                            || entry.repair
-                            || priority.is_some()
-                            || !config
-                                .decision_limits
-                                .full(&decisions, resource.project.as_ref()))
+                let Some(index) = next_request(&pending, &active, &seen, |resource| {
+                    priority.is_none()
+                        && config
+                            .decision_limits
+                            .full(&decisions, resource.project.as_ref())
                 }) else {
                     break;
                 };
@@ -796,6 +850,7 @@ fn work_pass(
                     break;
                 };
                 let id = entry.run;
+                seen.insert(id.get());
                 if let Some(report) = health::choice(config, store, &entry, true)? {
                     write_json(&mut stdout, &report)?;
                     if report["held"] == true {
@@ -829,7 +884,9 @@ fn work_pass(
                             &store,
                             &entry,
                             cancel,
-                            priority.map(|(_, operator)| operator),
+                            priority
+                                .filter(|(run, _)| run.get() == id.get() && !entry.hotfix)
+                                .map(|(_, operator)| operator),
                         )
                     }))
                     .unwrap_or_else(|_| Err(anyhow::anyhow!("queue worker thread stopped")));

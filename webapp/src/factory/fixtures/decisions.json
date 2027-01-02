@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": { "name": null, "role": null },
+  "data": {
+    "decisions": [
+      {
+        "run_id": 41,
+        "tracker": "billing",
+        "issue": 212,
+        "project": "harbour / invoices",
+        "decision": "exception",
+        "risk": "high",
+        "waiting_since": "2027-01-02T04:26:00Z"
+      },
+      {
+        "run_id": 38,
+        "tracker": "booking",
+        "issue": 57,
+        "project": "harbour / rate-quotes",
+        "decision": "technical_plan",
+        "risk": "medium",
+        "waiting_since": "2027-01-02T03:40:00Z"
+      },
+      {
+        "run_id": 35,
+        "tracker": "shipping",
+        "issue": 9,
+        "project": null,
+        "decision": "approval",
+        "risk": "low",
+        "waiting_since": null
+      }
+    ]
+  }
+}

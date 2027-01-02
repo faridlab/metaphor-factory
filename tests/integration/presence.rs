@@ -38,10 +38,9 @@ fn unsigned_approval_keeps_its_wire_format_and_can_publish_and_integrate() -> an
             .get::<_, i64>(0))?,
         0
     );
-    assert_eq!(
-        f.cli(&["run", "audit", "1"], None)?["approvals"][0]["method"],
-        "unsigned"
-    );
+    let unsigned = f.cli(&["run", "audit", "1"], None)?;
+    assert_eq!(unsigned["approvals"][0]["method"], "unsigned");
+    assert!(unsigned["approvals"][0].get("covers_providers").is_none());
     let comments = fs::read_to_string(root.join("tracker/comments"))?;
     assert!(comments.contains("Human approval by Fixture"));
     fs::write(
@@ -145,7 +144,7 @@ for command, provider in [('run',True),('console',False)]:
     if provider:
         env['CLAUDECODE']='1'
     proc = subprocess.run([binary,command,'approve','1','--revision',rev,'--operator','Fixture'],
-        stdin=slave,stderr=slave,stdout=subprocess.PIPE,env=env,timeout=120)
+        stdin=slave,stderr=slave,stdout=subprocess.PIPE,env=env,timeout=30)
     messages = b''
     while select.select([master],[],[],0)[0]:
         messages += os.read(master,8192)
@@ -167,6 +166,7 @@ for command, provider in [('run',True),('console',False)]:
     );
     let audit = f.cli(&["run", "audit", "1"], None)?;
     assert_eq!(audit["approvals"][0]["method"], "terminal");
+    assert_eq!(audit["approvals"][0]["covers_providers"], true);
     assert_eq!(audit["approvals"][0]["verified"], true);
     assert!(
         fs::read_to_string(root.join("tracker/comments"))?.contains("Approval method terminal")

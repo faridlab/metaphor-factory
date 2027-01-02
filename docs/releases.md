@@ -60,7 +60,9 @@ title and kind, plus any locally saved pull request text and breaking mark.
 }
 ```
 
-Factory walks the local branch's first-parent history back to the nearest
+By default Factory pins the branch tip. For an active [hotfix](hotfix.md), `release prepare example --hotfix "$INCIDENT"` pins the approved and delivered run revision. The guard runs again and the run’s regression and repair commits share the incident issue. Every check must pass on that exact revision, including deferred gates. Preparation, approval and deployment verification refuse to omit an outstanding approved fix until its inclusion in main is proven. A cancelled fix still blocks omission unless all its production deployments were rolled back. A clean merge that leaves the release tree unchanged also proves inclusion. Reverting a merged fix leaves its ancestry intact.
+
+Factory walks the selected commit’s first-parent history back to the nearest
 matching release tag. It includes merges, squash commits and direct changes.
 The history limit is 4096 changes. The initial base is 0.0.0. Factory matches
 approved revisions, merged heads and recorded merge commits for this checkout.
@@ -128,7 +130,19 @@ Missing lists are reported, including pnpm lock files without a YAML reader.
 Later actions stay pinned when the branch advances. Changing the configuration,
 policy, recorded commit, notes, receipts or packages invalidates the record.
 
-Use the displayed digest for `DIGEST` and repeat it at the interactive prompt.
+Use the displayed digest for `DIGEST`. Without an `approval` section, repeat it
+at the interactive prompt. If you use [operator presence](approval-presence.md),
+configure it before preparation. Review the repository, version and short digest,
+then touch once or type the full digest as configured. Factory checks the evidence
+again after confirmation. It saves the proof with the operator, digest and time
+in the release directory's private `approval.json`.
+
+`release show` reports the method, key, signing time and current verification
+under `confirmation`. A failed check shows the problem and withholds publication
+commands. Verification and deployment require a valid proof. If the key was
+removed, review and approve again before tagging. A new confirmation replaces
+the old proof. Only the same operator can replace a still valid approval.
+
 Check the printed commands before running them in `commands_directory`. They
 assume a GitHub repository with the `origin` remote. An existing local release
 tag blocks preparation and approval and suppresses commands. After publishing,

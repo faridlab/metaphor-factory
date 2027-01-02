@@ -1231,6 +1231,7 @@ fn stop_upgrade_preserves_confirmation_and_switch_history() -> anyhow::Result<()
         };
         let before = audits(&old)?;
         assert_eq!(before[0]["approvals"][0]["verified"], true);
+        assert_eq!(before[0]["approvals"][0]["covers_providers"], false);
         assert_eq!(before[1]["stop"]["code"], "not_recorded");
         if version == SWITCH_VERSION {
             assert_eq!(

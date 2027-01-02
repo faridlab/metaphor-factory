@@ -8,6 +8,7 @@ use crate::run::{Run, RunId, RunStatus, TaskRef};
 use crate::store::{Store, StoreError, schema_version};
 
 pub struct QueueRequest {
+    pub hotfix: bool,
     pub run: RunId,
     pub request: String,
     pub issue: String,
@@ -125,7 +126,9 @@ fn decision_query(version: u32) -> String {
     )
 }
 
-fn report_action(report: &serde_json::Value) -> Option<&'static str> {
+/// The decision a finished report still needs from the owner, if any.
+#[must_use]
+pub fn report_action(report: &serde_json::Value) -> Option<&'static str> {
     if !report["decision"].is_null() {
         return None;
     }
@@ -581,7 +584,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Read the queued requests for this worker pass in registration order.
+    /// Read the queued requests for this worker pass, hotfixes first.
     ///
     /// # Errors
     /// Returns an error if the queue cannot be read.
@@ -609,12 +612,14 @@ impl Store {
         let rows = query.query_map([], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
+        let urgent = self.hotfix_queue()?;
         let mut requests = Vec::new();
         for row in rows {
             let (id, request, resume_publication, issue) = row?;
             let run = RunId::new(id)?;
             match self.ensure_current(run) {
                 Ok(()) => requests.push(QueueRequest {
+                    hotfix: urgent.contains(&id),
                     run,
                     request,
                     issue,
@@ -625,6 +630,7 @@ impl Store {
                 Err(error) => return Err(error),
             }
         }
+        requests.sort_by_key(|entry| !entry.hotfix);
         Ok(requests)
     }
 

@@ -53,7 +53,10 @@ A pass checks for approval waits, pending technical plans, held runs, provider l
 
 **Approval requires the local CLI.** Inspect the current evidence and use the appropriate approval command. Replies, channel output and exit codes cannot approve work or change a run.
 
-[Service monitoring](watching.md) supplies incident, blind-target and stopped-watcher notices. Its independent guard also runs notification passes. Production targets bypass quiet hours and grouping. The stopped-watcher alarm does so whenever a production target is watched. Each incident keeps one notice key through recovery and returns.
+[Service monitoring](watching.md) supplies incident, blind-target and stopped-watcher notices. Its independent guard also runs notification passes. Production targets bypass quiet hours and grouping. The stopped-watcher alarm does so whenever a production target is watched.
+
+An incident can have one opening notice and at most one reminder, even if the failure returns during settling. After a measured recovery closes the incident, Factory sends one `incident_closed` notice if the channel confirmed the opening. A typical message reads `sample Healthy again after 42 min. metaphor-factory watch show 3`. This notice has no reminder. It follows the opening notice's urgency and retry schedule for up to 24 hours after closure. An uncertain recovery handoff is never replayed.
+
 [Service recovery](service-recovery.md) adds separate notices for each
 open incident's proposal and stop. They point to `metaphor-factory recovery show INCIDENT`
 and use the same production urgency and retry schedule as the incident.
@@ -68,3 +71,7 @@ Omit `quiet_hours` for delivery at any hour. Otherwise give two different local 
 Each handoff has a three-second deadline. After a failure, the first two retries are each at least 60 seconds apart. Incident, recovery, blind-target and stopped-watcher notices then stay in `retry` and retry every 600 seconds while the condition remains open. Other notices stay `failed` after three unsuccessful attempts.
 
 Factory reserves the notice before launching the channel. If the process stops during delivery, `unknown` means the channel may have received the message. Factory leaves that handoff alone after restart to prevent duplicates.
+
+## Hotfixes
+
+[Hotfix notices](hotfix.md) cover production approval, a required owner decision or ineffective recovery, and a production fix still missing from main. Each stage event has its own key and uses the recovery retry rules. An expired approval can therefore prompt again. Run approval and holds use the ordinary run notice even without a watcher. A hold sends only one notice. Inspect the current evidence with `metaphor-factory hotfix show "$INCIDENT"`.

@@ -1317,3 +1317,6 @@ mod fallback;
 
 #[path = "integration/progress.rs"]
 mod progress;
+
+#[path = "integration/hotfix.rs"]
+mod hotfix;

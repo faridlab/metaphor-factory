@@ -37,6 +37,7 @@ pub enum Action {
 }
 
 pub struct Operator<'a> {
+    pub approval: Option<&'a crate::presence::Settings>,
     pub config: &'a Path,
     pub state: &'a Path,
     pub limits: &'a ResourceLimits,

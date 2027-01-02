@@ -2,6 +2,9 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
+mod hotfix;
+mod signing;
+
 fn proof(version: &str) -> Release {
     Release {
         digest: digest(version.as_bytes()),
@@ -118,7 +121,8 @@ fn proposal_needs_matching_digest_and_confirmation() -> Result<()> {
     let root = tmp.path().canonicalize()?;
     let mut config = fake(&root, "health")?;
     config.way_back = Way::Propose;
-    let session = Session::open("sample", &config, &root)?;
+    let settings = crate::presence::tests::software(&root, 7)?;
+    let mut session = Session::open("sample", &config, &root)?;
     let view = session.start(&proof("1.1.0"), false, confirmed)?;
     let id = view["digest"].as_str().unwrap();
     assert_eq!(view["state"], "needs a decision");
@@ -132,8 +136,24 @@ fn proposal_needs_matching_digest_and_confirmation() -> Result<()> {
     ));
     assert!(session.back(id, |_| anyhow::bail!("cancelled")).is_err());
     assert_eq!(calls(&root, "rollback")?, 0);
+    let proposal = session.current()?.unwrap();
     assert_eq!(session.back(id, confirmed)?["state"], "restored");
     assert!(session.back(id, confirmed).is_err());
+    assert_eq!(calls(&root, "rollback")?, 1);
+
+    // Orcargo recorded the rollback while Factory still has the proposal.
+    session.save(&proposal)?;
+    session.authority = Some(super::signing::Authority {
+        settings: &settings,
+        owner: Some("owner"),
+        config: &config.settings,
+    });
+    let error = session
+        .back(id, |_| panic!("unexpected start"))
+        .unwrap_err();
+    assert!(error.to_string().contains("deploy show sample"));
+    assert_eq!(session.show()?["state"], "restored");
+    assert!(!session.pending()?);
     assert_eq!(calls(&root, "rollback")?, 1);
     Ok(())
 }
@@ -198,7 +218,14 @@ fn production_approval_is_specific_and_spent_before_update() -> Result<()> {
         error.downcast_ref::<Refused>(),
         Some(Refused::Evidence("production approval required"))
     ));
-    session.approve(&release, "owner", confirmed)?;
+    let approved = session.approve(&release, "owner", confirmed)?;
+    let file: Value = serde_json::from_slice(&fs::read(session.root.join("approval.json"))?)?;
+    assert_eq!(file.as_object().unwrap().len(), 2);
+    assert_eq!(
+        approved,
+        json!({"state":"approved","digest":hash(&file["approval"])?,"approval":file["approval"]})
+    );
+    assert!(!file.to_string().contains("owner"));
     let error = session
         .start(&proof("1.2.0"), false, confirmed)
         .unwrap_err();
@@ -493,6 +520,7 @@ fn execute(root: &Path, config: Target, action: &Action) -> Result<Value> {
     let file = root.join("factory.json");
     let repository: release::Settings = serde_json::from_slice(&fs::read(&file)?)?;
     let operator = Operator {
+        approval: None,
         config: &file,
         state: root,
         limits: &crate::workflow::ResourceLimits::default(),
@@ -608,6 +636,12 @@ fn old_receipts_and_bindings_round_trip_without_optional_fields() -> Result<()> 
     assert_eq!(config.binding()?, digest(legacy.as_bytes()));
     let session = Session::open("sample", &config, &root)?;
     let view = session.start(&proof("1.1.0"), false, confirmed)?;
+    assert_eq!(view.as_object().unwrap().len(), 3);
+    assert!(view["record"].get("confirmations").is_none());
+    assert_eq!(
+        fs::read(session.root.join("current.json"))?,
+        serde_json::to_vec_pretty(&view)?
+    );
     let mut old = view["record"].clone();
     old.as_object_mut().unwrap().remove("incident");
     old.as_object_mut().unwrap().remove("database");

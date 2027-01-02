@@ -142,7 +142,12 @@ impl View {
         let baseline = store.baseline_open(&audit.run)?;
         if self.previous != Some((status, baseline)) {
             let suffix = if baseline { " (baseline)" } else { "" };
-            writeln!(out, "Run {}  {}{suffix}", self.id.get(), status.as_str())?;
+            writeln!(
+                out,
+                "Run {}  {}{suffix}",
+                self.id.get(),
+                super::status::label(&audit)
+            )?;
             if let Some(stop) = audit.stop {
                 writeln!(out, "{}", printable(&stop.to_string()))?;
             }

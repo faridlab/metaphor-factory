@@ -260,10 +260,10 @@ impl Store {
             } else {
                 tx.execute(
                     "UPDATE notices SET
-                    state=CASE WHEN attempts<3 OR kind IN ('incident','watch_blind','watch_stopped','recovery_proposed','recovery_stopped')
+                    state=CASE WHEN attempts<3 OR kind IN ('incident','incident_closed','watch_blind','watch_stopped','recovery_proposed','recovery_stopped','hotfix_approval','hotfix_owner','hotfix_main')
                         THEN 'retry' ELSE 'failed' END,
                     retry_at=CASE WHEN attempts<3 THEN ?2+60
-                        WHEN kind IN ('incident','watch_blind','watch_stopped','recovery_proposed','recovery_stopped') THEN ?2+600 END
+                        WHEN kind IN ('incident','incident_closed','watch_blind','watch_stopped','recovery_proposed','recovery_stopped','hotfix_approval','hotfix_owner','hotfix_main') THEN ?2+600 END
                     WHERE id=?1",
                     (id, now),
                 )?;

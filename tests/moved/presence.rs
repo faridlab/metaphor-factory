@@ -9,7 +9,7 @@ binary, run, revision = sys.argv[1:]
 master, slave = pty.openpty()
 os.write(master, (revision+'\n').encode())
 result = subprocess.run([binary,'run','approve',run,'--revision',revision,'--operator','Reviewer'],
-    stdin=slave,stderr=slave,timeout=120)
+    stdin=slave,stderr=slave,timeout=30)
 messages = b''
 while select.select([master],[],[],0)[0]:
     messages += os.read(master,8192)
@@ -105,6 +105,8 @@ fn kept_delivery_and_published_pr_retries_use_the_approved_revision() -> Result<
                 UPDATE attempt_models SET provider='reader', requested_model='beta'
                 WHERE attempt_id IN (SELECT id FROM attempts WHERE run_id=2 AND role='review');",
             )?;
+            f.refused("2", "approval providers changed")?;
+            f.confirm(1)?;
         }
         let result = f.integrate("2")?;
         let head = result["revision"].as_str().unwrap();

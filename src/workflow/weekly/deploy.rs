@@ -19,9 +19,10 @@ use crate::{
 
 mod orcargo;
 pub(crate) mod probe;
-mod receipts;
+pub(crate) mod receipts;
 pub(crate) mod recovery;
 mod rollout;
+pub(crate) mod signing;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -51,12 +52,16 @@ pub enum Action {
         target: String,
         #[arg(long)]
         digest: String,
+        #[arg(long)]
+        operator: Option<String>,
     },
     /// Close a pending deployment after manual recovery without changing the stack.
     Settle {
         target: String,
         #[arg(long)]
         digest: String,
+        #[arg(long)]
+        operator: Option<String>,
         #[arg(long)]
         reason: String,
     },
@@ -90,7 +95,7 @@ struct Rate {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
-    repository: String,
+    pub(crate) repository: String,
     kind: Kind,
     orcargo: PathBuf,
     settings: PathBuf,
@@ -158,7 +163,7 @@ impl Target {
         repositories: &BTreeMap<String, release::Settings>,
         expected: Option<&str>,
         operator: &Operator<'_>,
-    ) -> Result<Release> {
+    ) -> Result<(Release, PathBuf, String)> {
         let settings = repositories
             .get(&self.repository)
             .context(Refused::Evidence("missing release configuration"))?;
@@ -182,14 +187,18 @@ impl Target {
             .find(|gate| gate["name"] == crate::workflow::migrations::NAME)
             .map(|gate| serde_json::from_value(gate["sha256"].clone()))
             .transpose()?;
-        Ok(Release {
-            digest: serde_json::from_value(view["digest"].clone())?,
-            approval: hash(&view["approval"])?,
-            previous: format!("{major}.{minor}.{patch}"),
-            version: serde_json::from_value(record["version"].clone())?,
-            migration,
-            migrations: view["migrations"].as_str().map(str::to_owned),
-        })
+        Ok((
+            Release {
+                digest: serde_json::from_value(view["digest"].clone())?,
+                approval: hash(&view["approval"])?,
+                previous: format!("{major}.{minor}.{patch}"),
+                version: serde_json::from_value(record["version"].clone())?,
+                migration,
+                migrations: view["migrations"].as_str().map(str::to_owned),
+            },
+            serde_json::from_value(record["source"].clone())?,
+            serde_json::from_value(record["commit"].clone())?,
+        ))
     }
 }
 
@@ -228,6 +237,7 @@ impl Action {
         let config = targets
             .get(name)
             .context("configure the deployment target first")?;
+        self.require_name(operator)?;
         if matches!(
             self,
             Self::Approve { .. } | Self::Back { .. } | Self::Settle { .. }
@@ -244,11 +254,12 @@ impl Action {
             "approval requires production"
         );
         safety::check()?;
-        let session = Session::open(name, config, operator.state)
-            .map_err(|_| anyhow::anyhow!("target busy or unsafe deployment settings"))?;
         let store = Store::open_for_write(&operator.state.join("factory.sqlite3"))?;
+        let mut session = Session::open(name, config, operator.state)
+            .map_err(|_| anyhow::anyhow!("target busy or unsafe deployment settings"))?;
         let _scope = safety::for_store(&store)?;
         let _lease = store.lock_orcargo().context("busy Orcargo environment")?;
+        session.authority = self.authority(operator, &store)?;
         if let Some(view) = self.inspect(&session, &store)? {
             return Ok(view);
         }
@@ -256,7 +267,9 @@ impl Action {
         history::deploy(&store, self, name, |start| {
             // Interactive operations check their receipts before asking for confirmation.
             let confirmed = |expected: &str| {
-                confirm(expected)?;
+                if operator.approval.is_none() {
+                    confirm(expected)?;
+                }
                 start()
             };
             match self {
@@ -272,26 +285,51 @@ impl Action {
                 }
                 _ => None,
             };
-            let proof = config
-                .verify(repositories, expected, operator)
-                .map_err(|error| {
-                    history::verification_error(
-                        &error,
-                        "check release approval, tag and published files with release verify",
-                    )
-                })?;
-            if let Self::Approve {
-                operator: owner, ..
-            } = self
-            {
-                return session.approve(&proof, store.approval_operator(owner)?, confirmed);
-            }
-            if config.kind == Kind::Production {
-                return session.start(&proof, false, confirmed);
-            }
-            start()?;
-            session.start(&proof, matches!(self, Self::Practise { .. }), confirm)
+            let (proof, source, commit) =
+                config
+                    .verify(repositories, expected, operator)
+                    .map_err(|error| {
+                        if error.is::<crate::hotfix::containment::Missing>() {
+                            return error;
+                        }
+                        history::verification_error(
+                            &error,
+                            "check release approval, tag and published files with release verify",
+                        )
+                    })?;
+            self.install(&mut session, &store, &proof, (&source, &commit), start)
         })
+    }
+
+    fn install<'a>(
+        &self,
+        session: &mut Session<'a>,
+        store: &'a Store,
+        proof: &Release,
+        source: (&Path, &str),
+        start: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Value> {
+        session.scope = Some((store, source.0.to_owned(), source.1.to_owned()));
+        if let Self::Approve { operator, .. } = self {
+            let owner = store.approval_operator(operator)?;
+            return session.approve(proof, owner, |expected| {
+                if session.authority.is_none() {
+                    confirm(expected)?;
+                }
+                start()
+            });
+        }
+        if session.host.config.production() {
+            return session.start(proof, false, |expected| {
+                confirm(expected)?;
+                start()
+            });
+        }
+        if let Some((db, action)) = session.deployment(proof) {
+            action.authorize(db, None, || session.host.version())?;
+        }
+        start()?;
+        session.start(proof, matches!(self, Self::Practise { .. }), confirm)
     }
 
     fn inspect(&self, session: &Session<'_>, store: &Store) -> Result<Option<Value>> {

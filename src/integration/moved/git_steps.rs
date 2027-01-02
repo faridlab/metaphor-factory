@@ -98,7 +98,7 @@ pub(crate) fn ancestor(root: &Path, base: &Revision, tip: &Revision) -> Result<b
     }
 }
 
-pub(super) fn patch_id(root: &Path, base: &str, tip: &str) -> Result<Option<String>> {
+pub(crate) fn patch_id(root: &Path, base: &str, tip: &str) -> Result<Option<String>> {
     let mut input = tempfile::tempfile()?;
     let status = git::guarded(
         || git::command(root),
@@ -137,7 +137,7 @@ pub(super) fn patch_id(root: &Path, base: &str, tip: &str) -> Result<Option<Stri
     Ok(Some(valid.as_str().to_owned()))
 }
 
-pub(super) fn commits(root: &Path, base: &Revision, tip: &Revision) -> Result<Vec<String>> {
+pub(crate) fn commits(root: &Path, base: &Revision, tip: &Revision) -> Result<Vec<String>> {
     let range = format!("{}..{}", base.as_str(), tip.as_str());
     Ok(git::text(root, &["rev-list", &range])?
         .lines()
