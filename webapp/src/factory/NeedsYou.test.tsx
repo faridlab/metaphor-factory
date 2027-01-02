@@ -43,9 +43,11 @@ describe("Needs you", () => {
   it("shows both groups with their counts, the work first and then the question", async () => {
     open(fixture);
     expect(
-      await screen.findByText("6 things block work or have a deadline; 2 suggestions."),
+      await screen.findByText(
+        `${listed.total} things block work or have a deadline; 2 suggestions.`,
+      ),
     ).toBeTruthy();
-    expect(screen.getByText("Blocks work or has a deadline (6)")).toBeTruthy();
+    expect(screen.getByText(`Blocks work or has a deadline (${listed.total})`)).toBeTruthy();
     expect(screen.getByText("Suggestions (2)")).toBeTruthy();
     const card = region("Refund a partly paid invoice");
     expect(card.getByText(blocking[0].question)).toBeTruthy();
@@ -143,7 +145,7 @@ describe("Needs you", () => {
     open(fixture);
     await screen.findByText(/^New work is paused/);
     const [inbox] = screen.getAllByRole("link", { name: /^Needs you/ });
-    expect(inbox.textContent).toBe("Needs you6");
+    expect(inbox.textContent).toBe(`Needs you${listed.total}`);
     for (const name of ["Factory now", "Work"]) {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
     }
