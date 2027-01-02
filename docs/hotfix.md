@@ -114,6 +114,12 @@ metaphor-factory deploy show primary
 metaphor-factory hotfix show "$INCIDENT"
 ```
 
+On a [staged target](deployments.md#release-in-stages), the first approval
+covers only the first share. The fix stays `deploying` while staged.
+Run `deploy show primary` to see the next step. Each `deploy widen` on a
+production hotfix requires Touch ID. Preserve the spent approval file.
+Resolve the pending deployment before starting another fix.
+
 Bring the delivered branch into main through the usual review and merge process. Factory never merges, rebases or pushes during a hotfix check. Only `hotfix check` can fetch the integration target among the hotfix commands.
 
 ```sh

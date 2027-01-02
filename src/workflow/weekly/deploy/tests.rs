@@ -717,3 +717,6 @@ fn recorded_snapshots_are_grouped_and_checked() -> Result<()> {
     assert!(broken.iter().any(|r| r["release"]["version"] == "1.2.0"));
     Ok(())
 }
+
+#[path = "stages/tests.rs"]
+mod gradual;

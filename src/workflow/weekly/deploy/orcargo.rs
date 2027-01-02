@@ -120,6 +120,12 @@ fn settings(config: &Target) -> Result<String> {
     );
     let text = fs::read_to_string(&config.settings)?;
     let canonical = config.settings.canonicalize()?;
+    if config.stages.is_some() {
+        ensure!(
+            !text.contains("automatic") && !text.contains('\\'),
+            "omit Orcargo automatic rollback and escaped keys on a staged target"
+        );
+    }
     if config.kind == Kind::Test {
         for value in [
             config.environment.as_str(),
@@ -165,6 +171,9 @@ impl<'a> Host<'a> {
             "invalid deployment settings"
         );
         config.validate_restart()?;
+        if let Some(rules) = &config.stages {
+            rules.validate()?;
+        }
         let settings = settings(config)?;
         let mut programs = BTreeMap::new();
         let mut add = |path: &Path| -> Result<()> {
@@ -178,6 +187,7 @@ impl<'a> Host<'a> {
             .values()
             .chain(&config.data_check)
             .chain(&config.restart)
+            .chain(config.stages.iter().flat_map(|s| [&s.share, &s.measure]))
             .chain(config.error_rate.iter().map(|r| &r.command))
         {
             Scanner::default().check("deployment command", &args.join(" "))?;
@@ -385,9 +395,13 @@ impl<'a> Host<'a> {
     }
 
     fn check(&self, args: &[String]) -> Result<String> {
+        self.check_args(args, &[])
+    }
+
+    pub(super) fn check_args(&self, args: &[String], extra: &[&str]) -> Result<String> {
         let (name, rest) = args.split_first().context("empty check")?;
         let mut command = Command::new(name);
-        command.args(rest);
+        command.args(rest).args(extra);
         let result = self.invoke(Path::new(name), command)?;
         ensure!(result.status.success(), "check failed");
         let text = String::from_utf8(result.stdout)?;

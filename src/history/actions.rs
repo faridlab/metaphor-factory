@@ -399,7 +399,8 @@ fn receipt(
     let data = result.as_ref().ok();
     let state = data.and_then(|v| v["state"].as_str());
     let success = match state {
-        Some("restored") => action != "deployment-start",
+        Some("restored") => !matches!(action, "deployment-start" | "deployment-widen"),
+        Some("staged") => matches!(action, "deployment-start" | "deployment-widen"),
         Some("practice failed" | "needs a decision" | "no deployment") => false,
         Some("approved" | "verified" | "settled" | "practised") => true,
         _ => result.is_ok() && target.is_none(),
@@ -408,19 +409,19 @@ fn receipt(
         let mut fields = json!({"receipt":v["digest"],"state":state,"key":v["key"]});
         let confirmation = match action {
             "release-approval" | "deployment-approval" => Some(&v["confirmation"]),
-            "deployment-back" | "deployment-settle" | "deployment-start" => {
-                v["record"]["confirmations"]
-                    .as_array()
-                    .and_then(|items| items.last())
-                    .filter(|item| {
-                        matches!(
-                            (action, item["operation"].as_str()),
-                            ("deployment-back", Some("approve-way-back"))
-                                | ("deployment-settle", Some("settle-deployment"))
-                                | ("deployment-start", Some("approve-deployment"))
-                        )
-                    })
-            }
+            "deployment-widen" | "deployment-back" | "deployment-settle" | "deployment-start" => v
+                ["record"]["confirmations"]
+                .as_array()
+                .and_then(|items| items.last())
+                .filter(|item| {
+                    matches!(
+                        (action, item["operation"].as_str()),
+                        ("deployment-back", Some("approve-way-back"))
+                            | ("deployment-widen", Some("widen-deployment"))
+                            | ("deployment-settle", Some("settle-deployment"))
+                            | ("deployment-start", Some("approve-deployment"))
+                    )
+                }),
             _ => None,
         };
         if let Some(item) = confirmation
@@ -595,6 +596,7 @@ pub fn deployment_name(action: &Deployment) -> Option<&'static str> {
         Deployment::Due | Deployment::Show { .. } => return None,
         Deployment::Approve { .. } => "deployment-approval",
         Deployment::Start { .. } => "deployment-start",
+        Deployment::Widen { .. } => "deployment-widen",
         Deployment::Back { .. } => "deployment-back",
         Deployment::Settle { .. } => "deployment-settle",
         Deployment::Practise { .. } => "deployment-practise",
@@ -626,7 +628,9 @@ pub(crate) fn deploy(
         } => (Some(release), json!({"operator":operator})),
         Deployment::Settle { reason, digest, .. } => (Some(digest), json!({"reason":reason})),
         Deployment::Start { release, .. } => (Some(release), Value::Null),
-        Deployment::Back { digest, .. } => (Some(digest), Value::Null),
+        Deployment::Widen { digest, .. } | Deployment::Back { digest, .. } => {
+            (Some(digest), Value::Null)
+        }
         _ => (None, Value::Null),
     };
     if let Some(owner) = action.recovery_operator() {

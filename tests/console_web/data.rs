@@ -613,6 +613,7 @@ mod shape {
                             | "backup_finished_at"
                             | "approved_by"
                             | "way_back"
+                            | "rollout"
                             | "removes_fixes"
                             | "approved_at"
                             | "weekly"
@@ -761,6 +762,10 @@ mod shape {
                     } else {
                         expected.remove("binds");
                     }
+                }
+                // The web samples do not show deployment stages yet.
+                if page == "releases" && path == "deployments.items[]" {
+                    expected.insert("rollout");
                 }
                 assert_eq!(
                     expected,

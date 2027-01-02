@@ -17,6 +17,33 @@ history = state["history"]
 attempts = history["attempts"]
 now = 1000 + len(state["calls"])
 actor = {"user": "hidden-login"}
+if args[0] == "traffic":
+    state["calls"].append(" ".join(args))
+    if args[1] == "set":
+        _, _, previous, release, share = args
+        if mode == "set-failed":
+            file.write_text(json.dumps(state))
+            sys.exit(1)
+        if share == "0":
+            state["previous"] = previous
+        else:
+            assert release == version and previous == state.setdefault("previous", previous)
+        state["share"] = int(share)
+    else:
+        assert args == ["traffic", "show"]
+        print(json.dumps(dict(previous=state.get("previous", version),
+                              version=version, share=state.get("share", 0))))
+    file.write_text(json.dumps(state))
+    sys.exit(0)
+if args[0] == "measure":
+    assert len(args) == 3 and args[1] == version and int(args[2]) > 0
+    state["calls"].append("measure")
+    state["since"] = int(args[2])
+    file.write_text(json.dumps(state))
+    counts = {"harm": (5, 5), "sparse": (12, 0), "invalid": (1, 2)}
+    requests, errors = counts.get(mode, (400, 3))
+    print(json.dumps(state.get("measurement", dict(requests=requests, errors=errors))))
+    sys.exit(int(mode == "unavailable"))
 if args == ["health"]:
     sys.exit(int((mode == "health" and version == "1.1.0") or
                  (mode == "bad-release" and version == "1.2.0")))
@@ -76,6 +103,8 @@ elif cmd == "hold":
                  refusals=[])
 elif cmd == "history":
     assert rest == ["--json"]
+    if state.pop("fail_history_once", False):
+        code = 1
     reply = history
 elif cmd == "backup":
     assert not rest
@@ -100,6 +129,7 @@ elif cmd == "rollback":
     receipt = Path("deployments/sample/current.json")
     keep = receipt.exists() and json.loads(receipt.read_text())["record"].get("database") == "keep"
     assert rest == ["--database", "keep" if keep else "restore", "-y"]
+    state["database"] = rest[1]
     if mode == "rollback-hang":
         import time
         file.write_text(json.dumps(state))

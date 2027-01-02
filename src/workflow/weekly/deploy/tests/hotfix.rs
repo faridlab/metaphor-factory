@@ -334,3 +334,47 @@ fn administrator_blocks_hotfix_approval_before_signing() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn production_hotfix_widening_still_requires_touch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let (store, mut config, repo, revision) = setup(&root)?;
+    config.stages = Some(super::gradual::settings(&config.orcargo)?);
+    approve_run(&store, 2, &revision)?;
+    let keys = software(&root, 7)?;
+    let release = proof("1.1.0");
+    let mut session = Session::open("sample", &config, &root)?;
+    session.authority = Some(authority(&config, &keys));
+    action(&release).install(
+        &mut session,
+        &store,
+        &release,
+        (&repo, &revision),
+        &mut || Ok(()),
+    )?;
+    let view = session.start(&release, false, confirmed)?;
+    let digest = view["digest"].as_str().unwrap();
+    session.authority = None;
+    assert!(
+        session
+            .widen(digest, |_| panic!("missing Touch ID"))
+            .is_err()
+    );
+    session.authority = Some(Authority {
+        owner: Some("owner"),
+        ..authority(&config, &keys)
+    });
+    let spent = session.root.join(format!(
+        "used-approve-deployment-{}.json",
+        view["record"]["production_approval"].as_str().unwrap()
+    ));
+    let original = fs::read(&spent)?;
+    fs::rename(&spent, session.root.join("missing-approval"))?;
+    assert!(session.widen(digest, confirmed).is_err());
+    fs::write(&spent, b"{}")?;
+    assert!(session.widen(digest, confirmed).is_err());
+    fs::write(&spent, original)?;
+    assert_eq!(session.widen(digest, confirmed)?["state"], "staged");
+    Ok(())
+}

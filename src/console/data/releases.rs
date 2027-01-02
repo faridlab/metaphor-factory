@@ -191,6 +191,7 @@ fn prepared(
 fn phase(value: &Value) -> Words {
     match value.as_str() {
         Some("verified") => Words::new("verified", "The deployment checks passed."),
+        Some("staged") => Words::new("staged", "Review this stage before sending more requests."),
         Some("started") => Words::new("started", "The deployment started."),
         Some("proposed") => Words::new("proposed", "A return was proposed."),
         Some("returning") => Words::new("returning", "A return started."),
@@ -203,6 +204,33 @@ fn phase(value: &Value) -> Words {
         _ => Words::new("unreadable", "The deployment receipt cannot be trusted."),
     }
 }
+fn rollout(value: &Value) -> Value {
+    let Some(rows) = value["stages"].as_array() else {
+        return Value::Null;
+    };
+    let stages: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "share":row["share"].as_u64(),"requests":row["requests"].as_u64(),
+                "errors":row["errors"].as_u64(),"verdict":label(&row["verdict"])
+            })
+        })
+        .collect();
+    let current = rows.last();
+    let share = current
+        .filter(|r| r["set_ms"].is_number())
+        .and_then(|r| r["share"].as_u64());
+    let verdict = current.and_then(|r| label(&r["verdict"]));
+    let sentence = match verdict.as_deref() {
+        Some("healthy") => "The stage passed its checks.",
+        Some("harm") => "The new version did harm.",
+        Some("unknown") => "The evidence did not establish that this stage is healthy.",
+        _ => "The stage has no result yet.",
+    };
+    json!({"share":share,"verdict":verdict,"sentence":sentence,"stages":stages})
+}
+
 fn millis(clock: &Clock, value: &Value) -> Option<String> {
     clock.unix(value.as_i64()? / 1000)
 }
@@ -231,7 +259,7 @@ fn deployment(
         } else {
             "There is no matching open rollback proposal."
         };
-        let effect = if database.code == "unchanged" {
+        let effect = if database.code == "unchanged" || (row["rollout"].is_object() && row["data_before"].is_null()) {
             "The database is kept."
         } else {
             "The effect on the database is not known."
@@ -246,7 +274,7 @@ fn deployment(
     "repository":name(target.repository()),"project":null,"workspace":null,"version":label(&release["version"]).unwrap_or_default(),
     "previous_version":label(&row["previous"]),"digest":label(&release["digest"]).unwrap_or_default(),"phase":phase(&row["phase"]),
     "started_at":millis(clock,&row["started_ms"]),"duration_seconds":row["duration_ms"].as_u64().map(|v|v/1000),
-    "backup_finished_at":time(clock,&row["backup"]["finished"]),"database":database,
+    "backup_finished_at":time(clock,&row["backup"]["finished"]),"database":database,"rollout":rollout(&row["rollout"]),
     "approved_by":row["production_approval"].is_string().then_some("owner"),"checked_at":null,"way_back":way})
 }
 
@@ -380,6 +408,20 @@ pub(super) fn read(
 mod tests {
     use super::*;
 
+    #[test]
+    fn rollout_shows_only_stage_results() {
+        assert_eq!(phase(&json!("staged")).code, "staged");
+        assert!(rollout(&Value::Null).is_null());
+        let stage = json!({"share":5,"requests":400,"errors":3,"verdict":"healthy"});
+        let mut recorded = stage.clone();
+        recorded["signed"] = json!({"digest":"private"});
+        recorded["set_ms"] = json!(1000);
+        let item = rollout(&json!({"stages":[recorded]}));
+        assert_eq!(item["share"], 5);
+        assert_eq!(item["verdict"], "healthy");
+        assert!(item["sentence"].is_string());
+        assert_eq!(item["stages"], json!([stage]));
+    }
     #[test]
     fn prepared_explains_the_recorded_migration_comparison() -> anyhow::Result<()> {
         let clock = Clock::new()?;

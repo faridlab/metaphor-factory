@@ -21,6 +21,10 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "The watcher measured recovery and Factory verified the stack.",
     ),
     (
+        "rollout-stage",
+        "A staged deployment needs a person to review the traffic and decide.",
+    ),
+    (
         "deployment-active",
         "The target lease is busy or an Orcargo attempt is unfinished.",
     ),

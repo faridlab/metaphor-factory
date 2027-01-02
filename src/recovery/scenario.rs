@@ -656,3 +656,16 @@ fn administrator_blocks_individual_recovery_before_signing() -> Result<()> {
     assert!(!f.root.join("restarted").exists());
     Ok(())
 }
+
+#[test]
+fn incident_during_a_stage_stays_manual_even_after_the_stage_ends() -> Result<()> {
+    let fixture = Fixture::new(false, "good")?;
+    fixture.store.connection.execute(
+        "UPDATE incidents SET deployment=json_object('state','staged')",
+        [],
+    )?;
+    fixture.rule(Step::Restart)?;
+    assert_eq!(fixture.pass()?.reason, "rollout-stage");
+    assert!(!fixture.root.join("restarted").exists());
+    Ok(())
+}
