@@ -280,6 +280,81 @@ fn seed(path: &Path) -> Result<Connection> {
 }
 
 #[test]
+fn stops_match_across_cli_and_web_views() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state/factory.sqlite3");
+    drop(Store::open_for_write(&path)?);
+    let db = Connection::open(&path)?;
+    let cases = [
+        (1, "failed", "outside_paths"),
+        (2, "gate_held", "gate"),
+        (3, "failed", "provider"),
+        (4, "gate_held", "secret"),
+        (5, "tracker_held", "tracker"),
+    ];
+    for (id, status, code) in cases {
+        db.execute(
+            "INSERT INTO runs(id,tracker,issue,status) VALUES(?1,'demo',?1,?2)",
+            (id, status),
+        )?;
+        db.execute(
+            "INSERT INTO queue_entries(run_id,issue_id,request) VALUES(?1,?2,'{}')",
+            (id, format!("item-{id}")),
+        )?;
+        db.execute(
+            "INSERT INTO run_stops(run_id,code,reason) VALUES(?1,?2,?3)",
+            (id, code, format!("Run {id} stopped.")),
+        )?;
+    }
+    let checkout = dir.path().join("state/worktrees/run-1");
+    fs::create_dir_all(&checkout)?;
+    let server = Server::start(dir.path())?;
+    let cookie = server.cookie()?;
+    let history = server.request("GET", "/runs", &cookie)?;
+    let cli = |args: &[&str]| -> Result<String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&cli(&["queue", "list"])?)?;
+    assert_eq!(rows.len(), cases.len());
+    for ((id, status, code), row) in cases.into_iter().zip(rows) {
+        let number = id.to_string();
+        let show: serde_json::Value = serde_json::from_str(&cli(&["run", "show", &number])?)?;
+        let audit: serde_json::Value = serde_json::from_str(&cli(&["run", "audit", &number])?)?;
+        assert_eq!(show["status"], status);
+        assert_eq!(show["stop"], audit["stop"]);
+        assert_eq!(show["stop"], row["stop"]);
+        assert_eq!(show["stop"]["code"], code);
+        assert_eq!(show["stop"]["worktree"].is_string(), id == 1);
+        let note = format!("[{code}] Run {id} stopped.");
+        assert!(history.contains(&note));
+        assert!(
+            server
+                .request("GET", &format!("/runs/{id}"), &cookie)?
+                .contains(&note)
+        );
+        for view in ["show", "follow"] {
+            assert_eq!(cli(&["console", view, &number])?.matches(&note).count(), 1);
+        }
+    }
+    let refused = Command::new(env!("CARGO_BIN_EXE_metaphor-factory"))
+        .current_dir(dir.path())
+        .args(["console", "patch", "1"])
+        .output()?;
+    let error = String::from_utf8(refused.stderr)?;
+    assert!(error.contains("not committed") && error.contains("worktrees/run-1"));
+    Ok(())
+}
+
+#[test]
 fn renders_committed_evidence_without_touching_state() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let state = dir.path().join("state");
@@ -295,6 +370,12 @@ fn renders_committed_evidence_without_touching_state() -> Result<()> {
     let start = Instant::now();
     let home = server.request("GET", "/", &cookie)?;
     assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(home.contains("No reason was recorded for this run."));
+    assert!(
+        server
+            .request("GET", "/runs/3", &cookie)?
+            .contains("No reason was recorded for this run.")
+    );
     let mut rest = home.as_str();
     for marker in [
         "Owner decisions",

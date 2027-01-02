@@ -93,7 +93,8 @@ impl PolicyDocument {
                     }))
             {
                 return Err(WorkflowError::GateHeld(format!(
-                    "required chaos gate missing or skipped: {}",
+                    "{}{}",
+                    crate::stop_reason::gate::CHAOS,
                     rule.gate
                 )));
             }

@@ -54,6 +54,23 @@ impl Store {
     // A plan decision, postponed tracker update or integration can reopen a
     // run without going through the interrupted-provider checks below.
     pub(crate) fn check_workflow(&self, run: RunId, policy: &Policy) -> Result<(), WorkflowError> {
+        self.verify_workflow(run, policy, false)
+    }
+
+    pub(crate) fn check_stored_workflow(
+        &self,
+        run: RunId,
+        policy: &Policy,
+    ) -> Result<(), WorkflowError> {
+        self.verify_workflow(run, policy, true)
+    }
+
+    fn verify_workflow(
+        &self,
+        run: RunId,
+        policy: &Policy,
+        stored_only: bool,
+    ) -> Result<(), WorkflowError> {
         let saved: Option<String> = self
             .connection
             .query_row(
@@ -65,7 +82,7 @@ impl Store {
             .map_err(StoreError::from)?;
         if let Some(saved) = saved {
             let inputs: serde_json::Value = serde_json::from_str(&saved)?;
-            check_templates(&inputs, policy)?;
+            check_templates(&inputs, policy, stored_only)?;
             if (inputs.get("route").is_some() || policy.route().is_some())
                 && (inputs["policy digest"] != policy.digest
                     || policy
@@ -269,6 +286,11 @@ pub(super) struct Progress {
     pub bugfix: Option<super::bugfix::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refactor: Option<super::refactor::Report>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scope_repair: bool,
+    // Keep digests, never untrusted file names, across a crash or owner answer.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub named_paths: BTreeSet<String>,
     pub gate_repairs: u8,
     pub previous: Option<(String, Option<i32>, String, [u8; 32])>,
     pub protected: BTreeSet<PathBuf>,
@@ -388,24 +410,41 @@ fn check_tree(
     Ok(())
 }
 
-fn check_templates(saved: &serde_json::Value, policy: &Policy) -> Result<(), WorkflowError> {
-    // Before pins existed, checkpoints used the built-in version 2 wording.
-    const ORIGINAL: &str = "c88291453b5a0d05105e2e17b38fbb2f5d0648446df6951bcb91d28164fbdae2";
+// Before pins existed, checkpoints used the built-in version 2 wording.
+pub(super) const ORIGINAL: &str =
+    "c88291453b5a0d05105e2e17b38fbb2f5d0648446df6951bcb91d28164fbdae2";
+
+fn check_templates(
+    saved: &serde_json::Value,
+    policy: &Policy,
+    stored_only: bool,
+) -> Result<(), WorkflowError> {
     let expected = saved
         .get("prompt templates")
         .map_or(Some(ORIGINAL), serde_json::Value::as_str);
     let current = policy.prompt_fingerprint();
-    if expected != Some(current.as_str()) {
+    if expected == Some(current.as_str()) {
+        return Ok(());
+    }
+    if expected != Some(policy.previous_fingerprint().as_str()) {
         return Err(WorkflowError::Resume(
             "prompt templates changed or unavailable".into(),
         ));
     }
+    if !stored_only {
+        return Err(WorkflowError::Resume("this run was started with the built-in prompts of an earlier Factory version. Finish it with that version or register a new run. Use --supersedes only for a current changes_required run on the same tracker and issue".into()));
+    }
     Ok(())
 }
 
-fn check_bindings(store: &Store, input: &Inputs<'_>, inputs: &str) -> Result<(), WorkflowError> {
+fn check_bindings(
+    store: &Store,
+    input: &Inputs<'_>,
+    inputs: &str,
+    stored_only: bool,
+) -> Result<(), WorkflowError> {
     let saved: serde_json::Value = serde_json::from_str(inputs)?;
-    check_templates(&saved, input.policy)?;
+    check_templates(&saved, input.policy, stored_only)?;
     if saved["policy digest"] != input.policy.digest {
         return Err(WorkflowError::Resume("policy digest changed".into()));
     }
@@ -453,7 +492,7 @@ pub(super) fn after_answer(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(StoreError::from)?;
-    check_bindings(store, input, &inputs)?;
+    check_bindings(store, input, &inputs, false)?;
     let saved: Saved = serde_json::from_str(&progress)?;
     let step = &saved.0;
     // A later provider limit can release this run again after the answer
@@ -542,17 +581,24 @@ pub(super) fn check_dispatch(
         safety::processes::check_stopped(input.state_dir, id, runner.as_deref(), confirmed)
     }
         .map_err(|e| WorkflowError::Resume(e.to_string()))?;
-    check_bindings(store, input, &inputs)?;
-    let progress: Option<Saved> = progress.as_deref().map(serde_json::from_str).transpose()?;
+    // A complete review may only need publication. If verification would
+    // reopen it, take_over checks the current prompts before changing state.
+    check_bindings(store, input, &inputs, reviewed)?;
+    let mut progress: Option<Saved> = progress.as_deref().map(serde_json::from_str).transpose()?;
     let claim = Claim {
         actor,
         issue_id: store.issue_binding(id)?.ok_or(StoreError::IssueBinding)?,
     };
+    let (pending, writer_pending) = if input.policy.has_fallback() {
+        store.pending_switches(id)?
+    } else {
+        (false, false)
+    };
     let archive = progress
         .as_ref()
-        .is_none_or(|(step, _)| step.held_tree.is_some())
+        .is_none_or(|(step, _)| step.held_tree.is_some() || step.scope_repair)
         || provider
-        || (input.policy.has_fallback() && store.switch_pending(id)?);
+        || pending;
     if (reviewed || matches!(status, RunStatus::Checking | RunStatus::Reviewing))
         && progress
             .as_ref()
@@ -562,7 +608,13 @@ pub(super) fn check_dispatch(
             "missing implementation revision".into(),
         ));
     }
-    if let Some((step, _)) = &progress {
+    if let Some((step, _)) = &mut progress {
+        // The archived checkout held the partial edit. Restart from the
+        // parent (and any earlier answered question), keeping the debit.
+        if writer_pending {
+            step.named_paths.clear();
+        }
+        step.scope_repair = false;
         if step.held_tree.is_some() {
             store
                 .questions(id)?
@@ -686,6 +738,9 @@ impl Restart {
     ) -> Result<(), WorkflowError> {
         let verify = self.needs_verification(store, input, tracker)?;
         if verify {
+            if self.reviewed {
+                store.check_workflow(input.run, input.policy)?;
+            }
             tracker.verify_claim(&self.claim)?;
         } else if input.policy.document.change_size.is_some() {
             // A completed review can go straight to publication without preparing a candidate.
@@ -868,6 +923,8 @@ impl Progress {
             baseline,
             number: round.number,
             protected: super::repair::definitions(round.input.policy, round.checkout.path()),
+            scope_repair: false,
+            named_paths: BTreeSet::new(),
             gate_repairs: round.input.policy.document.remediation.gate_attempts,
             repair: None,
             implementation: None,
@@ -898,6 +955,8 @@ impl Progress {
         } else {
             String::new()
         };
+        self.scope_repair = false;
+        self.named_paths.clear();
         self.held_tree = None;
         self.implementation = Some(Implementation {
             attempt: report.id,
@@ -1044,22 +1103,57 @@ pub(super) fn refresh_external_gates(
             } else {
                 status
             };
-            store.set_status(id, held)?;
+            store.finish_error(input, None, held, error)?;
         }
         let record = result?;
         if record.cancelled() {
-            store.set_status(id, RunStatus::Cancelled)?;
+            store.finish_result(id, RunStatus::Cancelled)?;
             return Err(WorkflowError::Cancelled);
         }
         if record.outcome != GateOutcome::Passed {
-            store.set_status(id, RunStatus::GateHeld)?;
-            return Err(WorkflowError::GateHeld(record.hold_reason()));
+            let error = WorkflowError::GateHeld(record.hold_reason());
+            store.stop_workflow(input, RunStatus::GateHeld, &error)?;
+            return Err(error);
         }
     }
     if !input.policy.document.metaphor_done && store.close_cancellation(id)? {
-        store.set_status(id, RunStatus::Cancelled)?;
+        store.finish_result(id, RunStatus::Cancelled)?;
         return Err(WorkflowError::Cancelled);
     }
-    store.set_status(id, status)?;
+    if status == RunStatus::TrackerHeld {
+        store.wait_for_tracker(id, input.scanner())?;
+    } else {
+        store.set_status(id, status)?;
+    }
     Ok(())
+}
+
+pub(super) fn completion_stop(
+    store: &Store,
+    input: &Inputs<'_>,
+    error: WorkflowError,
+) -> Result<Revision, WorkflowError> {
+    if safety::check().is_err() {
+        store.finish_error(
+            input,
+            None,
+            RunStatus::TrackerHeld,
+            &WorkflowError::Cancelled,
+        )?;
+        return Err(WorkflowError::Cancelled);
+    }
+    let status = if error.cancelled() {
+        RunStatus::Cancelled
+    } else if error.unconfirmed_stop() {
+        RunStatus::Interrupted
+    } else if matches!(
+        error,
+        WorkflowError::GateHeld(_) | WorkflowError::Gate(super::GateError::Secret(_))
+    ) {
+        RunStatus::GateHeld
+    } else {
+        RunStatus::TrackerHeld
+    };
+    store.finish_error(input, None, status, &error)?;
+    Err(error)
 }

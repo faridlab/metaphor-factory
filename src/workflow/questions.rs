@@ -234,6 +234,7 @@ impl Record {
         if self.wait.over_limit {
             message.push_str(" Question limit exceeded. Held for the owner.");
         }
+        let header = message.len();
         for q in self.request.items() {
             let _ = write!(message, "\n{} {}", q.text, q.why);
             for (i, option) in q.options.iter().enumerate() {
@@ -243,6 +244,11 @@ impl Record {
         }
         if let Some(note) = self.access {
             let _ = write!(message, "\n{note}");
+        }
+        if !crate::commands::public_text(&message) {
+            // Keep the digest used to recognize a question on publication retry.
+            message.truncate(header);
+            message.push_str(" Review the questions locally because they include a local path.");
         }
         message
     }
@@ -486,7 +492,7 @@ impl Round<'_> {
         tx.execute("INSERT INTO run_questions(run_id,attempt_id,revision,tree,policy,document,digest,over_limit)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![run.get(),report.id,parent.as_str(),tree,policy,document,key,over_limit]).map_err(StoreError::from)?;
-        tx.execute("UPDATE run_checkpoints SET progress=json_set(progress,'$[0].held_tree',?2) WHERE run_id=?1",
+        tx.execute("UPDATE run_checkpoints SET progress=json_set(json_remove(progress,'$[0].scope_repair'),'$[0].held_tree',?2) WHERE run_id=?1",
             params![run.get(),tree]).map_err(StoreError::from)?;
         // If the runner stops during publication, retry only the tracker update.
         tx.execute(
@@ -495,11 +501,12 @@ impl Round<'_> {
             [run.get()],
         )
         .map_err(StoreError::from)?;
-        self.store.set_status(run, RunStatus::TrackerHeld)?;
         let record = self
             .store
             .pending_question(run)?
             .ok_or(WorkflowError::InvalidQuestion)?;
+        self.store
+            .stop_with_error(run, RunStatus::TrackerHeld, &record.hold(), input.scanner())?;
         tx.commit().map_err(StoreError::from)?;
         Ok(record)
     }

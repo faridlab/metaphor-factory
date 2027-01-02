@@ -1129,6 +1129,14 @@ def recovery():
         "run_id": int(failed), "status": "failed", "published_failure": True,
     }
     assert remote_issue(32)["status"] == "todo"
+    stop = obj(recovery, "run", "show", failed)["stop"]
+    assert stop["code"] == "provider"
+    assert obj(recovery, "run", "audit", failed)["stop"] == stop
+    assert obj(recovery, "queue", "list")[0]["stop"] == stop
+    for view in ["show", "follow"]:
+        assert output(recovery, "console", view, failed).stdout.count(stop["reason"]) == 1
+    history = run([real_dit, "issue", "show", "#32"], cwd=tracker).stdout
+    assert history.count(f'[{stop["code"]}] {stop["reason"]}') == 1
     assert run([real_dit, "issue", "show", "#32"], cwd=tracker).stdout.count("did not pass") == 1
     assert output(recovery, "queue", "work").stdout == ""
     assert provider_calls.read_text() == calls and paid.read_text().splitlines() == ["codex"]
@@ -1471,14 +1479,19 @@ def repair():
     (root / "findings").touch()
     previous = enqueue(repairs, 57)
     try:
-        output(repairs, "queue", "work")
+        shutil.copyfile(repairs[0] / "factory.json", repairs[0] / "operator config.json")
+        run([str(factory), "--config", "operator config.json", "queue", "work"], cwd=repairs[0])
     finally:
         (root / "findings").unlink()
     assert status(repairs, previous) == "changes_required"
     unanswered = enqueue(repairs, 58)
     obj(repairs, "queue", "wait", unanswered, "exception")
     assert [item["reason"] for item in obj(repairs, "queue", "decisions")] == ["exception", "changes_required"]
-    remote_issue(57)
+    assert remote_issue(57)["status"] == "review"
+    note = run([real_dit, "issue", "show", "#57"], cwd=tracker).stdout
+    assert "blocking finding" in note and "is ready for review" not in note
+    assert "--supersedes" in note and "--config 'operator config.json'" in note
+    assert obj(repairs, "queue", "decisions")[1]["stop"] == obj(repairs, "run", "show", previous)["stop"]
     run([real_dit, "issue", "set", "#57", "status=todo"], cwd=tracker)
     run(["git", "push", str(remote), "HEAD:refs/heads/main"], cwd=tracker)
     replacement = str(obj(repairs, "run", "register", "--tracker", "dit-repairs", "--issue", "57",

@@ -52,7 +52,8 @@ pub(crate) const SOLUTIONS_VERSION: u32 = 43;
 pub(crate) const RECHECK_VERSION: u32 = 44;
 pub(crate) const PRESENCE_VERSION: u32 = 45;
 pub(crate) const SWITCH_VERSION: u32 = 46;
-const SCHEMA_VERSION: u32 = SWITCH_VERSION;
+pub(crate) const STOP_VERSION: u32 = 47;
+const SCHEMA_VERSION: u32 = STOP_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -442,7 +443,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 34] = [
+const ADDED_TABLES: [(u32, &str); 35] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -486,6 +487,7 @@ const ADDED_TABLES: [(u32, &str); 34] = [
     ),
     (PRESENCE_VERSION, include_str!("presence/schema.sql")),
     (SWITCH_VERSION, include_str!("workflow/fallback/schema.sql")),
+    (STOP_VERSION, include_str!("store/stops.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -1384,6 +1386,7 @@ impl Store {
             Some(value) => self.reserve_admission(*id, &project_id, adapter, Some(value))?,
             None => self.admission(*id, &project_id, adapter)?,
         };
+        self.attempt_stop(*id, None)?;
         let attempt: i64 = tx.query_row(
             "INSERT INTO attempts (run_id, status, role) VALUES (?1, 'running', ?2) RETURNING id",
             params![id.get(), role],
@@ -1558,6 +1561,9 @@ impl Store {
             "UPDATE attempts SET status = ?1, finished_at = CURRENT_TIMESTAMP WHERE id = ?2",
             params![status, attempt],
         )?;
+        if let Err(error) = outcome {
+            self.attempt_stop(id, Some(error))?;
+        }
         if started && !owner_stop && metered {
             self.note_missing_usage(&finished, id, attempt, adapter.extra_limits())?;
         }
@@ -1626,10 +1632,15 @@ impl Store {
         let resources = crate::workflow::slots::cleanup(self, id, None)?;
         let preview = self.stop_preview(id)?;
         let cleaned = worker || resources || preview;
-        let attempts = self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        let attempts = tx.execute(
             "UPDATE attempts SET status = 'recovered' WHERE run_id = ?1 AND status = 'interrupted'",
             [id.get()],
         )?;
+        if attempts > 0 {
+            self.attempt_stop(id, None)?;
+        }
+        tx.commit()?;
         Ok(attempts.max(usize::from(cleaned)))
     }
 
@@ -1728,11 +1739,7 @@ impl Store {
     pub(crate) fn lock_and_reconcile(&self, id: RunId) -> Result<LocalLease, StoreError> {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         let lock = LocalLease::open(&path.with_extension(format!("attempt-{}.lock", id.get())))?;
-        self.connection.execute(
-            "UPDATE attempts SET status = 'interrupted', finished_at = CURRENT_TIMESTAMP
-             WHERE run_id = ?1 AND status = 'running'",
-            [id.get()],
-        )?;
+        self.reconcile_attempts(id)?;
         Ok(lock)
     }
 

@@ -1,3 +1,7 @@
+use metaphor_factory::context;
+#[path = "../fixtures/scoped_prompt.rs"]
+mod scoped_prompt;
+
 use super::{
     Adapter, AtomicBool, CHANGE, Capabilities, Event, FixtureProvider, Inputs, Invocation, Path,
     Policy, ProviderError, REVIEW, Request, Result, Revision, Role, Store, TaskRef, Tracker,
@@ -55,8 +59,9 @@ fn scoped_rules_report_exact_lines_and_leave_legacy_prompts_alone() -> Result<()
     let context =
         |policy: &Policy| policy.implementation_context(&source, scope, "HEAD", "task", None);
     let old = context(&policy("true")?)?;
-    let original =
+    let mut original =
         metaphor_factory::context::implementation(&source, scope, "HEAD", "task", None, 0)?;
+    scoped_prompt::add(&mut original, "answer.txt");
     assert_eq!(old.prompt, original.prompt);
     assert_eq!(to_value(old.snapshot)?, to_value(original.snapshot)?);
     assert!(!old.prompt.contains("Security policy"));

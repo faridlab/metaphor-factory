@@ -145,6 +145,8 @@ Add `"baseline": "observe"` to a gate to run it once on the approved base before
 
 To allow up to two gate repairs, add `"remediation": {"gate_attempts": 2}` to the policy. The range is 0 to 5. Omitting the setting or choosing 0 disables gate repairs. The first implementation is round 1. The existing `attempts` limit applies to provider retries within each round.
 
+The first implementation prompt lists the policy's `write_paths` and any protected check files. Later steps can narrow the scope. If implementation changes an ordinary file outside those paths, Factory can spend one of the same gate repairs to ask the implementer to undo that edit before staging. This adds no calls to the maximum. The work stays in the same checkout and round. More than 64 outside paths stop the run immediately. A repeated path, a protected file, a link or a repository boundary stops the run. Test-only reproduction and description steps stop immediately on an out-of-scope edit.
+
 A hidden scenario mismatch, a failed browser check or a repairable native check with an unsuccessful exit can trigger a gate repair. Unavailable results, stale revisions and timeouts still require operator attention. A repair uses the original task, the current patch and a redacted excerpt of the failure. For hidden scenarios the only failure detail is the criterion ID. Each repair creates a commit in the same worktree and restarts the gate sequence. Changing an existing test or check stops the run, even inside `write_paths`. New test files are allowed. Keep policy files and scripts used indirectly by checks outside the write scope.
 
 To repair blocking review findings automatically, set `"remediation": {"gate_attempts": 2, "review_rounds": 1}`. The review limit is 0 to 3 additional implementations and defaults to 0. Each repair reruns the gates from the beginning. All rounds share the two gate repairs in this example. With `attempts` set to 2, the plan shows a maximum of 8 implementation calls, including retries.
@@ -160,6 +162,10 @@ metaphor-factory run execute 1 --workspace shop --project apps/storefront \
   --environment local --base "$BASE_COMMIT" --policy policy.json --task task.md
 metaphor-factory run approve 1 --revision "$TESTED_COMMIT" --operator "$OPERATOR" --complete-issue
 ```
+
+The plan shows the review threshold as `blocking_severity` (default `minor`). Report workflows omit it. Both `run execute` and `run resume` exit 0 for a completed review, including `changes_required`. Both also exit 0 when returning a question for the owner. A pending technical plan returns 0 from `run execute`. An unhandled execution error returns 1 and invalid command syntax returns 2. Scripts should read `status` from `metaphor-factory run show "$RUN"` to distinguish `awaiting_approval`, `changes_required` and other outcomes.
+
+DIT keeps both reviewed outcomes in `review`. For changes required, the comment gives the unresolved blocking count, tested revision and commands for inspecting findings, making a decision and registering a successor. Local commands keep the supplied nondefault, single-line UTF-8 `--config` value. Tracker commands keep relative values that have no `..` component. Run them from the same working directory. For absolute paths, values starting with `~`, file URLs and paths with a `..` component, tracker commands use `--config "$FACTORY_CONFIG"`. Set that variable to your local configuration path first.
 
 Approval requires clean, current review evidence and an explicit operator action. The worktree and structured artifacts stay in the configured state directory for follow-up.
 
@@ -485,6 +491,8 @@ metaphor-factory console follow "$RUN" --after "$LAST_EVENT"
 `console project`, `console agents` and `console settings` show project resolution, installed provider capabilities, and configured workspaces. `console show` shows the run lifecycle, gate results and review receipts. Add `--findings` to read the local findings record when available. `run show` reports the same lifecycle.
 
 Factory saves the validated execution plan before invoking the implementer. `console plan` shows that snapshot for runs that recorded one.
+
+Stopped runs, including cancelled runs, include a `stop` object in `run show`, `run audit` and `queue list`. It gives a code, a safe reason, a next step and the worktree path while the folder exists. The console shows the same information. If no patch exists, `console patch` points to the uncommitted worktree when available. Existing `queue decisions` rows include the stop when applicable. Failures alone do not create decisions, consume decision limits or send decision notifications. Older runs without evidence show `not_recorded`.
 
 Use `console execute` with the same arguments as `run execute` to display redacted progress on stderr during execution. Ctrl-C requests cancellation, and the view reports the recorded outcome. Use `console approve` with the same arguments as `run approve` and enter the tested revision at the terminal prompt. Both commands share the workflow's permission and approval checks. See the [console design](docs/console-design.md) for the views and boundaries.
 

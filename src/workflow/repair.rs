@@ -101,8 +101,9 @@ impl Round<'_> {
                 && (reason == Some(GateFailure::Execution) || record.exit_code == Some(125))
             {
                 return Err(WorkflowError::GateHeld(format!(
-                    "{} (baseline worker unavailable)",
-                    gate.name()
+                    "{}{}",
+                    gate.name(),
+                    crate::stop_reason::gate::WORKER
                 )));
             }
             if mode == Baseline::MustPass && record.outcome != GateOutcome::Passed {
@@ -118,7 +119,8 @@ impl Round<'_> {
         }
         if let Some(name) = blocked {
             return Err(WorkflowError::GateHeld(format!(
-                "{name} (baseline must_pass)"
+                "{name}{}",
+                crate::stop_reason::gate::BASELINE
             )));
         }
         self.check_owner()?;
@@ -215,13 +217,14 @@ pub(super) fn record(
     if let Some(path) = blocked {
         write_record(&dir.join("protected-path.json"), &path)?;
         return Err(WorkflowError::GateHeld(format!(
-            "protected test, check or policy changed: {}",
+            "{}{}",
+            crate::stop_reason::gate::PROTECTED,
             path.display()
         )));
     }
     if changes.files.is_empty() {
         return Err(WorkflowError::GateHeld(
-            "repair reverted the entire task".to_owned(),
+            crate::stop_reason::gate::REVERTED.to_owned(),
         ));
     }
     Ok(())

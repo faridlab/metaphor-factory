@@ -107,7 +107,8 @@ fn legacy_context_is_identical_and_text_imports_are_bound_once() -> anyhow::Resu
     let registry = crate::registry::Registry::default();
     let mut legacy = policy(serde_json::Value::Null)?;
     legacy.resolve_providers(&registry)?;
-    let plain = crate::context::implementation(root, scope, "HEAD", task, None, 0)?;
+    let mut plain = crate::context::implementation(root, scope, "HEAD", task, None, 0)?;
+    crate::scoped_prompt::add(&mut plain, "src");
     let actual = legacy.implementation_context(root, scope, "HEAD", task, None)?;
     assert_eq!(actual.prompt, plain.prompt);
     assert_eq!(

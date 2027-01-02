@@ -49,11 +49,21 @@ fn blocked_or_held_tasks_cannot_start_and_failed_attempts_remain_open() -> Resul
     dit(root, &["issue", "set", "#1", "status=done"])?;
     let claim = adapter.begin(issue)?;
     assert!(matches!(adapter.begin(issue), Err(DitError::NotReady(_))));
-    adapter.record(&claim, "42".parse()?, Disposition::Failed)?;
+    adapter.record(
+        &claim,
+        "42".parse()?,
+        Disposition::Failed {
+            code: "provider",
+            reason: "The provider failed.",
+            next_step: "Check the provider configuration.",
+        },
+    )?;
     let issue_text = dit(root, &["issue", "show", "#2"])?;
     assert!(issue_text.contains("status: todo"));
     assert!(issue_text.contains("Factory run 42 did not pass"));
 
+    assert!(issue_text.contains("[provider] The provider failed."));
+    assert!(issue_text.contains("Check the provider configuration."));
     let retry = adapter.begin(issue)?;
     adapter.record(&retry, "43".parse()?, Disposition::ReadyForReview)?;
     assert!(dit(root, &["issue", "show", "#2"])?.contains("status: review"));

@@ -351,6 +351,11 @@ impl Store {
     }
 
     pub(crate) fn record_limit_hold(&self, id: RunId, reason: &str) -> rusqlite::Result<()> {
+        let tx = self
+            .connection
+            .is_autocommit()
+            .then(|| self.connection.unchecked_transaction())
+            .transpose()?;
         self.connection.execute(
             "INSERT INTO limit_holds(run_id,reason) VALUES(?1,?2)
              ON CONFLICT(run_id) DO UPDATE SET reason=excluded.reason,released=0",
@@ -358,15 +363,21 @@ impl Store {
         )?;
         // Low-level executions have no workflow finalizer. In a workflow,
         // publication and worker cleanup still determine the final status.
-        self.connection.execute(
+        if self.connection.execute(
             "UPDATE runs SET status='gate_held' WHERE id=?1 AND status='registered'",
             [id.get()],
-        )?;
+        )? == 1
+        {
+            self.limit_stop(id)?;
+        }
         self.connection.execute(
             "INSERT INTO run_controls(run_id,waiting_since) VALUES(?1,CURRENT_TIMESTAMP)
              ON CONFLICT(run_id) DO UPDATE SET waiting_since=CURRENT_TIMESTAMP",
             [id.get()],
         )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(())
     }
 
