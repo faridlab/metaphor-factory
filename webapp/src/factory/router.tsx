@@ -6,6 +6,7 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { AppLayout } from "@/components/AppLayout";
+import { Cost } from "./Cost";
 import { FactoryNow } from "./FactoryNow";
 import { NeedsYou } from "./NeedsYou";
 import { OneRun } from "./OneRun";
@@ -23,6 +24,7 @@ export function buildRouter(history?: RouterHistory) {
     page("/now", FactoryNow),
     page("/work", Work),
     page("/run", OneRun),
+    page("/cost", Cost),
     // The rail's button for the app leads here.
     createRoute({
       getParentRoute: () => root,

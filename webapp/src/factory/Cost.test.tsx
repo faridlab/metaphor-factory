@@ -1,0 +1,245 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthProvider } from "@/auth/AuthProvider";
+import { ThemeProvider } from "@/components/theme/ThemeProvider";
+import decisions from "./fixtures/decisions.json";
+import now from "./fixtures/now.json";
+import fixture from "./fixtures/spend.json";
+import { buildRouter } from "./router";
+import { setUpShell } from "./shell";
+import type { Period, Spend, Sum } from "./spend.types";
+
+const spend = fixture.data as unknown as Spend;
+const { today, month } = spend.periods;
+
+function open(body: unknown, inbox: unknown = decisions) {
+  const answers = { spend: body, decisions: inbox };
+  const fetch = vi.fn(async (address: string | URL | Request) => {
+    const found = String(address).endsWith("/spend") ? answers.spend : answers.decisions;
+    return new Response(JSON.stringify(found));
+  });
+  vi.stubGlobal("fetch", fetch);
+  setUpShell();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <ThemeProvider>
+      <QueryClientProvider client={client}>
+        <AuthProvider>
+          <RouterProvider
+            router={buildRouter(createMemoryHistory({ initialEntries: ["/app/cost"] })) as never}
+          />
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemeProvider>,
+  );
+  return { client, answers };
+}
+
+const changed = (data: Partial<Spend>) => ({ ...fixture, data: { ...spend, ...data } });
+const region = (name: string) => within(screen.getByRole("region", { name }));
+const table = (name: string) => within(screen.getByRole("table", { name }));
+const read = () => screen.findByText("Stopped by a limit");
+const text = () => screen.getByRole("main").textContent ?? "";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("Cost", () => {
+  it("says first what was spent today, what is not counted and what still stops it", async () => {
+    open(fixture);
+    await read();
+    const card = region("Today");
+    expect(card.getByText("At least $11.04 known of today's $25.00 budget.")).toBeTruthy();
+    expect(card.getByText("At most $13.96 left, counted on known costs.")).toBeTruthy();
+    expect(card.getByText("Not counted: 6 calls by codex have no cost.")).toBeTruthy();
+    expect(
+      card.getByText(
+        /What still stops that work: 80 calls per day \(54 used\); 4 h of provider time per run; and each call's timeout and the number of tries/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the four groupings of today as the known part, unknown prices as not known", async () => {
+    open(fixture);
+    await read();
+    for (const name of ["By role", "By model", "By project", "By tracker issue"]) {
+      expect(region(name).getByText("Today, 2027-01-02 · known part")).toBeTruthy();
+    }
+    const model = table("By model").getByRole("row", { name: /codex/ });
+    expect(model.textContent).toContain("Model not known");
+    expect(model.textContent).toContain("6 without a cost");
+    expect(model.textContent).toContain("at least 410,000 tokens");
+    expect(model.lastElementChild?.textContent).toBe("not known");
+    const issues = table("By tracker issue");
+    expect(issues.getByRole("row", { name: /billing #212/ }).textContent).toContain(
+      "Refund a partly paid invoice · 1 run",
+    );
+    expect(issues.getByRole("row", { name: /booking #61/ }).textContent).toContain(
+      "tokens not known",
+    );
+    expect(table("By project").getByRole("row", { name: /Project not known/ })).toBeTruthy();
+    expect(
+      screen.getByText(/2 checks whether a paused provider is back, cost not known/),
+    ).toBeTruthy();
+  });
+
+  it("switches to this month and says there is no monthly budget", async () => {
+    open(fixture);
+    await read();
+    fireEvent.click(screen.getByRole("radio", { name: "This month" }));
+    expect(region("By role").getByText("This month, 2027-01 · known part")).toBeTruthy();
+    expect(text()).toContain("at least $17.24 known, 86 calls");
+    expect(text()).toContain("There is no monthly budget.");
+    expect(table("By tracker issue").getByRole("row", { name: /shipping #7/ })).toBeTruthy();
+  });
+
+  it("lists each limit with what it counts, how close it is and what happens", async () => {
+    open(fixture);
+    await read();
+    const limits = region("Limits");
+    expect(
+      limits.getByText("At least $11.04 known used of $25.00; at most $13.96 left."),
+    ).toBeTruthy();
+    expect(limits.getByText("54 calls used of 80 calls; 26 calls left.")).toBeTruthy();
+    expect(
+      limits.getByText("Run 40 · billing #215: at least $4.02 known used of $4.00. Reached."),
+    ).toBeTruthy();
+    expect(limits.getByText("How close any one is: not known.")).toBeTruthy();
+    expect(limits.getByText(/Factory refuses the next call/)).toBeTruthy();
+    expect(limits.getByText(/starts the run again from the approved base/)).toBeTruthy();
+  });
+
+  it("shows a run stopped by a limit as the inbox words it, and decides nothing itself", async () => {
+    open(fixture);
+    await screen.findByText("Export invoices as a file", { selector: "p" });
+    const stopped = region("Stopped by a limit");
+    expect(
+      stopped.getByText("Waiting on you: Should the run be allowed to spend more?"),
+    ).toBeTruthy();
+    expect(stopped.getByRole("link", { name: "Decide on Needs you" }).getAttribute("href")).toMatch(
+      /^\/app\/?$/,
+    );
+    expect(screen.getByRole("main").querySelector("code")).toBeNull();
+    expect(text()).not.toMatch(/Recommended|Raise the limit to|Release the hold|Cancel the run/);
+  });
+
+  it("does not claim that nothing is stopped when the inbox was not read", async () => {
+    open(fixture, { version: 1, error: { code: "x", message: "no" } });
+    await screen.findByText("Whether a run is stopped: not known.");
+  });
+
+  it("says when more rows exist than were sent", async () => {
+    const more: Period = { ...today, by_issue: { ...today.by_issue, total: 11 } };
+    open(changed({ periods: { today: more, month } }));
+    await read();
+    expect(region("By tracker issue").getByText("and 3 more")).toBeTruthy();
+  });
+
+  it("warns first when today's limit is used up", async () => {
+    const items = spend.limits.items.map((limit) =>
+      limit.metric === "attempts" ? { ...limit, used: 80, reached: true } : limit,
+    );
+    open(changed({ limits: { items, total: items.length } }));
+    await read();
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /Today's limit is reached: 80 calls per day.*refuses the next call/,
+    );
+  });
+
+  it("says that nothing is recorded, and that no limit is set", async () => {
+    const none: Sum = {
+      cost: { usd: 0, calls_with_cost: 0, calls_without_cost: 0 },
+      running: 0,
+      tokens: 0,
+      calls_without_tokens: 0,
+    };
+    const list = { items: [], total: 0 };
+    const blank = (period: Period): Period => ({
+      ...period,
+      total: none,
+      account_checks: none,
+      by_role: list,
+      by_model: list,
+      by_project: list,
+      by_issue: list,
+    });
+    open(
+      changed({
+        periods: { today: blank(today), month: blank(month) },
+        limits: list,
+        when_reached: null,
+      }),
+      {
+        ...decisions,
+        data: {
+          ...decisions.data,
+          groups: { blocking: list, suggestions: list },
+        },
+      },
+    );
+    expect(await screen.findByText("No spend recorded yet")).toBeTruthy();
+    expect(screen.getByText("No run is listed as stopped by a limit.")).toBeTruthy();
+    expect(screen.getByText(/^No limit is set/)).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(text()).not.toContain("$");
+  });
+
+  it("keeps what was read when a refresh fails, and says how old it is", async () => {
+    const { client, answers } = open(fixture);
+    await read();
+    expect(screen.getByText(/^Read /)).toBeTruthy();
+    answers.spend = { version: 1, error: { code: "x", message: "no" } } as never;
+    await act(() => client.refetchQueries({ queryKey: ["factory", "spend"] }));
+    expect(await screen.findByText("Could not refresh")).toBeTruthy();
+    expect(region("Today")).toBeTruthy();
+  });
+
+  it("is listed in its own group of the menu", async () => {
+    open(fixture);
+    await read();
+    expect(screen.getByText("Set up and limits")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Cost" }).length).toBeGreaterThan(0);
+  });
+});
+
+describe("the example spend", () => {
+  const add = (sums: Sum[]) =>
+    sums.reduce(
+      (total, sum) => [
+        total[0] + Math.round((sum.cost.usd ?? 0) * 100),
+        total[1] + sum.cost.calls_with_cost,
+        total[2] + sum.cost.calls_without_cost,
+        total[3] + (sum.tokens ?? 0),
+        total[4] + sum.calls_without_tokens,
+      ],
+      [0, 0, 0, 0, 0],
+    );
+
+  it("adds up to the same total in every grouping", () => {
+    for (const period of [today, month]) {
+      for (const list of [period.by_role, period.by_model, period.by_project, period.by_issue]) {
+        expect(add(list.items)).toEqual(add([period.total]));
+        expect(list.total).toBe(list.items.length);
+      }
+    }
+  });
+
+  it("tells the story the other files tell", () => {
+    expect(today.total.cost).toEqual(now.data.spend_today);
+    const held = now.data.held.items[0];
+    const limit = spend.limits.items.find((l) => l.run?.run_id === held.run_id);
+    expect(held.reason.binds).toContain(`$${limit?.used?.toFixed(2)}`);
+    expect(held.reason.sentence).toContain(`$${limit?.limit.toFixed(2)}`);
+    for (const run of [...now.data.moving.items, ...now.data.held.items]) {
+      const row = today.by_issue.items.find(
+        (i) => i.tracker === run.tracker && i.issue === run.issue,
+      );
+      expect(row?.title ?? run.title).toBe(run.title);
+      if ("cost" in run) expect(row?.cost).toEqual(run.cost);
+    }
+  });
+});
