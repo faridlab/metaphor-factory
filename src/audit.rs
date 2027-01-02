@@ -21,6 +21,19 @@ pub struct RunEntry {
     pub attempted: bool,
 }
 
+/// What the store knows about a run's place in time, apart from its audit.
+#[derive(Default)]
+pub struct StageRecord {
+    /// Time since the recorded status last changed.
+    pub status_seconds: Option<i64>,
+    /// Time since the latest approval.
+    pub approval_seconds: Option<i64>,
+    /// A newer run has taken over the same work.
+    pub replaced: bool,
+    /// Integrating the approved change is blocked by a conflict.
+    pub conflict: bool,
+}
+
 #[derive(Serialize)]
 pub struct RunAudit {
     #[cfg(unix)]
@@ -1181,6 +1194,35 @@ impl Store {
             });
         }
         Ok(entries)
+    }
+
+    /// Read how long a run has held its state and whether it still matters.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn stage_record(&self, id: RunId) -> Result<StageRecord, StoreError> {
+        if schema_version(&self.connection)? < crate::store::CONTROL_VERSION {
+            return Ok(StageRecord::default());
+        }
+        let replaced = match self.ensure_current(id) {
+            Err(StoreError::Superseded(_)) => true,
+            result => result.map(|()| false)?,
+        };
+        Ok(self.connection.query_row(
+            "SELECT
+                (SELECT unixepoch() - changed_at FROM run_retention WHERE run_id=?1),
+                (SELECT unixepoch() - max(unixepoch(recorded_at)) FROM approvals WHERE run_id=?1),
+                EXISTS(SELECT 1 FROM run_controls WHERE run_id=?1 AND conflict_at IS NOT NULL)",
+            [id.get()],
+            |row| {
+                Ok(StageRecord {
+                    status_seconds: row.get(0)?,
+                    approval_seconds: row.get(1)?,
+                    replaced,
+                    conflict: row.get(2)?,
+                })
+            },
+        )?)
     }
 
     /// Read up to 64 events after the last displayed cursor.

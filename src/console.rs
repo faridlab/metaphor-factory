@@ -17,10 +17,12 @@ use super::{Config, ExecuteArgs, Target, execute_workflow, read_input};
 
 mod graph;
 mod html;
+mod now;
 pub(crate) mod outcomes;
 mod pages;
 pub(crate) mod progress;
 mod web;
+mod work;
 
 #[derive(Subcommand)]
 pub(super) enum View {

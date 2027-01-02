@@ -14,8 +14,12 @@ use serde_json::json;
 
 #[path = "console_web/graph.rs"]
 mod graph;
+#[path = "console_web/now.rs"]
+mod now;
 #[path = "console_web/preview.rs"]
 mod preview;
+#[path = "console_web/work.rs"]
+mod work;
 
 const HOSTILE: &str = "\"'><script>alert(1)</script>&\u{202e}";
 const ESCAPED: &str = "&quot;&#39;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&amp;";
@@ -394,6 +398,7 @@ fn renders_committed_evidence_without_touching_state() -> Result<()> {
     }
     for route in [
         "/",
+        "/now",
         "/projects",
         "/runs",
         "/runs/1",
