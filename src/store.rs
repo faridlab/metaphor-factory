@@ -55,7 +55,9 @@ pub(crate) const SWITCH_VERSION: u32 = 46;
 pub(crate) const STOP_VERSION: u32 = 47;
 pub(crate) const HISTORY_VERSION: u32 = 48;
 pub(crate) const WATCH_VERSION: u32 = 49;
-pub(crate) const SCHEMA_VERSION: u32 = WATCH_VERSION;
+pub(crate) const SETTLE_VERSION: u32 = 52;
+pub(crate) const SCHEMA_VERSION: u32 = SETTLE_VERSION;
+pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -445,9 +447,9 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 37] = [
+const ADDED_TABLES: [(u32, &str); 38] = [
     (6, QUEUE_SCHEMA),
-    (7, REVIEW_FINDINGS_SCHEMA),
+    (REVIEW_FINDINGS_VERSION, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
     (9, FINDING_DECISIONS_SCHEMA),
     (CHECKS_VERSION, CHECKS_SCHEMA),
@@ -492,6 +494,7 @@ const ADDED_TABLES: [(u32, &str); 37] = [
     (STOP_VERSION, include_str!("store/stops.sql")),
     (HISTORY_VERSION, include_str!("history/schema.sql")),
     (WATCH_VERSION, include_str!("watch/schema.sql")),
+    (SETTLE_VERSION, include_str!("outcomes.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -674,6 +677,7 @@ pub(crate) struct RoundMarker {
 pub(crate) enum AttemptKind {
     Compatibility,
     Solutions(Vec<crate::solutions::Receipt>),
+    Settle(Vec<String>),
     Role,
     Plan,
     Report,
@@ -1392,7 +1396,9 @@ impl Store {
         let compatibility = matches!(kind, AttemptKind::Compatibility);
         let role = match kind {
             AttemptKind::Compatibility => "compatibility",
-            AttemptKind::Role | AttemptKind::Solutions(_) => request.role.as_str(),
+            AttemptKind::Role | AttemptKind::Solutions(_) | AttemptKind::Settle(_) => {
+                request.role.as_str()
+            }
             AttemptKind::Plan => "plan",
             AttemptKind::Report => "report",
         };
@@ -1424,6 +1430,9 @@ impl Store {
             agent.map(crate::agent::Agent::identity).as_ref(),
             review_pass.as_deref(),
         )?;
+        if let AttemptKind::Settle(ids) = kind {
+            crate::outcomes::reserve(&tx, attempt, ids)?;
+        }
         if let AttemptKind::Solutions(items) = kind {
             crate::solutions::verify(self, project, items).map_err(|_| StoreError::Solution)?;
             if invocation.is_ok() {

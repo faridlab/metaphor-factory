@@ -134,6 +134,12 @@ impl Adapter for Codex {
         }
     }
 
+    fn require_verdicts(&mut self, enabled: bool) {
+        if let Some(profile) = &mut self.review {
+            profile.verdicts = enabled;
+        }
+    }
+
     fn supports_broker(&self) -> bool {
         self.review.is_none() && !self.report && matches!(self.execution, ProviderExecution::Host)
     }

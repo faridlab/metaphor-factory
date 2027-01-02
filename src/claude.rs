@@ -93,6 +93,7 @@ pub struct Claude {
     mode: OutputMode,
     require_criteria: bool,
     require_resolutions: bool,
+    require_verdicts: bool,
 }
 
 #[cfg(unix)]
@@ -224,6 +225,7 @@ impl Adapter for Claude {
             reads: self.reads.as_ref().map(|_| Reads::default()),
             require_criteria: self.require_criteria,
             require_resolutions: self.require_resolutions,
+            require_verdicts: self.require_verdicts,
             ..Self::default()
         }))
     }
@@ -239,6 +241,7 @@ impl Adapter for Claude {
             mode: OutputMode::Review,
             require_criteria: self.require_criteria,
             require_resolutions: self.require_resolutions,
+            require_verdicts: self.require_verdicts,
         })
     }
 
@@ -278,6 +281,10 @@ impl Adapter for Claude {
 
     fn require_resolutions(&mut self, enabled: bool) {
         self.require_resolutions = enabled;
+    }
+
+    fn require_verdicts(&mut self, enabled: bool) {
+        self.require_verdicts = enabled;
     }
 
     fn probe(&self) -> Result<Capabilities, ProviderError> {
@@ -509,6 +516,13 @@ impl Claude {
                 .map(str::to_owned)
                 .ok_or(ProviderError::InvalidField("result")),
             OutputMode::Plan => plan_output(line, event),
+            // Validation belongs to the round so malformed judgments consume the call.
+            OutputMode::Review if self.require_verdicts => {
+                let output = event
+                    .get("structured_output")
+                    .ok_or(ProviderError::InvalidField("structured_output"))?;
+                Ok(output.to_string())
+            }
             OutputMode::Review => review_output(event, self.require_criteria),
         }
     }
@@ -524,7 +538,11 @@ impl Claude {
         if self.mode != OutputMode::Review && self.reads.is_some() {
             return Err(ProviderError::ReviewContext);
         }
-        let schema = review_schema(self.require_criteria, self.require_resolutions)?;
+        let schema = review_schema(
+            self.require_criteria,
+            self.require_resolutions,
+            self.require_verdicts,
+        )?;
         let mut command = command(self.executable.as_deref());
         command.args(["--print", "--output-format", "stream-json", "--verbose"]);
         if self.mode == OutputMode::Report {
@@ -581,7 +599,11 @@ impl Claude {
     }
 }
 
-pub(crate) fn review_schema(criteria: bool, resolutions: bool) -> Result<String, ProviderError> {
+pub(crate) fn review_schema(
+    criteria: bool,
+    resolutions: bool,
+    verdicts: bool,
+) -> Result<String, ProviderError> {
     let mut schema = criteria.then(criteria_schema).transpose()?;
     if resolutions {
         let mut extended: Value = serde_json::from_str(schema.as_deref().unwrap_or(REVIEW_SCHEMA))?;
@@ -593,6 +615,27 @@ pub(crate) fn review_schema(criteria: bool, resolutions: bool) -> Result<String,
             "type":"array","items":{
                 "type":"object","required":["id","status"],"additionalProperties":false,
                 "properties":{"id":{"type":"string"},"status":{"enum":["fixed","still_open"]}}
+            }
+        });
+        schema = Some(serde_json::to_string(&extended)?);
+    }
+    if verdicts {
+        let mut extended: Value = serde_json::from_str(schema.as_deref().unwrap_or(REVIEW_SCHEMA))?;
+        extended["required"]
+            .as_array_mut()
+            .ok_or(ProviderError::InvalidField("required"))?
+            .push(Value::from("verdicts"));
+        extended["properties"]["verdicts"] = serde_json::json!({
+            "type":"array","items":{
+                "type":"object","additionalProperties":false,"required":["id","verdict","sensitive","reason","evidence"],
+                "properties":{
+                    "id":{"type":"string"},"verdict":{"enum":["defect","not_a_defect","owner_choice"]},
+                    "sensitive":{"type":"boolean"},"reason":{"type":"string"},
+                    "evidence":{"type":"array","items":{
+                        "type":"object","additionalProperties":false,"required":["file","line","quote"],
+                        "properties":{"file":{"type":"string"},"line":{"type":"integer","minimum":1},"quote":{"type":"string"}}
+                    }}
+                }
             }
         });
         schema = Some(serde_json::to_string(&extended)?);
@@ -645,7 +688,7 @@ fn review_output(event: &Value, require_criteria: bool) -> Result<String, Provid
             .get("structured_output")
             .ok_or(ProviderError::InvalidField("structured_output"))?,
     )?;
-    if review.criteria.is_some() != require_criteria {
+    if review.verdicts.is_some() || review.criteria.is_some() != require_criteria {
         return Err(ProviderError::InvalidField("criteria"));
     }
     Ok(serde_json::to_string(&review)?)
@@ -939,6 +982,25 @@ mod context_tests {
             {"type":"thinking"},{"type":"tool_use","name":"Edit","input":{"file_path":"one"}}]}}"#,
         )?;
         assert_eq!(event, Some(Activity::Editing.event(Some("one"))));
+        Ok(())
+    }
+
+    #[test]
+    fn verdict_schema_is_strict_and_opt_in() -> anyhow::Result<()> {
+        assert_eq!(review_schema(false, false, false)?, REVIEW_SCHEMA);
+        let schema: Value = serde_json::from_str(&review_schema(false, false, true)?)?;
+        let row = &schema["properties"]["verdicts"]["items"];
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["summary", "findings", "verdicts"])
+        );
+        for object in [row, &row["properties"]["evidence"]["items"]] {
+            assert_eq!(object["additionalProperties"], false);
+            assert_eq!(
+                object["required"].as_array().unwrap().len(),
+                object["properties"].as_object().unwrap().len()
+            );
+        }
         Ok(())
     }
 }

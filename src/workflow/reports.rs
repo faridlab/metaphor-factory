@@ -76,6 +76,7 @@ impl PolicyDocument {
             || self.bugfix.is_some()
             || self.refactor.is_some()
             || self.remediation.enabled()
+            || self.remediation.settle_calls > 0
             || !self.secret_exceptions.is_empty()
             || self.metaphor_done
             || self.dependency_review.is_some()
@@ -453,6 +454,8 @@ fn generate(
         worktree: source.to_owned(),
         handoff,
         review: Findings {
+            dismissed: Vec::new(),
+            owner_choices: std::collections::BTreeMap::new(),
             same_adapter_review: None,
             summary: format!("Local report ready. Use run report show {}", run.get()),
             findings: Vec::new(),

@@ -547,6 +547,9 @@ pub trait Adapter {
     /// Require a disposition for each finding from the preceding review.
     fn require_resolutions(&mut self, _enabled: bool) {}
 
+    /// Request an independent judgment of the supplied findings.
+    fn require_verdicts(&mut self, _enabled: bool) {}
+
     /// Report installation capabilities and any available authentication status.
     ///
     /// # Errors

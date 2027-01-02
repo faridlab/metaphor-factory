@@ -743,3 +743,62 @@ fn installed_codex_accepts_the_reviewer_flags() -> Result<()> {
     assert!(stderr.contains("Not logged in"), "{stderr}");
     Ok(())
 }
+
+#[test]
+fn verdicts_require_explicit_opt_in_for_each_review_adapter() -> Result<()> {
+    let mut generic: Value = serde_json::from_str(include_str!("../docs/opencode.json"))?;
+    let program = tempfile::NamedTempFile::new()?;
+    fs::set_permissions(program.path(), fs::Permissions::from_mode(0o700))?;
+    generic["executable"] = json!(program.path());
+    generic["roles"] = json!(["review"]);
+    generic["cli"]["arguments"] = json!({"review":["{model}", "{review_schema}"]});
+    generic["cli"]["output"] = json!("final");
+    generic["cli"]["events"] = Value::Null;
+    let registry: Registry = serde_json::from_value(json!([
+        {"id":"claude","adapter":"claude","roles":["review"]},
+        {"id":"codex","adapter":"codex","roles":["review"]},
+        generic
+    ]))?;
+    let answer = json!({"summary":"checked","findings":[],"verdicts":[
+        {"id":"item","verdict":"defect","reason":"uncertain","sensitive":false,"evidence":[]}
+    ]});
+    for entry in registry.entries() {
+        let mut reader = entry.install();
+        for enabled in [true, false] {
+            reader.require_verdicts(enabled);
+            let call = reader.prepare_probed(&request(Role::Review), None, false)?;
+            let schema: Value = match reader.adapter_name() {
+                "codex" => serde_json::from_slice(&fs::read(
+                    call.command.get_current_dir().unwrap().join("schema.json"),
+                )?)?,
+                "claude" => serde_json::from_str(arguments(&call)[5])?,
+                _ => serde_json::from_str(arguments(&call).last().unwrap())?,
+            };
+            assert_eq!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|key| key == "verdicts"),
+                enabled
+            );
+            let decoded = match reader.adapter_name() {
+                "codex" => {
+                    let _ = reader.decode(&message(&answer.to_string()))?;
+                    reader.decode(END)
+                }
+                "claude" => reader.decode(&json!({"type":"result","subtype":"success","is_error":false,"structured_output":answer}).to_string()),
+                _ => reader.decode(&answer.to_string()),
+            };
+            if enabled {
+                let Some(Event::Completed { output, .. }) = decoded? else {
+                    anyhow::bail!("missing verdict");
+                };
+                assert_eq!(serde_json::from_str::<Value>(&output)?, answer);
+            } else {
+                assert!(decoded.is_err());
+            }
+        }
+    }
+    Ok(())
+}

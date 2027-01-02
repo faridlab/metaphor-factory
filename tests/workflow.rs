@@ -26,6 +26,9 @@ mod support;
 #[path = "fixtures/hidden.rs"]
 mod hidden;
 
+#[path = "fixtures/settle.rs"]
+mod settle;
+
 struct FixtureProvider<'a> {
     script: &'static str,
     cancel_on_start: Option<&'a AtomicBool>,

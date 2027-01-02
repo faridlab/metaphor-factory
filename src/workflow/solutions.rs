@@ -16,26 +16,32 @@ impl Policy {
                 .is_some_and(|c| c.solutions == Some(true))
     }
 
+    fn extra_templates(&self) -> Vec<&'static prompts::Template> {
+        let mut extra = Vec::new();
+        if self.solutions_enabled() {
+            extra.push(prompts::SOLUTIONS);
+        }
+        if self.document.remediation.settle_calls > 0 {
+            extra.extend([prompts::SETTLE, prompts::DISMISSED]);
+        }
+        extra
+    }
+
     pub(super) fn previous_fingerprint(&self) -> String {
-        let extra = [prompts::SOLUTIONS];
         self.document.prompts.set_digest(
             self.document.uses_rewrite(),
-            if self.solutions_enabled() {
-                &extra
-            } else {
-                &[]
-            },
+            &self.extra_templates(),
             true,
         )
     }
 
     pub(super) fn prompt_fingerprint(&self) -> String {
         let doc = &self.document;
-        if self.solutions_enabled() {
-            doc.prompts
-                .fingerprint_with(doc.uses_rewrite(), &[prompts::SOLUTIONS])
-        } else {
+        let extra = self.extra_templates();
+        if extra.is_empty() {
             doc.prompts.fingerprint(doc.uses_rewrite())
+        } else {
+            doc.prompts.fingerprint_with(doc.uses_rewrite(), &extra)
         }
     }
 
@@ -44,9 +50,7 @@ impl Policy {
         let mut ids = doc
             .prompts
             .identities(prompts::templates(doc.uses_rewrite()));
-        if self.solutions_enabled() {
-            ids.extend(doc.prompts.identities(&[prompts::SOLUTIONS]));
-        }
+        ids.extend(doc.prompts.identities(&self.extra_templates()));
         ids
     }
 

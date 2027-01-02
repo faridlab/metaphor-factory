@@ -938,6 +938,8 @@ fn repeated_blocker_stops_even_as_other_criteria_are_proven() -> anyhow::Result<
     use crate::review::{Finding, Severity};
     let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":10,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"require_criteria":true,"blocking_severity":"critical"},"remediation":{"review_rounds":3}}"#)?;
     let review = |count| Findings {
+        dismissed: Vec::new(),
+        owner_choices: std::collections::BTreeMap::new(),
         same_adapter_review: None,
         summary: String::new(),
         findings: (0..count)
@@ -989,6 +991,8 @@ fn citation_warning_does_not_restart_a_surviving_finding() -> anyhow::Result<()>
             )));
         }
         Findings {
+            dismissed: Vec::new(),
+            owner_choices: std::collections::BTreeMap::new(),
             same_adapter_review: None,
             summary: String::new(),
             findings,

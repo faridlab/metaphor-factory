@@ -41,6 +41,7 @@ Database decisions and their entries commit or roll back together. Identical ret
 | --- | --- |
 | `history-started` | Start of coverage |
 | `policy-change`, `configuration-change`, `enrolment-change` | First observed digest and subsequent changes at direct, queued and resumed execution. Policy comparison uses the workspace and project. Configuration and approval enrolment are compared per file using a short SHA-256 identifier for the path. An unavailable configured enrolment file has a distinct marker. The policy digest covers the whole file, including sensitive variables allowed for a gate. |
+| `finding-dismissed` | Factory removed a blocker after checking citations. The entry records the revision and policy. The reason and evidence stay private. |
 | `finding`, `technical-plan`, `instruction-decision`, `owner-answer` | Acceptance or rejection of a finding, plan approval or rejection, instruction choice and answer to a batch of questions |
 | `provider-switch` | Automatic change to an approved [substitute provider](provider-fallback.md), committed with the switch itself. The reason is public. The role and both provider names are private details. A switch of both roles adds two entries. |
 | `overlap-exception`, `priority-override`, `out-of-order` | Permission to overlap reviewed work, dispatch despite the decision limit or deliver ahead of an earlier approval |
@@ -60,7 +61,7 @@ Database decisions and their entries commit or roll back together. Identical ret
 
 An emergency stop writes the flag first and attempts worker cleanup before accessing history. It tries to record the stop even when cleanup reports an error. A locked database cannot delay worker shutdown. A manual stop warns if history cannot be written, including before a database exists. Automatic stops can occur within another transaction. Factory records a missing stop when it next sees the flag at execution or confirmed restart. Only the confirmed restart records the start and then clears the flag. A queue start cannot clear it.
 
-Ordinary registration, claim maintenance, provider calls, gates and review progress remain in the run records. Reports, previews, weekly checks, release preparation and verification have separate evidence. Stop reasons are run records too, because they grant no authority. Viewing a record, previewing a share or cleanup, and listing deployments due for practice grant no authority. These operations do not add chain entries. The chain does not monitor file edits between runs, direct tracker or Git changes, or actions outside Factory.
+Ordinary registration, claim maintenance, provider calls, gates and review progress remain in the run records outside the chain. Each new dismissal adds one chain entry in the review transaction. Carrying it forward adds none. Reports, previews, weekly checks, release preparation and verification have separate evidence. Stop reasons are run records too, because they grant no authority. Viewing a record, previewing a share or cleanup, and listing deployments due for practice grant no authority. These operations do not add chain entries. The chain does not monitor file edits between runs, direct tracker or Git changes, or actions outside Factory.
 
 ## Refusals and failures
 
