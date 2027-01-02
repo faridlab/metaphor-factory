@@ -105,6 +105,8 @@ fn kept_delivery_and_published_pr_retries_use_the_approved_revision() -> Result<
                 UPDATE attempt_models SET provider='reader', requested_model='beta'
                 WHERE attempt_id IN (SELECT id FROM attempts WHERE run_id=2 AND role='review');",
             )?;
+            f.refused("2", "approval providers changed")?;
+            f.confirm(1)?;
         }
         let result = f.integrate("2")?;
         let head = result["revision"].as_str().unwrap();
