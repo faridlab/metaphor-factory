@@ -3,6 +3,7 @@ import { IconUserOff } from "@tabler/icons-react";
 import { useAuth } from "@/auth/AuthProvider";
 import { StateArt } from "@/components/stateArt";
 import { useT } from "@/lib/i18n";
+import { logoutChoiceOn } from "@/shell/menus";
 import { switchWorkspaceTarget } from "@/shell/noMembership";
 import classes from "./NotFoundPage.module.css";
 
@@ -37,9 +38,11 @@ export function NoMembershipPage() {
             {t("shell.noMember.switch")}
           </Button>
         ) : null}
-        <Button variant={switchTo ? "default" : "filled"} onClick={() => void logout()}>
-          {t("shell.noMember.signOut")}
-        </Button>
+        {logoutChoiceOn() ? (
+          <Button variant={switchTo ? "default" : "filled"} onClick={() => void logout()}>
+            {t("shell.noMember.signOut")}
+          </Button>
+        ) : null}
       </Group>
     </Stack>
   );

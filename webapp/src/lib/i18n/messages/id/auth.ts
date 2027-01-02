@@ -13,6 +13,10 @@ export const auth: Record<keyof typeof en, Message> = {
   "auth.nameRequired": "Nama wajib diisi",
   "auth.tryAgain": "Silakan coba lagi.",
   "auth.backToLogin": "Kembali ke halaman masuk",
+  "auth.signOut.pending":
+    "Kamu sudah keluar di sini, tapi server belum mencatatnya. Kami coba lagi otomatis.",
+  "auth.signOut.refused":
+    "Kamu sudah keluar di sini, tapi server menolak mengakhiri sesi lama. Kami coba lagi sesekali. Kalau perangkat ini dipakai bersama, hapus data situs ini di browser.",
   "auth.login.title": "Masuk",
   "auth.register.title": "Daftar",
   "auth.register.acceptBefore": "Saya menyetujui",
@@ -58,21 +62,21 @@ export const auth: Record<keyof typeof en, Message> = {
   "auth.verify.codeOnItsWay": "Kode verifikasi baru sedang dikirim.",
   "auth.verify.resendFailed": "Gagal mengirim ulang",
 
-  "auth.reset.title": "Buat password baru",
+  "auth.reset.title": "Buat kata sandi baru",
   "auth.reset.subtitle": "Untuk akun {email}.",
-  "auth.reset.password": "Password baru",
-  "auth.reset.confirm": "Ulangi password baru",
-  "auth.reset.hint": "Minimal 8 karakter.",
-  "auth.reset.mismatch": "Kedua password belum sama",
-  "auth.reset.submit": "Simpan password",
-  "auth.reset.failed": "Password tidak tersimpan",
-  "auth.reset.doneTitle": "Password tersimpan",
-  "auth.reset.doneBody": "Silakan masuk dengan password baru.",
+  "auth.reset.password": "Kata sandi baru",
+  "auth.reset.confirm": "Ulangi kata sandi baru",
+  "auth.reset.hint": "Minimal 8 karakter, dengan huruf dan angka.",
+  "auth.reset.mismatch": "Kedua kata sandi belum sama",
+  "auth.reset.submit": "Simpan kata sandi",
+  "auth.reset.failed": "Kata sandi tidak tersimpan",
+  "auth.reset.doneTitle": "Kata sandi tersimpan",
+  "auth.reset.doneBody": "Silakan masuk dengan kata sandi baru.",
   "auth.reset.toLogin": "Masuk",
   "auth.reset.invalidTitle": "Link ini tidak bisa dipakai",
   "auth.reset.invalidBody": "Kode atau alamatnya tidak lengkap. Minta link reset baru.",
   "auth.reset.unsupported":
-    "Layanan ini mereset password di halamannya sendiri. Buka lagi link dari email.",
+    "Layanan ini mengatur ulang kata sandi di halamannya sendiri. Buka lagi link dari email.",
   "auth.reset.requestNew": "Minta link baru",
   "auth.forgotCode.subtitle": "Masukkan emailmu, kami kirim kode {length} angka",
   "auth.forgotCode.submit": "Kirim kode",
@@ -81,12 +85,12 @@ export const auth: Record<keyof typeof en, Message> = {
   "auth.resetCode.subtitle":
     "Masukkan emailmu, kode {length} angka yang kami kirim ke sana, dan kata sandi baru.",
   "auth.resetCode.sentTo":
-    "Kode {length} angka sudah kami kirim ke {email}. Masukkan bersama kata sandi barumu.",
+    "Kalau {email} terdaftar, kode {length} angka sudah kami kirim ke sana. Masukkan bersama kata sandi barumu.",
   "auth.resetCode.code": "Kode dari email",
   "auth.resetCode.codeShort": "Kodenya {length} angka",
   "auth.resetCode.resend": "Kirim kode baru",
   "auth.resetCode.resendIn": "Kirim kode baru ({time})",
-  "auth.resetCode.resent": "Kode baru sedang dikirim ke {email}.",
+  "auth.resetCode.resent": "Kalau {email} terdaftar, kode baru sedang dikirim ke sana.",
   "auth.forgot.title": "Atur ulang kata sandi",
   "auth.forgot.subtitle": "Masukkan emailmu untuk menerima tautan atur ulang",
   "auth.forgot.submit": "Kirim tautan",
@@ -95,10 +99,17 @@ export const auth: Record<keyof typeof en, Message> = {
     "Jika email terdaftar, tautan untuk mengatur ulang kata sandi sudah dikirim.",
   "auth.forgot.failed": "Gagal mengirim",
   "auth.forgot.sentTitle": "Cek emailmu",
-  "auth.forgot.sentTo": "Tautan atur ulang kata sandi sudah dikirim ke {email}.",
+  "auth.forgot.sentTo":
+    "Kalau {email} terdaftar, tautan atur ulang kata sandi sudah dikirim ke sana.",
   "auth.forgot.spamTip": "Tidak ada di kotak masuk? Periksa folder spam atau promosi.",
   "auth.forgot.resend": "Kirim ulang",
   "auth.forgot.resendIn": "Kirim ulang ({time})",
+  "auth.forgot.tooMany":
+    "Kamu sudah beberapa kali meminta tautan untuk alamat ini. Tunggu dulu sebelum meminta lagi. Tautan terakhir yang sudah sampai masih bisa dipakai.",
+  "auth.forgotCode.tooMany":
+    "Terlalu banyak permintaan kode. Tunggu sampai satu jam, lalu coba lagi.",
+  "auth.resetCode.noCode":
+    "Kode belum sampai? Periksa folder spam atau promosi, lalu minta kode baru.",
   "auth.twoFactor.title": "Masukkan kode",
   "auth.twoFactor.prompt": "Buka aplikasi autentikator, lalu masukkan 6 angka kode untuk akun ini.",
   "auth.twoFactor.recoveryPrompt":

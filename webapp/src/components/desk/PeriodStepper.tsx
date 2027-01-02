@@ -36,7 +36,13 @@ export function PeriodStepper({
         ‹
       </ActionIcon>
       {label ? (
-        <Text fz={14} fw={600} miw={120} ta="center" style={{ letterSpacing: "-0.01em" }}>
+        <Text
+          fz="var(--bb-font-size)"
+          fw={600}
+          miw={120}
+          ta="center"
+          style={{ letterSpacing: "-0.01em" }}
+        >
           {label}
         </Text>
       ) : null}

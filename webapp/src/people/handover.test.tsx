@@ -19,6 +19,11 @@ const auth = vi.hoisted(() => ({
   logout: vi.fn(async () => {}),
   adopt: vi.fn(async () => {}),
 }));
+/** What the account's two-step state reads as; `null` while unknown, as for a backend that cannot say. */
+const twoStep = vi.hoisted(() => ({ enabled: null as boolean | null }));
+vi.mock("@/features/auth/useTwoFactorEnabled", () => ({
+  useTwoFactorEnabled: () => twoStep.enabled,
+}));
 vi.mock("@/auth/AuthProvider", () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => children,
   useAuth: () => ({ ...auth, status: "authenticated", login: vi.fn(), runs: () => true }),
@@ -43,11 +48,10 @@ function setup(
     ],
     ...config,
   });
-  render(
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = () => (
     <MantineProvider env="test">
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
+      <QueryClientProvider client={client}>
         <ModalsProvider>
           <MembersPage
             tab="members"
@@ -57,9 +61,15 @@ function setup(
           />
         </ModalsProvider>
       </QueryClientProvider>
-    </MantineProvider>,
+    </MantineProvider>
   );
-  return { ...fake, handover };
+  const view = render(page());
+  /** The two-step state answers while the dialog is already on screen. */
+  const answer = (enabled: boolean) => {
+    twoStep.enabled = enabled;
+    view.rerender(page());
+  };
+  return { ...fake, handover, answer };
 }
 
 const type = (label: RegExp | string, value: string) =>
@@ -69,6 +79,7 @@ beforeEach(() => {
   auth.user = { id: "u-1", name: "Alex Morgan", email: "alex@example.test" };
   auth.can = () => true;
   auth.adopt.mockClear();
+  twoStep.enabled = null;
 });
 
 afterEach(() => {
@@ -175,6 +186,95 @@ describe("the owner hands the workspace over", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ask them to take over" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("A request is already waiting");
+  });
+});
+
+describe("the dialog opens on the proof the account needs", () => {
+  async function open(page: ReturnType<typeof setup>) {
+    await screen.findByText("Dewi Lestari");
+    fireEvent.click(document.querySelector("[data-handover-start]") as HTMLElement);
+    await screen.findByText("Who takes over");
+    fireEvent.click(document.querySelector("[data-candidate='u-2']") as HTMLElement);
+    return page;
+  }
+  const shown = () => document.querySelector("[data-proof]")?.getAttribute("data-proof");
+  const toCode = "Use a code from my authenticator app instead";
+  const toPassword = "Use my password instead";
+  const submit = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Ask them to take over" }));
+  const recovery = (value: string) => {
+    fireEvent.click(screen.getByText("Use a recovery code"));
+    type("Recovery code", value);
+  };
+
+  it("asks for the code, and offers no password, with two-step on", async () => {
+    twoStep.enabled = true;
+    const { handover } = await open(setup());
+    expect(shown()).toBe("code");
+    expect(screen.queryByText(toPassword)).toBeNull();
+    handover.startTransfer.mockRejectedValueOnce(refusal(422, "two_factor_invalid"));
+    recovery("used-up");
+    submit();
+    await screen.findByText("That code is not right, or was already used.");
+    expect(shown()).toBe("code");
+  });
+
+  it("asks for the password, and offers no code, with two-step off", async () => {
+    twoStep.enabled = false;
+    await open(setup());
+    expect(shown()).toBe("password");
+    expect(screen.queryByText(toCode)).toBeNull();
+  });
+
+  it("starts on the password with the switch while the state is unknown", async () => {
+    await open(setup());
+    expect(shown()).toBe("password");
+    expect(screen.getByText(toCode)).toBeTruthy();
+  });
+
+  it("moves an untouched dialog to the code when the answer arrives late", async () => {
+    const page = await open(setup());
+    page.answer(true);
+    expect(shown()).toBe("code");
+    expect(screen.queryByText(toPassword)).toBeNull();
+  });
+
+  it("keeps what was typed when the answer arrives late, and leaves the switch", async () => {
+    const page = await open(setup());
+    type("Your password", "secret-pass");
+    page.answer(true);
+    expect(shown()).toBe("password");
+    expect((screen.getByLabelText("Your password") as HTMLInputElement).value).toBe("secret-pass");
+    expect(screen.getByText(toCode)).toBeTruthy();
+  });
+
+  it("keeps a chosen mode when the answer arrives late", async () => {
+    const page = await open(setup());
+    fireEvent.click(screen.getByText(toCode));
+    page.answer(false);
+    expect(shown()).toBe("code");
+    expect(screen.getByText(toPassword)).toBeTruthy();
+  });
+
+  it("moves to the code, with its error, when the password is refused for a code", async () => {
+    const { handover } = await open(setup());
+    handover.startTransfer.mockRejectedValueOnce(refusal(422, "two_factor_invalid"));
+    type("Your password", "secret-pass");
+    submit();
+    await screen.findByText("That code is not right, or was already used.");
+    expect(shown()).toBe("code");
+    expect(screen.queryByText(toPassword)).toBeNull();
+  });
+
+  it("moves back to the password when a code is refused for it", async () => {
+    twoStep.enabled = true;
+    const { handover } = await open(setup());
+    handover.startTransfer.mockRejectedValueOnce(refusal(422, "current_password_invalid"));
+    recovery("abcd-1234");
+    submit();
+    await screen.findByText("That password is not right.");
+    expect(shown()).toBe("password");
+    expect(screen.queryByText(toCode)).toBeNull();
   });
 });
 

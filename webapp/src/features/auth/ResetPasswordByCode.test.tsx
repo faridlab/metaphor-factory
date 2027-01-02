@@ -23,6 +23,7 @@ vi.mock("@/lib/api/adapters", () => ({
   wire: { credentials: "omit", request: (r: unknown) => r, response: (r: unknown) => r },
 }));
 
+const { ApiError } = await import("@/lib/api/client");
 const { ForgotPasswordPage } = await import("./ForgotPasswordPage");
 const { ResetPasswordPage } = await import("./ResetPasswordPage");
 const { setPasswordResetMode, passwordResetMode, resetCodeDigits } = await import(
@@ -107,7 +108,7 @@ describe("forgot and reset by an emailed code", () => {
 
     expect(
       await screen.findByText(
-        "We sent a 6-digit code to ana@example.test. Enter it with your new password.",
+        "If ana@example.test is registered, we sent a 6-digit code there. Enter it with your new password.",
       ),
     ).toBeTruthy();
     expect(forgotPassword).toHaveBeenCalledWith(expect.anything(), "ana@example.test");
@@ -163,6 +164,94 @@ describe("forgot and reset by an emailed code", () => {
       expect(forgotPassword).toHaveBeenCalledWith(expect.anything(), "ana@example.test"),
     );
     expect(await screen.findByRole("button", { name: /Send a new code \(/ })).toBeTruthy();
+  });
+
+  it("says to wait, on the forgot page, when the service refuses one more code for the address", async () => {
+    const forgotPassword = vi.fn().mockRejectedValue(new ApiError(429, "Too many requests"));
+    adapter.session = { forgotPassword, resetPassword: vi.fn(), passwordReset: "code" };
+    const router = await show("/forgot-password");
+    fireEvent.change(await screen.findByLabelText("Email"), {
+      target: { value: "ana@example.test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send code" }));
+
+    const said = await screen.findByRole("alert");
+    // Only the wait: a code lives a quarter of an hour and the refusal can last an hour, so no code is promised.
+    expect(said.textContent).toBe(
+      "Too many requests for a code. Wait up to an hour, then try again.",
+    );
+    expect(router.state.location.pathname).toBe("/forgot-password");
+  });
+
+  it("says what to do when no code comes, and promises nothing about older codes", async () => {
+    adapter.session = { passwordReset: "code", forgotPassword: vi.fn(), resetPassword: vi.fn() };
+    await show("/reset-password?email=ana%40example.test&sent=1");
+    expect(
+      await screen.findByText(
+        "No code yet? Check your spam or promotions folder, then ask for a new code.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/cancels/)).toBeNull();
+    // The service wants more of a password than its length, and the page says so before the person types one.
+    expect(screen.getByText("At least 8 characters, with a letter and a digit.")).toBeTruthy();
+  });
+
+  it("says to wait, not that the password was not saved, when a new code is refused for asking too often", async () => {
+    const forgotPassword = vi.fn().mockRejectedValue(new ApiError(429, "Too many requests"));
+    adapter.session = { passwordReset: "code", forgotPassword, resetPassword: vi.fn() };
+    await show("/reset-password?email=ana%40example.test");
+    fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
+
+    const said = await screen.findByRole("alert");
+    expect(said.textContent).toContain("Wait up to an hour, then try again.");
+    expect(screen.queryByText("Password not saved")).toBeNull();
+  });
+
+  it("names a new code that could not be sent as a failed send, in the service's words", async () => {
+    const forgotPassword = vi.fn().mockRejectedValue(new Error("The mail service is down"));
+    adapter.session = { passwordReset: "code", forgotPassword, resetPassword: vi.fn() };
+    await show("/reset-password?email=ana%40example.test");
+    fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
+
+    expect(await screen.findByText("Send failed")).toBeTruthy();
+    expect(screen.getByText("The mail service is down")).toBeTruthy();
+    expect(screen.queryByText("Password not saved")).toBeNull();
+  });
+
+  it("says a refusal for asking too often once: the page's own words, without the shell's general notice", async () => {
+    const { api, TOO_MANY_REQUESTS_EVENT } = await import("@/lib/api/client");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () => new Response(JSON.stringify({ error: "Too many attempts." }), { status: 429 }),
+      ),
+    );
+    const told = vi.fn();
+    window.addEventListener(TOO_MANY_REQUESTS_EVENT, told);
+    // The call as an adapter makes it, through the shared transport that announces every 429.
+    const forgotPassword = async () => void (await api.post("auth/forgot-password", { json: {} }));
+    adapter.session = { passwordReset: "code", forgotPassword, resetPassword: vi.fn() };
+    try {
+      await show("/forgot-password");
+      fireEvent.change(await screen.findByLabelText("Email"), {
+        target: { value: "ana@example.test" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send code" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("Wait up to an hour");
+      cleanup();
+
+      await show("/reset-password?email=ana%40example.test");
+      fireEvent.click(await screen.findByRole("button", { name: "Send a new code" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("Wait up to an hour");
+      expect(told).not.toHaveBeenCalled();
+
+      // Any other call still tells the shell.
+      await api.get("anything").catch(() => undefined);
+      expect(told).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(TOO_MANY_REQUESTS_EVENT, told);
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps the link flow when no mode is chosen", async () => {

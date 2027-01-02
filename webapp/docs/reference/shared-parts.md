@@ -40,6 +40,7 @@ The skeleton has one light theme; there is no dark variant to match.
 | `Columns`, `Callout`, `StepBar`, `Timeline`, `TextLink`          | `src/components/page/`                                         |
 | `CopyIconButton`, `SlotPicker`, `ScanCodeButton`                 | `src/components/form/`                                         |
 | `ImagePreview`, `ChecklistPicker`                                | `src/components/form/`                                         |
+| `RecommendedChoice`, `SuggestedValues`                           | `src/components/form/`                                         |
 | `WeekdayPicker`, `DateListInput`                                 | `src/components/form/`                                         |
 | `Checklist`, `PhotoStrip`                                        | `src/components/page/`                                         |
 | `OutlineEditor` and its rules (`moveBy`, `moveTo`, …)            | `src/components/outline/`                                      |
@@ -452,6 +453,41 @@ purpose), `moneyUnits`, `moneyMarks`, `limitBroken` and `clampMinor`. Add minor 
 
 The part has a fixture screen (`src/test/screens/PartsScreen.tsx`): run `pnpm dev` and open `/fixtures.html`
 (`?look=dark`, `?lang=id`, `?role=owner`, `?w=375`). `vite build` does not include it.
+
+### `RecommendedChoice`: a decision with a recommended option
+
+```tsx
+<RecommendedChoice
+  label="How should the parcel be sent?"
+  options={[
+    { value: "today", label: "Send today", description: "Arrives this evening" },
+    { value: "tomorrow", label: "Send tomorrow" },
+  ]}
+  recommended="today"
+  reason="The courier is nearby and the price is the same."
+  value={choice}
+  onChange={setChoice}
+/>;
+```
+
+One option carries a "Recommended" mark and a "Why:" line; both are words, read out with the option. Nothing is
+chosen for the person: `value` is `null` until they pick. `onChange` reports the selection only (the arrow keys
+move it), so the move that acts on it is a button of the screen's. The options are stacked; `row` lays them side by
+side where there is room. `readOnly`, or a `ReadOnlyScope` around it, draws the same options as a list with the
+chosen one marked and nothing to press. The tiles are `OptionCard` in `OptionGroup` (`src/components/controls.tsx`).
+With react-hook-form, give it a controller's `field.value` and `field.onChange`.
+
+### `SuggestedValues`: suggestions under a text input
+
+```tsx
+<TextInput label="Name" value={name} onChange={(e) => setName(e.currentTarget.value)} />
+<SuggestedValues values={["Front desk", "Warehouse"]} onPick={setName} />;
+```
+
+A labelled row of buttons; pressing one hands its text to `onPick`, which the screen writes into the field
+(`setName`, a controller's `field.onChange`, or `setValue(name, v, { shouldDirty: true, shouldValidate: true })`).
+The input stays an ordinary one, so the person can type anything. `label` rewords "Suggested" (name the field when
+a screen has several rows), `disabled` follows the input. An empty list, or a `ReadOnlyScope`, draws nothing.
 
 ### `DateTimeInput` and the store's time zone
 
@@ -899,13 +935,17 @@ screen shows them all on invented data: `pnpm dev`, then `/chat-kit.fixture.html
   the messages, where it does not scroll away.
 - **Message menu and reactions.** `<Bubble menu={{ items, reactions, preview }} reactions={pills} onReaction={…}>`.
   `menu` opens by right click, a long press on touch, Shift+F10 or the Menu key on the message, and by a small "⋯"
-  button beside the bubble that shows on hover and keyboard focus (it is left out on a device that cannot hover).
+  button beside the bubble. The button is always drawn, quiet at rest, so touch and keyboard users have a way in that
+  needs no gesture; on touch its press area is 44px.
   It is a Mantine popover, so it flips to stay on screen; it keeps focus inside while open and gives it back on
-  close; Escape and any row's action close it. It is a prop on `Bubble`, like `quote` and `delivery`, because the
+  close; Escape and any row's action close it. The arrows, Home, End and a typed letter move between its rows. In a
+  `ThreadView` the "⋯" buttons are one tab stop: the one last focused, else the newest, is in the tab order, and the
+  arrows, Home and End move between messages. It is a prop on `Bubble`, like `quote` and `delivery`, because the
   menu belongs to the message it opens on and a message without one is drawn exactly as before.
-  - `items`: `{ id, label, icon?, onSelect, danger?, disabled? }[]`, drawn in order. The kit builds none in:
+  - `items`: `{ id, label, icon?, onSelect, danger?, group?, disabled? }[]`, drawn in order. The kit builds none in:
     Copy, Report, Reply, Delete are the product's rows, with its words and its confirmations. `danger` draws the
-    row in the warning colour; `disabled` leaves it inert.
+    row in the warning colour; `disabled` leaves it inert; a hairline divides rows of one `group` (a number, 0 when left
+    out) from the group before.
   - `reactions`: `{ options: { id, label, glyph }[], mine?, onReact(id), label? }`, a row of buttons at the top of
     the menu. The screen passes the set; the kit has no emoji or reaction names. `mine` is the id of the reader's
     own, drawn pressed (`aria-pressed`); a press calls `onReact(id)` and closes (the screen decides whether it adds,

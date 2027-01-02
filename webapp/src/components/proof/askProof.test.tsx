@@ -72,6 +72,46 @@ describe("withProof", () => {
     expect(send).toHaveBeenCalledTimes(3);
   });
 
+  it("opens on the code, and only on it, when the refusal asks for one", async () => {
+    mount();
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(refusal(422, "two_factor_invalid"))
+      .mockResolvedValueOnce("saved");
+    const done = withProof(send, PROMPT);
+    fireEvent.click(await screen.findByText("Use a recovery code"));
+    expect(screen.queryByLabelText("Your password")).toBeNull();
+    expect(screen.queryByText("Use my password instead")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Recovery code"), { target: { value: "abcd-1234" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(await done).toBe("saved");
+    expect(send).toHaveBeenLastCalledWith({ recoveryCode: "abcd-1234" });
+  });
+
+  it("says the code was wrong when a code was refused", async () => {
+    mount();
+    const send = vi.fn().mockRejectedValue(refusal(422, "two_factor_invalid"));
+    const outcome = withProof(send, PROMPT).catch((e) => e);
+    fireEvent.click(await screen.findByText("Use a recovery code"));
+    fireEvent.change(screen.getByLabelText("Recovery code"), { target: { value: "used-up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("That code is not right, or was already used.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await outcome;
+  });
+
+  it("offers no code when the refusal asks for the password", async () => {
+    mount();
+    const send = vi.fn().mockRejectedValue(refusal(422, "current_password_invalid"));
+    const outcome = withProof(send, PROMPT).catch((e) => e);
+    await screen.findByLabelText("Your password");
+    expect(screen.queryByText("Use a code from my authenticator app instead")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await outcome;
+  });
+
   it("throws the first refusal when the person closes the dialog", async () => {
     mount();
     const first = refusal(422, "current_password_invalid");

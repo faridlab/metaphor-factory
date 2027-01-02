@@ -1,4 +1,6 @@
 import { backboneSession, backboneWire } from "./backbone";
+import { logiaSession, logiaWire } from "./logia";
+import { logiaPeople } from "./logiaPeople";
 import { saltSession, saltWire } from "./salt";
 import { saltFiles } from "./saltFiles";
 import type { PeopleAdapter, RecordFilesAdapter, SessionAdapter, WireAdapter } from "./types";
@@ -12,6 +14,7 @@ const FLAVORS: Record<
   { wire: WireAdapter; session: SessionAdapter; people?: PeopleAdapter; files?: RecordFilesAdapter }
 > = {
   backbone: { wire: backboneWire, session: backboneSession },
+  logia: { wire: logiaWire, session: logiaSession, people: logiaPeople },
   salt: { wire: saltWire, session: saltSession, files: saltFiles },
 };
 
@@ -26,7 +29,7 @@ if (!chosen) {
 export const wire: WireAdapter = chosen.wire;
 export const session: SessionAdapter = chosen.session;
 /**
- * The team API the flavour brings, when it keeps a team. Any flavour can be given one with
+ * The team API the flavour brings, when it keeps a team (today `logia`). Any flavour can be given one with
  * `setPeople({ adapter })` from `@/people`; the screens read `peopleAdapter()`, which prefers that one.
  */
 export const people: PeopleAdapter | undefined = chosen.people;

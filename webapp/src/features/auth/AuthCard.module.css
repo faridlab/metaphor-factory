@@ -86,7 +86,7 @@
   border-radius: 10px;
   background: var(--bb-surface-sunken);
   color: var(--bb-text);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 20px;
 }
 
@@ -103,7 +103,7 @@
 
 .subtitle {
   margin: 6px 0 0;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 1.5;
   color: var(--bb-text);
 }
@@ -117,7 +117,7 @@
 
 .footer {
   text-align: center;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   color: var(--bb-text);
 }
 

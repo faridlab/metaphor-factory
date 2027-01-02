@@ -36,7 +36,11 @@ const fixtureData = (): Plugin => ({
   apply: "serve",
   configureServer(server) {
     server.middlewares.use((request, response, next) => {
-      const name = /^\/api\/v1\/(decisions)(\?.*)?$/.exec(request.url ?? "")?.[1];
+      // One run is at `runs/<id>` and answers from `run.json`, whatever the number.
+      const found = /^\/api\/v1\/(?:(decisions|now|work)|(run)s\/\d+)(\?.*)?$/.exec(
+        request.url ?? "",
+      );
+      const name = found?.[1] ?? found?.[2];
       if (!name) return next();
       try {
         const body = readFileSync(path.join(source, "fixtures", `${name}.json`), "utf8");
@@ -57,13 +61,16 @@ export default defineConfig(({ command }) => ({
   base: command === "serve" ? "/app/" : "./",
   css: { postcss: import.meta.dirname },
   resolve: {
-    alias: [
-      // The page has no sign-in of its own (src/factory/session.tsx).
-      { find: /^@\/auth\/AuthProvider$/, replacement: path.join(source, "session.tsx") },
-      { find: "@", replacement: path.resolve(import.meta.dirname, "src") },
-    ],
+    alias: { "@": path.resolve(import.meta.dirname, "src") },
+    dedupe: ["react", "react-dom"],
   },
-  define: { "import.meta.env.VITE_APP_NAME": JSON.stringify("Factory") },
+  // The built page is committed, so a developer's `.env` files must not change it.
+  envDir: false,
+  define: {
+    "import.meta.env.VITE_APP_NAME": JSON.stringify("Factory"),
+    // The shell's sign-in code names the build in its offline cache, which this page does not keep.
+    __BUILD_ID__: JSON.stringify("factory-page"),
+  },
   // The placeholder a program with a strict style policy replaces with a fresh value on every answer.
   html: { cspNonce: "__CSP_NONCE__" },
   plugins: [react(), fixtureData(), fontLicence()],

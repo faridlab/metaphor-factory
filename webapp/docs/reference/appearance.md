@@ -26,6 +26,18 @@ setAppearanceChoice(false);
 
 The entry then goes, and the interface stays **light** whatever a browser holds or the device is set to.
 
+A product whose design follows the device from the first visit says so where it is set up, before the first render
+(in `main.tsx` or the function it calls there):
+
+```ts
+import { setDefaultAppearance } from "@/lib/appearance";
+setDefaultAppearance("system");
+```
+
+A browser that has not chosen then opens in that look (`"system"`, `"light"` or `"dark"`) instead of Light, already
+on the first paint; nothing is kept for it, and a person's own pick still wins and is still kept. The call is plain
+script in the app's own bundle, so a strict script and style policy holds as before.
+
 The menu's words are in the messages (`shell.user.appearance`, `shell.user.appearance.system`, `.light`,
 `.dark`), in English and Indonesian ([i18n](i18n.md)).
 
@@ -62,7 +74,7 @@ and its hover. Links, focus and selection keep the accent and `--bb-sel*`, apart
 
 A clone never edits `tokens.css`: that file is the skeleton's, and every edit to it is a conflict waiting in the next
 `git merge skeleton/main`. A product's look lives in **one file of its own, `src/<product>/brand.css`**, beside its
-other product code (`src/vins/`, `src/console/`), imported in `main.tsx` right after the tokens:
+other product code (`src/shop/`, `src/console/`), imported in `main.tsx` right after the tokens:
 
 ```ts
 import "@/components/theme/tokens.css";
@@ -111,6 +123,9 @@ What a brand file can change, beyond the palette and the groups above:
 | `--bb-r-xs`, `-sm`, `-ctl`, `-md`, `-card`, `-panel`, `-sheet`                              | Mantine's radius scale (`xs`, `sm`, `md` = ctl, `lg` = md, `xl` = card), dialogs and cards (`card`), menus and popovers (`md`), the shell's rows and search box (`sm`), its floating card and side panel (`panel`), a phone's bottom sheet (`sheet`) | 6, 8, 10, 12, 16, 14, 16 px                 |
 | `--bb-current`, `--bb-current-wash`, `--bb-current-ink`                                     | where a record stands now: the step bar's current step (ring and halo), the timeline's current entry and its "now" line (`-ink`, its words) | unset: an ink ring on a chip; the accent    |
 | `--bb-card-shadow`, `--bb-card-edge`                                                        | a card's face: Mantine's `Paper` and `Card`, the page `Card`, a record's detail cards                                                                                   | unset: a hairline, no shadow                |
+| `--bb-font-size`                                                                             | the base size of a screen's text: rows, lines and most running words (Mantine's own size steps, such as `size="sm"`, keep theirs)                                       | 14px                                        |
+| `--bb-button-height`                                                                         | the height of an ordinary button (Mantine's default size `sm`, the retry of a failed load among them); compact and larger sizes, page actions (`--bb-action-height`) and form fields (`--bb-field-height`) have their own | 36px |
+| `--bb-main-bg`                                                                               | the ground of the screen area, inside the shell's card or under the header bar; `var(--bb-bg)` puts screens on the page colour                                            | the card's (`--bb-surface`)                 |
 | `--bb-bubble-out`, `--bb-on-bubble-out`, `--bb-on-bubble-out-dim`, `--bb-bubble-in`, `--bb-bubble-in-edge`, `--bb-thread-ground` | a conversation: one's own bubble with its words and time, the other side's bubble and hairline, the ground of the thread                                             | the ink pill; the card with a hairline      |
 | `--bb-r-bubble`                                                                             | a bubble's corners (the one nearest its sender stays cut to 4px)                                                                                                        | 16px                                        |
 | `--bb-note-fill`, `--bb-note-edge`, `--bb-note-ink`, `--bb-note-label`                         | a note kept among the messages for the team: ground, edge, words, label                                                                                                 | the warn wash and edge, the ink, the warn   |

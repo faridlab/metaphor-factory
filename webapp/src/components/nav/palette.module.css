@@ -11,7 +11,7 @@
 .action {
   min-height: 38px;
   border-radius: var(--bb-r-sm);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
 }
 
 /* The entry chosen with the keys reads like the sidebar's selected row: a soft grey, never a dark block. */

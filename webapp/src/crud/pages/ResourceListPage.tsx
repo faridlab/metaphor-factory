@@ -239,7 +239,11 @@ function UnknownList({ appId }: { appId: string }) {
           title={t("list.unknown.heading")}
           body={t("list.unknown.body")}
           actions={
-            <Button variant="default" h={36} onClick={() => go(paths.app(appId))}>
+            <Button
+              variant="default"
+              h="var(--bb-button-height)"
+              onClick={() => go(paths.app(appId))}
+            >
               {t("list.unknown.action")}
             </Button>
           }
@@ -1535,7 +1539,7 @@ function ResourceList({
           const by = raw.deleted_by ?? meta.deleted_by;
           return typeof at === "string" ? (
             <Stack gap={2}>
-              <Text fz={14} fw={500}>
+              <Text fz="var(--bb-font-size)" fw={500}>
                 {formatDateTime(at)}
               </Text>
               {typeof by === "string" && by ? (
@@ -2084,7 +2088,7 @@ function ResourceList({
         {headerMenu && trashView ? (
           <Group gap={10} wrap="nowrap" className="bb-trash-notice" data-trash-notice>
             <IconAlertTriangle size={20} stroke={1.5} style={{ flex: "none" }} />
-            <Text fz={14}>{t("list.trash.notice")}</Text>
+            <Text fz="var(--bb-font-size)">{t("list.trash.notice")}</Text>
           </Group>
         ) : null}
         <ListCard
@@ -2562,7 +2566,7 @@ function ResourceList({
                       {emptied.clear}
                     </Button>
                   ) : bareEmpty && (generic || editor?.create) && mayCreate ? (
-                    <Button h={36} onClick={openCreate}>
+                    <Button h="var(--bb-button-height)" onClick={openCreate}>
                       {createLabel}
                     </Button>
                   ) : undefined
@@ -2747,12 +2751,12 @@ function ResourceList({
               actions={
                 <>
                   {emptied ? (
-                    <Button variant="default" h={36} onClick={clearFilters}>
+                    <Button variant="default" h="var(--bb-button-height)" onClick={clearFilters}>
                       {emptied.clear}
                     </Button>
                   ) : null}
                   {(generic || editor?.create) && mayCreate ? (
-                    <Button h={36} onClick={openCreate}>
+                    <Button h="var(--bb-button-height)" onClick={openCreate}>
                       {createLabel}
                     </Button>
                   ) : null}
@@ -2969,7 +2973,7 @@ function CalendarView({
   return (
     <Box p="16px 18px">
       <Group justify="space-between" mb={12}>
-        <Text fz={14} fw={600}>
+        <Text fz="var(--bb-font-size)" fw={600}>
           {t("list.calendar.month")}
         </Text>
         <Text fz={12} c="var(--bb-dim)">

@@ -34,7 +34,7 @@ export interface TabBarItem {
    */
   permission?: string;
   /**
-   * The module the tab belongs to: hidden when the store's session names the modules it runs and
+   * The module (Logia context) the tab belongs to: hidden when the store's session names the modules it runs and
    * this one is not among them. Absent: never hidden for that reason.
    */
   module?: string;

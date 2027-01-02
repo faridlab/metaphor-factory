@@ -9,7 +9,7 @@ A workspace has people on it. Three screens carry that, the same in every webapp
 | Invite dialog: an email and one role                                               | `/settings/members?invite=1`        | a caller who may invite           |
 | Accept an invitation (public, signed in or out)                                    | `/accept-invite?token=…`            | the person invited                |
 
-They exist where the build has a team API: the flavour's own (`people` on the flavour), or one the
+They exist where the build has a team API: the flavour's own (`people` on the flavour, today `logia`), or one the
 product gives on any flavour with `setPeople({ adapter })`. Without one the routes are not found and no menu entry
 should be offered.
 
@@ -47,18 +47,19 @@ setPeople({
     changeRole: async (http, memberId, role) => mapMember(await http.put(`v1/scopes/x/team/${memberId}`, { json: { role } }).json()),
   },
 });
-```
-
-A refusal reaches a screen as
+``` `logiaPeople.ts` is the Logia
+flavour (`admin/tenancy/{members,roles,invitations}` and `auth/invitations/{token}`). A refusal reaches a screen as
 an `ApiError` whose `code` is the service's stable name for it (`already_member`, `limit_reached`, ...).
 
 ## Handing the workspace over
 
 The owner asks one active member to take the workspace over (`startTransfer(http, memberId, proof)`); nothing changes
 hands until that member accepts (`acceptTransfer(http, id, proof)`), and the owner may withdraw first
-(`cancelTransfer`). `proof` is `{ password }`, or `{ code }` / `{ recoveryCode }` for an account with two-factor on:
-the dialog asks for the password and offers the authenticator code behind a switch (`ProofField`, reusable for any
-step that must prove it is the person again). A wrong password or code is worded under the field; any other
+(`cancelTransfer`). `proof` is `{ password }`, or `{ code }` / `{ recoveryCode }` for an account with two-factor on;
+the service takes one kind from an account. The dialog opens on the code where the account has two-factor on and on the
+password otherwise (`ProofField`, reusable for any step that must prove it is the person again), and follows a refusal
+that names the other kind (`current_password_invalid`, `two_factor_invalid`). While the two-factor state is unknown it
+asks for the password and offers the code behind a switch. A wrong password or code is worded under the field; any other
 refusal (`ownership_transfer_*`) above the form. Accepting reads the session's profile again (`adopt()`), because
 what the caller may do has changed. `peopleOffers(adapter, "transfer")` and `"acceptTransfer"` say which side is
 offered. The optional permissions `viewTransfers`, `startTransfer` and `cancelTransfer` gate the owner's controls;

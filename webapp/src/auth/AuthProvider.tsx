@@ -17,6 +17,8 @@ import { claimDevice, forgetDeviceData } from "@/auth/deviceData";
 import { redeemStartupHandover, takeStartupHandover } from "@/auth/handover";
 import { holdsPermission, type Permission, type Role, runsModule } from "@/auth/rbac";
 import { SESSION_REFUSED, sessionAllows } from "@/auth/sessionGate";
+import { followSignOut, signOut } from "@/auth/signOut";
+import { type SuppliedSession, suppliedSession } from "@/auth/suppliedSession";
 import { tokenStore } from "@/auth/tokenStore";
 import {
   clearWorkspaces,
@@ -44,6 +46,7 @@ import {
   tryRefresh,
   withBackoff,
 } from "@/lib/api/client";
+import { clearSignOut } from "@/lib/api/refreshLock";
 import { AUTH_BYPASS } from "@/lib/config";
 import { t } from "@/lib/i18n/core";
 import { purgePersistedCache } from "@/lib/query/persister";
@@ -140,6 +143,20 @@ const BYPASS_USER: CurrentUser = {
   roles: ["admin"],
 };
 
+/** The product's own session as the person the shell draws. */
+function suppliedUser(s: SuppliedSession): CurrentUser {
+  const roles = [...(s.roles ?? [])];
+  return {
+    id: s.id ?? "",
+    name: s.name ?? "",
+    email: s.email ?? "",
+    role: roles[0] ?? "",
+    roles,
+    permissions: new Set(s.permissions),
+    ...(s.contexts ? { contexts: [...s.contexts] } : {}),
+  };
+}
+
 interface AuthState {
   user: CurrentUser | null;
   status: "loading" | "authenticated" | "unauthenticated";
@@ -189,7 +206,7 @@ interface AuthState {
   /** True when the last session ended because the app refuses the account (`setSessionGate`); the sign-in page
    *  says so. Cleared by the next sign-in. */
   refused: boolean;
-  /** Whether the store runs `module`. True when the service sent no contexts, or the
+  /** Whether the store runs `module` (a Logia context). True when the service sent no contexts, or the
    *  module is unnamed. */
   runs: (module?: string) => boolean;
 }
@@ -197,8 +214,13 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<CurrentUser | null>(null);
-  const [status, setStatus] = useState<AuthState["status"]>("loading");
+  // A session the product supplied (`setSuppliedSession`) is the session from the first render: nothing is asked of
+  // a service, and nothing below that restores, refreshes or ends a session runs.
+  const [supplied] = useState(suppliedSession);
+  const [user, setUser] = useState<CurrentUser | null>(() =>
+    supplied ? suppliedUser(supplied) : null,
+  );
+  const [status, setStatus] = useState<AuthState["status"]>(supplied ? "authenticated" : "loading");
   const [refused, setRefused] = useState(false);
   const [twoFactorRequired, setTwoFactorRequired] = useState(false);
   // Kept for the tab (not the credential): the reload that restores the session through the cookie gets no
@@ -242,6 +264,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // ("invalid" / real 4xx) ends it. Otherwise every offline reload would
   // bounce a valid session to /login.
   useEffect(() => {
+    if (supplied) {
+      if (supplied.id) claimDevice(supplied.id);
+      return;
+    }
     if (AUTH_BYPASS) {
       // No /auth/me — there is no backend to ask.
       setUser(BYPASS_USER);
@@ -258,6 +284,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         tokenStore.clear();
         queryClient.clear();
         void purgePersistedCache();
+        clearSignOut();
         tokenStore.set(handedOver);
       }
       // On page reload the in-memory access token is gone; the refresh token
@@ -317,11 +344,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (toApiError(err).code === SESSION_REFUSED) {
             // A stored session of an account this app is not for: it is revoked (while its token is still there
             // to send), ended, and the sign-in page says why.
-            try {
-              await session.logout(api);
-            } catch {
-              /* gone already, or unreachable: the local session ends regardless */
-            }
+            await signOut(api);
             if (!active) return;
             setRefused(true);
           }
@@ -336,7 +359,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [wipeSession]);
+  }, [supplied, wipeSession]);
+
+  // A sign-out the service has not taken yet is sent again, and one in another tab ends the session here.
+  useEffect(() => (AUTH_BYPASS || supplied ? undefined : followSignOut(api)), [supplied]);
 
   // Re-validate an offline-restored session the moment connectivity returns:
   // refresh + /me. A revoked token comes back "invalid" → the normal
@@ -415,17 +441,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // The service refuses the person until two-factor is on (their role needs it): the shell shows the way there.
   useEffect(() => {
+    if (supplied) return;
     const handler = () => setTwoFactorRequired(true);
     window.addEventListener(TWO_FACTOR_ENROLLMENT_EVENT, handler);
     return () => window.removeEventListener(TWO_FACTOR_ENROLLMENT_EVENT, handler);
-  }, []);
+  }, [supplied]);
 
   // Listen for forced-logout events from the api client (refresh rejected).
+  // A supplied session is not ended from here: a refused call says so on the screen that made it.
   useEffect(() => {
+    if (supplied) return;
     const handler = () => wipeSession();
     window.addEventListener("auth:logout", handler);
     return () => window.removeEventListener("auth:logout", handler);
-  }, [wipeSession]);
+  }, [supplied, wipeSession]);
 
   async function login(
     email: string,
@@ -497,6 +526,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /** Keeps a token a sign-in just issued and reads the person it belongs to; the profile is read afterwards. */
   async function begin(accessToken: string): Promise<void> {
     try {
+      clearSignOut();
       tokenStore.set(accessToken);
       setUser(await fetchCurrentUser());
       setTwoFactorRequired(false);
@@ -505,11 +535,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const refusal = toApiError(err);
       if (refusal.code === SESSION_REFUSED) {
         // Signed in, but not to an account this app is for: the token just issued is revoked and dropped.
-        try {
-          await session.logout(api);
-        } catch {
-          /* gone already, or unreachable: the local session ends regardless */
-        }
+        await signOut(api);
         tokenStore.clear();
         wipeSession();
       }
@@ -524,8 +550,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function adopt(token?: string) {
+    // There is no profile to read again: the product's session is what it is.
+    if (supplied) return;
     try {
-      if (token) tokenStore.set(token);
+      if (token) {
+        clearSignOut();
+        tokenStore.set(token);
+      }
       setUser(await fetchCurrentUser());
       setStatus("authenticated");
     } catch (err) {
@@ -540,19 +571,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
-    // Ask the service to revoke the session and clear the cookie first — the
-    // page cannot delete an httpOnly cookie itself, so without this the next
-    // reload would sign straight back in. Best effort: offline or refused, the
-    // local session still ends.
-    if (!AUTH_BYPASS) {
-      try {
-        await session.logout(api);
-      } catch {
-        /* unreachable or already gone — sign out locally regardless */
-      }
-    }
+    // The session is the host's; there is no sign-in page to leave for.
+    if (supplied) return;
+    // The local session ends first, so the person sees at once that they are signed out. Then the service is asked
+    // to revoke the session and clear the cookie: the page cannot delete an httpOnly cookie itself, so without this
+    // the next reload would sign straight back in. Until the service has taken it, `signOut` keeps asking and the
+    // cookie is not used. A backend that reads the bearer is still sent it.
+    const token = tokenStore.getAccess();
     tokenStore.clear();
     wipeSession();
+    if (AUTH_BYPASS) return;
+    await signOut(token ? api.extend({ headers: { Authorization: `Bearer ${token}` } }) : api);
   }
 
   function can(permission: Permission): boolean {

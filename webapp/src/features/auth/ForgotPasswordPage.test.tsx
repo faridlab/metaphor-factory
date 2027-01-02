@@ -22,6 +22,7 @@ vi.mock("@/lib/api/adapters", () => ({
   wire: { credentials: "omit", request: (r: unknown) => r, response: (r: unknown) => r },
 }));
 
+const { ApiError } = await import("@/lib/api/client");
 const { ForgotPasswordPage } = await import("./ForgotPasswordPage");
 const { setForgotResendSeconds } = await import("./forgotPassword");
 
@@ -58,7 +59,9 @@ describe("asking for a password-reset link", () => {
     await ask("ana@example.test");
     expect(await screen.findByRole("heading", { level: 1, name: "Check your email" })).toBeTruthy();
     expect(forgotPassword).toHaveBeenCalledWith(expect.anything(), "ana@example.test");
-    expect(screen.getByText("We sent a password reset link to ana@example.test.")).toBeTruthy();
+    expect(
+      screen.getByText("If ana@example.test is registered, we sent a password reset link there."),
+    ).toBeTruthy();
     expect(screen.getByText(/Check your spam or promotions folder/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Back to sign in" })).toBeTruthy();
   });
@@ -96,6 +99,34 @@ describe("asking for a password-reset link", () => {
     await waitFor(() => expect(adapter.session.forgotPassword).toHaveBeenCalled());
     expect(screen.queryByRole("heading", { name: "Check your email" })).toBeNull();
     expect(screen.getByRole("button", { name: "Send reset link" })).toBeTruthy();
+  });
+
+  it("says to wait when the backend refuses one more link for the address", async () => {
+    adapter.session = {
+      forgotPassword: vi.fn().mockRejectedValue(new ApiError(429, "Too many requests")),
+    };
+    await show();
+    await ask("ana@example.test");
+    const said = await screen.findByRole("alert");
+    expect(said.textContent).toContain(
+      "You have asked for a link for this address several times. Wait a while before asking again. The last link that reached you still works.",
+    );
+    expect(screen.getByRole("button", { name: "Send reset link" })).toBeTruthy();
+  });
+
+  it("says to wait on the sent page too, when asking again is refused", async () => {
+    setForgotResendSeconds(0);
+    const forgotPassword = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new ApiError(429, "Too many requests"));
+    adapter.session = { forgotPassword };
+    await show();
+    await ask("ana@example.test");
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Resend" })));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Wait a while before asking again.",
+    );
   });
 
   it("keeps the plain notice, and no sent page, for a backend that sends no link", async () => {

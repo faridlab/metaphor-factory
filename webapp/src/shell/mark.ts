@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import { t } from "@/lib/i18n/core";
 
 /**
@@ -32,10 +33,16 @@ export const productMark = (): ProductMark => mark ?? { label: t("common.home") 
 
 /**
  * The entry at the top of every sidebar that leads to the home screen, named as the product calls it ("Dashboard",
- * "Overview"). Always there, so the way home never depends on which app is open.
+ * "Overview"). There by default, so the way home never depends on which app is open.
  */
 export interface HomeEntry {
-  label: string;
+  /** What the row is called; "Home" in the current language without one. */
+  label?: string;
+  /** The row's icon in place of the skeleton's. */
+  icon?: ComponentType<{ size?: number | string }>;
+  /** Leaves the row out of the sidebars, for a product with no home screen of its own; the product's tile (or
+   *  wordmark) still leads home, and `label` still names "/" on a phone's bar. */
+  hidden?: boolean;
 }
 
 // Without one from the product, the entry is called "Home" in the current language.
@@ -45,7 +52,10 @@ export function setHomeEntry(next: HomeEntry): void {
   home = next;
 }
 
-export const homeEntry = (): HomeEntry => home ?? { label: t("common.home") };
+export const homeEntry = (): HomeEntry & { label: string } => ({
+  ...home,
+  label: home?.label ?? t("common.home"),
+});
 
 /**
  * What the home screen's sidebar calls each group of apps (the `railGroup` they share on the rail): "sell" →

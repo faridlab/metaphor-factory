@@ -166,6 +166,48 @@ describe("a person's own choice of look", () => {
     expect(scheme()).toBe("dark");
   });
 
+  it("opens in the product's starting look when nothing was chosen, and a person's pick still wins", async () => {
+    const device = fakeDevice(true);
+    const a = await visit();
+    expect(scheme()).toBe("light");
+    a.setDefaultAppearance("system");
+    expect(a.getAppearance()).toBe("system");
+    expect(scheme()).toBe("dark");
+    // Nothing is kept for a look nobody picked: the next visit asks the product again.
+    expect(a.chosenAppearance()).toBeNull();
+    device.flip(false);
+    expect(scheme()).toBe("light");
+
+    a.chooseAppearance("light");
+    device.flip(true);
+    expect(scheme()).toBe("light");
+    const b = await visit();
+    b.setDefaultAppearance("system");
+    expect(b.getAppearance()).toBe("light");
+    expect(scheme()).toBe("light");
+  });
+
+  it("tells what follows the look when the product names its starting look, and goes back to it when a pick is cleared elsewhere", async () => {
+    fakeDevice(true);
+    const a = await visit();
+    const heard = vi.fn();
+    a.subscribeAppearance(heard);
+    a.setDefaultAppearance("system");
+    expect(heard).toHaveBeenCalledTimes(1);
+    a.setDefaultAppearance("system");
+    expect(heard).toHaveBeenCalledTimes(1);
+
+    a.chooseAppearance("light");
+    localStorage.removeItem("bb.appearance");
+    window.dispatchEvent(new StorageEvent("storage", { key: "bb.appearance" }));
+    expect(scheme()).toBe("dark");
+
+    a.lockAppearance(true);
+    expect(scheme()).toBe("light");
+    a.resetAppearance();
+    expect(a.getAppearance()).toBe("light");
+  });
+
   it("still switches for this visit when the browser refuses to keep it", async () => {
     fakeDevice(false);
     const a = await visit();

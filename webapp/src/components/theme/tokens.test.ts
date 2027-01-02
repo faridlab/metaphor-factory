@@ -350,6 +350,41 @@ describe("a field's face", () => {
   });
 });
 
+describe("the sizes and the screen's ground a product may set", () => {
+  const read = (file: string) => stripComments(readFileSync(path.join(root, file), "utf8"));
+
+  it("declares them, with a value a screen can use", () => {
+    for (const token of ["--bb-font-size", "--bb-button-height", "--bb-main-bg"]) {
+      expect(light.get(token), token).toBeTruthy();
+    }
+    expect(dark.get("--bb-main-bg")).toBeTruthy();
+  });
+
+  it("sets a screen's base text size, and no shared part pins it", () => {
+    expect(/\.bb-root \{([^}]*)\}/.exec(css)?.[1]).toContain("font-size: var(--bb-font-size)");
+    for (const [file, text] of Object.entries(sheets())) {
+      expect(stripComments(text), file).not.toMatch(/^\s*font-size: 14px;/m);
+    }
+  });
+
+  it("sets an ordinary button's height on Mantine's default size", () => {
+    expect(read("components/theme/controls.module.css")).toMatch(
+      /\.button\.button \{\s*--button-height-sm: var\(--bb-button-height\);/,
+    );
+  });
+
+  it("paints the screen area of every shell frame that has a ground of its own", () => {
+    for (const file of [
+      "components/shell/shell.module.css",
+      "components/shell/sidebarHeader.module.css",
+    ]) {
+      expect(/\n\.main \{([^}]*)\}/.exec(read(file))?.[1], file).toContain(
+        "background: var(--bb-main-bg)",
+      );
+    }
+  });
+});
+
 // Mantine draws every overlay through a portal on the body, outside `.bb-root`: a token declared there, or read
 // without ever being declared, computes to nothing inside a menu or a dialog, with no error.
 describe("where the tokens are declared", () => {
@@ -367,5 +402,29 @@ describe("where the tokens are declared", () => {
     const read = [...css.matchAll(/var\((--bb-[\w-]+)\s*\)/g)].map((m) => m[1]);
     expect(read.length).toBeGreaterThan(30);
     expect([...new Set(read)].filter((name) => !declared.has(name))).toEqual([]);
+  });
+});
+
+describe("a link's keyboard focus ring", () => {
+  // Mantine's own rule for its buttons and controls, read from the installed package so the two cannot drift.
+  const mantine = readFileSync(
+    path.join(import.meta.dirname, "../../../node_modules/@mantine/core/styles/global.css"),
+    "utf8",
+  );
+  const declarations = (sheet: string, selector: string) => {
+    const at = sheet.indexOf(`${selector} {`);
+    if (at < 0) return null;
+    const body = sheet.slice(sheet.indexOf("{", at) + 1, sheet.indexOf("}", at));
+    return body
+      .split(";")
+      .map((line) => line.trim().replace(/\s+/g, " "))
+      .filter(Boolean)
+      .sort();
+  };
+
+  it("is the ring a button wears, on every link, without outranking a part that draws its own", () => {
+    const button = declarations(mantine, ".mantine-focus-auto:focus-visible");
+    expect(button).toContain("outline: 2px solid var(--mantine-primary-color-filled)");
+    expect(declarations(css, ":where(a):focus-visible")).toEqual(button);
   });
 });

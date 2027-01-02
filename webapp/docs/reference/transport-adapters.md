@@ -8,6 +8,7 @@ envelopes (`{ success, data, meta }`). Everything that differs between backends 
 | Flavour    | Backend                                                | Default |
 | ---------- | ------------------------------------------------------ | ------- |
 | `backbone` | the Backbone framework (axum modules)                  | yes     |
+| `logia`    | Logia (Laravel, Sanctum, spatie query-builder)         | no      |
 | `salt`     | salt-laravel (Laravel, Passport, laravel-search-query) | no      |
 
 An adapter has two parts, because a backend differs in two places.
@@ -55,7 +56,8 @@ that allows this for a while after expiry keeps a person signed in across a shor
 (`src/auth/rbac.ts`), so they cannot disagree.
 
 `contexts` **absent** filters nothing. When present, a menu item is dropped if its module is not listed: a
-resource's module is the generated module it came from (compared case-insensitively), and a screen of the product's own names its module with `MenuItem.module`.
+resource's module is the generated module it came from (a generated module is a Logia context, so the names
+match, compared case-insensitively), and a screen of the product's own names its module with `MenuItem.module`.
 A resource route of an unrun module is a not-found, as if the resource did not exist. `useAuth().runs(module)`
 answers the same question for a screen's own code (true when the session names no contexts or the module is
 unnamed). `isOwner` is on `useAuth().user.isOwner`.
@@ -105,6 +107,9 @@ A product whose service reads and writes snake_case throughout keeps the Backbon
 `setBackboneCasing("none")`. The wire then changes nothing: a request body and a response reach their reader byte for
 byte (`backbone.test.ts`, "backbone wire with no casing bridge"). The plain `api` client never bridged casing, so
 hand calls are the same either way. The `salt` flavour has no bridge either, but it is a different backend (Laravel).
+
+`logout` sends `{ "scope": "session" }`, which backbone-sapiens 0.22.0 and later reads as "end this sign-in only". An
+older version ignores the scope and ends every sign-in of the person.
 
 Sign-in follows sapiens' two-factor contract: an account with an authenticator is answered `{ mfa_required,
 mfa_token }` (a `two-factor` challenge); one the host's policy holds until it enrols is answered
@@ -178,6 +183,133 @@ product's own call made once at startup:
 
 `setShellBanner(Component | null)` (`@/shell/banner`) names a band both layout frames draw above every screen (for
 something a person must hear on every page); it is not drawn on the sign-in pages.
+
+## The Logia flavour
+
+**Contract with the schema export.** Every entity's module is its Logia context, so a generated URL
+`/api/v1/<context>/<resource>[/…]` becomes `/api/v1/admin/<context>/<resource>[/…]` (underscores
+in the resource become hyphens). Bodies and responses are already snake_case, so there is no casing
+bridge.
+
+**Nested resources.** A generated client builds one resource segment, so the export names a nested admin
+path (`stock/levels`) as one collection (`stock-levels`) and writes `routes.json` beside the model files:
+`{"commerce/stock-levels": "stock/levels"}`. The generator also ignores the schema's
+`collection`, so after `pnpm schema:gen` run `node scripts/build-route-map.mjs <schemaDir>`: it reads the generated
+clients, the models and `routes.json`, and writes `src/generated/logia-routes.json` (and `logia-paths.json`, the
+full table to test against). The adapter
+reads it (`import.meta.glob`, so an app without the file is unaffected) and sends
+`/api/v1/commerce/stock-levels/<id>` to `/api/v1/admin/commerce/stock/levels/<id>`. A key matches
+whether the client spells the collection with hyphens or underscores. `registerRoutes({...})` adds
+entries in code. An entry is `<context>/<collection>` → admin path, and a collection with no entry is
+its own path.
+
+**Query.** `page` → `page[number]`; `limit` → `page[size]` (clamped to 100); `search` →
+`filter[search]`; `after` → `page[cursor]`; `field=v` and `field[eq]=v` → `filter[field]=v`;
+`gt`, `gte`, `lt`, `lte`, `in`, `between` keep their name; `ne`, `noteq` → `neq`; `notin` → `nin`; `isnull` → `null`;
+`isnotnull` → `notnull`; every sort form → one `sort=-a,b`. `fields`, `searchfields` and `estimate`
+are dropped (speed-ups, no equivalent).
+
+**Text.** Logia's `like` and `ilike` add the wildcards themselves, so `%jo%` matches nothing and `jo`
+means "contains jo". A Backbone caller writes the wildcards; the adapter strips one from each end,
+and sends `contain` as `like`.
+
+**Paths.** `list`, `show`, `create`, `update`, `delete`, `trash`, `restore`, `bulk` map directly;
+`DELETE /trash/{id}` is `DELETE /{id}/force` and `POST /delete/bulk` is `DELETE /bulk`.
+
+**Refused, not approximated.** Dropping a filter returns unfiltered rows, which reads as a correct
+answer, so the adapter throws `UnsupportedOperation` (status 501) instead for: the operators `notlike`,
+`notcontain`, `startwith`, `endwith`, `notbetween` and `or`; a backwards cursor; and the paths
+`/count`, `/aggregate`, `/upsert`, `/empty`, `HEAD /{id}`, `GET /trash/{id}` and `/restore/bulk`.
+`[ne]` and `[noteq]` go as `[neq]` (Logia 1.110 and later); `KNOWN_DEFECTS` is empty and keeps a defect Logia has not fixed from being sent as a wrong answer.
+
+**Session.** `POST /auth/login` with a device name answers `{ data: { token, user } }`; `GET
+/auth/me` the user; `POST /auth/logout`. There is no refresh. An account with two-factor on is answered 200
+`{ data: { two_factor: { challenge, expires_at } } }` and no token. A sign-in may carry `two_factor_due_at`
+beside the token (two-factor will be required of this account from then), which `login` hands on as a `SignedIn`
+for `TwoFactorGraceNotice`; a service that sends none changes nothing. `POST /auth/two-factor/challenge` with
+`{ challenge, code | recovery_code, device_name }` answers like a sign-in, or 422 `two_factor_invalid`, 429
+`two_factor_locked` (five wrong codes in a row: fifteen minutes) or 422 `two_factor_challenge_expired` (five
+minutes, or ended by wrong codes). The account's own setting is `GET /auth/two-factor`
+(`{ enabled, confirmed_at, recovery_codes_left }`), `POST /auth/two-factor` (`current_password`; answers
+`secret`, `otpauth_url`, `qr_svg`), `POST /auth/two-factor/confirm` (`code`; answers `recovery_codes`),
+`POST /auth/two-factor/recovery-codes` (`current_password`, `code`) and `DELETE /auth/two-factor`
+(`current_password` and `code` or `recovery_code`).
+
+**Password reset.** `resetPassword` sends `POST /auth/password/reset` with `{ email, token, password,
+password_confirmation }` and gets 204. A wrong or expired token is refused with the service's own message,
+which the `/reset-password` page shows. Asking for the emailed link
+(`forgotPassword`) sends `POST /auth/password/forgot` with `{ email }`; the service answers 202 for every address and
+sends one link per address in two minutes, which the adapter's `forgotPasswordResendSeconds: 120` carries to the
+`/forgot-password` page as its "Resend" wait.
+
+When a store is resolved, `/auth/me` also carries `roles: string[]`, `permissions: string[]` (Logia's
+spelling, `<context>.<resource>.<ability>`, e.g. `commerce.orders.ship`), `contexts: string[]` and
+`is_owner: boolean`; on a host with no store the four keys are absent, and a buyer gets `roles: []` and
+`permissions: []`. The adapter maps this to the profile (see "The profile's grants"):
+
+- Roles come through as given; there is no synthetic role when roles are sent.
+- Permissions are mapped to the generated spelling AND every raw Logia string is kept in the set, so a
+  hand-written screen can gate on `can("commerce.orders.ship")`. `viewAny` and `view` give `<entity>:read`;
+  `create`, `update`, `delete` and `restore` give `<entity>:` the same word; `forceDelete` gives
+  `<entity>:purge`; any other ability (`ship`, `adjust`) stays raw only. The entity comes from the
+  permission's resource through the route map: a resource that is an admin path in `logia-routes.json` maps to
+  the collection(s) the map sends there (`commerce.stock.view` is read of `stock-levels` and
+  `stock-movements`; `commerce.quotes.viewAny` is `quote_request:read`), anything else is its own collection,
+  and the collection is made singular in snake_case (`customer-groups` is `customer_group`). Only regular
+  plurals are singularized, so an irregular one (`media`) gets its raw string and no generated spelling.
+- `contexts` and `is_owner` come through as `contexts` and `isOwner`.
+- `facts` comes through as given; absent when the service sends none.
+- A service that sends **no** `permissions` key (an older Logia, or a host with no store) is the old
+  behaviour exactly: one synthetic role (`member`) and no permission list, which the UI reads as "not
+  restricted here" while the server answers 403 where it must.
+
+**Hand-over** (Logia ADR-0028). `POST /auth/handover` with `{ tenant_id }` answers `{ data: { code } }`
+for a store the account is a member of; the admin on that store's host trades it with `POST
+/auth/handover/redeem` and `{ code, device_name }` for `{ data: { token, user } }`. A code works once,
+for one minute.
+
+**Reading a page of a list from a screen** (`src/lib/api/adapters/logiaPage.ts`). A hand-written screen that reads
+one of Logia's lists itself uses `readLogiaPage(path, { page, pageSize, sort, search, params })`, which sends
+`page[number]`, `page[size]`, `sort` (a leading minus for descending) and `filter[search]`, and answers
+`{ rows, total, lastPage, meta }` (the count falls back to the rows, the last page to the page asked for, and `meta`
+keeps the figures a list carries beside its paging). `readAllLogiaPages(path, { params, pageSize, maxPages })` follows
+the pages for a complete pick-list. A screen never spells the page parameters or reads `meta.total` by hand.
+
+### What the real API did (2026-11-15)
+
+Measured on a running store, not read from the documentation. The adapter is built on this.
+
+| Call                                         | Answer                                                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `GET …/products?page[number]=1&page[size]=2` | `{ data, links, meta: { current_page, per_page, last_page, total, from, to, links, path } }`                  |
+| `?filter[status]=draft`                      | filters (2 of 5849)                                                                                           |
+| `?filter[status][neq]=draft`                 | **2 rows: applied as equality** (logia-dit X2EPMCN; fixed in Logia 1.110, see below)                           |
+| `?filter[status][in]=draft`                  | works; with two values **500** (X2EPMCN; fixed in Logia 1.110)                                                |
+| `?filter[category_id][null]=1`               | **500** (X2EPMCN; fixed in Logia 1.110)                                                                       |
+| `?filter[name][ilike]=a` / `[like]=a`        | "contains a" (5661); `%a%` matches nothing                                                                    |
+| `?filter[min_order_qty][gte]=2`              | 400 `invalid_query` (field not opted in)                                                                      |
+| `?sort=id`                                   | 400 `invalid_query` (not an allowed sort); `created_at` and `name` work                                       |
+| `POST /auth/login`                           | `{ data: { user, token } }`                                                                                   |
+| `GET /auth/me`                               | id, name, email, email_verified_at, locale, status, last_login_at; then no roles (grants came later: Session) |
+| 422 on create                                | Problem Details with `errors: { field: [sentence] }`                                                          |
+
+**Bracketed operators since Logia 1.110.** `[eq]`, `[neq]`, `[in]`, `[nin]`, `[null]` and `[notnull]` on a list's
+exact or partial fields mean what the API conventions say: `in` and `nin` take a comma list, `null` and `notnull`
+take `1` or `0`, and an operator a field does not allow answers 400 `invalid_query`. `neq` and `nin` leave out the
+rows whose value is NULL (standard SQL): ask for those rows with `[null]=1`. The adapter therefore sends `ne`,
+`noteq` and `neq` as `[neq]`, `notin` as `[nin]`, and no longer refuses a not-equal filter. A store on a Logia
+older than 1.110 answers those operators wrongly (see the table above).
+
+Not verified: the cursor response shape, `include` names (a wrong one is a 400) and money objects (`{ amount, currency, formatted }` on some resources), which pass through.
+
+## Checking it against a store
+
+`src/lib/api/adapters/logia.live.test.ts` drives the adapter's own request and response code against a
+running store, and is skipped unless pointed at one:
+
+```bash
+LOGIA_LIVE_URL=http://localhost:18083 LOGIA_LIVE_EMAIL=… LOGIA_LIVE_PASSWORD=… pnpm test logia.live
+```
 
 ## The salt flavour
 
@@ -277,7 +409,7 @@ code); the service moves them to the record's id when it creates it. See `Record
 
 ## `PeopleAdapter`: the team
 
-A flavour that keeps a team adds a `people` adapter beside its wire and session: members, roles,
+A flavour that keeps a team adds a `people` adapter beside its wire and session (`logiaPeople.ts`): members, roles,
 invitations, and the public preview and accept of an invitation. Any build, whatever its flavour, can give one with
 `setPeople({ adapter })`. Only `members` is required: every other call is optional, and the team screens hide the
 control of a call the adapter lacks. See [people](people.md).

@@ -209,7 +209,7 @@ function RecordDrawer() {
         content: { display: "flex", flexDirection: "column" },
         body: { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" },
       }}
-      aria-label={t("shell.panel.openRecords")}
+      attributes={{ content: { "aria-label": t("shell.panel.openRecords") } }}
     >
       <div className={s.panelBody}>
         <ActiveRecord drawer />
@@ -238,7 +238,7 @@ function RecordPanelBeside() {
         size="88%"
         withCloseButton={false}
         padding={0}
-        aria-label={t("shell.panel.openRecords")}
+        attributes={{ content: { "aria-label": t("shell.panel.openRecords") } }}
       >
         <div className={s.panelBody}>
           <TabStrip onFold={fold} />

@@ -93,7 +93,7 @@
   background: var(--bb-bubble-in, var(--bb-surface));
   box-shadow: 0 0 0 1px var(--bb-bubble-in-edge, var(--bb-edge));
   color: var(--bb-ink);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 20px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -321,7 +321,7 @@ button.quote:focus-visible {
   border-radius: var(--bb-r-md);
   background: var(--bb-note-fill, var(--bb-warn-wash));
   color: var(--bb-note-ink, var(--bb-ink));
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 20px;
 }
 /* The head wraps as a whole on a narrow thread: the label stays on one line, and the author and time drop to their
@@ -423,8 +423,8 @@ button.quote:focus-visible {
   outline-offset: 2px;
 }
 
-/* A message with a menu (`menu`): the frame around the row, the "⋯" button beside the bubble that shows on hover
-   and keyboard focus (never on a device that cannot hover), the reactions under the text, and the menu itself. */
+/* A message with a menu (`menu`): the frame around the row, the "⋯" button beside the bubble that is always drawn (quiet at
+   rest, so touch and keyboard users have a way in that needs no gesture), the reactions under the text, and the menu itself. */
 .frame {
   display: flow-root;
 }
@@ -435,18 +435,31 @@ button.quote:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: var(--bb-r-pill);
   background: transparent;
   color: var(--bb-muted);
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   line-height: 1;
   white-space: normal;
   cursor: pointer;
-  opacity: 0;
+}
+
+/* On touch the mark is 32 px and its press area 44 px, so a thumb finds it; a fine pointer gets a smaller one. */
+.more::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .more {
+    width: 28px;
+    height: 28px;
+  }
 }
 
 .bubble[data-side="start"] .more {
@@ -458,9 +471,8 @@ button.quote:focus-visible {
 }
 
 .frame:hover .more,
-.more:focus-visible,
 .more[aria-expanded="true"] {
-  opacity: 1;
+  color: var(--bb-ink);
 }
 
 .more:hover {
@@ -470,12 +482,6 @@ button.quote:focus-visible {
 .more:focus-visible {
   outline: 2px solid var(--bb-accent);
   outline-offset: 1px;
-}
-
-@media (hover: none) {
-  .more {
-    display: none;
-  }
 }
 
 .pills {
@@ -584,7 +590,7 @@ button.quote:focus-visible {
   background: transparent;
   color: var(--bb-ink);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--bb-font-size);
   text-align: left;
   cursor: pointer;
 }
@@ -596,6 +602,14 @@ button.quote:focus-visible {
 
 .menuItem[data-danger] {
   color: var(--bb-bad);
+}
+
+.menuSep {
+  height: 0;
+  margin: 2px 4px;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--bb-rule);
 }
 
 .menuItem:disabled {

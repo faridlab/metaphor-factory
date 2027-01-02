@@ -24,8 +24,8 @@ built from the backend `/auth/me` response. `useAuth().can(permission)` checks i
 `holdsPermission`, and tells **absent from empty**: with NO permission list (a service too old to send
 one) a caller who has a role is permitted everything (UX only, the backend still enforces every call);
 with a list that is present, even an empty one, the list decides alone, so a role that grants nothing
-hides everything. `useAuth().runs(module)` says whether the store runs a module, and
-`user.isOwner` is the owner flag. Details:
+hides everything. `useAuth().runs(module)` says whether the store runs a module (a Logia context), and
+`user.isOwner` is the owner flag. Details and the Logia mapping:
 [transport-adapters](../reference/transport-adapters.md).
 
 Two more sources feed the same gates:

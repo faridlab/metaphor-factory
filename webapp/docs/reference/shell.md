@@ -12,7 +12,9 @@ The frame around every screen. It has no header. The parts, from left to right:
      over nothing
    - **the screen** itself
 
-On a phone (below `sm`) the rail and the sidebar move into a drawer, opened from a bar above the screen. In the
+On a phone (below `sm`) the rail and the sidebar move into a drawer, opened from a bar above the screen. The bar
+names the open workspace, as the sidebar's head does (the brand's name while none is open), and under it where the
+person is. In the
 drawer the rail wears the app names beside its icons (`<Rail labelled />`, a run headed by its group's name) and is the
 one list of apps, so the sidebar does not list the apps again on the home screen (`<AppSidebar homeApps={false} />`):
 each app appears once, with its name.
@@ -44,13 +46,16 @@ with this frame staying the default (see `CLAUDE.md` §1.1).
 | `setLayout(preset)`                    | `@/shell/layout`      | the frame around every screen: `rail` (default) or `sidebar-header` (section 11)                                                                                                                |
 | `setFocusedRoles(map)`                 | `@/shell/focus`       | roles held to one screen, by role name; they get a bare frame and every address leads to it (section 12)                                                                                        |
 | `setRouterHistory(mode)`               | `@/lib/routerHistory` | how addresses are written: `browser` (default) or `hash` (`/#/…`), for a host with no fallback to `index.html`                                                                                  |
-| `setHomeEntry({ label })`              | `@/shell/mark`        | the row at the top of every sidebar that leads home ("Dashboard"); "Home" by default                                                                                                            |
+| `setHomeEntry({ label?, icon?, hidden? })` | `@/shell/mark`     | the row at the top of every sidebar that leads home ("Dashboard"): "Home" with the skeleton's icon by default; `hidden` leaves it out, the product's tile still leading home |
 | `setAppGroupNames({ group: name })`    | `@/shell/mark`        | the headings of the home screen's groups of apps, one per `railGroup`                                                                                                                           |
 | `setWorkspaces(options)`               | `@/auth/workspace`    | the current workspace and its switcher (the person's menu or the sidebar's head, hidden with one), for a product that scopes every route by a workspace ([workspace-context](workspace-context.md))                     |
 | `setSwitcherMenu(entries)`             | `@/shell/menus`       | the top of the workspace's menu: its details, shortcuts, the workspaces to switch to                                                                                                            |
 | `setWorkspaceMenu(entries)`            | `@/shell/menus`       | the rest of the workspace's menu: its settings and other actions                                                                                                                                |
 | `setUserMenu(entries)`                 | `@/shell/menus`       | the person's menu, between their name and Log out                                                                                                                                               |
 | `setLogoutConfirm(on)`                 | `@/shell/menus`       | Log out asks first ("Log out? You will need to sign in again…", messages `shell.user.logoutConfirm.*`); off by default                                                                          |
+| `setLogoutChoice(on)`                  | `@/shell/menus`       | whether Log out is offered at all (on by default; never with a supplied session) |
+| `setInboxChoice(on)`                   | `@/shell/menus`       | whether the shell has an inbox: off draws no bell anywhere and reads no source (on by default) |
+| `setSuppliedSession(session)`          | `@/auth/suppliedSession` | who the person is and what they may do, from a host that signed them in (section 13) |
 | `setAccountPath(path)`                 | `@/menu`              | "My account" in the person's menu, when the product gives that menu no entries                                                                                                                  |
 | `setInboxLabels({ messages })`         | `@/shell/menus`       | what the inbox's "Messages" tab is called: a text, or one per language (`{ en: "Chats", id: "Obrolan" }`); the tab itself stays (section 4a)                                                    |
 | `setInboxMessages(source)`             | `@/shell/menus`       | the inbox's "Messages" tab read from a hook of the product's own, for a chat that is not a resource (section 4a)                                                                                |
@@ -92,7 +97,7 @@ repeats the workspace. With no entries at all, the name is plain text.
     person belongs to; `children` stand in until it answers
   - `useCount`: a live number beside it
   - `when`: shown only while this answers true
-  - `permission`: the permission the person must hold; `module`: the module the store must run.
+  - `permission`: the permission the person must hold; `module`: the module (Logia context) the store must run.
     Both are read from the session each time the menu opens (`visibleEntries`), so a menu entry hides the way a
     sidebar item does. An entry with neither is never hidden for that reason; a submenu whose entries are all
     hidden goes too.
@@ -114,6 +119,9 @@ time. `visibleEntries` reads the conditions and drops:
 - **The selected app** is the raised white tile. So is the product's tile, which is raised at all times.
 - **A short window.** The apps scroll between the product's tile and the foot (`.railApps`); the foot (the inbox,
   foot apps and the person's avatar) never scrolls away, so it stays reachable on a window under about 500 px tall.
+- **The app in use.** The app whose id starts the address. A screen of the product's own at any other address belongs
+  to the app whose menu item names it (`to`, or a path under it; the longest `to` wins), so the rail, the sidebar and
+  the phone's bar mark it the same way.
 - **A locked app.** An app whose every listed screen is `locked` (`appLocked`) is drawn muted, with a small lock
   over its button and a name that says it is locked.
 - **The dev query tools.** In development only, TanStack Query's devtools button is a 12 px dot at the left foot,
@@ -197,7 +205,8 @@ panel) or the phone sheet stay the skeleton's. `setInboxPanel(null)` restores th
   rail's foot come last. A person may fold an app's group away, and the browser remembers which
   (`bb.sidebar.groupsCollapsed`); a group starts open. A screen that is `locked` stays listed, muted, with a lock at
   its end and no row menu, and opens its own address (`menu-registry.md`, "Items shown locked").
-- **Home.** Every sidebar starts with the row that leads home, named by `setHomeEntry`. On the home screen the
+- **Home.** Every sidebar starts with the row that leads home, named by `setHomeEntry`, which can also give it an
+  icon or leave it out. On the home screen the
   sidebar lists the apps in their rail groups, each under the name `setAppGroupNames` gives it; the apps at the
   rail's foot come last. A group of one app named like its heading has no heading.
 - **Pins and the row menu.** On hover or keyboard focus a screen's row shows one control, a "…" menu, in place of
@@ -250,7 +259,7 @@ the only way there.
 
 A product whose workspaces each serve their own admin (another host, so another site to the browser) can move a
 person between them without a second sign-in, where the backend hands sign-ins over (the session adapter's
-`handover`). `openSignedIn(url, workspaceId)` from `@/auth/handover` asks for a
+`handover`; Logia's is ADR-0028 in Logia). `openSignedIn(url, workspaceId)` from `@/auth/handover` asks for a
 one-time code at the click and opens `url` with it in the fragment (`#handover=…`); the admin it lands on trades
 the code for its own token on start, before the session is checked, and takes it out of the address. Without the
 capability, or when the code is refused, the other admin simply asks for a sign-in.
@@ -363,3 +372,33 @@ checks what it needs.
 `PhotoCapture` (`@/components/form/PhotoCapture`) is the field such a screen takes a proof with: a large "Take a photo"
 button that opens the rear camera (`accept="image/*" capture="environment"`), a smaller way in from the gallery, the
 thumbnail with "Take it again" and "Remove", and the picture made smaller (`resizeImage`) before it is handed over.
+
+## 13. A session supplied from outside (`setSuppliedSession`)
+
+A page served by a program that has already signed the person in (a local tool on their own machine, a host with its
+own sign-in) runs the same shell and screens without the skeleton's sign-in. The product says who the person is and
+what they may do, before the first render; no provider is replaced.
+
+```ts
+import { setSuppliedSession } from "@/auth/suppliedSession";
+import { setInboxChoice } from "@/shell/menus";
+
+const who = await readWhoAmI(); // the product's own call to its host
+setSuppliedSession({
+  name: who.name, // leave out when unknown: the avatar shows a neutral mark, the menu says "Account"
+  roles: who.role ? [who.role] : [], // may be unknown
+  permissions: ["*"], // what they may do; [] for nothing gated
+});
+setInboxChoice(false); // this host has no inbox
+```
+
+- The person is signed in from the first render. No profile is asked, no token is refreshed, `/login` leads to the
+  app, and a refused call does not sign them out: the screen that made it says so.
+- There is no Log out, and `logout()` and `adopt()` do nothing.
+- `permissions` is required and is the whole answer, as a service's permission list is. `contexts` (the modules the
+  store runs) filters only when given.
+- `id` is needed for what is keyed to a person: their record as "My account" (a resource named `user`) and a current
+  workspace (`setWorkspaces`).
+- The value is read once, when the app starts.
+
+The grants are for the interface only, as always: whatever serves the page stays the authority.

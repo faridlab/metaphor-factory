@@ -49,7 +49,7 @@ Error helpers: `ApiError`, `toApiError`, `getErrorMessage`.
 ## Backends: the flavour
 
 What differs between backends lives in a wire and session adapter (`src/lib/api/adapters/`), chosen at build time
-with `VITE_API_FLAVOR`: `backbone` (default) or `salt`. Generated code is the same for both; the full
+with `VITE_API_FLAVOR`: `backbone` (default), `logia`, or `salt`. Generated code is the same for all three; the full
 contract of each is [../reference/transport-adapters.md](../reference/transport-adapters.md).
 
 ### Pointing the admin at a salt-laravel service
