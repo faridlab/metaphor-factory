@@ -1020,7 +1020,12 @@ fn dispatch(
         {
             prepared
         }
-        (Err(error), _) if error.is::<IsolationError>() => {
+        (Err(error), _)
+            if matches!(
+                error.downcast_ref::<IsolationError>(),
+                Some(IsolationError::Space(_))
+            ) =>
+        {
             hold(store, entry, QueueHold::IsolationRequired)?;
             return Err(error);
         }

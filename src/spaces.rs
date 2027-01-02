@@ -15,10 +15,12 @@ mod checkout;
 mod overview;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 pub use checkout::{check_root, check_tracker, guard_target, validate_location};
 pub(crate) use checkout::{identity, private_files};
 pub use overview::{Counts, Link, Overview, Separation, Space, Workspace, overview};
+pub use usage::{Sources, SpendToday};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Registration {
@@ -138,13 +140,17 @@ pub fn add_workspace(
 ) -> Result<()> {
     ensure!(valid_name(name), "invalid workspace name");
     if let Some(label) = client {
+        ensure!(label.len() <= 300, "Use at most 300 bytes for the client.");
         check_text(label)?;
     }
     let tx = history::immediate(&store.connection)?;
-    tx.execute(
-        "INSERT INTO client_workspaces VALUES(?1,?2,unixepoch())",
-        params![name, client],
-    )?;
+    ensure!(
+        tx.execute(
+            "INSERT INTO client_workspaces VALUES(?1,?2,unixepoch()) ON CONFLICT(name) DO NOTHING",
+            params![name, client],
+        )? == 1,
+        "Workspace {name} already exists."
+    );
     record(
         tx,
         "workspace-add",
@@ -213,6 +219,13 @@ pub fn connect(
             "connection reason may contain at most 300 bytes"
         );
         check_text(text)?;
+        let mut exists = tx.prepare("SELECT 1 FROM spaces WHERE workspace=?1 AND name=?2")?;
+        for name in [consumer, dependency] {
+            ensure!(
+                exists.exists([workspace, name])?,
+                "Space {workspace}/{name} does not exist."
+            );
+        }
         tx.execute(
             "INSERT INTO space_connections VALUES(?1,?2,?3,?4,?5,unixepoch())
             ON CONFLICT(workspace,user_space,used_space) DO UPDATE SET
@@ -269,7 +282,6 @@ pub fn save(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
-    space.repository = checkout::repository(&space.root)?;
     let action = if let Some(old) = previous {
         ensure!(
             all.contains(old)
@@ -279,7 +291,7 @@ pub fn save(
             "space changed during move"
         );
         overview::idle(store, old)?;
-        checkout::verify_move(old, &space, same_project)?;
+        space.repository = checkout::verify_move(old, &space.root, same_project)?;
         tx.execute(
             "UPDATE spaces SET root=?1,repository=?2,definition=?3,tracker_path=?4
             WHERE workspace=?5 AND name=?6",
@@ -302,6 +314,7 @@ pub fn save(
             )?,
             "unknown workspace"
         );
+        space.repository = checkout::repository(&space.root)?;
         space.added_at = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
         space.identity = checkout::new_identity(&tx, &space.root, space.added_at)?;
         tx.execute("INSERT INTO spaces(workspace,name,target_workspace,target_project,root,identity,

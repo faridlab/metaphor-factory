@@ -77,32 +77,69 @@ pub(super) fn repository(root: &Path) -> Result<Option<String>> {
             "HEAD",
         ],
     )?;
-    let mut roots = commits.lines().collect::<Vec<_>>();
-    roots.sort_unstable();
-    ensure!(!roots.is_empty(), "could not identify the repository");
-    Ok(Some(digest(roots.join("\n").as_bytes())))
+    let first = commits
+        .lines()
+        .next()
+        .context("Git found no root commit.")?;
+    Ok(Some(first.to_owned()))
 }
 
-pub(super) fn verify_move(old: &Registration, new: &Registration, confirmed: bool) -> Result<()> {
-    ensure!(old.root != new.root, "the space is already in this folder");
-    match (&old.repository, &new.repository) {
-        (Some(before), Some(after)) => ensure!(
-            before == after,
-            "the new folder holds a different repository"
-        ),
-        _ => ensure!(
-            confirmed,
-            "cannot compare empty or shallow repositories; use --same-project to confirm"
-        ),
+fn has_commit(root: &Path, id: &str) -> Result<bool> {
+    ensure!(
+        matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "The stored Git commit is invalid."
+    );
+    let object = format!("{id}^{{commit}}");
+    let result = git::command(root)
+        .env("LC_ALL", "C")
+        .args([
+            "--git-dir=.git",
+            "--no-replace-objects",
+            "cat-file",
+            "-e",
+            &object,
+        ])
+        .output()?;
+    if result.status.success() {
+        return Ok(true);
     }
-    if old.root.try_exists()? && old.root.join(".git").try_exists()? {
-        let current = repository(&old.root.canonicalize()?)?;
+    // A missing peeled object can exit 128, just like a broken Git checkout.
+    let missing = result.status.code() == Some(1) && result.stderr.is_empty()
+        || result.status.code() == Some(128)
+            && String::from_utf8_lossy(&result.stderr).trim_end()
+                == format!("fatal: Not a valid object name {object}");
+    ensure!(missing, "Git could not check the stored commit.");
+    Ok(false)
+}
+
+pub(super) fn verify_move(
+    old: &Registration,
+    root: &Path,
+    confirmed: bool,
+) -> Result<Option<String>> {
+    ensure!(old.root != root, "the space is already in this folder");
+    let anchor = if let Some(id) = &old.repository {
         ensure!(
-            current.is_some() && current != old.repository && current != new.repository,
-            "the old checkout still exists; this is a copy"
+            has_commit(root, id)?,
+            "The new folder holds a different repository."
         );
+        Some(id.clone())
+    } else {
+        ensure!(
+            confirmed,
+            "Use --same-project to confirm a move from an empty or shallow repository."
+        );
+        repository(root)?
+    };
+    if old.root.join(".git").try_exists()? {
+        let original = old.root.canonicalize()?;
+        let copy = match &anchor {
+            Some(id) => has_commit(&original, id)?,
+            None => repository(&original)?.is_none(),
+        };
+        ensure!(!copy, "The old checkout still exists. This is a copy.");
     }
-    Ok(())
+    Ok(anchor)
 }
 
 pub(super) fn overlap(a: &Path, b: &Path) -> bool {
@@ -127,11 +164,15 @@ pub fn validate_location(
             continue;
         }
         ensure!(
+            other.key() != new.key(),
+            "Space {} already exists.",
+            new.key()
+        );
+        ensure!(
             other.root != new.root,
-            "folder already registered as {}",
+            "This folder is already registered as {}.",
             other.key()
         );
-        ensure!(other.key() != new.key(), "space already registered");
         ensure!(
             other.target != new.target,
             "target already registered as {}",
@@ -168,7 +209,7 @@ pub fn validate_location(
 
 impl Registration {
     pub(super) fn move_message(&self, reason: &str) -> String {
-        format!("{reason}; use space move {} NEWPATH.", self.key())
+        format!("{reason}. Use space move {} NEWPATH.", self.key())
     }
 
     pub(super) fn state(&self) -> Result<(&'static str, Option<String>)> {
@@ -178,23 +219,30 @@ impl Registration {
                 Some(self.move_message("The folder of this space is missing")),
             ));
         }
-        if self.root.canonicalize()? != self.root
-            || !self.root.join(".git").try_exists()?
-            || (self.repository.is_some() && repository(&self.root)? != self.repository)
-        {
+        if !self.root.join(".git").try_exists()? {
             return Ok((
-                "other_repository",
-                Some(self.move_message("another repository is now in the folder of this space")),
+                "unchecked",
+                Some(self.move_message("This folder is no longer a Git checkout")),
             ));
         }
-        Ok((
-            if self.repository.is_some() {
-                "ready"
-            } else {
-                "unchecked"
-            },
-            None,
-        ))
+        if self.root.canonicalize()? != self.root {
+            return Ok((
+                "unchecked",
+                Some(self.move_message("The registered path now points elsewhere")),
+            ));
+        }
+        let Some(id) = &self.repository else {
+            return Ok(("unchecked", None));
+        };
+        if !has_commit(&self.root, id)? {
+            return Ok((
+                "other_repository",
+                Some(self.move_message(
+                    "Factory found that another repository is now in the folder of this space",
+                )),
+            ));
+        }
+        Ok(("ready", None))
     }
 
     fn check(&self) -> Result<()> {
@@ -223,9 +271,9 @@ pub fn check_root<'a>(all: &'a [Registration], root: &Path) -> Result<Option<&'a
         "This path once belonged to a moved space; add this folder as its own space."
     );
     for other in all {
-        if other.repository.is_some()
+        if let Some(id) = &other.repository
             && !other.root.try_exists()?
-            && repository(root)? == other.repository
+            && has_commit(root, id)?
         {
             anyhow::bail!(
                 "{}",

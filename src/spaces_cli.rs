@@ -123,34 +123,42 @@ pub(super) enum Space {
     },
 }
 
+fn overview(config: &Config) -> Result<spaces::Overview> {
+    let store = spaces::read(&config.database_path())?;
+    spaces::overview(
+        store.as_ref(),
+        spaces::Sources {
+            settings: config.approval.as_ref(),
+            limits: &config.provider_limits,
+            providers: &config.providers,
+        },
+    )
+}
+
+fn show_workspace(config: &Config, name: &str, out: impl Write) -> Result<()> {
+    let group = overview(config)?
+        .workspaces
+        .into_iter()
+        .find(|w| w.name == name)
+        .context("unknown workspace")?;
+    write_json(out, &group)
+}
+
 pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<()> {
     let out = Terminal(out);
-    let path = config.database_path();
-    let read = spaces::read(&path)?;
-    let overview = || spaces::overview(read.as_ref(), config.approval.as_ref());
-    let open = || Store::open_for_write(&path);
-    match command {
-        Command::Workspace {
-            action: Workspace::List,
-        } => write_json(out, &overview()?),
-        Command::Workspace {
-            action: Workspace::Show { name },
-        } => {
-            let group = overview()?
-                .workspaces
-                .into_iter()
-                .find(|w| w.name == name)
-                .context("unknown workspace")?;
-            write_json(out, &group)
-        }
-        Command::Workspace {
-            action:
-                Workspace::Add {
-                    name,
-                    client,
-                    operator,
-                    ..
-                },
+    let open = || Store::open_for_write(&config.database_path());
+    let action = match command {
+        Command::Workspace { action } => action,
+        Command::Space { action } => return space_command(action, config, out),
+    };
+    match action {
+        Workspace::List => write_json(out, &overview(config)?),
+        Workspace::Show { name } => show_workspace(config, &name, out),
+        Workspace::Add {
+            name,
+            client,
+            operator,
+            ..
         } => {
             spaces::add_workspace(
                 &open()?,
@@ -158,50 +166,35 @@ pub(super) fn run(command: Command, config: &Config, out: impl Write) -> Result<
                 client.as_deref(),
                 &operator_name(operator)?,
             )?;
-            write_json(out, &json!({"action":"workspace-add"}))
+            show_workspace(config, &name, out)
         }
-        Command::Workspace {
-            action: Workspace::Remove { name, operator },
-        } => {
+        Workspace::Remove { name, operator } => {
             spaces::remove_workspace(&open()?, &name, &operator_name(operator)?)?;
             write_json(out, &json!({"action":"workspace-remove"}))
         }
-        Command::Space { action } => space_command(action, config, read.as_ref(), out),
     }
 }
 
-fn space_command(
-    action: Space,
-    config: &Config,
-    read: Option<&Store>,
-    out: impl Write,
-) -> Result<()> {
-    let all = spaces::registrations(read)?;
+fn space_command(action: Space, config: &Config, out: impl Write) -> Result<()> {
+    let registrations = || spaces::registrations(spaces::read(&config.database_path())?.as_ref());
     let open = || Store::open_for_write(&config.database_path());
-    let list = || {
-        spaces::overview(read, config.approval.as_ref())
-            .map(|view| view.workspaces.into_iter().flat_map(|w| w.spaces))
-    };
-    let changed = match action {
+    let list = || overview(config).map(|view| view.workspaces.into_iter().flat_map(|w| w.spaces));
+    let key = match action {
         Space::List { workspace } => {
             let rows = list()?
                 .filter(|s| workspace.as_ref().is_none_or(|name| name == &s.workspace))
                 .collect::<Vec<_>>();
             return write_json(out, &rows);
         }
-        Space::Show { key } => {
-            let row = list()?
-                .find(|s| format!("{}/{}", s.workspace, s.name) == key)
-                .context("unknown space")?;
-            return write_json(out, &row);
-        }
+        Space::Show { key } => key,
         Space::Detect { path } => {
-            return write_json(out, &detect(config, &all, &path, None, None)?);
+            return write_json(out, &detect(config, &registrations()?, &path, None, None)?);
         }
         Space::Add(args) => {
-            let entry = add(config, &all, &args)?;
+            let entry = add(config, &registrations()?, &args)?;
+            let key = entry.key();
             spaces::save(&open()?, entry, None, false, &operator_name(args.operator)?)?;
-            "space-add"
+            key
         }
         Space::Move {
             key,
@@ -209,6 +202,7 @@ fn space_command(
             same_project,
             operator,
         } => {
+            let all = registrations()?;
             let old = all
                 .iter()
                 .find(|s| s.key() == key)
@@ -221,7 +215,7 @@ fn space_command(
                 same_project,
                 &operator_name(operator)?,
             )?;
-            "space-move"
+            key
         }
         Space::Remove {
             key,
@@ -234,7 +228,7 @@ fn space_command(
                 forget_moved_history,
                 &operator_name(operator)?,
             )?;
-            "space-remove"
+            return write_json(out, &json!({"action":"space-remove"}));
         }
         Space::Connect {
             from,
@@ -251,14 +245,18 @@ fn space_command(
                 share_memory,
                 &operator_name(operator)?,
             )?;
-            "space-connect"
+            let (workspace, _) = from.split_once('/').context("expected WORKSPACE/SPACE")?;
+            return show_workspace(config, workspace, out);
         }
         Space::Disconnect { from, to, operator } => {
             spaces::connect(&open()?, &from, &to, None, false, &operator_name(operator)?)?;
-            "space-disconnect"
+            return write_json(out, &json!({"action":"space-disconnect"}));
         }
     };
-    write_json(out, &json!({"action":changed}))
+    let row = list()?
+        .find(|s| format!("{}/{}", s.workspace, s.name) == key)
+        .context("unknown space")?;
+    write_json(out, &row)
 }
 
 pub(super) fn resolve(config: &Config, target: &Target) -> Result<Selection> {
@@ -612,7 +610,8 @@ fn add(config: &Config, all: &[Registration], args: &Add) -> Result<Registration
     } else {
         ensure!(
             !config.workspaces.contains_key(&args.workspace),
-            "configured workspace already uses this target name"
+            "The configured workspace {} does not cover this target. Choose another workspace name or add the folder under that configured workspace.",
+            args.workspace
         );
         ensure!(!args.environment.trim().is_empty(), "provide --environment");
         definition_value = Some(definition(&info, &json!({(args.environment.clone()):{}})));
@@ -657,7 +656,7 @@ fn relocate(config: &Config, old: &Registration, path: &Path) -> Result<Registra
         );
     }
     if let (Some(name), Some(folder)) = (&old.tracker, &old.tracker_path)
-        && folder.starts_with(&old.root)
+        && (folder.starts_with(&old.root) || !folder.try_exists()?)
     {
         entry.tracker_path = Some(
             trackers()?

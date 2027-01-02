@@ -22,7 +22,9 @@ Detection reads the canonical Git root, existing targets, nearby `metaphor.yaml`
 
 Supply `--name` for a different space name. Use letters, digits, dots, underscores and hyphens, start with a letter or digit and keep names within 48 bytes. Use `--tracker NAME` to select an existing tracker or `--no-tracker` to leave it unbound. If the folder holds a manifest listing other projects, add a listed checkout or explicitly select the enclosing folder with `--project .`. Clone missing projects first.
 
-Factory links a unique configured target when possible. A configured workspace already linked to another client stays with that client. For a new target Factory records a definition with the registry workspace and space names. It uses the manifest project name internally or selects the Git root directly. The environment defaults to `local`. Choose a different one with `--environment`. Every registry change accepts `--operator NAME` and is recorded in [protected history](protected-history.md).
+Factory links a unique configured target when possible. A configured workspace already linked to another client stays with that client. For a new target Factory records a definition with the registry workspace and space names. It uses the manifest project name internally or selects the Git root directly. The environment defaults to `local`. Choose a different one with `--environment`. Every registry change accepts `--operator NAME`. Factory records it in [protected history](protected-history.md). Keep the client label and connection reason to one line each. Each can use up to 300 bytes.
+
+`workspace add` and `space connect` show the workspace. `space add` and `space move` show the space. Check the target and tracker in the answer.
 
 ## Connect projects and run a task
 
@@ -51,8 +53,57 @@ A new enqueue must pass the same checks. An existing queue entry held as `isolat
 - **Memory.** Cross-project solution suggestions require both the existing operator permissions and an explicit memory connection if either checkout is registered. Disconnecting revokes that connection for future dispatches. A connection grants no filesystem access.
 - **Sign-ins.** One provider account is shared by all entries using that adapter on the machine. Workspaces and spaces cannot isolate sign-ins. Use separate operator environments if account separation is essential.
 - **Trackers.** A bound tracker must match both its name and canonical folder. An unbound space cannot use another workspace's tracker. The selected issue text can enter the prompt. Keep unrelated clients out of the tracker.
-- **Rules.** A SPACE DOES NOT INHERIT RULES FROM ITS WORKSPACE YET. Each space uses the rules of its own checkout and policy.
-- **Cost.** Attempts and project limits follow the checkout identity. Provider accounts and account pauses remain shared. This view has no workspace spending totals or workspace limits.
+- **Rules.** A space does not inherit rules from its workspace yet. Each space uses the rules of its own checkout and policy.
+- **Cost.** Factory counts spending by space and adds it up for each workspace. Spaces still share the provider account and account pauses.
+
+## Read the overview
+
+`metaphor-factory workspace list` shows all workspaces. Here is an example with one space and a cap of two attempts.
+
+```json
+{
+  "version": 1,
+  "read_at": "2027-01-02T10:00:00Z",
+  "workspaces": [{
+    "name": "studio", "client": "Example studio", "added_at": 1798848000,
+    "runs_moving": 0, "decisions_waiting": 1,
+    "spend_today": {"day": "2027-01-02", "cost_usd": 0.25, "calls": 2, "calls_without_cost": 1},
+    "limits": {
+      "attempts": {"limit": 2, "used": 2, "left": 0, "reached": true, "complete": true, "reason": null},
+      "cost_usd": null, "tokens": null, "sessions": null, "wall_seconds": null, "providers": []
+    },
+    "spaces": [{
+      "name": "shop", "workspace": "studio", "folder": "/projects/shop",
+      "folder_state": "ready", "message": null, "added_at": 1798848060,
+      "target": {"workspace": "studio", "project": "shop"}, "tracker": "product",
+      "runs_moving": 0, "decisions_waiting": 1,
+      "spend_today": {"day": "2027-01-02", "cost_usd": 0.25, "calls": 2, "calls_without_cost": 1},
+      "limits": {
+        "attempts": {"limit": 2, "used": 2, "left": 0, "reached": true, "complete": true, "reason": null},
+        "cost_usd": null, "tokens": null, "sessions": null, "wall_seconds": null, "providers": []
+      }
+    }],
+    "connections": []
+  }],
+  "separation": {
+    "code": "not_required", "memory": "by_connection",
+    "sign_ins": "one_account_per_provider_shared_by_all",
+    "rules": "not_inherited_from_workspace", "cost": "counted_per_space_account_shared"
+  },
+  "unassigned": {
+    "runs_moving": 0, "decisions_waiting": 0,
+    "spend_today": {"day": "2027-01-02", "cost_usd": 0.0, "calls": 0, "calls_without_cost": 0}
+  }
+}
+```
+
+`spend_today` counts calls that started today in local time. It skips attempts that never started. Each call goes with its run. Add the workspaces and `unassigned` to compare with the total in `metaphor-factory spend`. Provider limit probes belong to no space. The spending report lists them separately under `limit_checks`.
+
+With no calls, cost is zero. If no call reported a price, cost is `null`. Otherwise the amount adds the known prices. Check `calls_without_cost` for gaps. In this example only one call reported a price.
+
+`limits` shows the configured `project` caps. Factory uses lifetime totals for the checkout. The same counters decide whether the next call may start. They include reservations for running reviews. Sessions count calls still running. The `providers` list shows caps for individual provider entries. A metric is `null` when it has no cap. A `null` value for `used` means no usage was reported for that metric. If `complete` is false, read `reason` before relying on `left`.
+
+Each space has its own cap. A workspace shows the sum of its spaces' caps and usage. Factory has no workspace cap. One space can reach its cap while a sibling still has room. Check `reached` on the space before starting work.
 
 ## How older runs are counted
 
@@ -62,7 +113,9 @@ Factory compares the target in the queue request or direct run record with the c
 
 ## Move or remove a space
 
-Finish running work and resolve undispatched queue entries first. Rename the checkout on disk, update any configured target and any tracker inside the moved folder, then record the move.
+Factory blocks moves and removal while a process holds a run or a run waits in the queue. Unfinished runs keep a Git worktree linked to the old folder. Finish them before moving or run `git worktree repair` from the new checkout.
+
+Rename the checkout on disk. Update its configured target if it has one. Update DIT if the tracker moved too. This includes a tracker beside the checkout when you rename their parent. Then record each move.
 
 ```sh
 mv ./shop ./storefront
@@ -74,6 +127,6 @@ metaphor-factory workspace remove own
 metaphor-factory audit verify
 ```
 
-Factory compares the sorted root commits of the Git histories. Two clones can have the same roots, so this check cannot establish ownership. A surviving original checkout makes the new folder a copy. Empty or shallow histories require explicit confirmation with `--same-project`. A missing folder or a different repository there blocks the run. Register a new project occupying the former path as its own space so it starts with a fresh identity.
+Factory saves one Git root commit when you add a space. It checks that the checkout still has that commit, even on another branch. Clones can have the same commit. This check cannot establish ownership. If the original checkout still has the commit, Factory treats the new folder as a copy. An empty or shallow checkout has no saved commit at registration. Use `--same-project` to confirm a move in that case. Factory cannot recognize such a checkout after a rename if you run it under another target. Record the move before you run it, or its history starts again from zero. A missing folder or a different repository there blocks the run. Register a new project occupying the former path as its own space so it starts with a fresh identity.
 
 Moving preserves the space name, project history, solutions, instruction confirmations and connections. Update any absolute paths in the operator sharing group to authorize the new location. Removal deletes the registration and its connections. Files, trackers, runs, solutions and protected history remain. Adding an ordinary checkout again at the same path restores its assignment. Removing a moved space requires `--forget-moved-history` because adding its current path again would lose the original identity. Remove every space before removing its workspace.

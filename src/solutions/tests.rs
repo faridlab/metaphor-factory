@@ -463,24 +463,53 @@ fn a_move_preserves_solutions_and_project_admission_but_reuse_starts_fresh() -> 
     let old = spaces::registrations(Some(store))?.remove(0);
     store.connection.execute_batch(
         "INSERT INTO runs VALUES(1,'fixture',1,'failed'),(2,'fixture',2,'registered');
-        INSERT INTO attempts(id,run_id,status,role) VALUES(1,1,'failed','implement');
-        INSERT INTO attempt_usage(attempt_id,project) SELECT 1,identity FROM spaces;",
+        INSERT INTO attempts(id,run_id,status,role) VALUES(1,1,'failed','implement'),(2,1,'failed','review');
+        INSERT INTO attempt_usage(attempt_id,project) SELECT id,identity FROM attempts CROSS JOIN spaces;",
     )?;
-    fs::rename(&original, &folder)?;
-    assert!(Book::open(store, &folder).is_err());
-    let mut moved = old.clone();
-    moved.root = folder.clone();
-    spaces::save(store, moved, Some(&old), false, "operator")?;
-    assert_eq!(store.suggestions(&folder, "truncated", &[])?[0].id, record);
+    let mut sibling = entry("two");
+    let second = fixture.roots[1].canonicalize()?;
+    sibling.root = second.clone();
+    spaces::save(store, sibling, None, false, "operator")?;
     let limited = Store::open_for_write(&store.path)?
-        .with_limits(serde_json::from_value(json!({"project":{"attempts":1}}))?);
+        .with_limits(serde_json::from_value(json!({"project":{"attempts":2}}))?);
     let admission = |path: &Path| -> Result<_> {
         let key = identity(&limited.connection, path)?;
         Ok(limited
             .admission(RunId::new(2)?, &key, &Codex::default())
             .map(drop))
     };
-    assert!(matches!(admission(&folder)?, Err(StoreError::Limit(_))));
+    let check = |path: &Path| -> Result<()> {
+        let result = spaces::overview(
+            Some(&limited),
+            spaces::Sources {
+                settings: None,
+                limits: &limited.limits,
+                providers: &crate::registry::Registry::default(),
+            },
+        )?;
+        let view = serde_json::to_value(result)?;
+        let group = &view["workspaces"][0];
+        let metrics = &group["spaces"][0]["limits"];
+        assert_eq!(
+            metrics["attempts"],
+            json!({"limit":2,"used":2,"left":0,"complete":true,"reached":true,"reason":null})
+        );
+        assert_eq!(group["spaces"][1]["limits"]["attempts"]["used"], 0);
+        assert_eq!(group["limits"]["attempts"]["used"], 2);
+        assert_eq!(group["limits"]["attempts"]["limit"], 4);
+        assert_eq!(group["limits"]["attempts"]["reached"], false);
+        assert!(matches!(admission(path)?, Err(StoreError::Limit(_))));
+        admission(&second)??;
+        Ok(())
+    };
+    check(&original)?;
+    fs::rename(&original, &folder)?;
+    assert!(Book::open(store, &folder).is_err());
+    let mut moved = old.clone();
+    moved.root = folder.clone();
+    spaces::save(store, moved, Some(&old), false, "operator")?;
+    assert_eq!(store.suggestions(&folder, "truncated", &[])?[0].id, record);
+    check(&folder)?;
     initialize(&original)?;
     assert!(Book::open(store, &original).is_err());
     spaces::save(store, entry("replacement"), None, false, "operator")?;

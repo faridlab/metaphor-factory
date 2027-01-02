@@ -331,3 +331,69 @@ fn empty_registry_preserves_selection_plan_probe_and_solution_visibility() -> Re
     assert_eq!(before, snapshot()?);
     Ok(())
 }
+
+#[test]
+fn orphan_and_merged_histories_keep_the_registered_commit() -> Result<()> {
+    for merge in [false, true] {
+        let mut case = Case::new("writer", "c-reader")?;
+        case.policy.as_object_mut().unwrap().remove("integration");
+        case.prepare()?;
+        register(&case, false)?;
+        let root = case.fixture.root.path();
+        let repo = root.join("source");
+        let db = Connection::open(root.join("state/factory.sqlite3"))?;
+        assert_eq!(
+            db.query_row("SELECT repository FROM spaces", [], |r| r
+                .get::<_, String>(0))?,
+            case.fixture.base
+        );
+        super::git(&repo, &["checkout", "--orphan", "fresh"])?;
+        super::git(&repo, &["commit", "-qm", "Fresh start"])?;
+        if merge {
+            super::git(
+                &repo,
+                &["merge", "--allow-unrelated-histories", "--no-edit", "base"],
+            )?;
+        }
+        case.fixture.base = super::git(&repo, &["rev-parse", "HEAD"])?;
+        if !merge {
+            fs::rename(&repo, root.join("moved"))?;
+            case.fixture.cli(
+                &["solution", "--root", "moved", "list"],
+                Some("space move a/source"),
+            )?;
+            case.config["workspaces"]["sample"]["root"] = json!("moved");
+            fs::write(root.join("factory.json"), serde_json::to_vec(&case.config)?)?;
+            case.fixture
+                .cli(&["space", "move", "a/source", "moved"], None)?;
+            assert_eq!(
+                db.query_row("SELECT repository FROM spaces", [], |r| r
+                    .get::<_, String>(0))?,
+                super::git(&root.join("moved"), &["rev-parse", "base"])?
+            );
+        }
+        assert_eq!(
+            case.fixture.cli(&["space", "show", "a/source"], None)?["folder_state"],
+            "ready"
+        );
+        case.fixture.cli(&case.args(false), None)?;
+        assert!(case.calls()?.contains("writer role"));
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_review_retry_checks_the_current_registry() -> Result<()> {
+    let case = hostile(false)?;
+    register(&case, false)?;
+    register(&case, true)?;
+    let root = case.fixture.root.path();
+    Connection::open(root.join("state/factory.sqlite3"))?.execute_batch(
+        "UPDATE runs SET status='tracker_held' WHERE id=1;
+         INSERT INTO held_results(run_id,actor,status) VALUES(1,'fixture','awaiting_approval');",
+    )?;
+    case.fixture
+        .cli(&case.args(false), Some("unattended_worker"))?;
+    assert!(!root.join("calls").exists() && !root.join("tracker/owner").exists());
+    Ok(())
+}

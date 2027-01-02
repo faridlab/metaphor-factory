@@ -94,7 +94,10 @@ impl Registry {
 #[test]
 fn detection_and_listing_are_read_only_even_before_migration() -> Result<()> {
     let f = Registry::new()?;
-    assert_eq!(f.run(&["workspace", "list"])?["workspaces"], json!([]));
+    let empty = f.run(&["workspace", "list"])?;
+    assert_eq!(empty["workspaces"], json!([]));
+    assert_eq!(empty["unassigned"]["spend_today"]["cost_usd"], json!(0.0));
+    assert_eq!(empty["unassigned"]["spend_today"]["calls"], 0);
     let detected = f.run(&["space", "detect", "one"])?;
     assert_eq!(detected["source"], "git");
     assert!(
@@ -323,6 +326,18 @@ fn configured_targets_are_linked_once_and_checked_after_config_changes() -> Resu
         )
     };
     configure("one")?;
+    f.run(&["workspace", "add", "configured", "--own"])?;
+    f.invoke(
+        &[
+            "space",
+            "add",
+            "other",
+            "--workspace",
+            "configured",
+            "--no-tracker",
+        ],
+        Some("Choose another workspace name"),
+    )?;
     for name in ["a", "b"] {
         f.run(&["workspace", "add", name, "--own"])?;
     }
@@ -371,7 +386,7 @@ fn links_are_replaceable_and_registry_changes_require_protected_history() -> Res
         "calls service",
         "--share-memory",
     ];
-    f.run(&connect)?;
+    assert_eq!(f.run(&connect)?, f.run(&["workspace", "show", "a"])?);
     let links =
         || -> Result<Value> { Ok(f.run(&["workspace", "show", "a"])?["connections"].clone()) };
     assert_eq!(links()?[0]["shares_memory"], true);
@@ -459,5 +474,121 @@ fn a_tracker_cannot_be_reused_across_clients_even_by_alias() -> Result<()> {
         ],
         Some("--tracker"),
     )?;
+    Ok(())
+}
+
+#[test]
+fn changes_return_the_registered_objects_and_name_conflicts() -> Result<()> {
+    let f = Registry::new()?;
+    let add = ["workspace", "add", "a", "--own"];
+    assert_eq!(f.run(&add)?, f.run(&["workspace", "show", "a"])?);
+    f.invoke(&add, Some("Workspace a already exists"))?;
+    f.invoke(
+        &["workspace", "add", "b", "--client", &"é".repeat(151)],
+        Some("300 bytes"),
+    )?;
+    let space = ["space", "add", "one", "--workspace", "a", "--no-tracker"];
+    let show = ["space", "show", "a/one"];
+    assert_eq!(f.run(&space)?, f.run(&show)?);
+    f.checkout("two")?;
+    f.invoke(
+        &[
+            "space",
+            "add",
+            "two",
+            "--workspace",
+            "a",
+            "--name",
+            "one",
+            "--no-tracker",
+        ],
+        Some("Space a/one already exists"),
+    )?;
+    f.invoke(
+        &[
+            "space",
+            "connect",
+            "a/one",
+            "a/missing",
+            "--reason",
+            "uses data",
+        ],
+        Some("Space a/missing does not exist"),
+    )?;
+    let root = f.0.path();
+    fs::rename(root.join("one"), root.join("renamed"))?;
+    assert_eq!(
+        f.run(&["space", "move", "a/one", "renamed"])?,
+        f.run(&show)?
+    );
+    fs::rename(root.join("renamed/.git"), root.join("saved"))?;
+    assert!(
+        f.run(&show)?["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer a Git checkout")
+    );
+    let resolve = [
+        "resolve",
+        "--workspace",
+        "a",
+        "--project",
+        "one",
+        "--environment",
+        "local",
+    ];
+    f.invoke(&resolve, Some("no longer a Git checkout"))?;
+    fs::create_dir(root.join("renamed/.git"))?;
+    assert_eq!(f.run(&show)?["folder_state"], "unchecked");
+    f.invoke(&resolve, Some("Git could not check"))?;
+    Ok(())
+}
+
+#[test]
+fn a_renamed_parent_moves_both_projects_and_their_shared_tracker() -> Result<()> {
+    let f = Registry::new()?;
+    let root = f.0.path().canonicalize()?;
+    f.checkout("group/left")?;
+    f.checkout("group/right")?;
+    fs::create_dir(root.join("group/issues"))?;
+    fs::write(root.join("group/metaphor.yaml"), "")?;
+    fs::write(
+        root.join("group/projects.json"),
+        json!({"version":1,"data":{"projects":[
+        {"name":"left","path":"left"},{"name":"right","path":"right"}]}})
+        .to_string(),
+    )?;
+    let point = |name: &str| {
+        fs::write(
+            root.join("trackers"),
+            format!("* shared  {}/{name}/issues\n", root.display()),
+        )
+    };
+    point("group")?;
+    f.run(&["workspace", "add", "a", "--own"])?;
+    for name in ["left", "right"] {
+        assert_eq!(
+            f.run(&["space", "add", &format!("group/{name}"), "--workspace", "a"])?["tracker"],
+            "shared"
+        );
+    }
+    fs::rename(root.join("group"), root.join("renamed"))?;
+    point("renamed")?;
+    for name in ["left", "right"] {
+        f.run(&[
+            "space",
+            "move",
+            &format!("a/{name}"),
+            &format!("renamed/{name}"),
+        ])?;
+    }
+    assert_eq!(
+        f.db()?.query_row(
+            "SELECT count(*) FROM spaces WHERE tracker='shared' AND tracker_path=?1",
+            [root.join("renamed/issues").to_str().unwrap()],
+            |r| r.get::<_, u32>(0)
+        )?,
+        2
+    );
     Ok(())
 }

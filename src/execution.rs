@@ -369,6 +369,7 @@ impl<'a> Prepared<'a> {
         tracker: &Tracker<'_>,
         cancel: &AtomicBool,
     ) -> anyhow::Result<Revision> {
+        self.guard(store, store.run(run)?.task.tracker())?;
         if self.config.unattended_worker.is_some() || self.policy.requires_container() {
             self.policy.verify_worker()?;
         }

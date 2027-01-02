@@ -205,21 +205,7 @@ enum Command {
     Resolve(Target),
     /// Describe the context for a role without printing the prompt.
     #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
-    Context {
-        #[cfg(unix)]
-        #[command(subcommand)]
-        action: Option<ContextCommand>,
-        #[command(flatten)]
-        target: Option<Target>,
-        #[arg(long, required = true)]
-        run: Option<RunId>,
-        #[arg(long, value_enum, required = true)]
-        role: Option<Role>,
-        #[arg(long, default_value = ".")]
-        scope: PathBuf,
-        #[arg(long)]
-        with_metaphor_brief: bool,
-    },
+    Context(ContextArgs),
     /// Run the synthetic provider checks in an isolated directory.
     #[cfg(unix)]
     CheckProviders {
@@ -333,6 +319,23 @@ enum ContextCommand {
         #[arg(long)]
         policy: Option<PathBuf>,
     },
+}
+
+#[derive(clap::Args)]
+struct ContextArgs {
+    #[cfg(unix)]
+    #[command(subcommand)]
+    action: Option<ContextCommand>,
+    #[command(flatten)]
+    target: Option<Target>,
+    #[arg(long, required = true)]
+    run: Option<RunId>,
+    #[arg(long, value_enum, required = true)]
+    role: Option<Role>,
+    #[arg(long, default_value = ".")]
+    scope: PathBuf,
+    #[arg(long)]
+    with_metaphor_brief: bool,
 }
 
 #[derive(clap::Args, Deserialize, Serialize)]
@@ -702,27 +705,7 @@ fn dispatch(
         Command::Findings { view } => console::safely(config(), stdout, |config, out| {
             findings_cli::run(view, config, out)
         }),
-        #[cfg(unix)]
-        Command::Context {
-            action: Some(action),
-            ..
-        } => action.run(&cli.config, stdout),
-        Command::Context {
-            target: Some(target),
-            run: Some(run),
-            role: Some(role),
-            scope,
-            with_metaphor_brief,
-            ..
-        } => describe_context(
-            &config()?,
-            &target,
-            (run, role),
-            &scope,
-            with_metaphor_brief,
-            stdout,
-        ),
-        Command::Context { .. } => anyhow::bail!("context requires a target, run and role"),
+        Command::Context(args) => args.run(&cli.config, config, stdout),
         #[cfg(unix)]
         Command::Notify { action } => notify_cli::run(action, &config()?, stdout),
         #[cfg(unix)]
@@ -876,6 +859,33 @@ fn explain_context(
     prepared.explain_code_map(root);
     drop(monitor);
     Ok(prepared.snapshot)
+}
+
+impl ContextArgs {
+    fn run(
+        &self,
+        path: &std::path::Path,
+        config: impl Fn() -> Result<Config, config::ConfigError>,
+        stdout: impl Write,
+    ) -> anyhow::Result<()> {
+        #[cfg(unix)]
+        if let Some(action) = &self.action {
+            return action.run(path, stdout);
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        let (Some(target), Some(run), Some(role)) = (&self.target, self.run, self.role) else {
+            anyhow::bail!("context requires a target, run and role")
+        };
+        describe_context(
+            &config()?,
+            target,
+            (run, role),
+            &self.scope,
+            self.with_metaphor_brief,
+            stdout,
+        )
+    }
 }
 
 fn describe_context(
