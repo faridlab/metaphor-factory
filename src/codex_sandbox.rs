@@ -131,6 +131,7 @@ impl Codex {
             self.executable.as_deref(),
             hidden,
             approval,
+            self.probe_root.as_deref(),
         )?);
         Ok(())
     }
@@ -143,7 +144,11 @@ fn verify(
     configured: Option<&str>,
     hidden: Option<&Path>,
     approval: Option<&crate::presence::Settings>,
+    own: Option<&Path>,
 ) -> Result<VerifiedHost, IsolationError> {
+    let private = crate::spaces::private_files(state, own).map_err(|error| {
+        IsolationError::Sandbox(format!("cannot check registered checkouts: {error}"))
+    })?;
     let search = std::env::var_os("PATH")
         .ok_or_else(|| IsolationError::Sandbox("cannot resolve Codex without PATH".to_owned()))?;
     let executable = match configured {
@@ -199,6 +204,9 @@ fn verify(
         }
         if let Some(settings) = approval {
             settings.probe_paths(&mut command)?;
+        }
+        for file in &private {
+            command.arg("--private").arg(file);
         }
         command.args(markers.iter().map(tempfile::NamedTempFile::path));
         let result = supervisor::capture(command, Duration::from_secs(15), cancel)
@@ -340,6 +348,7 @@ mod tests {
             &root.path().join("state"),
             &paths,
             &AtomicBool::new(false),
+            None,
             None,
             None,
             None,

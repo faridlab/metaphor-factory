@@ -12,6 +12,8 @@ use crate::secret_scan::Scanner;
 
 mod month;
 pub(crate) mod scope;
+#[path = "../spaces/policy.rs"]
+mod space_policy;
 
 #[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]

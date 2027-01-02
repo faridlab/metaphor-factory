@@ -1,6 +1,8 @@
 # Reusing solutions
 
-A solution starts private to one checkout. Factory uses the same SHA-256 of the canonical project root as its attempt history. Changing a project label or repository manifest does not change this identity. Moving the checkout changes it. Keep the state directory outside Git and never assign a previously approved path to another project without reviewing its records first.
+A solution starts private to one checkout. Factory uses the same SHA-256 of the canonical project root as its attempt history. Changing a project label or repository manifest does not change this identity. Moving an unregistered checkout changes it. Keep the state directory outside Git and never assign a previously approved path to another project without reviewing its records first.
+
+If either checkout is a [registered space](workspaces.md), both must belong to the same workspace. Use `space connect studio/shop studio/api --reason "Shop uses the catalog" --share-memory` to allow memory in both directions, subject to the group and record permissions below. A planned run checks again before dispatch. Disconnecting or replacing the link without `--share-memory` revokes that permission. Use `space move` to retain the checkout identity after a rename, then update absolute paths in the operator group.
 
 ## Choose the sharing group
 

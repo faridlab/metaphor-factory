@@ -87,6 +87,8 @@ mod secret_scan;
 #[cfg(unix)]
 pub mod solutions;
 #[cfg(unix)]
+pub mod spaces;
+#[cfg(unix)]
 pub mod stop_reason;
 pub mod store;
 #[cfg(unix)]

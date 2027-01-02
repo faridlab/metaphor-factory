@@ -559,6 +559,7 @@ fn enqueue(mut args: ExecuteArgs, config: &Config, stdout: impl Write) -> anyhow
     let store = Store::open_for_write(&config.database_path())?;
     let _intake = store.lock_intake()?;
     let record = store.run(args.id)?;
+    prepared.guard(&store, record.task.tracker())?;
     let (tracker_path, issue) = identify_issue(&record.task)?;
     let prior = store.queue_request(args.id)?;
     let shared = match (prior.as_deref(), &config.shared_dit) {
@@ -1000,13 +1001,19 @@ fn dispatch(
         .workspace_location()
         .ok()
         .and_then(|(_, path)| path.canonicalize().ok());
-    let prepared = Prepared::read(&request.spec, config)
-        .and_then(|prepared| Ok((prepared.fingerprint()?, prepared)));
+    let prepared = Prepared::read(&request.spec, config).and_then(|prepared| {
+        prepared.guard(store, record.task.tracker())?;
+        Ok((prepared.fingerprint()?, prepared))
+    });
     let prepared = match (prepared, current_path) {
         (Ok((fingerprint, prepared)), Some(path))
             if fingerprint == request.fingerprint && path == request.tracker_path =>
         {
             prepared
+        }
+        (Err(error), _) if error.is::<IsolationError>() => {
+            hold(store, entry, QueueHold::IsolationRequired)?;
+            return Err(error);
         }
         (Ok(_), Some(_)) => return hold(store, entry, QueueHold::InputsChanged),
         _ => return hold(store, entry, QueueHold::InputsUnavailable),

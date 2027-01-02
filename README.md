@@ -10,6 +10,10 @@ See [installation and upgrades](docs/install.md) for the packaged runner and ter
 See [roadmap assessments](docs/roadmap-assessments.md) for decisions on optional capabilities after the local release.
 See [decision records](docs/decisions/README.md) for the accepted architecture decisions.
 
+## Workspaces and spaces
+
+Use `workspace add`, `space detect` and `space add` to group existing checkouts by client or personal work. `workspace list` shows active runs and decisions across projects. See [workspaces and spaces](docs/workspaces.md) for target selection, confinement, shared sign-ins and safe moves.
+
 ## Local run history
 
 Create `factory.json` with a configuration version and a local state directory. A relative state directory is resolved beside the configuration file.

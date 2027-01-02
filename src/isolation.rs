@@ -168,6 +168,8 @@ pub struct WorkerConfig {
 
 #[derive(Debug, Error)]
 pub enum IsolationError {
+    #[error("run held: {0}")]
+    Space(String),
     #[error(
         "isolated worker requires absolute runtime and Unix socket paths and an immutable image ID"
     )]

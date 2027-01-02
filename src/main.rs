@@ -48,6 +48,8 @@ mod recovery_cli;
 #[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
+mod spaces_cli;
+#[cfg(unix)]
 mod watch_cli;
 #[cfg(unix)]
 mod weekly_cli;
@@ -74,6 +76,7 @@ use metaphor_factory::{
 };
 #[cfg(unix)]
 use weekly_cli::{deploy, release};
+#[cfg(not(unix))]
 use workspace::WorkspaceError;
 
 #[derive(Parser)]
@@ -87,6 +90,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[cfg(unix)]
+    #[command(flatten)]
+    Spaces(spaces_cli::Command),
     /// Test, approve and integrate related runs in dependency order.
     #[cfg(unix)]
     Changeset {
@@ -334,15 +340,19 @@ struct Target {
 }
 
 impl Target {
-    fn resolve<'a>(
-        &'a self,
-        config: &'a Config,
-    ) -> Result<workspace::Selection<'a>, WorkspaceError> {
-        let workspace = config
-            .workspaces
-            .get(&self.workspace)
-            .ok_or_else(|| WorkspaceError::UnknownWorkspace(self.workspace.clone()))?;
-        workspace.select(&self.project, &self.environment)
+    fn resolve(&self, config: &Config) -> anyhow::Result<workspace::Selection> {
+        #[cfg(unix)]
+        {
+            spaces_cli::resolve(config, self)
+        }
+        #[cfg(not(unix))]
+        {
+            let workspace = config
+                .workspaces
+                .get(&self.workspace)
+                .ok_or_else(|| WorkspaceError::UnknownWorkspace(self.workspace.clone()))?;
+            Ok(workspace.select(&self.project, &self.environment)?)
+        }
     }
 }
 
@@ -628,6 +638,8 @@ fn dispatch(
     let stdout = io::stdout().lock();
     match cli.command {
         #[cfg(unix)]
+        Command::Spaces(command) => spaces_cli::run(command, &config()?, stdout),
+        #[cfg(unix)]
         Command::Changeset { action } => change_set_cli::run(&action, &config()?, stdout),
         #[cfg(unix)]
         Command::Audit { action } => history_cli::audit(&action, &config()?, stdout),
@@ -697,8 +709,7 @@ fn dispatch(
         } => describe_context(
             &config()?,
             &target,
-            run,
-            role,
+            (run, role),
             &scope,
             with_metaphor_brief,
             stdout,
@@ -862,8 +873,7 @@ fn explain_context(
 fn describe_context(
     config: &Config,
     target: &Target,
-    run: RunId,
-    role: Role,
+    (run, role): (RunId, Role),
     scope: &std::path::Path,
     with_metaphor_brief: bool,
     stdout: impl Write,
