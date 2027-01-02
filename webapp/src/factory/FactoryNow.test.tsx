@@ -4,8 +4,8 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
+import { durationText, rangeText } from "./common";
 import fixture from "./fixtures/now.json";
-import { durationText, estimateText } from "./nowText";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
 
@@ -29,7 +29,7 @@ function open(body: unknown) {
 }
 
 const region = (name: string) => within(screen.getByRole("region", { name }));
-const read = () => screen.findByText(fixture.data.summary.sentence);
+const read = () => screen.findByText("Spent today");
 
 afterEach(() => {
   cleanup();
@@ -43,8 +43,9 @@ describe("Factory now", () => {
     await read();
     const totals = region("Totals");
     expect(totals.getByText("14")).toBeTruthy();
-    expect(totals.getByText("$6.42")).toBeTruthy();
-    expect(totals.getByText("4 calls have no cost")).toBeTruthy();
+    expect(totals.getByText("$11.04")).toBeTruthy();
+    expect(totals.getByText("known part: 6 of 54 calls have no cost")).toBeTruthy();
+    expect(totals.getByText("Failed")).toBeTruthy();
   });
 
   it("shows each moving run with its command and link, and says what is not known", async () => {
@@ -56,7 +57,7 @@ describe("Factory now", () => {
     expect(moving.getByText("implementer · claude")).toBeTruthy();
     expect(
       moving.getByText(
-        "Whole run: 33 min 0 s of active work, estimated 25 min to 45 min from 12 earlier runs; 5 min to 15 min of active work left",
+        "Whole run: 33 min of active work, estimate 25 min to 45 min (12 earlier runs); 5 min to 15 min left",
       ),
     ).toBeTruthy();
     expect(moving.getByText("$1.18")).toBeTruthy();
@@ -68,23 +69,65 @@ describe("Factory now", () => {
     expect(moving.getByText("Role not known · Provider not known")).toBeTruthy();
     expect(moving.getByText("Estimate of active work not known")).toBeTruthy();
     expect(moving.getByText("not known")).toBeTruthy();
-    expect(moving.getByText("expected cost not known, 3 calls have no cost")).toBeTruthy();
+    expect(moving.getByText("expected cost not known, 3 of 3 calls have no cost")).toBeTruthy();
+    expect(moving.getByText("The same test failed 3 times in this run.")).toBeTruthy();
+    expect(moving.getAllByText("Stuck")).toHaveLength(1);
   });
 
-  it("lists what waits, is queued, is held and is shared, and how many more there are", async () => {
+  it("folds the cancel command away under a line that says what it does", async () => {
+    open(fixture);
+    await read();
+    const fold = region("Moving now").getAllByText("Cancel this run")[0].closest("details");
+    expect(fold?.open).toBe(false);
+    expect(fold?.textContent).toMatch(
+      /this cannot be undone\. Money already spent stays spent\..*run cancel 44/,
+    );
+  });
+
+  it("lists what waits, is queued, is held, has failed and is shared", async () => {
     open(fixture);
     await read();
     const yours = region("Waiting on you");
     expect(yours.getByText("Decide the technical plan")).toBeTruthy();
-    expect(yours.getByText("Risk not known")).toBeTruthy();
-    expect(yours.getByText(/Waiting since: not known/)).toBeTruthy();
+    expect(yours.getByText("Needs attention: high")).toBeTruthy();
+    expect(yours.getByText(/since not known/)).toBeTruthy();
     const queue = region("Queued");
+    expect(queue.getByText("No new run starts while 3 decisions are open.")).toBeTruthy();
     expect(queue.getByText("Waits for run 43, which it depends on.")).toBeTruthy();
     expect(queue.getByText("and 12 more")).toBeTruthy();
-    expect(region("Held").getByText(fixture.data.held.items[0].command)).toBeTruthy();
+    const held = region("Held");
+    expect(held.getByText(fixture.data.held.items[0].command)).toBeTruthy();
+    expect(held.getByText(fixture.data.held.items[0].reason.binds)).toBeTruthy();
+    expect(held.getByRole("link", { name: "Decide it on Needs you" })).toBeTruthy();
+    const broken = region("Failed");
+    expect(broken.getByText("The tests failed and no tries are left.")).toBeTruthy();
+    expect(broken.getByRole("link", { name: "Run 42 · billing #217" })).toBeTruthy();
+    const overlaps = region("Overlaps");
+    expect(overlaps.getByText("Runs 44 and 41 change the same 2 files.")).toBeTruthy();
+    expect(overlaps.getByRole("link", { name: "run 41" })).toBeTruthy();
+    const trouble = region("Provider trouble");
+    expect(trouble.getByText(/codex: Rate limited/)).toBeTruthy();
+    expect(trouble.queryByText(/claude/)).toBeNull();
     const work = region("Shared work");
     expect(work.getByRole("link", { name: "run 44" }).getAttribute("href")).toBe("/app/run?id=44");
     expect(work.getByText(/No run is waiting/)).toBeTruthy();
+  });
+
+  it("says at the top that new work is paused, only when it is", async () => {
+    open(fixture);
+    await read();
+    expect(screen.getByText(`New work is paused: ${fixture.data.new_work.sentence}`)).toBeTruthy();
+    cleanup();
+    open({ ...fixture, data: { ...fixture.data, new_work: null } });
+    await read();
+    expect(screen.queryByText(/New work is paused/)).toBeNull();
+  });
+
+  it("says nothing about stuck runs when none is marked", async () => {
+    const items = fixture.data.moving.items.map((run) => ({ ...run, stuck: null }));
+    open({ ...fixture, data: { ...fixture.data, moving: { items, total: 2 } } });
+    await read();
+    expect(screen.queryByText(/stuck/i)).toBeNull();
   });
 
   it("says when a list is empty", async () => {
@@ -97,15 +140,21 @@ describe("Factory now", () => {
         waiting_on_you: none,
         queued: none,
         held: none,
+        failed: none,
+        overlaps: none,
+        providers: [],
         shared_work: none,
       },
     });
     await read();
     for (const words of [
       "No runs are moving",
-      "Nothing is waiting for you",
+      "Nothing is waiting on you",
       "Nothing is queued",
       "Nothing is held",
+      "No failed runs recorded",
+      "No overlapping files recorded",
+      "No provider trouble recorded",
       "No shared work is held",
     ]) {
       expect(screen.getByText(words)).toBeTruthy();
@@ -144,8 +193,14 @@ describe("Factory now", () => {
 
   it("writes durations and estimates in words", () => {
     expect(durationText(null)).toBe("not known");
-    expect(durationText(95)).toBe("1 min 35 s");
-    expect(durationText(7500)).toBe("2 h 5 min");
-    expect(estimateText(1500, 5400)).toBe("25 min to 1 h 30 min");
+    expect(durationText(95, { seconds: true })).toBe("1 min 35 s");
+    expect([45, 420, 3600, 7500, 90000].map((s) => durationText(s))).toEqual([
+      "45 s",
+      "7 min",
+      "1 h",
+      "2 h 5 min",
+      "1 d 1 h",
+    ]);
+    expect(rangeText({ low_seconds: 1500, high_seconds: 5400 })).toBe("25 min to 1 h 30 min");
   });
 });

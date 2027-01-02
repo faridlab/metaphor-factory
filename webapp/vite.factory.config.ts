@@ -27,6 +27,25 @@ const fontLicence = (): Plugin => ({
   },
 });
 
+/** The board's answer narrowed by the query, as the program narrows it. */
+function narrowed(body: string, query: URLSearchParams): string {
+  const project = query.get("project");
+  const only = query.get("only");
+  if (!project && !only) return body;
+  const answer = JSON.parse(body);
+  answer.data.filter = { project, only };
+  for (const stage of answer.data.stages) {
+    stage.items = stage.items.filter(
+      (run: { project: string | null; decision: unknown; held: unknown }) =>
+        (!project || run.project === project) &&
+        (only !== "waiting_on_you" || run.decision) &&
+        (only !== "held" || run.held),
+    );
+    stage.total = stage.items.length;
+  }
+  return JSON.stringify(answer);
+}
+
 /**
  * Answers a data address from its file in `src/factory/fixtures/`, in the development server only. Delete a
  * file once the program serves its address, and the request goes to the program through the proxy.
@@ -43,7 +62,8 @@ const fixtureData = (): Plugin => ({
       const name = found?.[1] ?? found?.[2];
       if (!name) return next();
       try {
-        const body = readFileSync(path.join(source, "fixtures", `${name}.json`), "utf8");
+        let body = readFileSync(path.join(source, "fixtures", `${name}.json`), "utf8");
+        if (name === "work") body = narrowed(body, new URLSearchParams(found?.[3]));
         response.setHeader("content-type", "application/json");
         response.end(body);
       } catch {

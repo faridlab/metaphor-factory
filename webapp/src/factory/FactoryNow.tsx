@@ -2,40 +2,46 @@ import { Anchor } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
-import { CopyIconButton } from "@/components/form/CopyField";
 import { LoadError } from "@/components/LoadError";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
-import { Columns } from "@/components/page/Columns";
 import { Page } from "@/components/page/Page";
 import { CardSkeleton } from "@/components/page/Skeletons";
 import { EmptyState, StatusPill } from "@/components/primitives";
 import { formatDateTime } from "@/lib/format";
-import { readFactory } from "./api";
-import s from "./now.module.css";
-import type { Held, List, Moving, Now, Queued, SharedWork, WaitingOnYou } from "./now.types";
+import { readFactory, type Stuck } from "./api";
 import {
+  Attention,
+  costNote,
   dollars,
   durationText,
-  estimateText,
-  missingCost,
+  EVERY,
+  earlierRuns,
+  FoldedCommand,
+  NewWorkNotice,
   NOT_KNOWN,
+  RunLink,
+  rangeText,
   runLabel,
+  runNumbers,
   since,
-} from "./nowText";
-
-/** How often the page asks again while it is in view. */
-const EVERY = 30_000;
+} from "./common";
+import s from "./now.module.css";
+import type {
+  Failed,
+  Held,
+  List,
+  Moving,
+  Now,
+  Overlap,
+  Provider,
+  Queued,
+  SharedWork,
+  WaitingOnYou,
+} from "./now.types";
 
 /** Above this many moving runs, each takes a row instead of a card. */
 const CARDS_UP_TO = 4;
-
-const RISKS = {
-  high: { tone: "bad", label: "High risk" },
-  medium: { tone: "warn", label: "Medium risk" },
-  low: { tone: "neutral", label: "Low risk" },
-  unknown: { tone: "neutral", label: "Risk not known" },
-} as const;
 
 /** The seconds passed since the answer arrived, counted on this device's clock. Stands still unless `running`. */
 function useSecondsSince(arrivedAt: number, running: boolean): number {
@@ -49,29 +55,12 @@ function useSecondsSince(arrivedAt: number, running: boolean): number {
   return running ? Math.max(0, Math.floor((now - arrivedAt) / 1000)) : 0;
 }
 
-function Command({ command, what }: { command: string; what: string }) {
-  return (
-    <div className={s.command}>
-      <code>{command}</code>
-      <CopyIconButton value={command} label={what} size={32} />
-    </div>
-  );
-}
-
-function RunLink({ id, children }: { id: number; children: ReactNode }) {
-  return (
-    <Anchor component={Link} to={"/run" as never} search={{ id } as never} fz="inherit">
-      {children}
-    </Anchor>
-  );
-}
-
 function More({ list }: { list: List<unknown> }) {
   const rest = list.total - list.items.length;
   return rest > 0 ? <p className={s.more}>and {rest} more</p> : null;
 }
 
-/** One of the lower lists in its card, with what it says when it is empty. */
+/** One of the lower lists, with what it says when it is empty. */
 function Section<T>({
   title,
   list,
@@ -84,26 +73,23 @@ function Section<T>({
   children: (item: T) => ReactNode;
 }) {
   return (
-    <Card title={title} aria-label={title}>
+    <section className={s.section} aria-label={title}>
+      <h2 className={s.heading}>{title}</h2>
       {list.total === 0 ? (
-        <EmptyState compact title={empty} py={8} />
+        <p className={s.quiet}>{empty}</p>
       ) : (
         <>
           <ul className={s.list}>{list.items.map(children)}</ul>
           <More list={list} />
         </>
       )}
-    </Card>
+    </section>
   );
 }
 
-/** The title when there is one, linked to the run; the label "billing #212" is always shown. */
+/** Both numbers of the run, linked to its page. */
 function RunName({ run }: { run: { run_id: number; tracker: string; issue: number } }) {
-  return (
-    <RunLink id={run.run_id}>
-      Run {run.run_id} · {runLabel(run)}
-    </RunLink>
-  );
+  return <RunLink id={run.run_id}>{runNumbers(run)}</RunLink>;
 }
 
 function place(run: { project: string | null; workspace: string | null }): string {
@@ -112,19 +98,16 @@ function place(run: { project: string | null; workspace: string | null }): strin
 
 function movingFacts(run: Moving, passed: number) {
   const inStep = run.in_step_seconds === null ? null : run.in_step_seconds + passed;
-  const missing = missingCost(run.cost);
   return {
     step: `${run.stage.sentence} · ${run.step.sentence}`,
     who: `${run.role ?? "Role not known"} · ${run.provider ?? "Provider not known"}`,
-    time: durationText(inStep),
+    time: durationText(inStep, { seconds: true }),
     // The estimate is for the whole run and counts active work only, so it is held against the active work done,
     // never against the time since the run started: a run is not late because it waited.
     estimate: run.estimate
       ? [
-          `Whole run: ${durationText(run.active_seconds)} of active work, estimated ${estimateText(run.estimate.low_seconds, run.estimate.high_seconds)} from ${run.estimate.runs_compared} earlier runs`,
-          run.remaining
-            ? `${estimateText(run.remaining.low_seconds, run.remaining.high_seconds)} of active work left`
-            : null,
+          `Whole run: ${durationText(run.active_seconds)} of active work, estimate ${rangeText(run.estimate)} (${earlierRuns(run.estimate.runs_compared)})`,
+          run.remaining ? `${rangeText(run.remaining)} left` : null,
         ]
           .filter(Boolean)
           .join("; ")
@@ -134,20 +117,29 @@ function movingFacts(run: Moving, passed: number) {
       run.cost_estimate
         ? `expected ${dollars(run.cost_estimate.low_usd)} to ${dollars(run.cost_estimate.high_usd)}`
         : "expected cost not known",
-      missing,
+      costNote(run.cost),
     ]
       .filter(Boolean)
       .join(", "),
   };
 }
 
-function Fact({ label, value, note }: { label: string; value: string; note: string }) {
+function StuckMark({ stuck }: { stuck: Stuck | null }) {
+  if (!stuck) return null;
   return (
-    <div>
-      <dt>{label}</dt>
-      <dd className={s.value}>{value}</dd>
-      <dd className={s.quiet}>{note}</dd>
-    </div>
+    <p className={s.stuck}>
+      <StatusPill status="Stuck" tone="bad" /> {stuck.sentence}
+    </p>
+  );
+}
+
+function Cancel({ run }: { run: Moving }) {
+  return (
+    <FoldedCommand
+      summary="Cancel this run"
+      command={run.command}
+      label={`cancel command for run ${run.run_id}`}
+    />
   );
 }
 
@@ -162,13 +154,24 @@ function MovingCard({ run, passed }: { run: Moving; passed: number }) {
         </>
       }
     >
-      <p className={s.step}>{facts.step}</p>
-      <p className={s.quiet}>{facts.who}</p>
+      <div className={s.inline}>
+        <p className={s.step}>{facts.step}</p>
+        <p className={s.quiet}>{facts.who}</p>
+      </div>
+      <StuckMark stuck={run.stuck} />
       <dl className={s.facts}>
-        <Fact label="Time in this step" value={facts.time} note={facts.estimate} />
-        <Fact label="Cost so far" value={facts.cost} note={facts.costNote} />
+        <div>
+          <dt>Time in this step</dt>
+          <dd className={s.value}>{facts.time}</dd>
+        </div>
+        <div>
+          <dt>Cost so far</dt>
+          <dd className={s.value}>{facts.cost}</dd>
+          <dd className={s.quiet}>{facts.costNote}</dd>
+        </div>
       </dl>
-      <Command command={run.command} what={`cancel command for run ${run.run_id}`} />
+      <p className={s.quiet}>{facts.estimate}</p>
+      <Cancel run={run} />
     </Card>
   );
 }
@@ -186,6 +189,7 @@ function MovingRow({ run, passed }: { run: Moving; passed: number }) {
       <div>
         <p className={s.step}>{facts.step}</p>
         <p className={s.quiet}>{facts.who}</p>
+        <StuckMark stuck={run.stuck} />
       </div>
       <div>
         <p className={s.value}>{facts.time} in step</p>
@@ -196,7 +200,7 @@ function MovingRow({ run, passed }: { run: Moving; passed: number }) {
         <p className={s.quiet}>{facts.costNote}</p>
       </div>
       <div className={s.wide}>
-        <Command command={run.command} what={`cancel command for run ${run.run_id}`} />
+        <Cancel run={run} />
       </div>
     </li>
   );
@@ -237,19 +241,78 @@ function MovingNow({ list, passed }: { list: List<Moving>; passed: number }) {
 }
 
 function waiting(item: WaitingOnYou) {
-  const risk = RISKS[item.risk ?? "unknown"];
   return (
     <li key={item.run_id} className={s.item}>
-      <div className={s.itemHead}>
-        <p className={s.name}>{item.decision.sentence}</p>
-        <StatusPill status={risk.label} tone={risk.tone} />
-      </div>
+      <p className={s.name}>{item.title ?? runLabel(item)}</p>
+      <p className={s.step}>{item.decision.sentence}</p>
       <p className={s.quiet}>
-        <RunName run={item} />
-        {item.title ? ` · ${item.title}` : ""} · Waiting since: {since(item.waiting_since)}
+        <RunName run={item} /> · since {since(item.waiting_since)}
       </p>
-      <Command command={item.command} what={`command for run ${item.run_id}`} />
+      <div className={s.inline}>
+        <Attention risk={item.risk} />
+        <FoldedCommand
+          summary="Read it in a terminal"
+          command={item.command}
+          label={`command for run ${item.run_id}`}
+        />
+      </div>
     </li>
+  );
+}
+
+function failed(item: Failed) {
+  return (
+    <li key={item.run_id} className={s.item}>
+      <p className={s.name}>{item.title ?? runLabel(item)}</p>
+      <p className={s.step}>{item.reason.sentence}</p>
+      <p className={s.quiet}>
+        <RunName run={item} /> · Failed: {since(item.failed_at)}
+      </p>
+      {item.command ? (
+        <FoldedCommand
+          summary="Read it in a terminal"
+          command={item.command}
+          label={`command for run ${item.run_id}`}
+        />
+      ) : null}
+    </li>
+  );
+}
+
+function overlap(item: Overlap) {
+  return (
+    <li key={item.sentence} className={s.item}>
+      <p className={s.step}>{item.sentence}</p>
+      {item.advice ? <p className={s.quiet}>{item.advice}</p> : null}
+      <p className={s.quiet}>
+        {item.run_ids.map((id, index) => (
+          <span key={id}>
+            {index > 0 ? " · " : ""}
+            <RunLink id={id}>run {id}</RunLink>
+          </span>
+        ))}
+      </p>
+    </li>
+  );
+}
+
+function Providers({ providers }: { providers: Provider[] }) {
+  const troubled = providers.filter((provider) => provider.state.code !== "available");
+  return (
+    <Section
+      title="Provider trouble"
+      list={{ items: troubled, total: troubled.length }}
+      empty="No provider trouble recorded"
+    >
+      {(provider) => (
+        <li key={provider.name} className={s.item}>
+          <p className={s.step}>
+            {provider.name}: {provider.state.sentence}
+            {provider.retry_at ? ` Tries again ${formatDateTime(provider.retry_at)}.` : null}
+          </p>
+        </li>
+      )}
+    </Section>
   );
 }
 
@@ -261,7 +324,7 @@ function queued(item: Queued) {
           {item.position ?? NOT_KNOWN}
         </span>
         <div>
-          <p className={s.name}>{item.reason.sentence}</p>
+          <p className={s.step}>{item.reason.sentence}</p>
           <p className={s.quiet}>
             <RunName run={item} />
             {item.title ? ` · ${item.title}` : ""}
@@ -275,12 +338,25 @@ function queued(item: Queued) {
 function held(item: Held) {
   return (
     <li key={item.run_id} className={s.item}>
-      <p className={s.name}>{item.reason.sentence}</p>
+      <p className={s.name}>{item.title ?? runLabel(item)}</p>
+      <p className={s.step}>{item.reason.sentence}</p>
+      {item.reason.binds ? <p className={s.quiet}>{item.reason.binds}</p> : null}
       <p className={s.quiet}>
-        <RunName run={item} />
-        {item.title ? ` · ${item.title}` : ""} · Held since: {since(item.held_since)}
+        <RunName run={item} /> · since {since(item.held_since)}
+        {item.reason.code === "limit" ? (
+          <>
+            {" · "}
+            <Anchor component={Link} to={"/" as never} fz="inherit">
+              Decide it on Needs you
+            </Anchor>
+          </>
+        ) : null}
       </p>
-      <Command command={item.command} what={`resume command for run ${item.run_id}`} />
+      <FoldedCommand
+        summary="Command"
+        command={item.command}
+        label={`command for held run ${item.run_id}`}
+      />
     </li>
   );
 }
@@ -319,14 +395,15 @@ function Totals({ now }: { now: Now }) {
     { label: "Waiting on you", value: count(now.summary.waiting_on_you) },
     { label: "Queued", value: count(now.summary.queued) },
     { label: "Held", value: count(now.summary.held) },
+    { label: "Failed", value: count(now.summary.failed) },
     {
       label: "Spent today",
       value: dollars(now.spend_today.usd),
-      note: missingCost(now.spend_today),
+      note: costNote(now.spend_today),
     },
   ];
   return (
-    <Card aria-label="Totals">
+    <section aria-label="Totals">
       <dl className={s.totals}>
         {figures.map((figure) => (
           <div key={figure.label}>
@@ -336,7 +413,7 @@ function Totals({ now }: { now: Now }) {
           </div>
         ))}
       </dl>
-    </Card>
+    </section>
   );
 }
 
@@ -351,7 +428,7 @@ export function FactoryNow() {
 
   const now = data?.data;
   return (
-    <Page title="Factory now" sub={now?.summary.sentence} width="full">
+    <Page title="Factory now" width="full">
       {error && data ? (
         <Callout tone="warn" title="Could not refresh" role="alert">
           This is what was read {formatDateTime(data.readAt)}.
@@ -363,33 +440,42 @@ export function FactoryNow() {
       {!data && !error ? <CardSkeleton label="Reading what is moving" /> : null}
       {now ? (
         <>
+          <NewWorkNotice newWork={now.new_work} />
           <Totals now={now} />
           <MovingNow list={now.moving} passed={passed} />
-          <Columns
-            asideWidth={440}
-            main={
-              <Section
-                title="Waiting on you"
-                list={now.waiting_on_you}
-                empty="Nothing is waiting for you"
-              >
-                {waiting}
-              </Section>
-            }
-            aside={
-              <>
-                <Section title="Queued" list={now.queued} empty="Nothing is queued">
-                  {queued}
+          <Card aria-label="Lists">
+            <div className={s.lists}>
+              <div>
+                <Section
+                  title="Waiting on you"
+                  list={now.waiting_on_you}
+                  empty="Nothing is waiting on you"
+                >
+                  {waiting}
+                </Section>
+                <Section title="Overlaps" list={now.overlaps} empty="No overlapping files recorded">
+                  {overlap}
+                </Section>
+              </div>
+              <div>
+                <Section title="Failed" list={now.failed} empty="No failed runs recorded">
+                  {failed}
                 </Section>
                 <Section title="Held" list={now.held} empty="Nothing is held">
                   {held}
                 </Section>
+                <Providers providers={now.providers} />
+              </div>
+              <div>
+                <Section title="Queued" list={now.queued} empty="Nothing is queued">
+                  {queued}
+                </Section>
                 <Section title="Shared work" list={now.shared_work} empty="No shared work is held">
                   {shared}
                 </Section>
-              </>
-            }
-          />
+              </div>
+            </div>
+          </Card>
         </>
       ) : null}
       {data ? <p className={s.read}>Read {formatDateTime(data.readAt)}</p> : null}

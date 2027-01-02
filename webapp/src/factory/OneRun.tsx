@@ -3,7 +3,6 @@ import { IconRoute } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { CopyIconButton } from "@/components/form/CopyField";
 import { LoadError } from "@/components/LoadError";
 import { Crumbs } from "@/components/PageHeading";
 import { Callout } from "@/components/page/Callout";
@@ -16,41 +15,36 @@ import { EmptyState, StatusPill } from "@/components/primitives";
 import type { Tone } from "@/components/theme/tone";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { FactoryError, readFactory } from "./api";
+import {
+  Attention,
+  CommandBox,
+  costNote,
+  dollars,
+  durationText,
+  EVERY,
+  earlierRuns,
+  NOT_KNOWN,
+  OptionList,
+  rangeText,
+  runLabel,
+  runNumbers,
+  timeText,
+  whoText,
+  words,
+} from "./common";
 import s from "./oneRun.module.css";
 import type { Evidence, Finding, Message, Run, RunAnswer, Step } from "./oneRun.types";
-import {
-  costEstimateText,
-  costNote,
-  costText,
-  durationText,
-  estimateText,
-  NOT_KNOWN,
-  runLabel,
-  timeText,
-  words,
-} from "./oneRunText";
-
-/** How often the page asks again while it is in view. */
-const EVERY = 30_000;
-
-const RISKS = {
-  high: { tone: "bad", label: "High risk" },
-  medium: { tone: "warn", label: "Medium risk" },
-  low: { tone: "neutral", label: "Low risk" },
-  unknown: { tone: "neutral", label: "Risk not known" },
-} as const;
 
 const SEVERITIES = ["critical", "high", "medium", "low"];
 const SEVERITY_TONES: Record<string, Tone> = { critical: "bad", high: "bad", medium: "warn" };
 
-function CommandBox({ command, label }: { command: string; label: string }) {
-  return (
-    <div className={s.command}>
-      <code>{command}</code>
-      <CopyIconButton value={command} label={label} size={32} />
-    </div>
-  );
-}
+const estimateText = (estimate: Run["estimate"]) =>
+  estimate ? `${rangeText(estimate)}, from ${earlierRuns(estimate.runs_compared)}` : NOT_KNOWN;
+
+const costEstimateText = (estimate: Run["cost_estimate"]) =>
+  estimate
+    ? `${dollars(estimate.low_usd)} to ${dollars(estimate.high_usd)}, from ${earlierRuns(estimate.runs_compared)}`
+    : NOT_KNOWN;
 
 function Fact({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -66,7 +60,7 @@ function Facts({ run }: { run: Run }) {
   return (
     <Card aria-label="About this run">
       <dl className={s.facts}>
-        <Fact name="Run">{runLabel(run)}</Fact>
+        <Fact name="Run">{runNumbers(run)}</Fact>
         <Fact name="Project">{run.project ?? NOT_KNOWN}</Fact>
         <Fact name="Workspace">{run.workspace ?? NOT_KNOWN}</Fact>
         <Fact name="Stage">{run.stage?.sentence ?? NOT_KNOWN}</Fact>
@@ -77,7 +71,7 @@ function Facts({ run }: { run: Run }) {
         <Fact name="Estimated active work">{estimateText(run.estimate)}</Fact>
         <Fact name="Active work left">{estimateText(run.remaining)}</Fact>
         <Fact name="Cost">
-          {costText(run.cost)}
+          {dollars(run.cost.usd)}
           {note ? <span className={s.note}>{note}</span> : null}
         </Fact>
         <Fact name="Cost estimate">{costEstimateText(run.cost_estimate)}</Fact>
@@ -86,20 +80,55 @@ function Facts({ run }: { run: Run }) {
   );
 }
 
-function DecisionBlock({ decision }: { decision: NonNullable<Run["decision"]> }) {
-  const risk = RISKS[decision.risk ?? "unknown"];
-  const since = decision.waiting_since
+function DecisionBlock({ run }: { run: Run & { decision: NonNullable<Run["decision"]> } }) {
+  const { decision } = run;
+  const waited = decision.waiting_since
     ? `Waiting since ${formatDateTime(decision.waiting_since)} (${formatRelative(decision.waiting_since)})`
     : `Waiting since: ${NOT_KNOWN}`;
+  const who = whoText(decision.who);
   return (
-    <Callout tone="warn" title="Needs your decision" role="region" aria-label="Needs your decision">
+    <Card
+      title="Waiting on you"
+      aria-label="Waiting on you"
+      actions={<Attention risk={decision.risk} />}
+    >
+      <p className={s.question}>{decision.question}</p>
+      <p className={s.text}>{decision.sentence}</p>
+      {decision.blocks ? <p className={s.text}>Blocks: {decision.blocks}</p> : null}
+      <p className={s.quiet}>
+        {waited}
+        {who ? ` · ${who}` : ""}
+      </p>
+      <OptionList
+        options={decision.options}
+        note={decision.options_note}
+        about={`run ${run.run_id}`}
+      />
+    </Card>
+  );
+}
+
+/** The step that keeps failing, and the ways out of it. */
+function StuckStep({ step }: { step: Step }) {
+  const { stuck } = step;
+  if (!stuck) return null;
+  const facts = [
+    stuck.since ? `First failure ${formatDateTime(stuck.since)}` : null,
+    stuck.tries === null ? null : `${stuck.tries} failures`,
+    stuck.cost ? `Cost ${dollars(stuck.cost.usd)}` : null,
+    stuck.cost ? costNote(stuck.cost) : null,
+  ].filter(Boolean);
+  return (
+    <section className={s.stuck} aria-label={`Stuck: ${step.sentence}`}>
       <div className={s.head}>
-        <span>{decision.sentence}</span>
-        <StatusPill status={risk.label} tone={risk.tone} />
+        <span>
+          {step.sentence}: {stuck.sentence}
+        </span>
+        <StatusPill status="Stuck" tone="bad" />
       </div>
-      <p className={s.text}>{since}</p>
-      <CommandBox command={decision.command} label="decision command" />
-    </Callout>
+      {facts.length ? <p className={s.quiet}>{facts.join(" · ")}</p> : null}
+      <OptionList options={stuck.options} about={`the stuck step ${step.code}`} />
+    </section>
   );
 }
 
@@ -161,11 +190,13 @@ const severityRank = (finding: Finding) => {
 const byNeed = (a: Finding, b: Finding) =>
   Number(a.state !== "open") - Number(b.state !== "open") || severityRank(a) - severityRank(b);
 
-function FindingRow({ finding }: { finding: Finding }) {
+function FindingRow({ finding, replies }: { finding: Finding; replies: Message[] }) {
   return (
     <li>
       <div className={s.head}>
-        <span>{finding.title}</span>
+        <span>
+          {finding.id}. {finding.title}
+        </span>
         <span className={s.links}>
           <StatusPill
             status={`${words(finding.severity)} severity`}
@@ -178,6 +209,15 @@ function FindingRow({ finding }: { finding: Finding }) {
         </span>
       </div>
       <p className={s.text}>{finding.sentence ?? "no description"}</p>
+      {replies.map((reply) => (
+        <p key={reply.id} className={s.reply}>
+          {words(reply.sender)}: {reply.reason ?? "no reason recorded"}
+        </p>
+      ))}
+      {finding.decider ? <p className={s.decider}>{finding.decider}</p> : null}
+      {finding.options ? (
+        <OptionList options={finding.options} about={`finding ${finding.id}`} />
+      ) : null}
     </li>
   );
 }
@@ -207,6 +247,7 @@ function MessageRow({ message }: { message: Message }) {
       <div className={s.head}>
         <span>
           {words(message.kind)}: {message.sender} to {message.receiver}
+          {message.topic ? ` · ${message.topic.replace(":", " ")}` : ""}
         </span>
         <StatusPill
           status={message.settled ? "Settled" : "Open"}
@@ -225,10 +266,11 @@ function Details({ answer }: { answer: RunAnswer }) {
   return (
     <>
       <Facts run={run} />
-      {run.decision ? <DecisionBlock decision={run.decision} /> : null}
+      {run.decision ? <DecisionBlock run={{ ...run, decision: run.decision }} /> : null}
       {run.held ? (
         <Callout tone="warn" title="Held">
           {run.held.sentence}
+          {run.held.binds ? ` ${run.held.binds}` : null}
         </Callout>
       ) : null}
       <Columns
@@ -242,6 +284,9 @@ function Details({ answer }: { answer: RunAnswer }) {
               empty="No steps recorded."
             >
               <Timeline label="Steps" entries={steps.items.map(stepEntry)} />
+              {steps.items.map((step) => (
+                <StuckStep key={step.code} step={step} />
+              ))}
             </Section>
             <Section
               title="Findings"
@@ -250,9 +295,12 @@ function Details({ answer }: { answer: RunAnswer }) {
               empty="Checked: there are no findings."
             >
               <ul className={s.rows}>
-                {[...findings.items].sort(byNeed).map((finding, index) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: findings carry no id
-                  <FindingRow key={index} finding={finding} />
+                {[...findings.items].sort(byNeed).map((finding) => (
+                  <FindingRow
+                    key={finding.id}
+                    finding={finding}
+                    replies={messages.items.filter((m) => m.topic === `finding:${finding.id}`)}
+                  />
                 ))}
               </ul>
             </Section>
@@ -296,7 +344,7 @@ function Details({ answer }: { answer: RunAnswer }) {
             </Section>
             <Section
               title="What you can do"
-              description="Copy a command and run it in a terminal."
+              description="Only what the program accepts now. Copy a command and run it in a terminal."
               total={commands.length}
               shown={commands.length}
               empty="There is nothing to do for this run."
@@ -305,6 +353,7 @@ function Details({ answer }: { answer: RunAnswer }) {
                 {commands.map((entry) => (
                   <li key={entry.label}>
                     <div className={s.head}>{entry.label}</div>
+                    <p className={s.text}>{entry.sentence}</p>
                     <CommandBox command={entry.command} label={`command: ${entry.label}`} />
                   </li>
                 ))}
@@ -356,7 +405,7 @@ function Found({ id }: { id: string }) {
           <Crumbs
             items={[
               { label: "Work", onClick: () => void navigate({ to: "/work" as never }) },
-              { label: runLabel(run) },
+              { label: runNumbers(run) },
             ]}
           />
         ) : undefined

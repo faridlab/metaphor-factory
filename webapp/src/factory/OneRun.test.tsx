@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
 import fixture from "./fixtures/run.json";
-import { durationText } from "./oneRunText";
 import { buildRouter } from "./router";
 import { setUpShell } from "./shell";
 
@@ -30,7 +29,11 @@ function open(body: unknown, address = "/app/run?id=41") {
 
 const region = (name: string) => within(screen.getByRole("region", { name }));
 
-const loaded = () => screen.findByText("Waits for your decision.");
+/** What was asked for the run itself; the menu reads the decisions for its count on every page. */
+const runAsks = (fetched: { mock: { calls: string[][] } }) =>
+  fetched.mock.calls.map(([address]) => String(address)).filter((a) => a.includes("/runs/"));
+
+const loaded = () => screen.findByText(fixture.data.run.state.sentence);
 
 afterEach(() => {
   cleanup();
@@ -41,28 +44,61 @@ describe("One run", () => {
   it("asks for the run in the address and shows its head and what is to decide", async () => {
     const { fetched } = open(fixture);
     await loaded();
-    expect(String(fetched.mock.calls[0][0])).toMatch(/\/api\/v1\/runs\/41$/);
+    expect(runAsks(fetched)[0]).toMatch(/\/api\/v1\/runs\/41$/);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
       "Refund a partly paid invoice",
     );
     const about = region("About this run");
-    expect(about.getByText("billing #212")).toBeTruthy();
+    expect(about.getByText("Run 41 · billing #212")).toBeTruthy();
     expect(about.getByText("harbour")).toBeTruthy();
     expect(about.getByText("1 h 40 min")).toBeTruthy();
     expect(about.getByText("1 h 30 min to 2 h 30 min, from 8 earlier runs")).toBeTruthy();
     expect(about.getByText("$3.71")).toBeTruthy();
-    expect(about.getByText("2 of 21 calls have no cost")).toBeTruthy();
-    const decision = region("Needs your decision");
-    expect(decision.getByText("Something unusual needs your decision")).toBeTruthy();
-    expect(decision.getByText("High risk")).toBeTruthy();
-    expect(decision.getByText(/console show 41 --findings/)).toBeTruthy();
+    expect(about.getByText("known part: 2 of 21 calls have no cost")).toBeTruthy();
+    const decision = region("Waiting on you");
+    expect(decision.getByText(fixture.data.run.decision.question)).toBeTruthy();
+    expect(decision.getByText("Needs attention: high")).toBeTruthy();
+    expect(decision.getByText(/Who can decide: Owner/)).toBeTruthy();
+    expect(decision.getByText("Recommended")).toBeTruthy();
+    for (const option of fixture.data.run.decision.options) {
+      expect(decision.getByText(option.label)).toBeTruthy();
+      if (option.command) expect(decision.getByText(option.command)).toBeTruthy();
+    }
+  });
+
+  it("does not offer an approval that would be refused, and says why", async () => {
+    open(fixture);
+    await loaded();
+    const decision = region("Waiting on you");
+    const approve = decision.getByText("Approve").closest("li");
+    expect(approve?.textContent).toContain("Not possible yet");
+    expect(approve?.querySelector("code")).toBeNull();
+    expect(screen.queryByText(/run approve/)).toBeNull();
+    const can = region("What you can do");
+    expect(can.getAllByRole("listitem")).toHaveLength(2);
+    expect(can.getByText(/cannot be undone/)).toBeTruthy();
+  });
+
+  it("shows the stuck step with its ways out, and a finding with its reply and who decides", async () => {
+    open(fixture);
+    await loaded();
+    const stuck = region("Stuck: Reviewing the change");
+    expect(stuck.getByText(/The review did not pass 2 times in this run\./)).toBeTruthy();
+    expect(stuck.getByText(/2 failures · Cost \$1\.02/)).toBeTruthy();
+    expect(stuck.getByText("Leave it")).toBeTruthy();
+    const findings = region("Findings");
+    expect(
+      findings.getByText("Implementer: The limit is checked by the payment service."),
+    ).toBeTruthy();
+    expect(findings.getByText("You decide: the reviewer and the builder disagree.")).toBeTruthy();
+    expect(findings.getByText("Reject finding 1 as wrong")).toBeTruthy();
   });
 
   it("shows the steps, findings, evidence, messages and commands", async () => {
     open(fixture);
     await loaded();
-    const steps = region("Steps");
-    expect(steps.getByText("2 tries")).toBeTruthy();
+    const steps = within(screen.getByRole("list", { name: "Steps" }));
+    expect(steps.getAllByText("2 tries")).toHaveLength(2);
     expect(steps.getByText("Publishing the result")).toBeTruthy();
     expect(region("Findings").getByText("no description")).toBeTruthy();
     const evidence = region("Evidence")
@@ -76,9 +112,6 @@ describe("One run", () => {
     expect(messages.getByText("1 open disagreement")).toBeTruthy();
     expect(messages.getByText("no reason recorded")).toBeTruthy();
     expect(messages.getAllByRole("listitem")[0].textContent).toContain("reviewer to implementer");
-    expect(
-      region("What you can do").getByRole("button", { name: "Copy command: Approve" }),
-    ).toBeTruthy();
   });
 
   it("says what is not known, what is empty and how many more there are", async () => {
@@ -97,7 +130,10 @@ describe("One run", () => {
           decision: null,
           held: { code: "limit", sentence: "The daily spending limit stopped the work." },
         },
-        steps: { ...fixture.data.steps, total: 9 },
+        steps: {
+          items: fixture.data.steps.items.map((step) => ({ ...step, stuck: null })),
+          total: 9,
+        },
         findings: empty,
         evidence: empty,
         messages: { ...empty, open_disagreements: 0 },
@@ -107,7 +143,8 @@ describe("One run", () => {
     await loaded();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("billing #212");
     expect(region("About this run").getAllByText("not known")).toHaveLength(4);
-    expect(screen.queryByRole("region", { name: "Needs your decision" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Waiting on you" })).toBeNull();
+    expect(screen.queryByText(/stuck/i)).toBeNull();
     expect(screen.getByText("The daily spending limit stopped the work.")).toBeTruthy();
     expect(region("Steps").getByText("and 4 more")).toBeTruthy();
     expect(screen.getByText("Checked: there are no findings.")).toBeTruthy();
@@ -127,7 +164,7 @@ describe("One run", () => {
     );
     await client.refetchQueries();
     expect(await screen.findByText("Could not refresh")).toBeTruthy();
-    expect(screen.getByText("Waits for your decision.")).toBeTruthy();
+    expect(screen.getByText(fixture.data.run.state.sentence)).toBeTruthy();
   });
 
   it("offers to try again when nothing could be read", async () => {
@@ -147,7 +184,7 @@ describe("One run", () => {
   it.each(["abc", "1.5", "-2", ""])("does not ask for the run number %j", async (id) => {
     const { fetched } = open(fixture, `/app/run?id=${id}`);
     expect(await screen.findByText("This is not a run number")).toBeTruthy();
-    expect(fetched).not.toHaveBeenCalled();
+    expect(runAsks(fetched)).toEqual([]);
   });
 
   it("without a run, says where one is opened from and asks for nothing", async () => {
@@ -156,16 +193,6 @@ describe("One run", () => {
     const main = within(screen.getByRole("main"));
     expect(main.getByRole("link", { name: "Work" }).getAttribute("href")).toBe("/app/work");
     expect(main.getByRole("link", { name: "Factory now" }).getAttribute("href")).toBe("/app/now");
-    expect(fetched).not.toHaveBeenCalled();
-  });
-
-  it("writes durations", () => {
-    expect([null, 45, 420, 3600, 6000].map(durationText)).toEqual([
-      "not known",
-      "45 s",
-      "7 min",
-      "1 h",
-      "1 h 40 min",
-    ]);
+    expect(runAsks(fetched)).toEqual([]);
   });
 });

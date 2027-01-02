@@ -1,20 +1,42 @@
-.command {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 4px 4px 4px 12px;
-  border-radius: 10px;
-  background: var(--bb-surface-sunken);
+.heading {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--bb-ink);
 }
 
-.command code {
-  font-family: var(--bb-mono);
-  overflow-wrap: anywhere;
+.question {
+  margin: 0;
+  font-weight: 600;
+  color: var(--bb-ink);
+}
+
+.text,
+.deadline {
+  margin: 2px 0 0;
+  color: var(--bb-text);
+}
+
+.deadline {
+  color: var(--bb-warn);
 }
 
 .quiet {
   margin: 0;
   color: var(--bb-muted);
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rows > li {
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.rows > li + li {
+  border-top: 1px solid var(--bb-rule);
 }

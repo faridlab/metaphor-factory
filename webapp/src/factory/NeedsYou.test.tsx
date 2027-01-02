@@ -33,39 +33,120 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const region = (name: string) => within(screen.getByRole("region", { name }));
+const { blocking: listed } = fixture.data.groups;
+const blocking = listed.items;
+const none = { items: [], total: 0 };
+const changed = (data: object) => ({ ...fixture, data: { ...fixture.data, ...data } });
+
 describe("Needs you", () => {
-  it("lists what waits, in plain words, with the command to copy and unknown values said", async () => {
+  it("shows both groups with their counts, the work first and then the question", async () => {
     open(fixture);
-    expect(await screen.findByText("3 decisions are waiting.")).toBeTruthy();
-    const main = within(screen.getByRole("main"));
-    expect(main.getByText("Something unusual needs your decision")).toBeTruthy();
-    expect(main.getByText("Decide the technical plan")).toBeTruthy();
-    expect(main.getByText("High risk")).toBeTruthy();
-    expect(main.getByText("metaphor-factory console show 41 --findings")).toBeTruthy();
-    expect(main.getByText("Project not known · Waiting since: not known")).toBeTruthy();
-    const run = main.getByRole("link", { name: "Run 41 · billing #212" });
+    expect(
+      await screen.findByText("6 things block work or have a deadline; 2 suggestions."),
+    ).toBeTruthy();
+    expect(screen.getByText("Blocks work or has a deadline (6)")).toBeTruthy();
+    expect(screen.getByText("Suggestions (2)")).toBeTruthy();
+    const card = region("Refund a partly paid invoice");
+    expect(card.getByText(blocking[0].question)).toBeTruthy();
+    expect(card.getByText("Needs attention: high")).toBeTruthy();
+    expect(
+      card.getByText("Blocks: The refund change cannot be approved or published."),
+    ).toBeTruthy();
+    expect(card.getByText(/Who can decide: Owner/)).toBeTruthy();
+    const run = card.getByRole("link", { name: "Run 41 · billing #212" });
     expect(run.getAttribute("href")).toBe("/app/run?id=41");
+    // A run without a title is named by its tracker and issue.
+    expect(region("shipping #9").getByText("Is the reviewed change approved?")).toBeTruthy();
   });
 
-  it("says when nothing waits", async () => {
-    open({ ...fixture, data: { decisions: [] } });
-    expect(await screen.findByText("No decisions waiting")).toBeTruthy();
+  it("gives each option its sentence and command, and marks the recommended one with why", async () => {
+    open(fixture);
+    await screen.findByText(/^New work is paused/);
+    const limit = region("Export invoices as a file");
+    for (const option of blocking[3].options) {
+      expect(limit.getByText(option.label)).toBeTruthy();
+      expect(limit.getByText(option.sentence)).toBeTruthy();
+      if (option.command) expect(limit.getByText(option.command)).toBeTruthy();
+    }
+    expect(limit.getByText("Recommended")).toBeTruthy();
+    expect(limit.getByText(`Why: ${blocking[3].options[0].reason}`)).toBeTruthy();
+    expect(limit.getByText("Held")).toBeTruthy();
+    expect(limit.getByText("Set OPERATOR and REASON in your shell before you paste.")).toBeTruthy();
+    const approve = region("Refund a partly paid invoice").getByText("Approve").closest("li");
+    expect(approve?.textContent).toContain("Not possible yet");
+    expect(approve?.querySelector("code")).toBeNull();
+    const release = region("Release 2.4 of invoices");
+    expect(release.queryByText("Recommended")).toBeNull();
+    expect(release.getByText(/Deadline /)).toBeTruthy();
+    expect(screen.queryByText(/<[a-z ]+>/)).toBeNull();
+  });
+
+  it("marks nothing when no option is recommended, and says why there are no options", async () => {
+    const [first] = blocking;
+    const items = [
+      {
+        ...first,
+        options: first.options.map(({ recommended: _, ...option }) => option),
+      },
+      { ...blocking[1], options: [], options_note: "This run cannot be decided from here yet." },
+    ];
+    open(changed({ groups: { blocking: { items, total: 5 }, suggestions: none } }));
+    await screen.findByText("This run cannot be decided from here yet.");
+    expect(screen.queryByText(/recommended/i)).toBeNull();
+    expect(screen.queryByText(/^Why:/)).toBeNull();
+    expect(screen.getByText("and 3 more")).toBeTruthy();
+    expect(screen.getByText("No suggestions listed.")).toBeTruthy();
+  });
+
+  it("leaves out a missing deadline, block, decider and workspace", async () => {
+    const { workspace: _, ...first } = blocking[0];
+    const items = [{ ...first, deadline: null, blocks: null, who: null }];
+    open(
+      changed({
+        new_work: null,
+        other_work: null,
+        groups: { blocking: { items, total: 1 }, suggestions: none },
+      }),
+    );
+    await screen.findByText("1 thing blocks work or has a deadline; 0 suggestions.");
+    const main = screen.getByRole("main").textContent;
+    for (const words of [/Deadline /, /Blocks:/, /Who can decide/, /paused/, /moving/]) {
+      expect(main).not.toMatch(words);
+    }
+  });
+
+  it("repeats the program's line about the other work and the paused notice", async () => {
+    open(fixture);
+    expect(await screen.findByText(fixture.data.other_work.sentence)).toBeTruthy();
+    expect(screen.getByText(`New work is paused: ${fixture.data.new_work.sentence}`)).toBeTruthy();
+  });
+
+  it("claims nothing more when the list is empty", async () => {
+    open(
+      changed({ new_work: null, other_work: null, groups: { blocking: none, suggestions: none } }),
+    );
+    expect(await screen.findByText("Nothing is listed as blocking work or due")).toBeTruthy();
+    expect(screen.getByRole("main").textContent).not.toMatch(/everything|moving|stuck/i);
   });
 
   it("offers no sign-out and no inbox, and does not make up who is looking", async () => {
     open(fixture);
-    await screen.findByText("3 decisions are waiting.");
+    await screen.findByText(/^New work is paused/);
     expect(screen.queryByRole("button", { name: /inbox/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Account" }));
     expect(await screen.findByText("Appearance")).toBeTruthy();
     expect(screen.queryByText("Log out")).toBeNull();
   });
 
-  it("lists the four pages in the menu", async () => {
+  it("lists three pages in the menu, with the count of what blocks on Needs you", async () => {
     open(fixture);
-    expect(await screen.findByText("3 decisions are waiting.")).toBeTruthy();
-    for (const name of ["Needs you", "Factory now", "Work", "One run"]) {
+    await screen.findByText(/^New work is paused/);
+    const [inbox] = screen.getAllByRole("link", { name: /^Needs you/ });
+    expect(inbox.textContent).toBe("Needs you6");
+    for (const name of ["Factory now", "Work"]) {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
     }
+    expect(screen.queryByRole("link", { name: "One run" })).toBeNull();
   });
 });

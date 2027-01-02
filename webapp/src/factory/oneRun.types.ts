@@ -1,19 +1,9 @@
 /** The answer of `runs/<id>`. Unknown values are null; a list says its total beside the items it carries. */
-
-export interface Said {
-  code: string;
-  sentence: string;
-}
+import type { Money, Option, Said, Stuck, Who } from "./api";
 
 export interface Listed<T> {
   items: T[];
   total: number;
-}
-
-export interface Money {
-  usd: number | null;
-  calls_with_cost: number;
-  calls_without_cost: number;
 }
 
 export interface Run {
@@ -38,9 +28,13 @@ export interface Run {
   held: Said | null;
   decision:
     | (Said & {
+        question: string;
         risk: "high" | "medium" | "low" | null;
         waiting_since: string | null;
-        command: string;
+        who: Who | null;
+        blocks: string | null;
+        options: Option[];
+        options_note?: string | null;
       })
     | null;
 }
@@ -54,13 +48,20 @@ export interface Step {
   started_at: string | null;
   duration_seconds: number | null;
   attempts: number;
+  /** Set on the step that keeps failing, with the ways out. */
+  stuck: (Stuck & { options: Option[] }) | null;
 }
 
 export interface Finding {
+  id: string;
   title: string;
   severity: string;
   state: string;
   sentence: string | null;
+  /** Who decides, on a finding the reviewers disagree on. */
+  decider: string | null;
+  /** The ways to decide it, when the owner is the one. */
+  options: Option[] | null;
 }
 
 export interface Evidence {
@@ -78,6 +79,9 @@ export interface Message {
   reason: string | null;
   settled: boolean;
   created_at: string | null;
+  /** What the message is about, such as `finding:3`. */
+  topic: string | null;
+  reply_to: number | null;
 }
 
 export interface RunAnswer {
@@ -86,5 +90,5 @@ export interface RunAnswer {
   findings: Listed<Finding>;
   evidence: Listed<Evidence>;
   messages: Listed<Message> & { open_disagreements: number };
-  commands: { label: string; command: string }[];
+  commands: { label: string; sentence: string; command: string }[];
 }
