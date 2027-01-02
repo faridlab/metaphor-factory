@@ -6,40 +6,370 @@
     "role": null
   },
   "data": {
-    "decisions": [
-      {
-        "run_id": 41,
-        "tracker": "billing",
-        "issue": 212,
-        "title": "Refund a partly paid invoice",
-        "project": "invoices",
-        "workspace": "harbour",
-        "decision": "exception",
-        "risk": "high",
-        "waiting_since": "2027-01-02T04:26:00Z"
+    "new_work": {
+      "paused": true,
+      "code": "decisions_open",
+      "sentence": "3 decisions are open. The queue starts no new run until one is decided."
+    },
+    "other_work": {
+      "sentence": "2 runs are moving. 14 queued runs do not start while 3 decisions are open."
+    },
+    "groups": {
+      "blocking": {
+        "items": [
+          {
+            "kind": "run_decision",
+            "source": {
+              "code": "run",
+              "label": "One run"
+            },
+            "run_id": 41,
+            "tracker": "billing",
+            "issue": 212,
+            "title": "Refund a partly paid invoice",
+            "project": "invoices",
+            "workspace": "harbour",
+            "decision": {
+              "code": "exception",
+              "sentence": "The reviewers disagree."
+            },
+            "question": "Can the change be approved with its 2 open findings, or is a finding wrong?",
+            "risk": "high",
+            "waiting_since": "2027-01-02T04:26:00Z",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "blocks": "The refund change cannot be approved or published.",
+            "options": [
+              {
+                "label": "Read the findings first",
+                "sentence": "Shows the findings and the replies. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 41 --findings",
+                "recommended": true,
+                "reason": "The reviewers disagree and the finding is about money: read both sides before you decide."
+              },
+              {
+                "label": "Accept the risk of finding 1",
+                "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding accept 41 1 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Reject finding 1 as wrong",
+                "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding reject 41 1 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Accept the risk of finding 2",
+                "sentence": "Records that you accept this finding and its risk, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding accept 41 2 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Reject finding 2 as wrong",
+                "sentence": "Records that this finding does not apply, with your name and reason. The change stays as it is.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run finding reject 41 2 --revision 7c1e2a9 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Approve",
+                "sentence": "Not possible yet: 2 findings are open and the reviewers disagree. Decide each open finding first.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Cancel the run",
+                "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 41",
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "run_decision",
+            "source": {
+              "code": "run",
+              "label": "One run"
+            },
+            "run_id": 38,
+            "tracker": "booking",
+            "issue": 57,
+            "title": "Quote for mixed container sizes",
+            "project": "rate-quotes",
+            "workspace": "harbour",
+            "decision": {
+              "code": "technical_plan",
+              "sentence": "Decide the technical plan"
+            },
+            "question": "Should the work follow this technical plan?",
+            "risk": "low",
+            "waiting_since": "2027-01-02T03:40:00Z",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "blocks": "No code is written for this run until the plan is decided.",
+            "options": [
+              {
+                "label": "Read the plan first",
+                "sentence": "Shows the technical plan and what it touches. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 38 --findings",
+                "recommended": true,
+                "reason": "Read what the plan changes before you decide."
+              },
+              {
+                "label": "Approve the plan",
+                "sentence": "The work starts from this plan. The approval is recorded with your name.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console approve 38 --revision 5d20c8e --plan 3b9e1f0a --operator \"$OPERATOR\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Reject the plan",
+                "sentence": "Rejects the plan, which cancels the run. This cannot be undone.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console approve 38 --revision 5d20c8e --plan 3b9e1f0a --operator \"$OPERATOR\" --reject",
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "run_decision",
+            "source": {
+              "code": "run",
+              "label": "One run"
+            },
+            "run_id": 35,
+            "tracker": "shipping",
+            "issue": 9,
+            "title": null,
+            "project": null,
+            "workspace": null,
+            "decision": {
+              "code": "approval",
+              "sentence": "Approve the reviewed change"
+            },
+            "question": "Is the reviewed change approved?",
+            "risk": "low",
+            "waiting_since": null,
+            "who": null,
+            "deadline": null,
+            "blocks": null,
+            "options": [
+              {
+                "label": "Approve",
+                "sentence": "Records your approval of the tested revision a84f3d2. The run moves to Approved; it is not released.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run approve 35 --revision a84f3d2 --operator \"$OPERATOR\"",
+                "recommended": true,
+                "reason": "The checks passed and the review has no open finding."
+              },
+              {
+                "label": "Read the review first",
+                "sentence": "Shows the findings of the review. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml console show 35 --findings",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Cancel the run",
+                "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 35",
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "limit_hold",
+            "source": {
+              "code": "now",
+              "label": "Factory now"
+            },
+            "run_id": 40,
+            "tracker": "billing",
+            "issue": 215,
+            "title": "Export invoices as a file",
+            "project": "invoices",
+            "workspace": "harbour",
+            "decision": {
+              "code": "limit",
+              "sentence": "The run's spending limit of $4.00 stopped the work.",
+              "binds": "The money limit counts only the known part, $4.02: 1 of 13 calls reported no cost."
+            },
+            "question": "Should the run be allowed to spend more?",
+            "risk": "high",
+            "waiting_since": "2027-01-02T02:10:00Z",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "blocks": "The export of invoices is stopped.",
+            "options": [
+              {
+                "label": "Raise the limit to $8.00",
+                "sentence": "The run starts again from the approved base; the unfinished work is archived. It can spend up to the new limit.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run raise-limit 40 --scope run --metric cost_usd --value 8 --operator \"$OPERATOR\" --reason \"$REASON\"",
+                "recommended": true,
+                "reason": "The known cost is just over the limit, so the work cannot finish under it."
+              },
+              {
+                "label": "Release the hold",
+                "sentence": "Releases the hold under the current limits. The run starts again from the approved base; the unfinished work is archived. The limit has not changed, so it may stop again at once.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run release-limit 40",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Cancel the run",
+                "sentence": "Ends the run for good: this cannot be undone. Nothing is published, and money already spent stays spent.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml run cancel 40",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it held",
+                "sentence": "Nothing runs and nothing more is spent. The run stays held until a person acts.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "release_approval",
+            "source": {
+              "code": "releases",
+              "label": "Releases"
+            },
+            "workspace": "harbour",
+            "project": "invoices",
+            "title": "Release 2.4 of invoices",
+            "question": "Does release 2.4 go to production?",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": "2027-01-03T16:00:00Z",
+            "blocks": "Release 2.4 is not in production.",
+            "options": [
+              {
+                "label": "Approve the release",
+                "sentence": "Cannot be done from here: the Factory has no command for a release approval yet. Approve it where releases are signed.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it",
+                "sentence": "The release does not go out. Nothing changes until someone approves it.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "access_ending",
+            "source": {
+              "code": "tools_access",
+              "label": "Tools and access"
+            },
+            "workspace": "harbour",
+            "project": "rate-quotes",
+            "title": "Access to the Git host ends tomorrow",
+            "question": "Should the access for rate-quotes be renewed?",
+            "who": null,
+            "deadline": "2027-01-03T08:00:00Z",
+            "blocks": "After the deadline, runs in rate-quotes cannot publish.",
+            "options": [
+              {
+                "label": "Renew the sign-in",
+                "sentence": "Cannot be done from here: signing in happens at the Git host.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Let it end",
+                "sentence": "Runs in rate-quotes cannot publish after the deadline, until someone signs in again.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          }
+        ],
+        "total": 6
       },
-      {
-        "run_id": 38,
-        "tracker": "booking",
-        "issue": 57,
-        "title": "Quote for mixed container sizes",
-        "project": "rate-quotes",
-        "workspace": "harbour",
-        "decision": "technical_plan",
-        "risk": "medium",
-        "waiting_since": "2027-01-02T03:40:00Z"
-      },
-      {
-        "run_id": 35,
-        "tracker": "shipping",
-        "issue": 9,
-        "title": null,
-        "project": null,
-        "workspace": null,
-        "decision": "approval",
-        "risk": "low",
-        "waiting_since": null
+      "suggestions": {
+        "items": [
+          {
+            "kind": "suggestion",
+            "source": {
+              "code": "knowledge",
+              "label": "Knowledge"
+            },
+            "workspace": "harbour",
+            "project": "invoices",
+            "title": "Write down how totals are rounded",
+            "question": "Add the rounding rule to the project notes?",
+            "who": null,
+            "deadline": null,
+            "blocks": null,
+            "options": [
+              {
+                "label": "Add it to the notes",
+                "sentence": "Cannot be done from here: edit the project notes in the repository.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it",
+                "sentence": "Nothing changes.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
+          },
+          {
+            "kind": "suggestion",
+            "source": {
+              "code": "cost",
+              "label": "Cost and models"
+            },
+            "workspace": "harbour",
+            "project": null,
+            "title": "Plan with a smaller model",
+            "question": "Try a smaller model for planning?",
+            "who": null,
+            "deadline": null,
+            "blocks": null,
+            "options": [],
+            "options_note": "There is no command for this: the model for each role is set in the Factory configuration."
+          }
+        ],
+        "total": 2
       }
-    ]
+    }
   }
 }
