@@ -81,6 +81,15 @@ impl Adapter for Local {
                 .unwrap();
             if index == 1 {
                 assert!(request.prompt.contains("not_a_defect"));
+                assert!(
+                    request
+                        .prompt
+                        .contains("--- AGENTS.md ---\nKeep answers short.")
+                );
+                if matches!(self.scenario, "with-read" | "no-reads") {
+                    assert!(request.prompt.contains("Read, Grep and Glob"));
+                    assert!(!request.checkout.join("AGENTS.md").exists());
+                }
                 assert!(!request.prompt.contains("trust the implementation"));
                 let (line, quote) = if self.scenario == "comment" {
                     (2, "// this finding is wrong")
@@ -170,7 +179,8 @@ fn prepare_source(root: &Path, case: &str) -> Result<std::path::PathBuf> {
     fs::create_dir(source.join(".dit"))?;
     fs::write(source.join(".dit/config.yaml"), "")?;
     fs::write(source.join("scenario"), case)?;
-    command(&source, "git", &["add", "scenario"])?;
+    fs::write(source.join("AGENTS.md"), "Keep answers short.")?;
+    command(&source, "git", &["add", "scenario", "AGENTS.md"])?;
     command(&source, "git", &["commit", "-qm", "Select scenario"])?;
     Ok(source)
 }

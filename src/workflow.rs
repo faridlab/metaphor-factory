@@ -2986,7 +2986,7 @@ impl Round<'_> {
         let (mut ready, more) = self.complete_review(
             reviewer,
             &plan,
-            &review.snapshot,
+            (&review, offset),
             (checks, factory_count, outcomes),
             reports,
             reading.as_ref(),

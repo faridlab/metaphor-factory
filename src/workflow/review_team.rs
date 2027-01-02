@@ -184,12 +184,7 @@ impl Round<'_> {
             // Validate every claim against this pass before merging evidence.
             self.history
                 .observe(&report, &mut BTreeSet::new(), |_| true)?;
-            let context_files = if team.copy.is_some() {
-                &opened
-            } else {
-                &snapshot.instructions
-            };
-            self.pass_evidence(team.plan, &attempt, &report, context_files, part)?;
+            self.pass_evidence(team.plan, &attempt, &report, snapshot, &opened, part)?;
             team.discussion.observe(
                 name,
                 attempt.id,

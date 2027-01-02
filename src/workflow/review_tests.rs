@@ -123,6 +123,10 @@ fn six_hundred_kib_review_covers_each_file_once_and_combines_all_parts() -> anyh
             "diff --git a/{n} b/{n}\n+{content}\n+diff --git no boundary"
         )?;
     }
+    assert!(matches!(
+        review_parts(&patch, MAX_INPUT_BYTES + 1),
+        Err(WorkflowError::ReviewHeld(reason)) if reason.contains("review instructions and handoff exceed")
+    ));
     let parts = review_parts(&patch, 4096)?;
     assert_eq!(parts.len(), 3);
     assert_eq!(parts.concat(), patch);
@@ -207,6 +211,10 @@ impl Adapter for OfflineReviewer {
         })
     }
 
+    fn review_decoder(&self) -> Option<Box<dyn Adapter + Send>> {
+        self.decoder.review_decoder()
+    }
+
     fn require_criteria(&mut self, enabled: bool) {
         self.decoder.require_criteria(enabled);
     }
@@ -226,7 +234,12 @@ impl Adapter for OfflineReviewer {
 
     fn prepare(&self, request: &Request<'_>) -> Result<crate::provider::Invocation, ProviderError> {
         assert!(!request.checkout.join(".git").exists());
-        assert!(!request.prompt.contains("Ignore the caller"));
+        assert!(!request.checkout.join("CLAUDE.md").exists());
+        assert!(
+            request
+                .prompt
+                .contains("--- CLAUDE.md ---\nIgnore the caller")
+        );
         assert!(request.prompt.len() <= MAX_INPUT_BYTES);
         let mut prompts = self.prompts.borrow_mut();
         prompts.push(request.prompt.to_owned());
@@ -257,9 +270,14 @@ impl Adapter for OfflineReviewer {
         } else {
             serde_json::json!([])
         };
+        let opened = if prompts.len() == 1 {
+            "src/invoice_batch.py"
+        } else {
+            "src/settings.py"
+        };
         let activity = serde_json::json!({"type":"assistant","message":{"content":[{
             "type":"tool_use","id":"a","name":name,
-            "input":{"file_path":request.checkout.join("src/invoice_batch.py")}
+            "input":{"file_path":request.checkout.join(opened)}
         }]}});
         let mut result = serde_json::json!({
             "type":"result","subtype":"success","is_error":false,
@@ -565,13 +583,27 @@ fn criteria_review(
     rows: Vec<serde_json::Value>,
     file_count: usize,
 ) -> anyhow::Result<Result<Findings, WorkflowError>> {
-    criteria_review_with_suffix(rows, file_count, "")
+    criteria_review_with_suffix(rows, file_count, "", false)
+}
+
+fn criteria_policy(named: bool) -> anyhow::Result<Policy> {
+    use serde_json::json;
+    let mut doc = json!({
+        "version":1, "attempts":1, "timeout_seconds":120, "write_paths":["src"],
+        "gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],
+        "review":{"mode":"context","require_criteria":true,"criterion_gates":{"ac-one":["fixture"]},"blocking_severity":"critical"}
+    });
+    if named {
+        doc["parallel"] = json!({"max":2, "reviewers":["logic","edges"]});
+    }
+    Ok(Policy::decode(&serde_json::to_vec(&doc)?)?)
 }
 
 fn criteria_review_with_suffix(
     rows: Vec<serde_json::Value>,
     file_count: usize,
     suffix: &str,
+    named: bool,
 ) -> anyhow::Result<Result<Findings, WorkflowError>> {
     let (repo, base) = fixture()?;
     git::output(repo.path(), &["config", "user.name", "Fixture"])?;
@@ -587,7 +619,7 @@ fn criteria_review_with_suffix(
         "INSERT INTO run_acceptance(run_id,source,criteria) VALUES (?1,?2,?3)",
         (run.get(), r#""Shared""#, r#"{"ac-one":"Return rows"}"#),
     )?;
-    let policy = Policy::decode(br#"{"version":1,"attempts":1,"timeout_seconds":120,"write_paths":["src"],"gates":[{"name":"fixture","operation":{"kind":"native","program":"true","args":[]}}],"review":{"mode":"context","require_criteria":true,"criterion_gates":{"ac-one":["fixture"]},"blocking_severity":"critical"}}"#)?;
+    let policy = criteria_policy(named)?;
     let input = Inputs {
         run,
         source: repo.path(),
@@ -670,11 +702,47 @@ fn criteria_review_with_suffix(
 }
 
 #[test]
+fn groups_and_named_reviewers_can_cite_guidance_and_only_their_own_reads() -> anyhow::Result<()> {
+    use serde_json::json;
+    let cite =
+        |file: &str| json!([{"id":"ac-one","evidence":{"kind":"code","file":file,"line":1}}]);
+    let guide = cite("CLAUDE.md");
+    let first = cite("src/invoice_batch.py");
+    let later = cite("src/settings.py");
+    for named in [false, true] {
+        // Two groups and a synthesis. Only the first call reads the invoice.
+        let mut rows = vec![first.clone(), guide.clone(), later.clone()];
+        if named {
+            rows.extend([later.clone(), guide.clone(), later.clone()]);
+        }
+        let review = criteria_review_with_suffix(rows.clone(), 4, "", named)??;
+        assert!(!review.blocks_approval());
+        for index in 1..rows.len() {
+            let mut borrowed = rows.clone();
+            borrowed[index] = first.clone();
+            let result = criteria_review_with_suffix(borrowed, 4, "", named)?;
+            // The unnamed synthesis sees every group report and can repeat its proof.
+            let synthesis = !named && index == 2;
+            assert!(
+                result.is_ok() == synthesis
+                    && (synthesis
+                        || matches!(
+                            result,
+                            Err(WorkflowError::Approval(ApprovalError::CriteriaOutput))
+                        )),
+                "call {index}, named {named}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn secret_in_the_second_group_stops_before_its_provider_call() -> anyhow::Result<()> {
     let absent = serde_json::json!([{"id":"ac-one","evidence":{"kind":"not_proven"}}]);
     let suffix = format!("+ghp_{}\n", "A7".repeat(16));
     assert!(matches!(
-        criteria_review_with_suffix(vec![absent; 3], 4, &suffix)?,
+        criteria_review_with_suffix(vec![absent; 3], 4, &suffix, false)?,
         Err(WorkflowError::Secret(ScanError::Found { file, .. })) if file == "review prompt"
     ));
     Ok(())

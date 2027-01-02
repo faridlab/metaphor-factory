@@ -44,8 +44,16 @@ const PARTIAL_CRITERIA: &str = "This pass sees only part of the change. Return e
 
 const GROUP_INSTRUCTION: &str = "Review this file group. Other groups have separate reviews.\n";
 
+pub(super) fn instructions_limit() -> WorkflowError {
+    WorkflowError::ReviewHeld(
+        "review instructions and handoff exceed the 256 KiB prompt limit".into(),
+    )
+}
+
 pub(super) fn review_parts(patch: &str, overhead: usize) -> Result<Vec<&str>, WorkflowError> {
-    let limit = MAX_INPUT_BYTES.saturating_sub(overhead);
+    let limit = MAX_INPUT_BYTES
+        .checked_sub(overhead)
+        .ok_or_else(instructions_limit)?;
     if patch.len() <= limit {
         return Ok(vec![patch]);
     }
@@ -86,18 +94,19 @@ impl Round<'_> {
     ) -> Result<(Context, usize), WorkflowError> {
         let input = self.input;
         let checkout = self.checkout;
-        let source = input
-            .policy
-            .review_source(checkout.path(), input.scope, "HEAD")?;
+        let source = input.policy.review_source(
+            checkout.path(),
+            input.scope,
+            "HEAD",
+            changes.base.as_str(),
+        )?;
         let losses = self.loss_review()?;
         let combined = losses.as_ref().map(|extra| format!("{extra}{body}"));
         let body = combined.as_deref().unwrap_or(body);
         let (mut review, offset) =
             context::review_prompt(&source, body, input.policy.review_with_files()).map_err(
                 |error| match error {
-                    ContextError::ContextLimit => WorkflowError::ReviewHeld(
-                        "review instructions and handoff exceed the 256 KiB prompt limit".into(),
-                    ),
+                    ContextError::ContextLimit => instructions_limit(),
                     other => other.into(),
                 },
             )?;
@@ -358,7 +367,7 @@ impl Round<'_> {
             Option<&str>,
         ) -> Result<Pass, WorkflowError>,
     ) -> Result<Reports, WorkflowError> {
-        if plan.patch.len() <= MAX_INPUT_BYTES.saturating_sub(overhead) {
+        if plan.patch.len() + overhead <= MAX_INPUT_BYTES {
             let result = attempt(&crate::prompts::data(plan.patch), None, snapshot, None)?;
             return self.final_report(result, GroupEvidence::new(), BTreeSet::new(), snapshot);
         }
@@ -371,7 +380,9 @@ impl Round<'_> {
         let mut reports = Vec::new();
         let mut sources = Vec::new();
         let mut groups = GroupEvidence::new();
-        let guidance = snapshot.instructions.len();
+        // Keep the shared snapshot limited to guidance until every pass has
+        // validated its own citations. The final receipt also anchors group findings.
+        let mut group_reads = Vec::new();
         let mut open = BTreeSet::new();
         let mut remaining = plan.handoff.details().changed_files.as_slice();
         for (index, part) in parts.iter().enumerate() {
@@ -403,23 +414,17 @@ impl Round<'_> {
             remaining = rest;
             self.history.observe(&report, &mut open, |path| {
                 files.iter().any(|file| file == path)
-                    || snapshot.instructions[..guidance]
+                    || snapshot
+                        .instructions
                         .iter()
                         .chain(&opened)
                         .any(|doc| doc.path == path)
             })?;
-            // Patch-only passes share scoped guidance. Context passes can cite
-            // files they opened themselves, never a different group's reads.
-            let reviewed = if guidance == 0 {
-                &opened[..]
-            } else {
-                &snapshot.instructions[..guidance]
-            };
             groups.insert(
                 label,
-                self.pass_evidence(plan, &result, &report, reviewed, Some(part))?,
+                self.pass_evidence(plan, &result, &report, snapshot, &opened, Some(part))?,
             );
-            snapshot.instructions.extend(opened);
+            group_reads.extend(opened);
             reports.push(report);
         }
         if self.history.following_up() && !remaining.is_empty() {
@@ -440,6 +445,7 @@ impl Round<'_> {
                 &self.input.policy.document.parallel.reviewers,
             );
         }
+        snapshot.instructions.extend(group_reads);
         self.final_report(result, groups, open, snapshot)
     }
 
@@ -472,7 +478,8 @@ impl Round<'_> {
         plan: &Plan<'_>,
         attempt: &RecordedAttempt,
         report: &crate::review::ReviewOutput,
-        reviewed_context: &[InstructionSource],
+        snapshot: &context::Snapshot,
+        opened: &[InstructionSource],
         part: Option<&str>,
     ) -> Result<PassEvidence, WorkflowError> {
         let input = ReviewInput {
@@ -482,7 +489,7 @@ impl Round<'_> {
             gates: plan.gates,
             result: attempt,
             blocking_severity: self.input.policy.document.review.blocking_severity,
-            reviewed_context,
+            reviewed_context: &[snapshot.instructions.as_slice(), opened].concat(),
         };
         let passed = validate_handoff(self.input.run, &input)?;
         Ok(self.store.check_evidence(
