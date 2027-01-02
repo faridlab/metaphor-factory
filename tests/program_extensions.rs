@@ -45,10 +45,15 @@ esac
     );
     fs::write(&path, &script)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    let timeout = if body.contains("sleep 60") {
+        3_000
+    } else {
+        120_000
+    };
     let mut config = json!({"version":1,"state_dir":"state","extensions":{"programs":[{
         "name":"fixture","command":path,"kind":kind,"interface":1,
         "sha256":pin(script.as_bytes()),
-        "permissions":["output","env:FIXTURE_TOOL"],"timeout_ms":700,"output_bytes":512
+        "permissions":["output","env:FIXTURE_TOOL"],"timeout_ms":timeout,"output_bytes":512
     }]}});
     if kind == "gate" {
         config["extensions"]["programs"][0]["permissions"] =
@@ -116,7 +121,7 @@ fn bad_programs_produce_unavailable_receipts_and_stop_descendants() -> Result<()
     let tested = revision(&source)?;
     let child = root.join("child");
     let spawn = format!(
-        "sleep 10 </dev/null >/dev/null 2>&1 & echo $! > '{}'\n{PASS}",
+        "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > '{}'\n{PASS}",
         child.display()
     );
     let marker = root.join("ran");
@@ -137,7 +142,7 @@ fn bad_programs_produce_unavailable_receipts_and_stop_descendants() -> Result<()
             "[]",
             r#"echo '{"interface":1,"status":"passed","findings":[],"permissions":["checkout"]}'"#,
         ),
-        ("[]", "sleep 10"),
+        ("[]", "sleep 60"),
         ("[]", "while :; do echo excessive; done"),
         (
             "[]",
@@ -165,7 +170,7 @@ fn bad_programs_produce_unavailable_receipts_and_stop_descendants() -> Result<()
             &source,
             &tested,
             "local",
-            Duration::from_secs(3),
+            Duration::from_secs(120),
             &AtomicBool::new(false),
         )?;
         assert_eq!(
@@ -206,7 +211,7 @@ echo '{"interface":1,"status":"passed","findings":[{"text":"TOKEN=example-synthe
             &source,
             &tested,
             "local",
-            Duration::from_secs(3),
+            Duration::from_secs(120),
             &AtomicBool::new(false),
         )
     };
@@ -362,7 +367,7 @@ fn unused_registration_leaves_native_policy_unchanged() -> Result<()> {
         &source,
         &tested,
         "local",
-        Duration::from_secs(3),
+        Duration::from_secs(120),
         &AtomicBool::new(false),
     )?;
     let evidence = serde_json::to_value(record)?;

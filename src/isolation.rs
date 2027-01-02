@@ -40,7 +40,7 @@ pub enum GateIsolation {
     Container,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GateLimits {
     pub(crate) memory_mib: u32,

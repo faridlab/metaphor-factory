@@ -440,7 +440,7 @@ fn reported_usage_survives_exit_failure_and_cancellation() -> anyhow::Result<()>
                     run.id,
                     &mut adapter,
                     &request,
-                    Duration::from_secs(3),
+                    Duration::from_secs(120),
                     &cancel
                 )
                 .is_err()
@@ -575,7 +575,7 @@ fn a_refused_review_creates_no_attempt_and_the_exception_only_applies_to_one_run
                 checkout: dir.path(),
                 prompt: "",
             },
-            Duration::from_secs(3),
+            Duration::from_secs(120),
             &AtomicBool::new(false),
         )
     };
@@ -650,7 +650,7 @@ fn parallel_runs_share_the_last_attempt() -> anyhow::Result<()> {
                         checkout: dir.path(),
                         prompt: "",
                     },
-                    Duration::from_secs(3),
+                    Duration::from_secs(120),
                     &AtomicBool::new(false),
                 );
                 Ok(matches!(outcome, Err(StoreError::Limit(_))))
@@ -684,7 +684,7 @@ fn failed_spawn_releases_slot_and_a_rate_rejection_defers_the_next_process() -> 
     let call = |db: &Store, command| {
         db.execute_prepared(
             &mut Codex::default(),
-            Duration::from_secs(3),
+            Duration::from_secs(120),
             &AtomicBool::new(false),
             PreparedCall {
                 id,

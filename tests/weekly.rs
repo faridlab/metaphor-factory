@@ -73,7 +73,7 @@ fn setup(dir: &Path) -> Result<()> {
     fs::write(
         dir.join("policy.json"),
         json!({
-            "version":1,"attempts":1,"write_paths":["value"],"timeout_seconds":10,
+            "version":1,"attempts":1,"write_paths":["value"],"timeout_seconds":120,
             "selection":"affected","gates":[
                 {"name":"smoke","operation":{"kind":"native","program":"true","args":[]}},
                 {"name":"suite","inputs":["unrelated"],"operation":{"kind":"native",

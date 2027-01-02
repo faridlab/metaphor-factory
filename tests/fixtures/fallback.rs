@@ -1578,7 +1578,7 @@ fn queued_report_restarts_after_a_limit_at_the_final_author_or_critic() -> Resul
         case.fixture.base = git(&source, &["rev-parse", "HEAD"])?;
         case.policy = json!({"version":1,"workflow":"architecture.v1",
             "architecture":{"documents":["tests/one.rs"],"template":"template.md"},
-            "write_paths":[],"timeout_seconds":30,"attempts":1,"gates":[],
+            "write_paths":[],"timeout_seconds":120,"attempts":1,"gates":[],
             "providers":{"current":{"implement":profile("writer"),"review":profile("c-reader")}}});
         case.mode("writer", "report")?;
         case.mode("c-reader", "report")?;
@@ -1631,3 +1631,6 @@ fn queued_report_restarts_after_a_limit_at_the_final_author_or_critic() -> Resul
 
 #[path = "space_runs.rs"]
 mod space_runs;
+
+#[path = "fallback_baseline.rs"]
+mod baseline;

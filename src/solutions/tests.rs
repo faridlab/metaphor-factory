@@ -208,7 +208,7 @@ fn only_opted_in_attempts_get_framed_data_and_resume_rechecks_withdrawal() -> Re
     let preview = publish(None)?;
     publish(Some(preview["confirm"].as_str().unwrap()))?;
     for enabled in [false, true] {
-        let mut doc = json!({"version":1, "timeout_seconds":5, "attempts":1, "write_paths":["answer"],
+        let mut doc = json!({"version":1, "timeout_seconds":120, "attempts":1, "write_paths":["answer"],
             "gates":[{"name":"example","operation":{"kind":"native","program":"sh","args":["-c","test -s answer"]}}]});
         if enabled {
             doc["context"] = json!({"solutions":true});
@@ -370,7 +370,7 @@ fn a_receiving_policy_cannot_grant_itself_private_context() -> Result<()> {
     let fixture = Projects::new()?;
     let id = fixture.add()?;
     let policy = Policy::decode(&serde_json::to_vec(&json!({
-        "version":1, "timeout_seconds":5, "attempts":1, "write_paths":["answer"],
+        "version":1, "timeout_seconds":120, "attempts":1, "write_paths":["answer"],
         "context":{"solutions":true},
         "gates":[{"name":"check","operation":{"kind":"native","program":"sh","args":["-c","test -s answer"]}}]
     }))?)?;

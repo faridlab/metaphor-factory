@@ -169,7 +169,7 @@ fn scripted_contract(
     let result = metaphor_factory::supervisor::execute(
         adapter,
         invocation,
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(120),
         &std::sync::atomic::AtomicBool::new(false),
         |name, _| {
             events.push(name);

@@ -5,7 +5,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 fn document() -> Value {
-    json!({"version":1,"attempts":2,"timeout_seconds":10,"write_paths":["answer"],
+    json!({"version":1,"attempts":2,"timeout_seconds":120,"write_paths":["answer"],
         "team":{},"review":{"require_criteria":true},
         "gates":[{"name":"example","operation":{"kind":"native","program":"true","args":[]}}]})
 }

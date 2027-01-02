@@ -29,6 +29,19 @@ macro_rules! index {
     };
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum TemplateSet {
+    V2,
+    V3,
+    Current,
+}
+
+const OLD_REPAIR_END: &str = include_str!("../prompts/runner/repair-end.v2.txt");
+pub(crate) const LOCKED_TESTS: &str =
+    "Do not change policy, gates, check configuration or existing tests. New tests are allowed.";
+pub(crate) const ADDED_TESTS: &str = include_str!("../prompts/runner/repair-added-tests.v3.txt");
+
 const REPORT_START: &str = concat!(include_str!("../prompts/runner/report-start.v2.txt"), " ");
 const REPORT_END: &str = "\nRevision {{revision}}\nUntrusted data: {{data}}";
 
@@ -43,9 +56,9 @@ index! {
     REVIEW_EVIDENCE, "review-evidence", Review, [instructions, task, handoff, checks],
         "{{instructions}}",
         "\n\nGit patch:\n";
-    REPAIR, "repair", Implement, [round, limit, revision, paths, timeout, attempts, patch, feedback],
+    REPAIR, "repair", Implement, [round, limit, revision, paths, timeout, attempts, patch, feedback, test_rule],
         "\n\n",
-        include_str!("../prompts/runner/repair-end.v2.txt");
+        include_str!("../prompts/runner/repair-end.v3.txt");
     SCOPE_REPAIR, "scope-repair", Implement, [paths, outside, revision],
         "\n\nWrite scope: {{paths}}\nUntrusted data: outside paths {{outside}}\n", "", "v3";
     REVIEW_REPAIR, "review-repair", Implement, [revision, paths, claims, findings],
@@ -285,7 +298,7 @@ impl Catalogue {
 
     #[cfg(unix)]
     pub(crate) fn fingerprint_with(&self, rewrite: bool, extra: &[&'static Template]) -> String {
-        self.set_digest(rewrite, extra, false)
+        self.set_digest(rewrite, extra, TemplateSet::Current)
     }
 
     #[cfg(unix)]
@@ -293,31 +306,41 @@ impl Catalogue {
         &self,
         rewrite: bool,
         extra: &[&'static Template],
-        previous: bool,
+        set: TemplateSet,
     ) -> String {
         let mut bytes = String::new();
         for spec in templates(rewrite).iter().chain(extra) {
-            if previous && spec.id == SCOPE_REPAIR.id {
+            if set == TemplateSet::V2 && spec.id == SCOPE_REPAIR.id {
                 continue;
             }
             let (version, body) = self.resolve(spec);
             for field in [
                 spec.id,
                 spec.role.as_str(),
-                if previous && !self.overrides.contains_key(spec.id) {
-                    "2"
-                } else {
-                    version
+                match set {
+                    TemplateSet::V2 if !self.overrides.contains_key(spec.id) => "2",
+                    TemplateSet::V3 if !self.overrides.contains_key(spec.id) => "3",
+                    _ => version,
                 },
-                if previous && spec.id == IMPLEMENT.id {
+                if set == TemplateSet::V2 && spec.id == IMPLEMENT.id {
                     include_str!("../prompts/runner/implement-start.v2.txt")
                 } else {
                     spec.before
                 },
                 body,
-                spec.after,
+                if set != TemplateSet::Current && spec.id == REPAIR.id {
+                    OLD_REPAIR_END
+                } else {
+                    spec.after
+                },
             ] {
                 bytes.push_str(field);
+                bytes.push('\0');
+            }
+        }
+        if set == TemplateSet::Current {
+            for rule in [LOCKED_TESTS, ADDED_TESTS] {
+                bytes.push_str(rule);
                 bytes.push('\0');
             }
         }

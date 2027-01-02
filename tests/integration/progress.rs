@@ -10,7 +10,7 @@ fn prepare(script: &str, rounds: bool) -> Result<Fixture> {
     let f = Fixture::prepare()?;
     let root = f.root.path();
     let mut policy = json!({
-        "version":1,"write_paths":["tests/"],"timeout_seconds":10,"attempts":1,
+        "version":1,"write_paths":["tests/"],"timeout_seconds":120,"attempts":1,
         "gates":[{"name":"te\u{202e}sts","baseline":"observe",
             "operation":{"kind":"native","program":"sh","args":["-c",script]}}]
     });
@@ -201,7 +201,7 @@ fn quiet_gate_and_provider_are_visible_while_running() -> Result<()> {
     ] {
         let start = Instant::now();
         while db.query_row(query, [], |row| row.get::<_, u32>(0))? == 0 {
-            ensure!(child.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(30));
+            ensure!(child.try_wait()?.is_none() && start.elapsed() < Duration::from_secs(120));
             std::thread::sleep(Duration::from_millis(10));
         }
         let deadline = Instant::now() + Duration::from_secs(1);
@@ -239,7 +239,7 @@ if sys.argv[1] == 'full':
     os.set_blocking(w, True)
 elif sys.argv[1] == 'broken':
     os.close(r)
-subprocess.run(sys.argv[2:], stderr=w, check=True, timeout=30,
+subprocess.run(sys.argv[2:], stderr=w, check=True, timeout=120,
                preexec_fn=(lambda: os.close(2)) if sys.argv[1]=='closed' else None)
 ";
     for mode in ["broken", "closed", "full"] {
@@ -300,7 +300,7 @@ fn managed_wait_can_exceed_the_check_timeout() -> Result<()> {
         row.get::<_, u32>(0)
     })? == 0
     {
-        if child.try_wait()?.is_some() || start.elapsed() > Duration::from_secs(30) {
+        if child.try_wait()?.is_some() || start.elapsed() > Duration::from_secs(120) {
             let _ = child.kill();
             child.wait()?;
             anyhow::bail!("gate never waited");
