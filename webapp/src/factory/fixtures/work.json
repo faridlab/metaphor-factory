@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "filter": {
+      "project": null
+    },
+    "projects": {
+      "items": [
+        "invoices",
+        "rate-quotes"
+      ],
+      "total": 2
+    },
+    "stages": [
+      {
+        "code": "waiting",
+        "label": "Waiting to start",
+        "items": [
+          {
+            "run_id": 45,
+            "tracker": "billing",
+            "issue": 220,
+            "title": "Show tax per line on the invoice",
+            "project": "invoices",
+            "workspace": "harbour",
+            "role": null,
+            "provider": null,
+            "in_stage_seconds": 720,
+            "updated_at": "2027-01-02T04:30:00Z",
+            "held": null,
+            "risk": null
+          },
+          {
+            "run_id": 46,
+            "tracker": "booking",
+            "issue": 63,
+            "title": null,
+            "project": "rate-quotes",
+            "workspace": "harbour",
+            "role": null,
+            "provider": null,
+            "in_stage_seconds": 660,
+            "updated_at": "2027-01-02T04:31:00Z",
+            "held": null,
+            "risk": null
+          }
+        ],
+        "total": 14
+      },
+      {
+        "code": "in_progress",
+        "label": "In progress",
+        "items": [
+          {
+            "run_id": 44,
+            "tracker": "billing",
+            "issue": 219,
+            "title": "Round invoice totals per line",
+            "project": "invoices",
+            "workspace": "harbour",
+            "role": "implementer",
+            "provider": "claude",
+            "in_stage_seconds": 2220,
+            "updated_at": "2027-01-02T04:41:00Z",
+            "held": null,
+            "risk": null
+          },
+          {
+            "run_id": 40,
+            "tracker": "billing",
+            "issue": 215,
+            "title": "Export invoices as a file",
+            "project": "invoices",
+            "workspace": "harbour",
+            "role": "implementer",
+            "provider": "codex",
+            "in_stage_seconds": 9120,
+            "updated_at": "2027-01-02T02:10:00Z",
+            "held": {
+              "code": "limit",
+              "sentence": "The daily spending limit stopped the work."
+            },
+            "risk": null
+          }
+        ],
+        "total": 2
+      },
+      {
+        "code": "checks",
+        "label": "Checks",
+        "items": [
+          {
+            "run_id": 43,
+            "tracker": "booking",
+            "issue": 61,
+            "title": null,
+            "project": "rate-quotes",
+            "workspace": "harbour",
+            "role": null,
+            "provider": null,
+            "in_stage_seconds": 95,
+            "updated_at": "2027-01-02T04:40:00Z",
+            "held": null,
+            "risk": null
+          }
+        ],
+        "total": 1
+      },
+      {
+        "code": "review",
+        "label": "Review",
+        "items": [
+          {
+            "run_id": 38,
+            "tracker": "booking",
+            "issue": 57,
+            "title": "Quote for mixed container sizes",
+            "project": "rate-quotes",
+            "workspace": "harbour",
+            "role": "reviewer",
+            "provider": "claude",
+            "in_stage_seconds": 3720,
+            "updated_at": "2027-01-02T03:40:00Z",
+            "held": {
+              "code": "technical_plan",
+              "sentence": "Waits for you: decide the technical plan."
+            },
+            "risk": "medium"
+          }
+        ],
+        "total": 1
+      },
+      {
+        "code": "approval",
+        "label": "Your approval",
+        "items": [
+          {
+            "run_id": 41,
+            "tracker": "billing",
+            "issue": 212,
+            "title": "Refund a partly paid invoice",
+            "project": "invoices",
+            "workspace": "harbour",
+            "role": null,
+            "provider": null,
+            "in_stage_seconds": 960,
+            "updated_at": "2027-01-02T04:26:00Z",
+            "held": {
+              "code": "exception",
+              "sentence": "Waits for you: something unusual needs your decision."
+            },
+            "risk": "high"
+          },
+          {
+            "run_id": 35,
+            "tracker": "shipping",
+            "issue": 9,
+            "title": null,
+            "project": null,
+            "workspace": null,
+            "role": null,
+            "provider": null,
+            "in_stage_seconds": null,
+            "updated_at": null,
+            "held": {
+              "code": "approval",
+              "sentence": "Waits for you: approve the reviewed change."
+            },
+            "risk": null
+          }
+        ],
+        "total": 2
+      },
+      {
+        "code": "done",
+        "label": "Done",
+        "items": [
+          {
+            "run_id": 33,
+            "tracker": "billing",
+            "issue": 208,
+            "title": "Send the invoice as a file by mail",
+            "project": "invoices",
+            "workspace": "harbour",
+            "role": null,
+            "provider": null,
+            "in_stage_seconds": null,
+            "updated_at": "2027-01-01T22:15:00Z",
+            "held": null,
+            "risk": null
+          }
+        ],
+        "total": 37
+      }
+    ]
+  }
+}
