@@ -90,14 +90,17 @@ metaphor-factory deploy show staging
 ```
 
 Use the digest from release approval. Factory checks the prepared record,
-full checks, approval, tag and published artifact hashes. It records the
-migration gate receipt hash when present. For targets with watcher recovery,
+full checks, approval, tag and published artifact hashes. If the migration
+comparison differs from the result saved at preparation, deployment stops.
+Factory records the migration gate receipt hash when present.
+For targets with watcher recovery,
 the deployment receipt can also contain `release.migrations`. Factory compares
 the release policy's migration paths in Git at the base tag and released
 revision. If any configured folder has no regular file in the released
-revision, Factory omits the field. Missing policy settings, a missing base
-tag or unavailable evidence also leave it absent. Otherwise a different tree
-gives `changed`. Only `unchanged` permits incident rollback. The gate hash
+revision, Factory omits the field. Missing policy settings or a missing base
+tag also leave it absent. For older records without a prepared comparison,
+unavailable evidence also leaves the field absent. Otherwise a different
+tree gives `changed`. Only `unchanged` permits incident rollback. The gate hash
 alone proves no such comparison.
 
 Factory takes a target lease and the shared Orcargo lease, checks the running version, readiness, holds and

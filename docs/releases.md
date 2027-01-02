@@ -130,6 +130,21 @@ Missing lists are reported, including pnpm lock files without a YAML reader.
 Later actions stay pinned when the branch advances. Changing the configuration,
 policy, recorded commit, notes, receipts or packages invalidates the record.
 
+Before approval, read `database` in `release prepare` or `release show`. Factory
+compares the committed migration files with the previous release tag. The
+record digest covers the result in `record.database` and the hash of
+`database.json`. Only the codes are stored. The sentence can change without
+affecting approval. Identical files do not rule out other database changes.
+
+The result is `unknown` if the policy has no migration rules, there is no
+previous release tag, or a configured folder has no regular files in the
+release. A Git error stops preparation. Fix the problem and run prepare again.
+Older records still verify with their original digest and show `unknown`
+because they have no comparison. Plain `prepare` keeps the old record, so
+to get a comparison, prepare a new record with the committed version in
+`--version` and a new reason in `--reason`. Older versions of Factory cannot
+verify records that include the comparison.
+
 Use the displayed digest for `DIGEST`. Without an `approval` section, repeat it
 at the interactive prompt. If you use [operator presence](approval-presence.md),
 configure it before preparation. Review the repository, version and short digest,

@@ -89,7 +89,7 @@ impl Step {
 }
 
 #[derive(PartialEq, Eq)]
-enum Outcome {
+pub(crate) enum Outcome {
     Open,
     Passed,
     Failed,
@@ -98,13 +98,13 @@ enum Outcome {
 }
 
 #[derive(Default)]
-pub(super) struct Checks {
+pub(crate) struct Checks {
     pub recorded: bool,
     pub passed: Option<bool>,
     pub at: Option<String>,
     started: Option<String>,
     attempts: usize,
-    latest: BTreeMap<String, Outcome>,
+    pub(crate) latest: BTreeMap<String, Outcome>,
     millis: Option<i64>,
 }
 

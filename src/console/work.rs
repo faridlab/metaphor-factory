@@ -164,7 +164,7 @@ pub(super) fn collect(
                 .entry(key(project))
                 .or_insert_with(|| project.clone());
         }
-        if !matches(entry.project.as_ref()) {
+        if !config.includes_project(entry.project.as_ref()) || !matches(entry.project.as_ref()) {
             continue;
         }
         let record = store.stage_record(entry.id)?;

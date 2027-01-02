@@ -9,6 +9,10 @@ use crate::run::RunId;
 
 #[cfg(unix)]
 mod actions;
+#[cfg(unix)]
+mod mcp;
+#[cfg(unix)]
+pub use mcp::{McpAction, McpCall, McpCounts, McpDraft, record_mcp};
 mod reader;
 #[cfg(unix)]
 mod refusals;
@@ -374,7 +378,11 @@ fn flush(db: &Connection, action: &'static str) -> Result<()> {
         .optional()?
     {
         let mut summary = Entry::factory(action, "factory");
-        summary.target = format!("refusals:{count}");
+        summary.target = if action.starts_with("mcp-") {
+            format!("calls:{count}")
+        } else {
+            format!("refusals:{count}")
+        };
         summary.reason = "limit-reached";
         insert(db, &summary)?;
         db.execute("DELETE FROM history_refusals WHERE action=?", [action])?;

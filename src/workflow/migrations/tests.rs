@@ -520,6 +520,22 @@ fn sql_cannot_redirect_the_client() -> Result<()> {
 }
 
 #[test]
+fn unavailable_base_is_a_comparison_error() -> Result<()> {
+    let fixture = Fixture::new(&sqlite(), &[("readme", "edit")])?;
+    let missing = Revision::try_from("0".repeat(40))?;
+    assert!(
+        comparison(
+            &fixture.root,
+            &fixture.policy,
+            &missing,
+            &fixture.changes.tested
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn deployment_fact_compares_the_two_committed_trees() -> Result<()> {
     for (file, expected) in [("db/003.up.sql", "changed"), ("readme", "unchanged")] {
         let fixture = Fixture::new(&sqlite(), &[(file, UP)])?;
@@ -529,7 +545,7 @@ fn deployment_fact_compares_the_two_committed_trees() -> Result<()> {
                 &fixture.policy,
                 &fixture.changes.base,
                 &fixture.changes.tested
-            ),
+            )?,
             Some(expected)
         );
     }
@@ -548,7 +564,7 @@ fn deployment_fact_needs_files_in_every_released_migration_folder() -> Result<()
                 &fixture.policy,
                 &fixture.changes.base,
                 &fixture.changes.tested
-            ),
+            )?,
             None
         );
     }

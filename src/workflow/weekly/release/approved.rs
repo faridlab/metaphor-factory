@@ -81,25 +81,15 @@ fn approved(root: &Path, expected: Option<&str>) -> Result<Selection> {
 }
 
 impl Settings {
-    pub(super) fn migration_fact(
-        &self,
-        job: &super::Job<'_>,
-        plan: &Value,
-    ) -> Option<&'static str> {
-        job.policy.document.migrations.as_ref()?;
-        let [major, minor, patch]: [u32; 3] = serde_json::from_value(plan["base"].clone()).ok()?;
-        let tag = self.tag(job, &format!("{major}.{minor}.{patch}")).ok()?;
-        let id = super::git::text(
-            &job.source,
-            &[
-                "rev-parse",
-                "--verify",
-                &format!("refs/tags/{tag}^{{commit}}"),
-            ],
-        )
-        .ok()?;
-        let base = super::Revision::try_from(id.trim().to_owned()).ok()?;
-        crate::workflow::migrations::comparison(&job.source, &job.policy, &base, &job.revision)
+    pub(super) fn migration_fact(&self, job: &super::Job<'_>, record: &Value) -> Option<Value> {
+        // Review already checked new records against Git. For older records,
+        // unavailable evidence rules out incident rollback but allows deployment.
+        let comparison = match record.get("database") {
+            Some(saved) => saved.clone(),
+            None => self.database_comparison(job, record).ok()?,
+        };
+        let state = &comparison["state"];
+        (state == "changed" || state == "unchanged").then(|| state.clone())
     }
 }
 

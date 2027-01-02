@@ -1,5 +1,6 @@
 # Unreleased
 
+- `clean` and `clean --apply` now summarize path counts and bytes by action and reason when they list paths.
 - [Review repairs](local-audit.md#review-repairs) can correct tests this run added under the same rules as gate repairs. Bug fix and refactoring runs keep tests locked. Stops identify the repair and file. The full finding stays in `round-N/review-details.json` under the run's artifacts.
 - Factory checks for weaker comparisons and functions moved into tests across rounds. Line and token checks can be fooled, so reviewers see the corrected paths. New files no longer trigger the discarded error hint.
 - Gate repair prompts explain how to rerun checks without edits for an unrelated failure.
