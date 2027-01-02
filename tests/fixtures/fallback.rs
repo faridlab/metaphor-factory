@@ -1364,7 +1364,16 @@ fn no_limit_keeps_queue_audit_and_provider_calls_unchanged() -> Result<()> {
     assert_eq!(decisions.as_array().unwrap().len(), 1);
     let audit = case.audit()?;
     assert!(audit.get("limit_hold").is_none());
+    assert!(audit.get("workspace_limits").is_none());
+    assert_eq!(audit["run"]["status"], "awaiting_approval");
     assert_eq!(audit["attempts"].as_array().unwrap().len(), 2);
+    for attempt in audit["attempts"].as_array().unwrap() {
+        assert_eq!(attempt["status"], "completed");
+    }
+    let overview = case.fixture.cli(&["workspace", "list"], None)?;
+    assert!(overview.get("unknown_limits").is_none());
+    let usage = case.fixture.cli(&["console", "usage"], None)?;
+    assert!(usage.get("workspace_limits").is_none());
     let calls = case.calls()?;
     assert_eq!(calls.matches(" check").count(), 2);
     assert_eq!(calls.matches(" role").count(), 2);

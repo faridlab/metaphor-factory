@@ -177,21 +177,27 @@ fn unchanged<T: PartialEq>(before: &T, after: &T) -> anyhow::Result<()> {
 
 fn confirm_limit(config: &Config, id: RunId, change: Change<'_>) -> anyhow::Result<Facts> {
     metaphor_factory::safety::require_operator()?;
+    let store = config.read_limit_store()?;
+    let (facts, target) = read(config, &store, id, false)?;
     let action = match change {
         Change::Raise {
             scope,
             metric,
             value,
             ..
-        } => format!("Raise provider limit for {scope} {metric} to {value}"),
-        Change::Release => "Release provider limit hold".into(),
+        } => format!(
+            "Raise provider limit for {} {metric} to {value}",
+            facts.state.label(scope)
+        ),
+        Change::Release => facts.state.held_workspace().map_or_else(
+            || "Release provider limit hold".to_owned(),
+            |name| format!("Release provider limit hold for workspace {name}"),
+        ),
     };
     anyhow::ensure!(
         !action.chars().any(char::is_control),
         "invalid provider limit"
     );
-    let store = Store::open_for_read(&config.database_path())?;
-    let (facts, target) = read(config, &store, id, false)?;
     let text = message(&Remaining::load(&store), id, &facts, target.as_ref());
     eprintln!(
         "{action} for run {}. {text} Type the run ID to confirm.",
@@ -235,8 +241,7 @@ pub(crate) fn apply(
     let before = confirm_limit(config, id, change)?;
     let current = Config::load(&config.source_path).map_err(|_| anyhow::anyhow!(LIMIT_CHANGED))?;
     unchanged(&config.database_path(), &current.database_path())?;
-    let store = Store::open_for_write(&current.database_path())?
-        .with_limits(current.provider_limits.clone());
+    let store = current.limited_store(Store::open_for_write(&current.database_path())?)?;
     store.change_limit(id, change, || {
         let (after, _) = read(&current, &store, id, false)?;
         unchanged(&before, &after)?;

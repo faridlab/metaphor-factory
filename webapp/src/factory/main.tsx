@@ -11,15 +11,15 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { AuthProvider } from "@/auth/AuthProvider";
 import { ThemeProvider } from "@/components/theme/ThemeProvider";
-import { chooseAppearance, chosenAppearance } from "@/lib/appearance";
+import { chooseAppearance } from "@/lib/appearance";
 import { localeReady, setLocale } from "@/lib/i18n";
 import { buildRouter, servedFrom } from "./router";
 import { setUpShell } from "./shell";
 
 setUpShell();
 setLocale("en");
-// Dark until the person picks another look in their menu.
-if (!chosenAppearance()) chooseAppearance("dark");
+// The page is dark and offers no other look.
+chooseAppearance("dark");
 
 const root = document.getElementById("root");
 if (!root) throw new Error('Root element "#root" not found');

@@ -1070,6 +1070,10 @@ fn limits(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
     ));
     h.heading("Provider budgets");
     budgets(h, &config.provider_limits)?;
+    for (name, budget) in &config.workspace_limits {
+        h.heading(&format!("Workspace {name}"));
+        budgets(h, &budget.limits())?;
+    }
     for entry in config.providers.entries() {
         if let Some(extra) = entry
             .install(&metaphor_factory::spaces::Account::default())

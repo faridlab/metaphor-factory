@@ -7,7 +7,6 @@ import { LoadError } from "@/components/LoadError";
 import { Crumbs } from "@/components/PageHeading";
 import { Callout } from "@/components/page/Callout";
 import { Card } from "@/components/page/Card";
-import { Columns } from "@/components/page/Columns";
 import { Page } from "@/components/page/Page";
 import { CardSkeleton } from "@/components/page/Skeletons";
 import { Timeline, type TimelineEntry } from "@/components/page/Timeline";
@@ -55,27 +54,59 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 
-function Facts({ run }: { run: Run }) {
+/** Active work done, and the range in which the run is expected to end, on one line. */
+function WorkBar({ done, left }: { done: number; left: NonNullable<Run["remaining"]> }) {
+  const end = done + left.high_seconds;
+  const at = (seconds: number) => `${end ? (seconds / end) * 100 : 0}%`;
+  return (
+    <svg className={s.bar} width="100%" height="14" aria-hidden="true">
+      <rect className={s.barTrack} y="5" width="100%" height="4" rx="2" />
+      <rect className={s.barDone} y="5" width={at(done)} height="4" rx="2" />
+      <rect
+        className={s.barRange}
+        x={at(done + left.low_seconds)}
+        y="1"
+        width={at(left.high_seconds - left.low_seconds)}
+        height="12"
+        rx="6"
+      />
+    </svg>
+  );
+}
+
+function About({ run }: { run: Run }) {
   const note = costNote(run.cost);
+  const { active_seconds: done, remaining } = run;
   return (
     <Card aria-label="About this run">
-      <dl className={s.facts}>
-        <Fact name="Run">{runNumbers(run)}</Fact>
-        <Fact name="Project">{run.project ?? NOT_KNOWN}</Fact>
-        <Fact name="Workspace">{run.workspace ?? NOT_KNOWN}</Fact>
-        <Fact name="Stage">{run.stage?.sentence ?? NOT_KNOWN}</Fact>
-        <Fact name="Started">{timeText(run.started_at)}</Fact>
-        {run.finished_at ? <Fact name="Finished">{timeText(run.finished_at)}</Fact> : null}
-        <Fact name="Elapsed">{durationText(run.elapsed_seconds)}</Fact>
-        <Fact name="Active work so far">{durationText(run.active_seconds)}</Fact>
-        <Fact name="Estimated active work">{estimateText(run.estimate)}</Fact>
-        <Fact name="Active work left">{estimateText(run.remaining)}</Fact>
-        <Fact name="Cost">
-          {dollars(run.cost.usd)}
-          {note ? <span className={s.note}>{note}</span> : null}
-        </Fact>
-        <Fact name="Cost estimate">{costEstimateText(run.cost_estimate)}</Fact>
-      </dl>
+      <div className={s.stack}>
+        <div>
+          <h2 className={s.over}>Active work left</h2>
+          <p className={s.figure}>{remaining ? rangeText(remaining) : NOT_KNOWN}</p>
+          {remaining ? (
+            <p className={s.small}>
+              An estimate, from {earlierRuns(remaining.runs_compared)}. Waiting is not counted.
+            </p>
+          ) : null}
+        </div>
+        {remaining && done !== null ? <WorkBar done={done} left={remaining} /> : null}
+        <dl className={s.facts}>
+          <Fact name="Active work so far">{durationText(done)}</Fact>
+          <Fact name="Estimated active work">{estimateText(run.estimate)}</Fact>
+          <Fact name="Elapsed">{durationText(run.elapsed_seconds)}</Fact>
+          <Fact name="Cost">
+            {dollars(run.cost.usd)}
+            {note ? <span className={s.note}>{note}</span> : null}
+          </Fact>
+          <Fact name="Cost estimate">{costEstimateText(run.cost_estimate)}</Fact>
+          <Fact name="Run">{runNumbers(run)}</Fact>
+          <Fact name="Project">{run.project ?? NOT_KNOWN}</Fact>
+          <Fact name="Workspace">{run.workspace ?? NOT_KNOWN}</Fact>
+          <Fact name="Stage">{run.stage?.sentence ?? NOT_KNOWN}</Fact>
+          <Fact name="Started">{timeText(run.started_at)}</Fact>
+          {run.finished_at ? <Fact name="Finished">{timeText(run.finished_at)}</Fact> : null}
+        </dl>
+      </div>
     </Card>
   );
 }
@@ -89,46 +120,76 @@ function DecisionBlock({ run }: { run: Run & { decision: NonNullable<Run["decisi
   return (
     <Card
       title="Waiting on you"
+      description={who ? `${waited} · ${who}` : waited}
       aria-label="Waiting on you"
       actions={<Attention risk={decision.risk} />}
     >
-      <p className={s.question}>{decision.question}</p>
-      <p className={s.text}>{decision.sentence}</p>
-      {decision.blocks ? <p className={s.text}>Blocks: {decision.blocks}</p> : null}
-      <p className={s.quiet}>
-        {waited}
-        {who ? ` · ${who}` : ""}
-      </p>
-      <OptionList
-        options={decision.options}
-        note={decision.options_note}
-        about={`run ${run.run_id}`}
-      />
+      <div className={s.stack}>
+        <div>
+          <p className={s.question}>{decision.question}</p>
+          <p className={s.text}>{decision.sentence}</p>
+          {decision.blocks ? <p className={s.text}>Blocks: {decision.blocks}</p> : null}
+        </div>
+        <OptionList
+          options={decision.options}
+          note={decision.options_note}
+          about={`run ${run.run_id}`}
+          cards={s.cards}
+        />
+      </div>
     </Card>
   );
 }
 
-/** The step that keeps failing, and the ways out of it. */
+/** The step that keeps failing, what it has cost, and the ways out of it. */
 function StuckStep({ step }: { step: Step }) {
   const { stuck } = step;
   if (!stuck) return null;
+  const note = stuck.cost ? costNote(stuck.cost) : null;
   const facts = [
     stuck.since ? `First failure ${formatDateTime(stuck.since)}` : null,
     stuck.tries === null ? null : `${stuck.tries} failures`,
-    stuck.cost ? `Cost ${dollars(stuck.cost.usd)}` : null,
-    stuck.cost ? costNote(stuck.cost) : null,
   ].filter(Boolean);
   return (
-    <section className={s.stuck} aria-label={`Stuck: ${step.sentence}`}>
-      <div className={s.head}>
-        <span>
-          {step.sentence}: {stuck.sentence}
-        </span>
-        <StatusPill status="Stuck" tone="bad" />
+    <Card aria-label={`Stuck: ${step.sentence}`}>
+      <div className={s.stack}>
+        <div className={s.head}>
+          <div>
+            <h2 className={s.title}>Ways out of the stuck step: {step.sentence}</h2>
+            <p className={s.text}>{stuck.sentence}</p>
+            {facts.length ? <p className={s.small}>{facts.join(" · ")}</p> : null}
+          </div>
+          <div className={s.spent}>
+            <StatusPill status="Stuck" tone="bad" />
+            {stuck.cost ? (
+              <>
+                <p className={s.figure}>Cost {dollars(stuck.cost.usd)}</p>
+                {note ? <p className={s.note}>{note}</p> : null}
+              </>
+            ) : null}
+          </div>
+        </div>
+        <OptionList options={stuck.options} about={`the stuck step ${step.code}`} cards={s.cards} />
       </div>
-      {facts.length ? <p className={s.quiet}>{facts.join(" · ")}</p> : null}
-      <OptionList options={stuck.options} about={`the stuck step ${step.code}`} />
-    </section>
+    </Card>
+  );
+}
+
+/** How far the steps are, drawn only when every step was sent. */
+function Progress({ steps }: { steps: RunAnswer["steps"] }) {
+  if (steps.total === 0 || steps.items.length < steps.total) return null;
+  const done = steps.items.filter((step) => step.state.code === "done").length;
+  return (
+    <div className={s.progress}>
+      <p className={s.small}>
+        {done} of {steps.total} steps done
+      </p>
+      <div className={s.segments} aria-hidden>
+        {steps.items.map((step) => (
+          <span key={step.code} data-state={step.state.code} />
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -153,7 +214,12 @@ function stepEntry(step: Step, index: number): TimelineEntry {
     note: step.state.sentence,
     at: facts.length ? facts.join(" · ") : undefined,
     badge:
-      step.attempts > 1 ? <StatusPill status={`${step.attempts} tries`} tone="warn" /> : undefined,
+      step.attempts > 1 || step.stuck ? (
+        <span className={s.pills}>
+          {step.attempts > 1 ? <StatusPill status={`${step.attempts} tries`} tone="warn" /> : null}
+          {step.stuck ? <StatusPill status="Stuck" tone="bad" /> : null}
+        </span>
+      ) : undefined,
   };
 }
 
@@ -195,7 +261,7 @@ function FindingRow({ finding, replies }: { finding: Finding; replies: Message[]
     <li>
       <div className={s.head}>
         <span>{finding.title}</span>
-        <span className={s.links}>
+        <span className={s.pills}>
           <StatusPill
             status={`${words(finding.severity)} severity`}
             tone={SEVERITY_TONES[finding.severity] ?? "neutral"}
@@ -268,109 +334,124 @@ function MessageRow({ message, findings }: { message: Message; findings: Finding
   );
 }
 
+/** The counts said under a list's title, only when the whole list was sent. */
+const openText = ({ items, total }: RunAnswer["findings"]) =>
+  total && items.length === total
+    ? `${items.filter((finding) => finding.state === "open").length} of ${total} open`
+    : undefined;
+
+const passedText = ({ items, total }: RunAnswer["evidence"]) =>
+  total && items.length === total
+    ? `${items.filter((item) => item.passed).length} of ${total} passed`
+    : undefined;
+
 function Details({ answer }: { answer: RunAnswer }) {
   const { run, steps, findings, evidence, messages, commands } = answer;
   const open = messages.open_disagreements;
   return (
-    <>
-      <Facts run={run} />
-      {run.decision ? <DecisionBlock run={{ ...run, decision: run.decision }} /> : null}
+    <div className={s.frame}>
       {run.held ? (
         <Callout tone="warn" title="Held">
           {run.held.sentence}
           {run.held.binds ? ` ${run.held.binds}` : null}
         </Callout>
       ) : null}
-      <Columns
-        asideWidth={420}
-        main={
-          <>
-            <Section
-              title="Steps"
-              total={steps.total}
-              shown={steps.items.length}
-              empty="No steps recorded."
-            >
-              <Timeline label="Steps" entries={steps.items.map(stepEntry)} />
-              {steps.items.map((step) => (
-                <StuckStep key={step.code} step={step} />
+      {run.decision ? <DecisionBlock run={{ ...run, decision: run.decision }} /> : null}
+      <div className={s.overview}>
+        <div className={s.column}>
+          <Section
+            title="Steps"
+            total={steps.total}
+            shown={steps.items.length}
+            empty="No steps recorded."
+          >
+            <Progress steps={steps} />
+            <Timeline label="Steps" entries={steps.items.map(stepEntry)} />
+          </Section>
+        </div>
+        <div className={s.column}>
+          <About run={run} />
+          <Section
+            title="Evidence"
+            description={passedText(evidence)}
+            total={evidence.total}
+            shown={evidence.items.length}
+            empty="No evidence recorded."
+          >
+            <ul className={s.rows}>
+              {[...evidence.items]
+                .sort((a, b) => RESULTS[`${a.passed}`].rank - RESULTS[`${b.passed}`].rank)
+                .map((item, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: evidence carries no id
+                  <EvidenceRow key={index} evidence={item} />
+                ))}
+            </ul>
+          </Section>
+        </div>
+      </div>
+      {steps.items.map((step) => (
+        <StuckStep key={step.code} step={step} />
+      ))}
+      <div className={s.review}>
+        <div className={s.column}>
+          <Section
+            title="Findings"
+            description={openText(findings)}
+            total={findings.total}
+            shown={findings.items.length}
+            empty="Checked: there are no findings."
+          >
+            <ul className={s.rows}>
+              {[...findings.items].sort(byNeed).map((finding) => (
+                <FindingRow
+                  key={finding.id}
+                  finding={finding}
+                  replies={messages.items.filter((m) => m.topic === `finding:${finding.id}`)}
+                />
               ))}
-            </Section>
-            <Section
-              title="Findings"
-              total={findings.total}
-              shown={findings.items.length}
-              empty="Checked: there are no findings."
-            >
-              <ul className={s.rows}>
-                {[...findings.items].sort(byNeed).map((finding) => (
-                  <FindingRow
-                    key={finding.id}
-                    finding={finding}
-                    replies={messages.items.filter((m) => m.topic === `finding:${finding.id}`)}
-                  />
+            </ul>
+          </Section>
+        </div>
+        <div className={s.column}>
+          <Section
+            title="Team messages"
+            description={
+              open === 0
+                ? "No open disagreements"
+                : `${open} open ${open === 1 ? "disagreement" : "disagreements"}`
+            }
+            total={messages.total}
+            shown={messages.items.length}
+            empty="No messages between the team."
+          >
+            <ul className={s.rows}>
+              {[...messages.items]
+                .sort((a, b) => Number(a.settled) - Number(b.settled))
+                .map((message) => (
+                  <MessageRow key={message.id} message={message} findings={findings.items} />
                 ))}
-              </ul>
-            </Section>
-            <Section
-              title="Evidence"
-              total={evidence.total}
-              shown={evidence.items.length}
-              empty="No evidence recorded."
-            >
-              <ul className={s.rows}>
-                {[...evidence.items]
-                  .sort((a, b) => RESULTS[`${a.passed}`].rank - RESULTS[`${b.passed}`].rank)
-                  .map((item, index) => (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: evidence carries no id
-                    <EvidenceRow key={index} evidence={item} />
-                  ))}
-              </ul>
-            </Section>
-          </>
-        }
-        aside={
-          <>
-            <Section
-              title="Team messages"
-              description={
-                open === 0
-                  ? "No open disagreements"
-                  : `${open} open ${open === 1 ? "disagreement" : "disagreements"}`
-              }
-              total={messages.total}
-              shown={messages.items.length}
-              empty="No messages between the team."
-            >
-              <ul className={s.rows}>
-                {[...messages.items]
-                  .sort((a, b) => Number(a.settled) - Number(b.settled))
-                  .map((message) => (
-                    <MessageRow key={message.id} message={message} findings={findings.items} />
-                  ))}
-              </ul>
-            </Section>
-            <Section
-              title="What you can do"
-              description="Only what the program accepts now. Copy a command and run it in a terminal."
-              total={commands.length}
-              shown={commands.length}
-              empty="There is nothing to do for this run."
-            >
-              <ul className={s.rows}>
-                {commands.map((entry) => (
-                  <li key={entry.label}>
-                    <div className={s.head}>{entry.label}</div>
-                    <p className={s.text}>{entry.sentence}</p>
-                    <CommandBox command={entry.command} label={`command: ${entry.label}`} />
-                  </li>
-                ))}
-              </ul>
-            </Section>
-          </>
-        }
-      />
-    </>
+            </ul>
+          </Section>
+          <Section
+            title="What you can do"
+            description="Only what the program accepts now. Copy a command and run it in a terminal."
+            total={commands.length}
+            shown={commands.length}
+            empty="There is nothing to do for this run."
+          >
+            <ul className={s.rows}>
+              {commands.map((entry) => (
+                <li key={entry.label}>
+                  <div className={s.head}>{entry.label}</div>
+                  <p className={s.text}>{entry.sentence}</p>
+                  <CommandBox command={entry.command} label={`command: ${entry.label}`} />
+                </li>
+              ))}
+            </ul>
+          </Section>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -390,6 +471,17 @@ function OtherPages() {
   );
 }
 
+/** Where the run stands, in a few words beside its title. */
+function Standing({ run }: { run: Run }) {
+  return (
+    <span className={s.pills}>
+      {run.decision ? <StatusPill status="Waiting on you" tone="warn" /> : null}
+      {run.held ? <StatusPill status="Held" tone="warn" /> : null}
+      {run.stage ? <StatusPill status={`Stage: ${run.stage.sentence}`} tone="neutral" /> : null}
+    </span>
+  );
+}
+
 function Found({ id }: { id: string }) {
   const navigate = useNavigate();
   const { data, error, refetch } = useQuery({
@@ -406,13 +498,27 @@ function Found({ id }: { id: string }) {
       : null;
   return (
     <Page
+      width="full"
       title={run ? (run.title ?? runLabel(run)) : `Run ${id}`}
       sub={run?.state.sentence}
+      actions={run ? <Standing run={run} /> : undefined}
       breadcrumb={
         run ? (
           <Crumbs
             items={[
               { label: "Work", onClick: () => void navigate({ to: "/work" as never }) },
+              ...(run.project
+                ? [
+                    {
+                      label: run.project,
+                      onClick: () =>
+                        void navigate({
+                          to: "/work" as never,
+                          search: { project: run.project } as never,
+                        }),
+                    },
+                  ]
+                : []),
               { label: runNumbers(run) },
             ]}
           />

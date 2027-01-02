@@ -101,7 +101,7 @@ pub(crate) fn run(action: Action, config: &Config, stdout: impl Write) -> Result
     if let Action::Progress { id } = action {
         return progress(&Store::open_for_read(&path)?, id, stdout);
     }
-    let store = Store::open_for_write(&path)?.with_limits(config.provider_limits.clone());
+    let store = config.limited_store(Store::open_for_write(&path)?)?;
     let id = match action {
         Action::Show { .. } | Action::Progress { .. } => unreachable!(),
         Action::ApproveRemoval {

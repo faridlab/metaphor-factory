@@ -550,14 +550,14 @@ fn approve_and_deliver(f: &Fixture, run: &str, revision: &str) -> Result<()> {
     Ok(())
 }
 
-fn terminal(root: &Path, value: &str, args: &[&str]) -> Result<()> {
+pub(super) fn terminal(root: &Path, value: &str, args: &[&str]) -> Result<String> {
     let result = Command::new("python3")
         .current_dir(root)
         .env("HOME", root)
         .args([
             "-c",
             r"
-import os, pty, subprocess, sys
+import os, pty, select, subprocess, sys
 for name in ('CODEX_THREAD_ID','CODEX_SANDBOX','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CI'):
     os.environ.pop(name,None)
 app, value, *args = sys.argv[1:]
@@ -567,6 +567,8 @@ p = subprocess.run([app,*args],
     stdin=slave,stderr=slave,stdout=subprocess.PIPE,timeout=45)
 if p.returncode:
     raise RuntimeError(os.read(master,8192))
+while select.select([master], [], [], 0)[0]:
+    sys.stdout.buffer.write(os.read(master,8192))
 ",
             env!("CARGO_BIN_EXE_metaphor-factory"),
             value,
@@ -578,7 +580,7 @@ if p.returncode:
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    Ok(())
+    Ok(String::from_utf8(result.stdout)?)
 }
 
 // Repair the queued run's sign-in after registration. Both roles must pick up the change.

@@ -3,15 +3,37 @@ use super::{Reached, RunId, Scope, Store, clock, totals};
 use crate::registry::Registry;
 use rusqlite::OptionalExtension;
 
+fn subject(text: &str) -> Option<(Scope, Option<&str>, &str)> {
+    use clap::ValueEnum;
+    let (scope, rest) = text.split_once(' ')?;
+    let scope = Scope::from_str(scope, false).ok()?;
+    if scope.is_workspace() {
+        let (name, metric) = rest.split_once(' ')?;
+        crate::spaces::valid_name(name).then_some((scope, Some(name), metric))
+    } else {
+        Some((scope, None, rest))
+    }
+}
+
+fn price_count(text: &str) -> Option<&str> {
+    let (counts, rest) = text
+        .strip_prefix(" (")?
+        .split_once(" calls reported no cost)")?;
+    let (missing, calls) = counts.split_once(" of ")?;
+    let count = |s: &str| {
+        s.parse::<u64>()
+            .ok()
+            .filter(|v| *v > 0 && v.to_string() == s)
+    };
+    (count(missing)? <= count(calls)?).then_some(rest)
+}
+
 impl Reached {
-    fn parse(text: &str) -> Option<Self> {
+    pub(super) fn parse(text: &str) -> Option<Self> {
         let (key, values) = text
             .strip_prefix("provider limit reached for ")?
             .split_once(" (used ")?;
-        let (scope, metric) = key.split_once(' ')?;
-        let scope = [Scope::Run, Scope::Issue, Scope::Project, Scope::Day]
-            .into_iter()
-            .find(|s| s.to_string() == scope)?;
+        let (scope, workspace, metric) = subject(key)?;
         let metric = ["sessions", "attempts", "wall_seconds", "tokens", "cost_usd"]
             .into_iter()
             .find(|&m| m == metric)?;
@@ -29,20 +51,26 @@ impl Reached {
             return None;
         }
         let mut rest = warning;
+        let mut expected = workspace;
         while !rest.is_empty() {
             let (part, tail) = rest
                 .strip_prefix(". ")?
                 .split_once(" total incomplete, exact usage cannot be measured")?;
-            let (name, unit) = part.split_once(' ')?;
-            if !matches!(name, "run" | "issue" | "project" | "day")
-                || !matches!(unit, "tokens" | "cost_usd")
+            let (_, name, unit) = subject(part)?;
+            if let Some(name) = name
+                && *expected.get_or_insert(name) != name
             {
                 return None;
             }
-            rest = tail;
+            rest = match unit {
+                "cost_usd" if name.is_some() => price_count(tail)?,
+                "tokens" | "cost_usd" => tail,
+                _ => return None,
+            };
         }
         Some(Self {
             scope,
+            workspace: workspace.map(str::to_owned),
             metric,
             used: used.into(),
             limit: limit.into(),
@@ -76,10 +104,10 @@ impl Store {
         if value.len() > 64 {
             return None;
         }
-        let (_, previous) = self
+        let (_, previous, label) = self
             .check_raise(id, reached.scope, reached.metric, &value)
             .ok()?;
-        (previous == reached.limit).then_some((reached, value))
+        (previous == reached.limit && label == reached.label()).then_some((reached, value))
     }
 
     /// Explain incomplete price coverage using the same scope and calls as admission.
@@ -109,7 +137,11 @@ impl Store {
         else {
             return Ok(None);
         };
-        let global = self.effective_limits(id)?;
+        let workspace = self.run_workspace(id)?;
+        if hold.scope.is_workspace() && workspace != hold.workspace {
+            return Ok(None);
+        }
+        let global = self.effective_limits(id, workspace.as_deref())?;
         let matches = |limits: &super::Limits| {
             limits
                 .get(&hold.scope)
@@ -148,6 +180,7 @@ impl Store {
             clock(db)?,
             &scope,
             local.map(|p| p.id.as_str()),
+            workspace.as_deref(),
         )?;
         let total = &history[&hold.scope];
         if !total.missing_cost {
@@ -158,6 +191,7 @@ impl Store {
             .iter()
             .chain(local.into_iter().flat_map(|p| &p.limits))
         {
+            let scope = scope.label(workspace.as_deref());
             if let Some(n) = cap.attempts {
                 bounds.push(format!("{scope} attempts ({n})"));
             }
@@ -186,6 +220,7 @@ mod tests {
     fn admission_text_round_trips() {
         let hold = Reached {
             scope: Scope::Issue,
+            workspace: None,
             metric: "cost_usd",
             used: "1.25".into(),
             limit: "1.011".into(),
@@ -197,5 +232,25 @@ mod tests {
         assert_eq!(parsed.doubled().as_deref(), Some("2.03"));
         assert!(Reached::parse(&format!("{text} changed")).is_none());
         assert!(Reached::parse("budget").is_none());
+    }
+
+    #[test]
+    fn workspace_admission_text_round_trips() {
+        for scope in [Scope::Workspace, Scope::WorkspaceDay] {
+            let text = format!(
+                "provider limit reached for {scope} a.b-c_d cost_usd (used 1.25, limit 1). {scope} a.b-c_d cost_usd total incomplete, exact usage cannot be measured (2 of 5 calls reported no cost)"
+            );
+            let parsed = Reached::parse(&text).unwrap();
+            assert_eq!(parsed.scope, scope);
+            assert_eq!(parsed.workspace.as_deref(), Some("a.b-c_d"));
+            assert_eq!(parsed.to_string(), text);
+            for changed in [
+                text.replace("a.b-c_d", "a:b"),
+                text.replace("2 of 5", "2 of 05"),
+                text.replacen("a.b-c_d", "a", 1),
+            ] {
+                assert!(Reached::parse(&changed).is_none());
+            }
+        }
     }
 }

@@ -75,7 +75,7 @@ export interface Action {
   action: string;
   /** No setting changes the answer. */
   locked: boolean;
-  /** `always_owner`, `asks_when`, `no_ask` or `not_done`. */
+  /** `always_owner`, `asks_when`, `no_ask`, `by_policy` (no recorded policy to read) or `not_done`. */
   answer: Said;
   condition: string | null;
   why: string;

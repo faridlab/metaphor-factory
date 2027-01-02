@@ -94,6 +94,8 @@ pub use resume::{
 };
 pub(crate) mod review_access;
 mod review_copy;
+#[cfg(test)]
+mod review_guidance_tests;
 mod review_passes;
 mod review_repair;
 mod review_team;
@@ -285,6 +287,7 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Return the policy's ceiling for reviewer file access before agent restrictions.
     pub(crate) fn allows_review_files(&self) -> bool {
         self.document.review.mode == ReviewMode::Context
     }
@@ -1579,7 +1582,10 @@ fn claim_for_dispatch(
         Dispatch::Resume(_) | Dispatch::Substitute => return Err(WorkflowError::AlreadyStarted),
         Dispatch::Direct => {
             store.require_direct_run(run)?;
-            store.check_accounts(providers)?;
+            store.check_account_limits(
+                providers,
+                &store.run_limits(run).map_err(StoreError::from)?,
+            )?;
             store.issue_binding(run)?
         }
         Dispatch::Queue => Some(store.dispatch_queued_for(run, providers)?),

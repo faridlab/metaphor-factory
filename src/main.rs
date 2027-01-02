@@ -1261,8 +1261,7 @@ fn execute_workflow(
     );
     metaphor_factory::safety::check()?;
     let prepared = execution::Prepared::read(&args.spec, config)?;
-    let store =
-        Store::open_for_write(&config.database_path())?.with_limits(config.provider_limits.clone());
+    let store = config.limited_store(Store::open_for_write(&config.database_path())?)?;
     store.check_schedule()?;
     let cancel = execution::cancellation(terminal)?;
     let _monitor = prepared.monitor(&store, args.id, terminal);
