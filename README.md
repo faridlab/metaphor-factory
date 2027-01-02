@@ -491,6 +491,10 @@ commands into a terminal in the original working directory to inspect local evid
 The server binds to `127.0.0.1` on a system-selected port. Use `console serve --port 8080` to select a port.
 Ctrl-C or a Factory safety stop ends the session. Restart the command for a fresh URL.
 
+After sign-in, append `app/` to the dashboard address to open the embedded app. The same session protects
+the [read-only JSON addresses](docs/console-data.md) under `api/v1/`. Without a server, use
+`console data decisions`, `console data now`, `console data work [--project NAME]` or `console data run ID`.
+
 ```sh
 metaphor-factory console
 metaphor-factory console show "$RUN"

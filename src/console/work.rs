@@ -4,26 +4,25 @@ use std::fmt::Write as _;
 
 use anyhow::Result;
 use metaphor_factory::{
-    audit::{RunAudit, RunEntry},
-    queue,
+    audit::{RunAudit, RunEntry, StageRecord},
+    queue::{self, Decision},
     run::{Run, RunStatus},
     store::Store,
 };
 
-use super::{Config, html::Html, pages::project_name};
+use super::{
+    Config,
+    data::{self, Agent, Words},
+    html::Html,
+    pages::project_name,
+};
 
-const STAGES: [&str; 6] = [
-    "Waiting to start",
-    "In progress",
-    "Checks",
-    "Review",
-    "Your approval",
-    "Done",
-];
+pub(super) const WORKER_GONE: Words =
+    Words::new("worker_gone", "The worker that was running this is gone.");
 const CARDS: usize = 10;
 
-#[derive(Clone, Copy)]
-enum Stage {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
     Waiting,
     Progress,
     Checks,
@@ -31,29 +30,59 @@ enum Stage {
     Approval,
     Done,
 }
+pub(super) const STAGES: [Stage; 6] = [
+    Stage::Waiting,
+    Stage::Progress,
+    Stage::Checks,
+    Stage::Review,
+    Stage::Approval,
+    Stage::Done,
+];
 
-struct Card {
-    run: Run,
-    project: Option<(String, String)>,
-    seconds: Option<i64>,
-    held: Option<&'static str>,
+impl Stage {
+    pub fn words(self) -> Words {
+        match self {
+            Self::Waiting => Words::new("waiting", "Waiting to start"),
+            Self::Progress => Words::new("in_progress", "In progress"),
+            Self::Checks => Words::new("checks", "Checks"),
+            Self::Review => Words::new("review", "Review"),
+            Self::Approval => Words::new("approval", "Your approval"),
+            Self::Done => Words::new("done", "Done"),
+        }
+    }
+}
+
+pub(super) struct Card {
+    pub run: Run,
+    pub project: Option<(String, String)>,
+    pub seconds: Option<i64>,
+    pub updated: Option<i64>,
+    pub agent: Agent,
+    pub held: Option<Words>,
+    pub decision: Option<Words>,
+    pub risk: Option<&'static str>,
+    page_hold: Option<&'static str>,
     note: Option<&'static str>,
 }
 
 #[derive(Default)]
-struct Column {
+pub(super) struct Column {
     // Held work comes first so that the card limit never hides it.
     held: Vec<Card>,
     moving: Vec<Card>,
-    total: usize,
+    pub total: usize,
     held_total: usize,
 }
 
 impl Column {
+    pub fn cards(self) -> impl Iterator<Item = Card> {
+        self.held.into_iter().chain(self.moving).take(CARDS)
+    }
+
     fn add(&mut self, card: Card) {
         self.total += 1;
-        let list = if card.held.is_some() {
-            self.held_total += 1;
+        let list = if card.page_hold.is_some() || card.decision.is_some() {
+            self.held_total += usize::from(card.page_hold.is_some());
             &mut self.held
         } else {
             &mut self.moving
@@ -64,7 +93,7 @@ impl Column {
     }
 }
 
-// The request line accepts only a few characters, so a project travels as hex.
+// Built-in links distinguish projects with the same name in two workspaces.
 fn key((workspace, project): &(String, String)) -> String {
     let mut key = String::new();
     for byte in workspace.bytes().chain([0]).chain(project.bytes()) {
@@ -83,66 +112,13 @@ pub(super) fn page(
         h.note("No work recorded. Use run register to link a DIT issue.");
         return Ok(());
     };
-    let mut projects = BTreeMap::new();
-    let mut columns: [Column; 6] = Default::default();
-    let mut closed = 0_usize;
-    for entry in store.run_page(None, None)? {
-        if let Some(project) = &entry.project {
-            projects
-                .entry(key(project))
-                .or_insert_with(|| project.clone());
-        }
-        if selected.is_some_and(|wanted| entry.project.as_ref().map(key).as_deref() != Some(wanted))
-        {
-            continue;
-        }
-        let record = store.stage_record(entry.id)?;
-        if record.replaced
-            || matches!(
-                entry.recorded_status,
-                RunStatus::Cancelled | RunStatus::Recovered
-            )
-        {
-            closed += 1;
-            continue;
-        }
-        // A run that never started needs no evidence to be placed.
-        if entry.recorded_status == RunStatus::Registered && !entry.attempted {
-            let held = entry.hold_reason.as_deref().map(queue_hold);
-            columns[Stage::Waiting as usize].add(Card {
-                run: store.run(entry.id)?,
-                project: entry.project,
-                seconds: record.status_seconds,
-                held,
-                note: None,
-            });
-            continue;
-        }
-        let audit = config.audit(store, entry.id)?;
-        if matches!(
-            audit.run.status,
-            RunStatus::Cancelled | RunStatus::Recovered
-        ) {
-            closed += 1;
-            continue;
-        }
-        let (stage, held, note) = place(&audit, &entry, record.conflict);
-        // The recorded time belongs to the recorded status only.
-        let seconds = if audit.run.status == RunStatus::Approved {
-            record.approval_seconds
-        } else if audit.run.status == entry.recorded_status {
-            record.status_seconds
-        } else {
-            None
-        };
-        columns[stage as usize].add(Card {
-            run: audit.run,
-            project: entry.project,
-            seconds,
-            held,
-            note,
-        });
-    }
+    let Board {
+        projects,
+        columns,
+        closed,
+    } = collect(config, Some(store), |target| {
+        selected.is_none_or(|wanted| target.map(key).as_deref() == Some(wanted))
+    })?;
     filter(h, &projects, selected);
     board(h, columns);
     if closed > 0 {
@@ -156,69 +132,216 @@ pub(super) fn page(
     Ok(())
 }
 
-fn place(
+#[derive(Default)]
+pub(super) struct Board {
+    pub projects: BTreeMap<String, (String, String)>,
+    pub columns: [Column; 6],
+    closed: usize,
+}
+
+pub(super) fn collect(
+    config: &Config,
+    store: Option<&Store>,
+    matches: impl Fn(Option<&(String, String)>) -> bool,
+) -> Result<Board> {
+    let mut board = Board::default();
+    let Some(store) = store else { return Ok(board) };
+    let decisions = data::decisions(config, Some(store))?;
+    let waiting: BTreeMap<_, _> = decisions
+        .iter()
+        .map(|item| (item.item.run.id.get(), item))
+        .collect();
+    for entry in store.run_page(None, None)? {
+        if let Some(project) = &entry.project {
+            board
+                .projects
+                .entry(key(project))
+                .or_insert_with(|| project.clone());
+        }
+        if !matches(entry.project.as_ref()) {
+            continue;
+        }
+        let record = store.stage_record(entry.id)?;
+        if closed(entry.recorded_status, &record) {
+            board.closed += 1;
+            continue;
+        }
+        let decision = waiting.get(&entry.id.get()).copied();
+        let (run, agent, place) = if entry.recorded_status == RunStatus::Registered
+            && !entry.attempted
+            && record.dispatched != Some(true)
+        {
+            let hold = entry.hold_reason.as_deref().map(queue_hold);
+            (
+                store.run(entry.id)?,
+                Agent::default(),
+                Place::new(Stage::Waiting, hold, None, decision),
+            )
+        } else {
+            let audit = config.audit(store, entry.id)?;
+            if closed(audit.run.status, &record) {
+                board.closed += 1;
+                continue;
+            }
+            let place = place(store, &audit, &entry, &record, decision)?;
+            let agent =
+                Agent::from_attempt(audit.attempts.last().filter(|a| a.status == "running"));
+            (audit.run, agent, place)
+        };
+        let seconds = if run.status == RunStatus::Approved {
+            record.approval_seconds
+        } else if run.status == entry.recorded_status {
+            record.status_seconds
+        } else {
+            None
+        };
+        board.columns[place.stage as usize].add(Card {
+            run,
+            project: entry.project,
+            seconds,
+            updated: record.changed_at,
+            agent,
+            held: place.held,
+            decision: decision.map(data::meaning),
+            risk: decision.map(|item| item.risk),
+            page_hold: place.page_hold,
+            note: place.note,
+        });
+    }
+    Ok(board)
+}
+
+pub(super) fn closed(status: RunStatus, record: &StageRecord) -> bool {
+    record.replaced || matches!(status, RunStatus::Cancelled | RunStatus::Recovered)
+}
+
+pub(super) struct Place {
+    pub stage: Stage,
+    pub held: Option<Words>,
+    page_hold: Option<&'static str>,
+    note: Option<&'static str>,
+}
+
+impl Place {
+    fn new(
+        stage: Stage,
+        held: Option<Words>,
+        note: Option<&'static str>,
+        decision: Option<&Decision>,
+    ) -> Self {
+        Self {
+            stage,
+            // The original board labels all stops together. The app
+            // separates owner decisions from Factory holds.
+            page_hold: held.map(|words| words.sentence),
+            held: held.filter(|_| decision.is_none()),
+            note,
+        }
+    }
+}
+
+pub(super) fn place(
+    store: &Store,
     audit: &RunAudit,
     entry: &RunEntry,
-    conflict: bool,
-) -> (Stage, Option<&'static str>, Option<&'static str>) {
-    let status = audit.run.status;
-    let paused = entry.hold_reason.as_deref().map(queue_hold);
-    let limit = audit
-        .limit_hold
-        .is_some()
-        .then_some("A spending or usage limit was reached.");
-    let stopped = || {
-        let code = audit.stop.as_ref().map_or("", |stop| stop.code.as_str());
-        (stopped_at(audit, code), limit.or(Some(stop_words(code))))
-    };
-    let (stage, held) = match status {
-        RunStatus::Registered => (Stage::Waiting, limit.or(paused)),
-        RunStatus::Implementing => (Stage::Progress, limit.or(paused)),
-        RunStatus::Checking => (Stage::Checks, limit.or(paused)),
-        RunStatus::Reviewing => (Stage::Review, limit.or(paused)),
-        RunStatus::AwaitingApproval => (Stage::Approval, limit.or(paused)),
-        RunStatus::Approved if conflict => (Stage::Approval, Some("Merging hit a conflict.")),
-        RunStatus::Approved | RunStatus::Cancelled | RunStatus::Recovered => (Stage::Done, None),
-        RunStatus::ReportReady => {
+    record: &StageRecord,
+    decision: Option<&Decision>,
+) -> Result<Place> {
+    let pending_plan = audit
+        .technical_plan
+        .as_ref()
+        .is_some_and(|p| p.decision == "pending");
+    let mut note = None;
+    let mut held = hold(audit, entry.hold_reason.as_deref());
+    let stage = match audit.run.status {
+        RunStatus::Registered => Stage::Waiting,
+        RunStatus::Implementing => Stage::Progress,
+        RunStatus::Checking => Stage::Checks,
+        RunStatus::Reviewing => Stage::Review,
+        RunStatus::ChangesRequired => {
+            held = Some(stop_words("review_findings"));
+            Stage::Review
+        }
+        RunStatus::AwaitingApproval => Stage::Approval,
+        RunStatus::Approved if record.conflict => {
+            held = Some(Words::new(
+                "integration_conflict",
+                "Merging hit a conflict.",
+            ));
+            Stage::Approval
+        }
+        RunStatus::Approved if super::status::invalid(audit) => Stage::Approval,
+        RunStatus::ReportReady
             if audit
                 .report
                 .as_ref()
                 .and_then(queue::report_action)
-                .is_some()
-            {
-                return (
-                    Stage::Approval,
-                    paused,
-                    Some("A report needs your decision."),
-                );
-            }
-            (Stage::Done, None)
-        }
-        RunStatus::ChangesRequired => (
-            Stage::Review,
-            Some("The review found problems that must be fixed."),
-        ),
-        RunStatus::GateHeld
-            if audit
-                .technical_plan
-                .as_ref()
-                .is_some_and(|plan| plan.decision == "pending") =>
+                .is_some() =>
         {
-            return (
-                Stage::Approval,
-                limit,
-                Some("The technical plan needs your approval."),
-            );
+            note = Some("A report needs your decision.");
+            Stage::Approval
         }
-        RunStatus::Cancelling => (stopped_at(audit, ""), Some("It is being cancelled.")),
+        RunStatus::Approved
+        | RunStatus::Cancelled
+        | RunStatus::Recovered
+        | RunStatus::ReportReady => Stage::Done,
+        RunStatus::GateHeld if pending_plan => {
+            held = held.filter(|reason| reason.code == "limit");
+            note = Some("The technical plan needs your approval.");
+            Stage::Approval
+        }
+        RunStatus::Cancelling => {
+            return Ok(Place {
+                stage: stopped_at(audit, ""),
+                held: None,
+                page_hold: Some("It is being cancelled."),
+                note: None,
+            });
+        }
         RunStatus::Failed
         | RunStatus::Interrupted
         | RunStatus::GateHeld
         | RunStatus::TrackerHeld
         | RunStatus::NeedsInput
-        | RunStatus::NotReproduced => stopped(),
+        | RunStatus::NotReproduced => {
+            let code = audit.stop.as_ref().map_or("", |s| s.code.as_str());
+            held.get_or_insert_with(|| stop_words(code));
+            stopped_at(audit, code)
+        }
     };
-    (stage, held, None)
+    if stage == Stage::Done {
+        held = None;
+    }
+    if record.dispatched == Some(true)
+        && decision.is_none()
+        && held.is_none()
+        && matches!(
+            audit.run.status,
+            RunStatus::Registered
+                | RunStatus::Implementing
+                | RunStatus::Checking
+                | RunStatus::Reviewing
+        )
+        && !store.queue_worker_active()?
+    {
+        held = Some(WORKER_GONE);
+    }
+    Ok(Place::new(stage, held, note, decision))
+}
+
+pub(super) fn hold(audit: &RunAudit, queued: Option<&str>) -> Option<Words> {
+    if queued == Some("operator_paused") {
+        return Some(queue_hold("operator_paused"));
+    }
+    if audit.limit_hold.is_some() {
+        return Some(Words::new(
+            "limit",
+            "A spending or usage limit was reached.",
+        ));
+    }
+    queued
+        .map(queue_hold)
+        .or_else(|| audit.stop.as_ref().map(|stop| stop_words(&stop.code)))
 }
 
 fn stopped_at(audit: &RunAudit, code: &str) -> Stage {
@@ -238,48 +361,94 @@ fn stopped_at(audit: &RunAudit, code: &str) -> Stage {
     }
 }
 
-fn stop_words(code: &str) -> &'static str {
+fn stop_words(code: &str) -> Words {
     match code {
-        "gate" => "A required check did not pass.",
-        "gate_decision" => "A check result needs your decision.",
-        "secret" => "A possible secret was found in the change.",
-        "outside_paths" => "The change went outside the allowed files.",
-        "protected_change" => "The change touched something protected.",
-        "repository" => "The code repository was not in the expected state.",
-        "provider" | "fallback_profile" => "The AI provider could not do the work.",
-        "provider_limit" => "A provider limit paused the work.",
-        "tracker" => "The issue tracker could not be updated.",
-        "review" => "The review could not be completed.",
-        "review_independence" => "No independent reviewer was available.",
-        "review_repeat" => "The same review fix came back again.",
-        "approval_refused" => "The approval was declined.",
-        "approval_missing" => "The approval is missing or no longer valid.",
-        "question" => "A question is waiting for your answer.",
-        "plan" => "The technical plan could not be used.",
-        "not_reproduced" => "The fault could not be reproduced.",
-        "input" => "The task or its acceptance criteria could not be checked.",
-        "report" => "The report could not be checked.",
-        "state" => "The run record could not be verified.",
-        "policy" => "The work rules could not be applied.",
-        "interrupted" => "It stopped before all its programs were confirmed ended.",
-        _ => "It stopped. Open the run to see why.",
+        "gate" => Words::new("gate", "A required check did not pass."),
+        "gate_decision" => Words::new("gate_decision", "A check result needs your decision."),
+        "secret" => Words::new("secret", "A possible secret was found in the change."),
+        "outside_paths" => Words::new(
+            "outside_paths",
+            "The change went outside the allowed files.",
+        ),
+        "protected_change" => Words::new(
+            "protected_change",
+            "The change touched something protected.",
+        ),
+        "repository" => Words::new(
+            "repository",
+            "The code repository was not in the expected state.",
+        ),
+        "fallback_profile" => {
+            Words::new("fallback_profile", "The AI provider could not do the work.")
+        }
+        "provider" => Words::new("provider", "The AI provider could not do the work."),
+        "provider_limit" => Words::new("provider_limit", "A provider limit paused the work."),
+        "tracker" => Words::new("tracker", "The issue tracker could not be updated."),
+        "review" => Words::new("review", "The review could not be completed."),
+        "review_independence" => Words::new(
+            "review_independence",
+            "No independent reviewer was available.",
+        ),
+        "review_repeat" => Words::new("review_repeat", "The same review fix came back again."),
+        "approval_refused" => Words::new("approval_refused", "The approval was declined."),
+        "approval_missing" => Words::new(
+            "approval_missing",
+            "The approval is missing or no longer valid.",
+        ),
+        "question" => Words::new("question", "A question is waiting for your answer."),
+        "plan" => Words::new("plan", "The technical plan could not be used."),
+        "not_reproduced" => Words::new("not_reproduced", "The fault could not be reproduced."),
+        "input" => Words::new(
+            "input",
+            "The task or its acceptance criteria could not be checked.",
+        ),
+        "report" => Words::new("report", "The report could not be checked."),
+        "state" => Words::new("state", "The run record could not be verified."),
+        "policy" => Words::new("policy", "The work rules could not be applied."),
+        "interrupted" => Words::new(
+            "interrupted",
+            "It stopped before all its programs were confirmed ended.",
+        ),
+        "approval_invalid" => Words::new("approval_invalid", "The approval is no longer valid."),
+        "review_findings" => Words::new(
+            "review_findings",
+            "The review found problems that must be fixed.",
+        ),
+        _ => Words::new("not_recorded", "It stopped. Open the run to see why."),
     }
 }
 
-fn queue_hold(reason: &str) -> &'static str {
+fn queue_hold(reason: &str) -> Words {
     match reason {
-        "rate_limited" => "The provider asked to wait.",
-        "inputs_changed" => "The task or settings changed after it was queued.",
-        "inputs_unavailable" => "The task or settings could not be read.",
-        "dit_claim_lost" => "The claim on the tracker issue was lost.",
-        "dit_unavailable" => "The issue tracker could not be reached.",
-        "repository_busy" => "Other work is using the code repository.",
-        "overlap" => "It would change the same files as other work.",
-        "isolation_required" => "It needs a separate environment first.",
-        "operator_paused" => "Paused by an operator.",
-        "question" => "A question is waiting for your answer.",
-        "exception" => "An exception is waiting for your decision.",
-        _ => "The queue is holding it.",
+        "rate_limited" => Words::new("rate_limited", "The provider asked to wait."),
+        "inputs_changed" => Words::new(
+            "inputs_changed",
+            "The task or settings changed after it was queued.",
+        ),
+        "inputs_unavailable" => Words::new(
+            "inputs_unavailable",
+            "The task or settings could not be read.",
+        ),
+        "dit_claim_lost" => {
+            Words::new("dit_claim_lost", "The claim on the tracker issue was lost.")
+        }
+        "dit_unavailable" => {
+            Words::new("dit_unavailable", "The issue tracker could not be reached.")
+        }
+        "repository_busy" => Words::new(
+            "repository_busy",
+            "Other work is using the code repository.",
+        ),
+        "overlap" => Words::new("overlap", "It would change the same files as other work."),
+        "isolation_required" => Words::new(
+            "isolation_required",
+            "It needs a separate environment first.",
+        ),
+        "operator_paused" => Words::new("operator_paused", "Paused by an operator."),
+        "question" => Words::new("question", "A question is waiting for your answer."),
+        "exception" => Words::new("exception", "An exception is waiting for your decision."),
+        "health_limit" => Words::new("health_limit", "It is over a code health limit."),
+        _ => Words::new("queue", "The queue is holding it."),
     }
 }
 
@@ -315,7 +484,8 @@ fn board(h: &mut Html, columns: [Column; 6]) {
         .sum::<usize>();
     h.note(format_args!("{open} open, {done} done. {held} held."));
     h.markup("<div class=\"board\">");
-    for (name, column) in STAGES.into_iter().zip(columns) {
+    for (stage, column) in STAGES.into_iter().zip(columns) {
+        let name = stage.words().sentence;
         h.markup("<section><h2>");
         h.text(format_args!("{name} · {}", column.total));
         h.markup("</h2>");
@@ -323,12 +493,13 @@ fn board(h: &mut Html, columns: [Column; 6]) {
             h.note("Nothing here.");
         }
         let shown = (column.held.len() + column.moving.len()).min(CARDS);
-        for item in column.held.into_iter().chain(column.moving).take(CARDS) {
+        let total = column.total;
+        for item in column.cards() {
             card(h, &item);
         }
-        if column.total > shown {
+        if total > shown {
             h.markup("<p>");
-            h.text(format_args!("{} more. ", column.total - shown));
+            h.text(format_args!("{} more. ", total - shown));
             h.link("/runs", "See all runs");
             h.markup("</p>");
         }
@@ -354,7 +525,7 @@ fn card(h: &mut Html, card: &Card) {
     h.markup("</small><small>");
     h.text(format_args!("In this stage: {}", age(card.seconds)));
     h.markup("</small>");
-    if let Some(reason) = card.held {
+    if let Some(reason) = card.page_hold {
         h.markup("<p><b>Held</b> ");
         h.text(reason);
         h.markup("</p>");

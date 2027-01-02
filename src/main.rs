@@ -659,9 +659,7 @@ fn dispatch(
         Command::CheckHandoff { file } => check_handoff(config().map(|_| &file)?, stdout),
         Command::Resolve(target) => write_json(stdout, &target.resolve(&config()?)?),
         #[cfg(unix)]
-        Command::Console { view } => console::safely(config(), stdout, |config, out| {
-            console::run(view, config, out)
-        }),
+        Command::Console { view } => console::run(view, config(), stdout),
         #[cfg(unix)]
         Command::Faults(args) => args.run(&config()?, stdout),
         #[cfg(unix)]

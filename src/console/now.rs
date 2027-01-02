@@ -11,73 +11,106 @@ use metaphor_factory::{
     store::Store,
 };
 use rusqlite::Connection;
-use serde_json::Value;
 
 use super::{
     Config,
+    data::{self, Words},
     html::Html,
     pages::{factory, project_name},
+    work,
 };
 use crate::queue_cli;
 
 const NOT_KNOWN: &str = "not known";
 
-struct Moving {
-    audit: RunAudit,
-    project: Option<(String, String)>,
+pub(super) struct Moving {
+    pub audit: RunAudit,
+    pub project: Option<(String, String)>,
+    pub check: Option<(String, Option<String>)>,
+    pub baseline: bool,
 }
 
-struct Stopped {
-    run: Run,
-    project: Option<(String, String)>,
-    why: String,
+impl Moving {
+    pub fn attempt(&self) -> Option<&AttemptAudit> {
+        self.audit
+            .attempts
+            .last()
+            .filter(|attempt| attempt.status == "running")
+    }
+
+    pub fn step_start(&self) -> Option<&str> {
+        self.check
+            .as_ref()
+            .map(|(at, _)| at.as_str())
+            .or_else(|| self.attempt().map(|a| a.started_at.as_str()))
+    }
+}
+
+pub(super) struct Stopped {
+    pub run: Run,
+    pub project: Option<(String, String)>,
+    pub reason: Words,
+    pub since: Option<String>,
 }
 
 #[derive(Default)]
-struct Floor {
-    moving: Vec<Moving>,
-    queued: Vec<Stopped>,
-    held: Vec<Stopped>,
+pub(super) struct Floor {
+    pub moving: Vec<Moving>,
+    pub queued: Vec<Stopped>,
+    pub held: Vec<Stopped>,
+    pub decisions: Vec<Decision>,
+    pub overlaps: Vec<Overlap>,
+}
+
+impl Floor {
+    pub fn sentence(&self) -> String {
+        format!(
+            "Moving now: {} · Waiting on you: {} · Queued: {} · Held: {}",
+            self.moving.len(),
+            self.decisions.len(),
+            self.queued.len(),
+            self.held.len()
+        )
+    }
 }
 
 pub(super) fn page(h: &mut Html, config: &Config, path: &Path) -> Result<()> {
-    let database = config.database_path();
-    let store = database
-        .try_exists()?
-        .then(|| Store::open_for_read(&database))
-        .transpose()?;
-    let mut status = queue_cli::Status::default();
-    let items = queue_cli::queue_counts(config, &mut status)?;
-    let decisions = match &store {
-        Some(store) => store.queue_decisions_with_presence(config.approval.as_ref())?,
-        None => Vec::new(),
-    };
-    let floor = match &store {
-        Some(store) => collect(config, store, &status, &items, &decisions)?,
-        None => Floor::default(),
-    };
-    h.note(format_args!(
-        "Moving now: {} · Waiting on you: {} · Queued: {} · Held: {}",
-        floor.moving.len(),
-        decisions.len(),
-        floor.queued.len(),
-        floor.held.len()
-    ));
-    moving(h, path, store.as_ref(), &floor.moving)?;
-    waiting(h, store.as_ref(), &decisions)?;
+    let store = data::read(config)?;
+    let floor = collect(config, store.as_ref())?;
+    h.note(floor.sentence());
+    moving(h, path, &floor.moving)?;
+    waiting(h, &floor.decisions)?;
     stopped(h, "Queued", &floor.queued, "Nothing is queued.");
     stopped(h, "Held", &floor.held, "Nothing is held.");
-    shared_work(h, config, store.as_ref())?;
+    shared_work(h, config, &floor.overlaps);
     Ok(())
 }
 
-fn collect(
+// A live queue preview also asks the tracker about repair labels. The
+// console can only report holds that the worker has already recorded.
+pub(super) fn queue(
     config: &Config,
-    store: &Store,
-    status: &queue_cli::Status,
-    items: &[QueueItem],
-    decisions: &[Decision],
-) -> Result<Floor> {
+    store: Option<&Store>,
+    decisions: usize,
+) -> Result<(queue_cli::Status, Vec<QueueItem>)> {
+    let mut status = queue_cli::Status::recorded(config);
+    let Some(store) = store else {
+        return Ok((status, Vec::new()));
+    };
+    status.stopped |= store.queue_stopped()?;
+    status.worker_active = store.queue_worker_active()?;
+    status.decisions = decisions;
+    let items = store.queue_items_with_presence(config.approval.as_ref())?;
+    status.count(&items);
+    Ok((status, items))
+}
+
+pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
+    let Some(store) = store else {
+        return Ok(Floor::default());
+    };
+    let decisions = data::decisions(config, Some(store))?;
+    let (status, items) = queue(config, Some(store), decisions.len())?;
     let queued: BTreeMap<i64, &QueueItem> =
         items.iter().map(|item| (item.run.id.get(), item)).collect();
     let waiting: BTreeSet<i64> = decisions.iter().map(|d| d.item.run.id.get()).collect();
@@ -88,20 +121,7 @@ fn collect(
         if waiting.contains(&id) || item.is_some_and(|item| !item.current) {
             continue;
         }
-        // Skip finished history without reading its complete evidence.
-        let open = matches!(
-            entry.recorded_status,
-            RunStatus::Implementing
-                | RunStatus::Checking
-                | RunStatus::Reviewing
-                | RunStatus::Cancelling
-                | RunStatus::GateHeld
-                | RunStatus::TrackerHeld
-                | RunStatus::NeedsInput
-                | RunStatus::Interrupted
-        ) || (entry.recorded_status == RunStatus::Registered
-            && (entry.attempted || entry.hold_reason.is_some()));
-        if item.is_none() && !open {
+        if item.is_none() && !open(&entry) {
             continue;
         }
         let audit = config.audit(store, entry.id)?;
@@ -109,8 +129,7 @@ fn collect(
         let pending = item.is_some_and(|item| !item.dispatched) && state == RunStatus::Registered;
         let hold = item
             .and_then(|item| item.hold_reason.as_deref())
-            .or(entry.hold_reason.as_deref())
-            .or_else(|| status.health_held(id).then_some("health_limit"));
+            .or(entry.hold_reason.as_deref());
         let running = matches!(
             state,
             RunStatus::Implementing
@@ -123,78 +142,100 @@ fn collect(
             && hold.is_none();
         // A dispatched queue entry cannot move without its worker.
         let orphaned = item.is_some_and(|item| item.dispatched) && !status.worker_active;
-        let why = if pending && hold.is_none() {
-            let why = if status.stopped {
-                "The queue is stopped."
-            } else if status.worker_active {
-                "Waiting for the worker to pick it up."
-            } else {
-                "No worker is running."
-            };
+        if pending && hold.is_none() {
+            let reason = queue_reason(&status);
             floor.queued.push(Stopped {
-                why: why.into(),
+                reason,
                 run: audit.run,
                 project: entry.project,
+                since: None,
             });
             continue;
-        } else if pending {
-            held_reason(&audit, hold)
-        } else if (running || starting) && !orphaned {
-            floor.moving.push(Moving {
-                audit,
-                project: entry.project,
-            });
+        }
+        if (running || starting) && !orphaned {
+            floor.moving.push(moving_run(store, audit, entry.project)?);
             continue;
-        } else if running || starting {
-            "The worker that was running this is gone.".into()
-        } else if matches!(
-            state,
-            RunStatus::GateHeld
-                | RunStatus::TrackerHeld
-                | RunStatus::NeedsInput
-                | RunStatus::Interrupted
-        ) || (state == RunStatus::Registered && hold.is_some())
+        }
+        let reason = if running || starting {
+            work::WORKER_GONE
+        } else if pending
+            || matches!(
+                state,
+                RunStatus::GateHeld
+                    | RunStatus::TrackerHeld
+                    | RunStatus::NeedsInput
+                    | RunStatus::Interrupted
+            )
+            || (state == RunStatus::Registered && hold.is_some())
         {
-            held_reason(&audit, hold)
+            work::hold(&audit, hold).unwrap_or(Words::new("unknown", "The reason is not known."))
         } else {
             continue;
         };
+        let since = if state == entry.recorded_status && state != RunStatus::Registered && !orphaned
+        {
+            let record = store.stage_record(entry.id)?;
+            record
+                .stopped_at
+                .or_else(|| record.changed_at.map(|s| s.to_string()))
+        } else {
+            None
+        };
         floor.held.push(Stopped {
-            why,
+            reason,
             run: audit.run,
             project: entry.project,
+            since,
         });
+    }
+    floor.decisions = decisions;
+    if config.overlap.mode != Mode::Off {
+        floor.overlaps = overlaps(store, &floor.held)?;
     }
     Ok(floor)
 }
 
-fn held_reason(audit: &RunAudit, hold: Option<&str>) -> String {
-    if let Some(limit) = &audit.limit_hold
-        && hold != Some("operator_paused")
-    {
-        return format!("A usage limit was reached. {limit}");
+fn open(entry: &metaphor_factory::audit::RunEntry) -> bool {
+    matches!(
+        entry.recorded_status,
+        RunStatus::Implementing
+            | RunStatus::Checking
+            | RunStatus::Reviewing
+            | RunStatus::Cancelling
+            | RunStatus::GateHeld
+            | RunStatus::TrackerHeld
+            | RunStatus::NeedsInput
+            | RunStatus::Interrupted
+    ) || (entry.recorded_status == RunStatus::Registered
+        && (entry.attempted || entry.hold_reason.is_some()))
+}
+
+fn queue_reason(status: &queue_cli::Status) -> Words {
+    if status.stopped {
+        Words::new("stopped", "The queue is stopped.")
+    } else if status.worker_active {
+        Words::new(
+            "waiting_for_worker",
+            "Waiting for the worker to pick it up.",
+        )
+    } else {
+        Words::new("no_worker", "No worker is running.")
     }
-    let text = match hold {
-        Some("operator_paused") => "You paused it.",
-        Some("rate_limited") => "The provider is limiting requests.",
-        Some("inputs_changed") => "Its task or rules changed after it was queued.",
-        Some("inputs_unavailable") => "Its task or rules cannot be read.",
-        Some("dit_claim_lost") => "Another worker took the tracker issue.",
-        Some("dit_unavailable") => "The tracker cannot be reached.",
-        Some("repository_busy") => "Other work is using the same repository.",
-        Some("overlap") => "It would change the same area as other open work.",
-        Some("isolation_required") => "It needs an isolated worker.",
-        Some("health_limit") => "It is over a code health limit.",
-        Some("question") => "It needs an answer from you.",
-        Some("exception") => "It needs an exception from you.",
-        _ => {
-            return audit.stop.as_ref().map_or_else(
-                || "The reason is not known.".into(),
-                |stop| stop.reason.clone(),
-            );
-        }
+}
+
+fn moving_run(store: &Store, audit: RunAudit, project: Option<(String, String)>) -> Result<Moving> {
+    let baseline = store.baseline_open(&audit.run)?;
+    let check = if audit.run.status == RunStatus::Checking || baseline {
+        open_check(store, audit.run.id)?
+    } else {
+        None
     };
-    text.into()
+    Ok(Moving {
+        audit,
+        project,
+        baseline,
+        check,
+    })
 }
 
 /// How long ago a recorded UTC time was, in plain words.
@@ -218,20 +259,33 @@ fn since(at: Option<&str>) -> Result<String> {
 
 /// The start of the check that has not finished yet, and its name.
 fn open_check(store: &Store, id: RunId) -> Result<Option<(String, Option<String>)>> {
-    // The newest events are enough: only the latest check can still be open.
-    let (end, ..) = store.progress_cursor(id, None)?;
-    let events = store.events_after(id, (end - 64).max(0))?;
-    Ok(events
-        .into_iter()
-        .rev()
-        .find(|event| {
-            matches!(
-                event.name.as_str(),
-                "gate_started" | "gate_finished" | "baseline_started" | "baseline_finished"
-            )
-        })
-        .filter(|event| event.name.ends_with("_started"))
-        .map(|event| (event.observed_at, event.summary)))
+    let mut cursor = 0;
+    let mut pending = Vec::new();
+    loop {
+        let events = store.events_after(id, cursor)?;
+        let full = events.len() == 64;
+        for event in events {
+            cursor = event.id;
+            match event.name.as_str() {
+                "gate_started" | "baseline_started" => {
+                    pending.push((event.observed_at, event.summary));
+                }
+                "gate_finished" | "baseline_finished" => {
+                    if let Some(index) =
+                        pending.iter().rposition(|(_, name)| name == &event.summary)
+                    {
+                        pending.remove(index);
+                    } else if !matches!(event.result.as_deref(), Some("skipped" | "reused")) {
+                        let _ = pending.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !full {
+            return Ok(pending.pop());
+        }
+    }
 }
 
 fn role(attempt: &AttemptAudit) -> &'static str {
@@ -253,29 +307,19 @@ fn run_link(h: &mut Html, id: i64) {
     h.link(&format!("/runs/{id}"), format_args!("Run {id}"));
 }
 
-fn moving(h: &mut Html, path: &Path, store: Option<&Store>, rows: &[Moving]) -> Result<()> {
+fn moving(h: &mut Html, path: &Path, rows: &[Moving]) -> Result<()> {
     h.heading("Moving now");
-    let Some(store) = store.filter(|_| !rows.is_empty()) else {
+    if rows.is_empty() {
         h.note("No run is moving.");
         return Ok(());
-    };
+    }
     h.markup("<div class=\"cards\">");
     for row in rows {
         let run = &row.audit.run;
-        let attempt = row
-            .audit
-            .attempts
-            .last()
-            .filter(|attempt| attempt.status == "running");
-        let check = if run.status == RunStatus::Checking
-            || (attempt.is_none() && store.baseline_open(run)?)
-        {
-            open_check(store, run.id)?
-        } else {
-            None
-        };
+        let attempt = row.attempt();
+        let check = &row.check;
         let stage = match run.status {
-            RunStatus::Implementing if store.baseline_open(run)? => "Checking the starting code",
+            RunStatus::Implementing if row.baseline => "Checking the starting code",
             RunStatus::Implementing => "Building",
             RunStatus::Checking => "Running checks",
             RunStatus::Reviewing => "Reviewing",
@@ -310,9 +354,7 @@ fn moving(h: &mut Html, path: &Path, store: Option<&Store>, rows: &[Moving]) -> 
         if let Some(name) = check.as_ref().and_then(|(_, name)| name.as_deref()) {
             h.note(format_args!("Current check: {name}"));
         }
-        let started = attempt
-            .map(|attempt| attempt.started_at.as_str())
-            .or_else(|| check.as_ref().map(|(at, _)| at.as_str()));
+        let started = row.step_start();
         h.note(format_args!("Time in this step: {}", since(started)?));
         if run.status != RunStatus::Cancelling {
             h.note("To stop it:");
@@ -324,32 +366,15 @@ fn moving(h: &mut Html, path: &Path, store: Option<&Store>, rows: &[Moving]) -> 
     Ok(())
 }
 
-fn waiting(h: &mut Html, store: Option<&Store>, decisions: &[Decision]) -> Result<()> {
+fn waiting(h: &mut Html, decisions: &[Decision]) -> Result<()> {
     h.heading("Waiting on you");
-    if store.is_none() || decisions.is_empty() {
+    if decisions.is_empty() {
         h.note("Nothing is waiting on you.");
         return Ok(());
     }
     h.table(&["Run / DIT", "Project", "Waiting for", "Waiting"]);
     for decision in decisions {
-        let reason = if decision.technical_plan.is_some() {
-            "Your decision on the technical plan"
-        } else {
-            match decision.reason {
-                "approval" => "Your approval of the result",
-                "question" => "Your answer to a question",
-                "exception" => "Your decision on an exception",
-                "changes_required" => "Your decision on review findings",
-                "dependency_review" => "Your review of a new dependency",
-                "integration_conflict" => "Your help with a merge conflict",
-                "publication" => "Publishing the result to the tracker",
-                "gate_failure" => "Your decision on a failed check",
-                "limit" => "Your decision on a usage limit",
-                "architecture_decision" => "Your architecture decision",
-                "product_plan" => "Your decision on a product plan",
-                _ => "Your decision",
-            }
-        };
+        let reason = data::meaning(decision).sentence;
         h.run_row(
             &decision.item.run,
             &[
@@ -372,22 +397,40 @@ fn stopped(h: &mut Html, title: &str, rows: &[Stopped], empty: &str) {
     }
     h.table(&["Run / DIT", "Project", "Why"]);
     for row in rows {
-        h.run_row(&row.run, &[&project(row.project.as_ref()), &row.why]);
+        let why = match row.reason.code {
+            "operator_paused" => "You paused it.",
+            "rate_limited" => "The provider is limiting requests.",
+            "inputs_changed" => "Its task or rules changed after it was queued.",
+            "inputs_unavailable" => "Its task or rules cannot be read.",
+            "dit_claim_lost" => "Another worker took the tracker issue.",
+            "dit_unavailable" => "The tracker cannot be reached.",
+            "repository_busy" => "Other work is using the same repository.",
+            "overlap" => "It would change the same area as other open work.",
+            "isolation_required" => "It needs an isolated worker.",
+            "gate" => "A mandatory quality gate did not pass.",
+            _ => row.reason.sentence,
+        };
+        h.run_row(&row.run, &[&project(row.project.as_ref()), why]);
     }
     h.end_table();
 }
 
-fn shared_work(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<()> {
-    h.heading("Shared work");
-    if config.overlap.mode == Mode::Off {
-        h.note("Not known. The overlap check between tasks is turned off.");
-        return Ok(());
-    }
-    let reports = match store {
-        Some(store) => store.overlap_estimates(None)?,
-        None => Vec::new(),
-    };
-    let mut seen = BTreeSet::new();
+pub(super) const NOT_CHECKED: &str = "Not known. The overlap check between tasks is turned off.";
+
+pub(super) struct Overlap {
+    pub id: i64,
+    pub other: Option<i64>,
+    pub pull: Option<u64>,
+    pub area: &'static str,
+    pub held: bool,
+    allowed: bool,
+    order: Option<String>,
+    partial: bool,
+}
+
+fn overlaps(store: &Store, held: &[Stopped]) -> Result<Vec<Overlap>> {
+    let reports = store.overlap_estimates(None)?;
+    let mut seen = BTreeMap::new();
     for report in &reports {
         let Some(id) = report["run_id"].as_i64() else {
             continue;
@@ -400,53 +443,75 @@ fn shared_work(h: &mut Html, config: &Config, store: Option<&Store>) -> Result<(
             };
             let other = pair["other_run"].as_i64();
             let pull = pair["pull_request"].as_u64();
-            if !seen.insert((
+            let key = (
                 other.map_or(id, |other| id.min(other)),
                 other.map(|other| id.max(other)),
                 pull,
-            )) {
-                continue;
+            );
+            let allowed = !pair["override"].is_null();
+            let blocked = !allowed
+                && report["held"] == true
+                && held
+                    .iter()
+                    .any(|item| item.run.id.get() == id && item.reason.code == "overlap");
+            let item = Overlap {
+                id,
+                other,
+                pull,
+                area,
+                held: blocked,
+                allowed,
+                order: pair["order"].as_str().map(str::to_owned),
+                partial: report["partial"] == true,
+            };
+            if blocked {
+                seen.insert(key, item);
+            } else {
+                seen.entry(key).or_insert(item);
             }
-            overlap(h, report, pair, (id, other, pull), area);
         }
     }
-    if seen.is_empty() {
-        h.note("No shared work is recorded between open runs.");
-    }
-    Ok(())
+    Ok(seen.into_values().collect())
 }
 
-fn overlap(
-    h: &mut Html,
-    report: &Value,
-    pair: &Value,
-    (id, other, pull): (i64, Option<i64>, Option<u64>),
-    area: &str,
-) {
+fn shared_work(h: &mut Html, config: &Config, rows: &[Overlap]) {
+    h.heading("Shared work");
+    if config.overlap.mode == Mode::Off {
+        h.note(NOT_CHECKED);
+    } else if rows.is_empty() {
+        h.note("No shared work is recorded between open runs.");
+    }
+    for row in rows {
+        overlap(h, row);
+    }
+}
+
+fn overlap(h: &mut Html, row: &Overlap) {
+    let id = row.id;
     h.markup("<section class=\"card\"><p>");
     run_link(h, id);
     h.markup(" and ");
-    if let Some(other) = other {
+    if let Some(other) = row.other {
         run_link(h, other);
-    } else if let Some(pull) = pull {
+    } else if let Some(pull) = row.pull {
         h.text(format_args!("open pull request {pull}"));
     } else {
         h.text("other work");
     }
     h.markup(" ");
-    h.text(area);
+    h.text(row.area);
     h.markup(".</p>");
-    if !pair["override"].is_null() {
+    if row.allowed {
         h.note("You allowed this overlap.");
-    } else if report["held"] == true {
+    } else if row.held {
         h.note(format_args!("Run {id} is held for this."));
     } else {
         h.note("This is a warning only.");
     }
-    if let Some(order) = pair["order"].as_str() {
+    if let Some(order) = &row.order {
         h.note(format_args!("Advice for run {id}: {order}"));
     }
-    if report["partial"] == true {
+    if row.partial {
         h.note("The estimate is incomplete.");
     }
     h.markup("</section>");
