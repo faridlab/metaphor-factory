@@ -42,10 +42,11 @@ describe("Knowledge", () => {
   it("shows what waits on the owner, each with one recommendation and a link to Needs you", async () => {
     open(fixture);
     const waiting = await region("Waiting on you");
-    expect(waiting.getAllByRole("listitem")).toHaveLength(knowledge.waiting.total);
-    expect(waiting.getAllByText("Recommended")).toHaveLength(knowledge.waiting.total);
+    const total = knowledge.waiting?.total ?? 0;
+    expect(waiting.getAllByRole("listitem")).toHaveLength(total);
+    expect(waiting.getAllByText("Recommended")).toHaveLength(total);
     const links = waiting.getAllByRole("link", { name: "Decide on Needs you" });
-    expect(links).toHaveLength(knowledge.waiting.total);
+    expect(links).toHaveLength(total);
     expect(links[0].getAttribute("href")).toBe("/app/");
   });
 
@@ -56,13 +57,20 @@ describe("Knowledge", () => {
       sources.getByText("4 of 6 sources known to be up to date · this project only"),
     ).toBeTruthy();
     expect(sources.getByText(/out of date, changed 4 times/)).toBeTruthy();
-    expect(sources.getByText("Last read not known · whether it changed since is not known"));
+    expect(sources.getByText("Last read not known"));
     expect(sources.getByRole("link", { name: "Decide on Needs you" })).toBeTruthy();
     const lookup = await region("What it looked up");
     expect(lookup.getByText("Score not known")).toBeTruthy();
     expect(lookup.getByText("Answer, written by a model")).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("shows who handed work to whom", async () => {
+    open(fixture);
+    const notes = await region("Hand-over notes");
+    expect(notes.getByText(/Implementer to Tester/)).toBeTruthy();
+    expect(notes.getByRole("link", { name: "Run 41 · billing #212" })).toBeTruthy();
   });
 
   it("keeps the section in the address and opens the one it names", async () => {
@@ -126,11 +134,71 @@ describe("Knowledge", () => {
 
   it("says in words what is not known or not recorded", async () => {
     open(changed({ lookup: null, gaps: { ...knowledge.gaps, lookups: null } as never }));
-    await region("What it looked up");
-    expect(screen.getByText("No lookup is recorded yet")).toBeTruthy();
+    await region("What agents read");
+    expect(screen.queryByRole("region", { name: "What it looked up" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /Claims and gaps/ }));
     await region("Questions with no answer");
     expect(text()).toContain("lookups (total not known)");
+  });
+
+  const unrecorded = changed({
+    scope: null,
+    waiting: null,
+    lookup: null,
+    report: null,
+    gaps: null,
+    start: null,
+    handovers: { items: [], total: 0 },
+    sources: {
+      items: [{ ...knowledge.sources.items[0], stale: null, on: null }],
+      total: 1,
+    },
+    memories: {
+      items: [
+        {
+          ...knowledge.memories.items[0],
+          learned_by: "person",
+          agent: null,
+          accepted_by: null,
+          options: [],
+        },
+      ],
+      total: 1,
+      new_this_week: 1,
+    },
+  });
+
+  it("draws nothing about waiting, searches or switches where none is recorded", async () => {
+    open(unrecorded);
+    const sources = await region("What agents read");
+    expect(sources.getByText("1 source")).toBeTruthy();
+    expect(sources.getByText(/^harbour\/invoices · /)).toBeTruthy();
+    expect(sources.queryByText(/whether it changed/)).toBeNull();
+    expect(sources.queryByText(/Switching a source off/)).toBeNull();
+    expect(sources.queryByText("On")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Waiting on you" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "What it looked up" })).toBeNull();
+    expect(screen.getByText("No hand-over note is recorded yet")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Claims and gaps.*not yet/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /Start here.*not yet/ })).toBeTruthy();
+    expect(text()).toContain("Across the recorded work.");
+  });
+
+  it("says in one sentence that claims and a start page are not recorded", async () => {
+    open(unrecorded, "/app/knowledge?section=claims");
+    const claims = await region("Claims and gaps");
+    expect(claims.getByText("The Factory does not record this yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /Start here/ }));
+    const start = await region("Start here");
+    expect(start.getByText("The Factory does not record this yet.")).toBeTruthy();
+  });
+
+  it("does not call a person's own record a guess, and offers no choice that is not sent", async () => {
+    open(unrecorded, "/app/knowledge?section=memories");
+    const card = await region("What agents remember");
+    expect(card.getByText(/written by a person/)).toBeTruthy();
+    expect(card.queryByText(/marked as a guess/)).toBeNull();
+    expect(screen.queryByText("Keep it or forget it?")).toBeNull();
   });
 
   it("says calmly that this version does not send the page yet, when the service answers 404", async () => {
