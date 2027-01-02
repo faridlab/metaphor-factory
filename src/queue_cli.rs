@@ -60,7 +60,7 @@ struct Blockers {
 type Project = (String, String);
 
 impl DecisionLimits {
-    fn full(&self, decisions: &[Decision], project: Option<&Project>) -> bool {
+    pub(crate) fn full(&self, decisions: &[Decision], project: Option<&Project>) -> bool {
         decisions.len() >= self.total.get()
             || project.is_some_and(|target| {
                 decisions

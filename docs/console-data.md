@@ -53,6 +53,7 @@ run is compared by the roles it has called so far, as in `run show`. `cost_estim
 Lists with `items` include a numeric `total`. A stage shows up to ten cards, stopped work first. A finding
 can count toward the total even when its title was withheld. A card waiting for the owner carries a
 `decision`. A Factory or limit stop appears in `held`. With a database present, a disabled overlap check gives one `not_checked` notice.
+Queued runs are in the worker's order, hotfixes first. A hotfix or a repair does not wait for the limit of open decisions.
 Each read uses short queries so a writer can commit between them. Refresh to see later changes.
 
 **Treat every string as plain text. Never insert it as markup.** Review commands before copying them into

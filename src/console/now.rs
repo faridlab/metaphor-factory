@@ -54,6 +54,8 @@ pub(super) struct Stopped {
     pub project: Option<(String, String)>,
     pub reason: Words,
     pub action: Option<String>,
+    /// The worker's order among queued runs.
+    pub turn: usize,
     pub since: Option<String>,
 }
 
@@ -146,6 +148,12 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
     let queued: BTreeMap<i64, &QueueItem> =
         items.iter().map(|item| (item.run.id.get(), item)).collect();
     let waiting: BTreeSet<i64> = decisions.iter().map(|d| d.item.run.id.get()).collect();
+    let requests = store.queued_requests()?;
+    let turns: BTreeMap<i64, _> = requests
+        .iter()
+        .enumerate()
+        .map(|(turn, request)| (request.run.get(), (turn, request)))
+        .collect();
     for entry in store.run_page(None, None)? {
         let id = entry.id.get();
         let item = queued.get(&id).copied();
@@ -174,9 +182,16 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
         // A dispatched queue entry cannot move without its worker.
         let orphaned = item.is_some_and(|item| item.dispatched) && !status.worker_active;
         if pending && hold.is_none() {
-            let reason = queue_reason(&status);
+            let request = turns.get(&id);
+            // As in the worker, hotfixes and repairs pass the decision limit.
+            let full = !request.is_some_and(|(_, r)| r.hotfix || r.repair)
+                && config
+                    .decision_limits
+                    .full(&decisions, entry.project.as_ref());
+            let reason = queue_reason(&status, full);
             floor.queued.push(Stopped {
                 action: None,
+                turn: request.map_or(usize::MAX, |(turn, _)| *turn),
                 reason,
                 run: audit.run,
                 project: entry.project,
@@ -214,6 +229,7 @@ pub(super) fn collect(config: &Config, store: Option<&Store>) -> Result<Floor> {
             None
         };
         floor.held.push(Stopped {
+            turn: usize::MAX,
             action: store
                 .next_command(&audit)?
                 .map(metaphor_factory::stop_reason::NextCommand::args),
@@ -245,16 +261,21 @@ fn open(entry: &metaphor_factory::audit::RunEntry) -> bool {
         && (entry.attempted || entry.hold_reason.is_some()))
 }
 
-fn queue_reason(status: &queue_cli::Status) -> Words {
+fn queue_reason(status: &queue_cli::Status, full: bool) -> Words {
     if status.stopped {
         Words::new("stopped", "The queue is stopped.")
-    } else if status.worker_active {
+    } else if !status.worker_active {
+        Words::new("no_worker", "No worker is running.")
+    } else if full {
+        Words::new(
+            "decision_limit",
+            "Waiting until you decide on other runs. Too many decisions are open.",
+        )
+    } else {
         Words::new(
             "waiting_for_worker",
             "Waiting for the worker to pick it up.",
         )
-    } else {
-        Words::new("no_worker", "No worker is running.")
     }
 }
 

@@ -208,11 +208,10 @@ pub(super) fn overview(
             }
         })
         .collect();
-    // The board reads newest first. Workers take the lowest run ID first.
-    let queued = floor
-        .queued
-        .iter()
-        .rev()
+    let mut queued: Vec<_> = floor.queued.iter().collect();
+    queued.sort_by_key(|row| (row.turn, row.run.id.get()));
+    let queued = queued
+        .into_iter()
         .enumerate()
         .map(|(index, row)| QueueEntry {
             identity: Identity::new(&row.run, row.project.as_ref()),

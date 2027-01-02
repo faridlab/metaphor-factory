@@ -1240,3 +1240,50 @@ fn questions_and_plan_commands_use_the_recorded_state() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_hotfix_is_first_and_passes_the_decision_limit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = records(&root)?;
+    db.execute_batch(
+        "INSERT INTO incidents(id,target,production,tracker,marker,details,deployment)
+            VALUES(1,'sample',0,'demo','m','{}','d');
+        INSERT INTO hotfixes(run,incident,target,repository,source,base,running,patch,policy,task,settings)
+            VALUES(7,1,'sample','r','s','b','r','p','p','t','{}');",
+    )?;
+    let queued = || -> Result<Value> {
+        Ok(terminal(&root, &["now"], true)?["data"]["queued"]["items"].clone())
+    };
+    let words = |rows: &Value| -> Vec<(i64, String)> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let code = row["reason"]["code"].as_str().unwrap().to_owned();
+                (row["run_id"].as_i64().unwrap(), code)
+            })
+            .collect()
+    };
+    let expected = |rows: [(i64, &str); 2]| rows.map(|(id, code)| (id, code.to_owned())).to_vec();
+    assert_eq!(
+        words(&queued()?),
+        expected([(7, "no_worker"), (3, "no_worker")])
+    );
+    let store = Store::open_for_read(&root.join("state/factory.sqlite3"))?;
+    let _worker = store.lock_queue()?;
+    fs::write(
+        root.join("factory.json"),
+        r#"{"version":1,"state_dir":"state","decision_limits":{"total":1,"per_project":1}}"#,
+    )?;
+    assert_eq!(
+        words(&queued()?),
+        expected([(7, "waiting_for_worker"), (3, "decision_limit")])
+    );
+    db.execute_batch("UPDATE hotfixes SET cancelled='no longer needed'")?;
+    assert_eq!(
+        words(&queued()?),
+        expected([(3, "decision_limit"), (7, "decision_limit")])
+    );
+    Ok(())
+}
