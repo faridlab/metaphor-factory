@@ -420,6 +420,12 @@ fn legacy_review_resumes_with_its_existing_marker_and_receipt() -> anyhow::Resul
     f.approve(true, Some("completes DIT through run integrate"))?;
     let approval = f.approve(false, None)?;
     assert_eq!(f.approve(false, None)?, approval);
+    let approvals: i64 = db.query_row(
+        "SELECT count(*) FROM history_entries WHERE action='run-approval' AND decision='approved'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(approvals, 1);
     check_comments(&f, &[])?;
     Ok(())
 }
@@ -596,7 +602,55 @@ fn check_comments(f: &Fixture, states: &[&str]) -> anyhow::Result<()> {
             "Factory pull request https://github.com/example/fixture/pull/17 for revision {revision} is {state}."
         )?;
     }
-    assert_eq!(fs::read_to_string(root.join("tracker/comments"))?, expected);
+    let actual = fs::read_to_string(root.join("tracker/comments"))?;
+    let mut anchored = String::new();
+    for (index, line) in expected.lines().enumerate() {
+        if index == 0 {
+            writeln!(anchored, "{line}")?;
+            continue;
+        }
+        let reference = actual
+            .lines()
+            .nth(index)
+            .and_then(|text| text.rsplit_once(" History "))
+            .and_then(|(_, suffix)| suffix.strip_suffix('.'))
+            .ok_or_else(|| anyhow::anyhow!("missing history reference"))?;
+        let seq: i64 = reference
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("bad reference"))?
+            .0
+            .parse()?;
+        let hash: String = db.query_row(
+            "SELECT hash FROM history_entries WHERE seq=? AND decision='started'
+            AND action IN ('tracker-complete','tracker-comment')",
+            [seq],
+            |row| row.get(0),
+        )?;
+        writeln!(anchored, "{line} History {seq}:{hash}.")?;
+    }
+    assert_eq!(actual, anchored);
+    Ok(())
+}
+
+#[test]
+fn a_history_failure_stops_the_branch_push() -> anyhow::Result<()> {
+    let f = Fixture::setup()?;
+    let root = f.root.path();
+    f.approve(false, None)?;
+    let db = rusqlite::Connection::open(root.join("state/factory.sqlite3"))?;
+    db.execute_batch(
+        "CREATE TRIGGER fail_push BEFORE INSERT ON history_entries
+        WHEN NEW.action='branch-push' BEGIN SELECT RAISE(ABORT,'history unavailable'); END;",
+    )?;
+    f.integrate(Some("history unavailable"))?;
+    assert_eq!(
+        git(
+            &root.join("remote.git"),
+            &["for-each-ref", "refs/heads/factory/"]
+        )?,
+        ""
+    );
+    assert_eq!(f.cli(&["audit", "verify"], None)?["state"], "intact");
     Ok(())
 }
 
@@ -1175,3 +1229,38 @@ mod ci;
 
 #[path = "integration/presence.rs"]
 mod presence;
+
+#[test]
+fn unapproved_delivery_is_refused_with_and_without_recheck() -> anyhow::Result<()> {
+    for recheck in [false, true] {
+        let fixture = Fixture::prepare()?;
+        if recheck {
+            let path = fixture.root.path().join("policy.json");
+            let mut document: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            document["integration"]["target_moved"] = json!({});
+            fs::write(path, serde_json::to_vec(&document)?)?;
+        }
+        let fixture = fixture.review(None)?;
+        fixture.integrate(Some(if recheck {
+            "no current approval for its integration policy. Resolve this and repeat run integrate 1 --policy FILE"
+        } else {
+            "no current approval for its integration policy"
+        }))?;
+        let db = rusqlite::Connection::open(fixture.root.path().join("state/factory.sqlite3"))?;
+        let outcome: String = db.query_row(
+            "SELECT decision || '/' || reason FROM history_entries WHERE action='integrate' ORDER BY seq DESC LIMIT 1",
+            [], |row| row.get(0))?;
+        assert_eq!(outcome, "refused/approval-required");
+        fixture.approve(false, None)?;
+        git(
+            &fixture.root.path().join("source"),
+            &["remote", "set-url", "--push", "origin", "wrong"],
+        )?;
+        fixture.integrate(Some("does not match the approved push URL"))?;
+        let reason: String = db.query_row(
+            "SELECT reason FROM history_entries WHERE action='integrate' AND decision='refused' ORDER BY seq DESC LIMIT 1",
+            [], |row| row.get(0))?;
+        assert_eq!(reason, "remote");
+    }
+    Ok(())
+}

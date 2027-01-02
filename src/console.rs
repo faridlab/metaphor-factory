@@ -16,7 +16,7 @@ use metaphor_factory::review::{Finding, Severity};
 use metaphor_factory::run::{RunId, RunStatus};
 use metaphor_factory::store::Store;
 
-use super::{Config, ExecuteArgs, RunCommand, Target, execute_workflow, read_input, run_command};
+use super::{Config, ExecuteArgs, Target, execute_workflow, read_input};
 
 mod graph;
 mod html;
@@ -105,10 +105,7 @@ pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> a
             watch(config, id, after, &AtomicBool::new(false), &mut out)
         }
         Some(View::Execute(args)) => execute(&args, config, out),
-        Some(View::Approve(args)) => {
-            confirm(config, &args, &mut out)?;
-            run_command(RunCommand::Approve(args), config, out)
-        }
+        Some(View::Approve(args)) => crate::history_cli::console_approval(config, args, &mut out),
     }
 }
 
@@ -926,7 +923,11 @@ fn latest_round_patch(artifacts: &Path) -> io::Result<Option<(u8, PathBuf)>> {
     Ok(latest)
 }
 
-fn confirm(config: &Config, args: &super::ApproveArgs, out: &mut impl Write) -> anyhow::Result<()> {
+pub(super) fn confirm(
+    config: &Config,
+    args: &super::ApproveArgs,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
     if args.plan.is_none() && config.approval.is_some() {
         metaphor_factory::safety::require_operator()?;
     }

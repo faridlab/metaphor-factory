@@ -156,6 +156,8 @@ impl<'a> Prepared<'a> {
         queued_tracker: Option<&Tracker<'_>>,
         resume: Option<bool>,
     ) -> anyhow::Result<ReviewReady> {
+        let checksum = digest_hex(&self.policy_digest);
+        crate::history_cli::observe(store, self.config, &self.spec.target, &checksum)?;
         let request = if queued_tracker.is_none() {
             let mut request = serde_json::to_value(self.spec)?;
             request["task"] = serde_json::to_value(std::path::absolute(&self.spec.task)?)?;

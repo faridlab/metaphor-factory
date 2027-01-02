@@ -64,6 +64,11 @@ pub(crate) struct Config {
     #[cfg(unix)]
     pub(crate) retention_days: Option<u32>,
     #[cfg(unix)]
+    pub(crate) history: Option<metaphor_factory::history::Retention>,
+    #[cfg(unix)]
+    #[serde(skip)]
+    pub(crate) history_input: metaphor_factory::history::Configuration,
+    #[cfg(unix)]
     pub(crate) weekly: Option<metaphor_factory::workflow::weekly::Settings>,
     #[cfg(unix)]
     #[serde(default)]
@@ -145,6 +150,10 @@ impl Config {
                 path: path.clone(),
                 source,
             })?;
+        #[cfg(unix)]
+        {
+            config.history_input = metaphor_factory::history::Configuration::new(&path, &contents);
+        }
         if config.version != VERSION {
             return Err(ConfigError::Version(config.version));
         }

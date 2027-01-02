@@ -417,6 +417,13 @@ impl Store {
         let receipt = self
             .technical_plan(run)?
             .ok_or(ApprovalError::PlanMismatch)?;
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("technical-plan", run)
+                .revision(base.as_str())
+                .decision(decision)
+                .details(serde_json::json!({"operator":operator,"digest":expected})),
+        )?;
         tx.commit()?;
         if !approve {
             self.end_preview(run);

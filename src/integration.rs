@@ -49,6 +49,11 @@ pub struct IntegrationPolicy {
 pub enum IntegrationError {
     #[error("{0}")]
     Recheck(String),
+    #[error("{message}")]
+    Retry {
+        message: String,
+        error: anyhow::Error,
+    },
     #[error(transparent)]
     Secret(#[from] ScanError),
     #[error("run has no current approval for its integration policy")]
@@ -349,7 +354,7 @@ impl Store {
         // Scans, remote lookups and pushes can each take a long time.
         verify()?;
         if let Some(record) = &mut proof {
-            record.merge(self, policy, &approved, verify)?;
+            record.merge(self, run, policy, &approved, verify)?;
         }
         let destination = if policy.mode == Mode::LocalBranch {
             None
@@ -368,16 +373,25 @@ impl Store {
             return Err(IntegrationError::PullRequest);
         }
         verify()?;
-        create_local_branch(&approved, &reference)?;
+        let delivery = crate::history::Delivery::new(self, run, approved.revision.as_str());
+        delivery.record("local-branch", || {
+            create_local_branch(&approved, &reference)
+        })?;
         let pull_request = if existing.is_some() {
             existing
         } else {
             if let Some(destination) = destination {
                 crate::safety::check()?;
-                push_branch(&approved, destination, &reference, verify)?;
+                delivery.record("branch-push", || {
+                    push_branch(&approved, destination, &reference, verify)
+                })?;
             }
-            body.map(|body| policy.create_pull_request(&approved, &branch, &body, verify))
-                .transpose()?
+            body.map(|body| {
+                delivery.record("pull-request", || {
+                    policy.create_pull_request(&approved, &branch, &body, verify)
+                })
+            })
+            .transpose()?
         };
         if let Some(pr) = pull_request
             .as_ref()

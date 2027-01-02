@@ -158,6 +158,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the exception cannot be recorded.
     pub fn record_override(&self, id: RunId, operator: &str) -> Result<(), StoreError> {
+        let tx = crate::history::immediate(&self.connection)?;
         self.connection.execute(
             "INSERT INTO run_controls(run_id, override_operator, override_at)
              VALUES (?1, ?2, CURRENT_TIMESTAMP)
@@ -165,6 +166,12 @@ impl Store {
              override_at = excluded.override_at",
             params![id.get(), operator],
         )?;
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("priority-override", id)
+                .details(serde_json::json!({"operator":operator})),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -338,6 +345,7 @@ impl Store {
         if !running || !self.active_run(id)? {
             return Err(StoreError::WorkerGone(id.get()));
         }
+        let pending = self.cancel_requested(id)?;
         let updated = tx.execute(
             "INSERT INTO run_controls(run_id, cancel_operator, requested_at)
              VALUES (?1, ?2, CURRENT_TIMESTAMP)
@@ -349,6 +357,13 @@ impl Store {
         )?;
         if updated == 0 {
             return Err(StoreError::NotRunning(id.get()));
+        }
+        if !pending {
+            crate::history::append(
+                &tx,
+                &crate::history::Entry::run("cancel", id)
+                    .details(serde_json::json!({"operator":operator})),
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -375,10 +390,17 @@ impl Store {
     /// # Errors
     /// Returns an error if the stop or cancellation requests cannot be saved.
     pub fn stop_queue(&self, operator: &str, now: bool) -> Result<Vec<i64>, StoreError> {
+        let tx = crate::history::immediate(&self.connection)?;
         self.connection.execute(
             "INSERT OR REPLACE INTO queue_stop(singleton, operator, immediate) VALUES (1, ?1, ?2)",
             params![operator, now],
         )?;
+        crate::history::control(
+            &tx,
+            "queue-stop",
+            serde_json::json!({"operator":operator,"immediate":now}),
+        )?;
+        tx.commit()?;
         let mut missing = Vec::new();
         if now {
             let mut query = self.connection.prepare(
@@ -405,7 +427,11 @@ impl Store {
     /// # Errors
     /// Returns an error when the stop cannot be cleared.
     pub fn start_queue(&self) -> Result<(), StoreError> {
-        self.connection.execute("DELETE FROM queue_stop", [])?;
+        let tx = crate::history::immediate(&self.connection)?;
+        if tx.execute("DELETE FROM queue_stop", [])? != 0 {
+            crate::history::control(&tx, "queue-start", serde_json::Value::Null)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -759,6 +785,7 @@ impl Store {
         let _lease = self.lock_workflow(run)?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         self.ensure_current(run)?;
+        crate::history::pause(&tx, run, reason)?;
         let updated = tx.execute(
             "UPDATE queue_entries SET hold_reason = CASE
                 WHEN ?2 IS NOT NULL THEN ?2

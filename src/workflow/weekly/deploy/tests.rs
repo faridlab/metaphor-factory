@@ -115,7 +115,13 @@ fn proposal_needs_matching_digest_and_confirmation() -> Result<()> {
     let id = view["digest"].as_str().unwrap();
     assert_eq!(view["state"], "needs a decision");
     assert_eq!(view["command"], format!("deploy back sample --digest {id}"));
-    assert!(session.back("wrong", confirmed).is_err());
+    let error = session.back("wrong", confirmed).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refused>(),
+        Some(Refused::Evidence(
+            "expected the current proposed deployment digest"
+        ))
+    ));
     assert!(session.back(id, |_| anyhow::bail!("cancelled")).is_err());
     assert_eq!(calls(&root, "rollback")?, 0);
     assert_eq!(session.back(id, confirmed)?["state"], "restored");
@@ -179,9 +185,19 @@ fn production_approval_is_specific_and_spent_before_update() -> Result<()> {
     config.way_back = Way::Propose;
     let release = proof("1.1.0");
     let session = Session::open("primary", &config, &root)?;
-    assert!(session.start(&release, false, confirmed).is_err());
+    let error = session.start(&release, false, confirmed).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refused>(),
+        Some(Refused::Evidence("production approval required"))
+    ));
     session.approve(&release, "owner", confirmed)?;
-    assert!(session.start(&proof("1.2.0"), false, confirmed).is_err());
+    let error = session
+        .start(&proof("1.2.0"), false, confirmed)
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<Refused>(),
+        Some(Refused::Evidence("wrong or used production approval"))
+    ));
     let path = root.join("state.json");
     let original = fs::read_to_string(&path)?;
     fs::write(&path, original.replace("1.0.0", "1.0.1"))?;
@@ -398,7 +414,13 @@ fn settlement_keeps_the_pending_receipt_and_never_changes_the_stack() -> Result<
         assert_eq!(original["state"], "needs a decision");
         let id = original["digest"].as_str().unwrap();
         let reason = "Checked the restored data";
-        assert!(session.settle("wrong", reason, confirmed).is_err());
+        let error = session.settle("wrong", reason, confirmed).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Refused>(),
+            Some(Refused::Evidence(
+                "expected the current pending deployment digest"
+            ))
+        ));
         let long = "x".repeat(513);
         for invalid in [
             " ",
@@ -456,5 +478,105 @@ fn settlement_keeps_the_pending_receipt_and_never_changes_the_stack() -> Result<
             assert_eq!(calls(&root, name)?, count);
         }
     }
+    Ok(())
+}
+
+fn execute(root: &Path, config: Target, action: &Action) -> Result<Value> {
+    let file = root.join("factory.json");
+    let repository: release::Settings = serde_json::from_slice(&fs::read(&file)?)?;
+    let operator = Operator {
+        config: &file,
+        state: root,
+        limits: &crate::workflow::ResourceLimits::default(),
+        worker: None,
+        workflows: &[],
+        notifications: None,
+        retention_days: None,
+    };
+    action.execute(
+        &BTreeMap::from([("sample".into(), config)]),
+        &BTreeMap::from([("demo".into(), repository)]),
+        &operator,
+    )
+}
+
+#[test]
+fn wrong_release_retries_only_use_the_refusal_budget() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    release::tests::setup(&root)?;
+    fake(&root, "good")?;
+    let path = root.join("factory.sqlite3");
+    let action = Action::Start {
+        target: "sample".into(),
+        release: "0".repeat(64),
+    };
+    for _ in 0..15 {
+        let error = execute(&root, target(&root, &root.join("orcargo"))?, &action).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "check release approval, tag and published files with release verify"
+        );
+        crate::history::failed_command(&path, "deployment-start", None, &error);
+    }
+    let db = rusqlite::Connection::open(&path)?;
+    let count: i64 = db.query_row(
+        "SELECT count(*) FROM history_entries WHERE decision='refused' AND reason='evidence'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(count, 10);
+    let report = crate::history::verify(&path, &[])?;
+    assert_eq!(report["entries"], 11);
+    assert_eq!(report["unwritten_refusals"][0]["count"], 5);
+    assert_eq!(calls(&root, "update")?, 0);
+    Ok(())
+}
+
+#[test]
+fn polling_records_only_receipt_changes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    release::tests::setup(&root)?;
+    let config = fake(&root, "good")?;
+    let session = Session::open("sample", &config, &root)?;
+    session.prepare(&proof("1.1.0"), false, confirmed)?;
+    drop(session);
+    let path = root.join("factory.sqlite3");
+    let show = || {
+        execute(
+            &root,
+            target(&root, &root.join("orcargo"))?,
+            &Action::Show {
+                target: "sample".into(),
+            },
+        )
+    };
+    for _ in 0..2 {
+        assert_eq!(show()?["state"], "needs a decision");
+    }
+    assert_eq!(crate::history::verify(&path, &[])?["entries"], 1);
+    let session = Session::open("sample", &config, &root)?;
+    assert!(session.host.run(&["update", "1.1.0", "-y"])?.success());
+    drop(session);
+    let view = show()?;
+    assert_eq!(view["state"], "verified");
+    assert_eq!(show()?, view);
+    let session = Session::open("sample", &config, &root)?;
+    let mut blocked = session.current()?.unwrap();
+    blocked.phase = Phase::Blocked;
+    session.save(&blocked)?;
+    drop(session);
+    for _ in 0..2 {
+        assert_eq!(show()?["state"], "needs a decision");
+    }
+    assert_eq!(crate::history::verify(&path, &[])?["entries"], 2);
+    let db = rusqlite::Connection::open(&path)?;
+    let receipt: String = db.query_row(
+        "SELECT json_extract(document,'$.fields.receipt') FROM history_entries
+         JOIN history_details USING(seq) WHERE action='deployment-reconcile' AND decision='recorded'",
+        [], |row| row.get(0),
+    )?;
+    assert_eq!(view["digest"], receipt);
     Ok(())
 }

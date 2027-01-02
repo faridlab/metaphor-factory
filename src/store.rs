@@ -51,7 +51,8 @@ pub(crate) const FAULTS_VERSION: u32 = 41;
 pub(crate) const SOLUTIONS_VERSION: u32 = 43;
 pub(crate) const RECHECK_VERSION: u32 = 44;
 pub(crate) const PRESENCE_VERSION: u32 = 45;
-const SCHEMA_VERSION: u32 = PRESENCE_VERSION;
+pub(crate) const HISTORY_VERSION: u32 = 48;
+pub(crate) const SCHEMA_VERSION: u32 = HISTORY_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -441,7 +442,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 33] = [
+const ADDED_TABLES: [(u32, &str); 34] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -484,6 +485,7 @@ const ADDED_TABLES: [(u32, &str); 33] = [
         include_str!("integration/moved/schema.sql"),
     ),
     (PRESENCE_VERSION, include_str!("presence/schema.sql")),
+    (HISTORY_VERSION, include_str!("history/schema.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -995,7 +997,16 @@ impl Store {
             .create(parent)
             .map_err(StoreError::CreateDirectory)?;
 
-        let mut connection = Connection::open(path)?;
+        let existing = path.exists();
+        let connection = Connection::open(path)?;
+        Self::migrate(connection, path, existing)
+    }
+
+    pub(crate) fn migrate(
+        mut connection: Connection,
+        path: &Path,
+        existing: bool,
+    ) -> Result<Self, StoreError> {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", true)?;
         let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1080,6 +1091,7 @@ impl Store {
                 migration.execute_batch(schema)?;
             }
         }
+        crate::history::initialize(&migration, version, existing)?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
         Ok(Self::new(connection, path))
@@ -1598,17 +1610,19 @@ impl Store {
     ) -> Result<usize, StoreError> {
         self.run(id)?;
         let _workflow = self.lock_workflow(id)?;
-        let _lock = self.lock_and_reconcile(id)?;
-        let cleaned = self.clean_stopped(id, config)?;
-        let phase = self.connection.execute(
-            "UPDATE runs SET status = 'recovered' WHERE id = ?1
+        crate::history::recovery(self, id, "recover", || {
+            let _lock = self.lock_and_reconcile(id)?;
+            let cleaned = self.clean_stopped(id, config)?;
+            let phase = self.connection.execute(
+                "UPDATE runs SET status = 'recovered' WHERE id = ?1
              AND (status IN ('implementing', 'checking', 'reviewing', 'interrupted') OR
                   (status = 'registered' AND EXISTS (
                      SELECT 1 FROM queue_entries WHERE run_id = ?1 AND dispatched = 1
                   )))",
-            [id.get()],
-        )?;
-        Ok(cleaned.max(phase))
+                [id.get()],
+            )?;
+            Ok(cleaned.max(phase))
+        })
     }
 
     #[cfg(unix)]

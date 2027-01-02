@@ -4,7 +4,8 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{
-    Job, Settings, Store, checks, digest, extensions, fs, git, package, read, risks, save, timed,
+    Job, Refused, Settings, Store, checks, digest, extensions, fs, git, package, read, risks, save,
+    timed,
 };
 
 fn validate(job: &Job<'_>, row: &mut Value) -> Result<()> {
@@ -22,7 +23,7 @@ fn validate(job: &Job<'_>, row: &mut Value) -> Result<()> {
                         .all(|(gate, name)| gate["outcome"] == "passed"
                             && gate["name"] == name
                             && gate["policy"] == job.policy.digest)),
-        "full check failed or receipt changed"
+        Refused::Evidence("full check failed or receipt changed")
     );
     Ok(())
 }
@@ -133,7 +134,7 @@ impl Settings {
         let file = root.join("notes.md");
         ensure!(
             extensions::operator_file(&file) && fs::read_to_string(file)? == notes(plan)?,
-            "changed release notes"
+            Refused::Evidence("changed release notes")
         );
         record["notes_sha256"] = json!(digest(notes(plan)?.as_bytes()));
         for step in ["checks", "build", "install", "upgrade"] {
@@ -146,7 +147,7 @@ impl Settings {
         ensure!(
             self.files(&root.join("files"))? == build["files"]
                 && build["identity"] == identity(job, plan)?,
-            "package identity or digest changed"
+            Refused::Evidence("package identity or digest changed")
         );
         for step in ["install", "upgrade"] {
             ensure!(
@@ -167,7 +168,7 @@ impl Settings {
         let bytes = serde_json::to_vec_pretty(&record)?;
         ensure!(
             extensions::operator_file(&path) && fs::read(path)? == bytes,
-            "release record changed"
+            Refused::Evidence("release record changed")
         );
         Ok(json!({"record":record,"digest":digest(&bytes)}))
     }

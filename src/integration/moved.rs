@@ -174,12 +174,12 @@ struct Turn<'a> {
     options: Options<'a>,
 }
 
-fn retry(error: impl std::fmt::Display) -> IntegrationError {
+fn retry(error: anyhow::Error) -> IntegrationError {
     let mut message = format!("{error:#}");
     if !message.contains("repeat run integrate") && !message.contains("integrate it first") {
         message.push_str("; resolve this and repeat run integrate");
     }
-    IntegrationError::Recheck(message)
+    IntegrationError::Retry { message, error }
 }
 
 fn publish(
@@ -592,6 +592,7 @@ impl Proof {
     pub(super) fn merge(
         &mut self,
         store: &Store,
+        run: RunId,
         policy: &IntegrationPolicy,
         approved: &ApprovedRun,
         verify: impl FnOnce() -> Result<(), IntegrationError>,
@@ -623,12 +624,20 @@ impl Proof {
                 .as_ref()
                 .is_some_and(|settings| settings.merge)
         {
-            git_steps::push(
-                &approved.worktree,
-                policy,
-                &self.target_revision,
-                &self.final_revision,
-                verify,
+            crate::history::delivery(
+                store,
+                run,
+                self.final_revision.as_str(),
+                "target-push",
+                || {
+                    git_steps::push(
+                        &approved.worktree,
+                        policy,
+                        &self.target_revision,
+                        &self.final_revision,
+                        verify,
+                    )
+                },
             )
             .map_err(retry)?;
             mark_merged(

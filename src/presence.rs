@@ -39,7 +39,7 @@ enum Method {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     presence: Method,
-    enrolment: PathBuf,
+    pub(crate) enrolment: PathBuf,
     key_file: Option<PathBuf>,
     helper: Option<PathBuf>,
 }
@@ -326,6 +326,9 @@ pub fn confirm_text(expected: &str, out: &mut impl Write) -> Result<()> {
     out.flush()?;
     let mut answer = String::new();
     io::BufReader::new(io::stdin().lock().take(128)).read_line(&mut answer)?;
-    ensure!(answer.trim_end() == expected, "approval was not confirmed");
+    ensure!(
+        answer.trim_end() == expected,
+        crate::history::Refused::Confirmation("approval was not confirmed")
+    );
     Ok(())
 }

@@ -128,7 +128,7 @@ pub fn require_operator() -> anyhow::Result<()> {
             ]
             .iter()
             .any(|key| std::env::var_os(key).is_some()),
-        "an interactive operator terminal is required"
+        crate::history::Refused::Terminal
     );
     Ok(())
 }
@@ -144,7 +144,11 @@ pub fn start(state: &Path, operator: &str) -> anyhow::Result<()> {
     eprintln!("Factory stopped: {current}. Type START to allow work again.");
     let mut answer = String::new();
     io::BufReader::new(io::stdin().lock().take(64)).read_line(&mut answer)?;
-    anyhow::ensure!(answer.trim_end() == "START", "restart was not confirmed");
+    anyhow::ensure!(
+        answer.trim_end() == "START",
+        crate::history::Refused::Confirmation("restart was not confirmed")
+    );
+    crate::history::restart(state, operator)?;
     restart(state, operator)?;
     Ok(())
 }

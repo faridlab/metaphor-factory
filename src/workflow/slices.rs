@@ -513,6 +513,11 @@ impl Store {
         )?.query_map((link.root, number(link.position)?), |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         tx.execute("UPDATE slice_runs SET stopped=1 WHERE root=?1", [link.root])?;
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("series-stop", run)
+                .details(serde_json::json!({"root":link.root})),
+        )?;
         tx.commit()?;
         Ok(Stopped { remaining })
     }

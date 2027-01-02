@@ -1127,7 +1127,9 @@ fn execute_with_dispatch(
     let (claim, progress, archive) = match dispatch {
         Dispatch::Resume(confirmed) => {
             let mut restart = resume::check(store, input, item.status, confirmed)?;
-            restart.take_over(store, input, tracker)?;
+            crate::history::resume(store, input.run, confirmed, || {
+                restart.take_over(store, input, tracker)
+            })?;
             if restart.reviewed {
                 return restart.publish(store, tracker, input, cancel);
             }
@@ -1532,7 +1534,9 @@ impl Store {
             } else {
                 Disposition::Failed
             };
-            shared.resume_result(identity, run, tested, disposition)?;
+            crate::history::return_issue(self, run, tested.is_none(), || {
+                shared.resume_result(identity, run, tested, disposition)
+            })?;
         } else {
             let actor = self
                 .connection
@@ -1547,7 +1551,9 @@ impl Store {
                 actor,
                 issue_id: identity,
             };
-            tracker.resume_local(self, &claim, run, tested, question.as_deref())?;
+            crate::history::return_issue(self, run, tested.is_none(), || {
+                tracker.resume_local(self, &claim, run, tested, question.as_deref())
+            })?;
         }
         Ok(())
     }

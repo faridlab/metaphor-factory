@@ -1,5 +1,7 @@
 # Unreleased
 
+[Protected history](protected-history.md) links sensitive actions across runs. Use `audit verify` to check tracker references and `audit export` to save the public chain.
+
 Factory lets Codex finish through recognized reconnect notices and reports connection loss when Codex gives up or exits while reconnecting.
 
 Native, Orcargo, and Metaphor completion checks now start with an allowlisted host environment. To migrate a policy, run `metaphor-factory plan --policy policy.json --check-environment` from the environment where the checks normally run. It lists variable names filtered from that shell for each check.
