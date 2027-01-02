@@ -172,7 +172,7 @@ impl Config {
             return Err(ConfigError::FaultSource);
         }
         #[cfg(unix)]
-        config.validate_services(&path)?;
+        config.validate_services(&path, &contents)?;
         #[cfg(unix)]
         if let Some(settings) = &config.notifications {
             use std::os::unix::fs::MetadataExt;
@@ -242,7 +242,12 @@ impl Config {
     }
 
     #[cfg(unix)]
-    fn validate_services(&self, path: &Path) -> Result<(), ConfigError> {
+    fn validate_services(&mut self, path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+        for (name, target) in &mut self.deployments {
+            target
+                .configure_recovery(path, contents, name, self.watch.as_ref())
+                .map_err(ConfigError::Cli)?;
+        }
         if let Some(settings) = &self.preview {
             settings.validate(path).map_err(ConfigError::Preview)?;
         }

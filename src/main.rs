@@ -38,6 +38,8 @@ mod prompt_cli;
 #[cfg(unix)]
 mod queue_cli;
 #[cfg(unix)]
+mod recovery_cli;
+#[cfg(unix)]
 mod report_cli;
 #[cfg(unix)]
 mod watch_cli;
@@ -253,7 +255,13 @@ enum Command {
         #[command(subcommand)]
         action: metaphor_factory::workflow::weekly::release::Action,
     },
-    /// Observe services without changing them.
+    /// Manage limited service recovery.
+    #[cfg(unix)]
+    Recovery {
+        #[command(subcommand)]
+        action: metaphor_factory::recovery::Action,
+    },
+    /// Observe services and run configured recovery.
     #[cfg(unix)]
     Watch {
         #[command(subcommand)]
@@ -576,6 +584,14 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+fn check_config(config: &Config, stdout: impl Write) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    for target in config.deployments.values() {
+        target.validate_restart()?;
+    }
+    write_json(stdout, &json!({ "version": config.version }))
+}
+
 fn dispatch(
     cli: Cli,
     config: impl Fn() -> Result<Config, config::ConfigError>,
@@ -602,7 +618,7 @@ fn dispatch(
         Command::Workflow { action } => workflow_cli::run(action, &cli.config, stdout),
         #[cfg(unix)]
         Command::Solution(args) => solution(&args, &config()?, stdout),
-        Command::CheckConfig => write_json(stdout, &json!({ "version": config()?.version })),
+        Command::CheckConfig => check_config(&config()?, stdout),
         #[cfg(unix)]
         Command::MarkVisible { file, id, version } => mark_visible(&file, &id, version, stdout),
         #[cfg(unix)]
@@ -665,6 +681,8 @@ fn dispatch(
         Command::Weekly { action } => weekly_cli::run(action, &config()?, &cli.config, stdout),
         #[cfg(unix)]
         Command::Release { action } => release(&action, &config()?, &cli.config, stdout),
+        #[cfg(unix)]
+        Command::Recovery { action } => recovery_cli::run(&action, &config()?, stdout),
         #[cfg(unix)]
         Command::Watch { action } => watch_cli::run(&action, &cli.config, stdout),
         #[cfg(unix)]

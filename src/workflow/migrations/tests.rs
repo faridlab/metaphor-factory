@@ -518,3 +518,39 @@ fn sql_cannot_redirect_the_client() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn deployment_fact_compares_the_two_committed_trees() -> Result<()> {
+    for (file, expected) in [("db/003.up.sql", "changed"), ("readme", "unchanged")] {
+        let fixture = Fixture::new(&sqlite(), &[(file, UP)])?;
+        assert_eq!(
+            comparison(
+                &fixture.root,
+                &fixture.policy,
+                &fixture.changes.base,
+                &fixture.changes.tested
+            ),
+            Some(expected)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn deployment_fact_needs_files_in_every_released_migration_folder() -> Result<()> {
+    for paths in [json!(["missing"]), json!(["db", "missing"])] {
+        let mut settings = sqlite();
+        settings["paths"] = paths;
+        let fixture = Fixture::new(&settings, &[("readme", "edit")])?;
+        assert_eq!(
+            comparison(
+                &fixture.root,
+                &fixture.policy,
+                &fixture.changes.base,
+                &fixture.changes.tested
+            ),
+            None
+        );
+    }
+    Ok(())
+}

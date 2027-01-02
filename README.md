@@ -189,7 +189,7 @@ Run `metaphor-factory health compare --base HEAD~1` for local evidence by file. 
 
 ### Service monitoring
 
-[Watch a deployment target](docs/watching.md) to detect sustained failures, open a backlog bug and notify the owner. Optional model estimates use redacted evidence. Monitoring never starts a recovery action.
+[Watch a deployment target](docs/watching.md) to detect sustained failures, open a backlog bug and notify the owner. Optional model estimates use redacted evidence. Monitoring is read-only by default. Optional [service recovery](docs/service-recovery.md) lets a test target use a time-limited rule. Production always requires a signed Touch ID approval for each step.
 
 ### Production faults
 

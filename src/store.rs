@@ -55,7 +55,8 @@ pub(crate) const SWITCH_VERSION: u32 = 46;
 pub(crate) const STOP_VERSION: u32 = 47;
 pub(crate) const HISTORY_VERSION: u32 = 48;
 pub(crate) const WATCH_VERSION: u32 = 49;
-pub(crate) const SCHEMA_VERSION: u32 = WATCH_VERSION;
+pub(crate) const RECOVERY_VERSION: u32 = 53;
+pub(crate) const SCHEMA_VERSION: u32 = RECOVERY_VERSION;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
 pub(crate) const CONTROL_VERSION: u32 = 12;
@@ -445,7 +446,7 @@ const EXPLANATION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS run_explanations (
     merge_revision TEXT
 ) STRICT;";
 
-const ADDED_TABLES: [(u32, &str); 37] = [
+const ADDED_TABLES: [(u32, &str); 38] = [
     (6, QUEUE_SCHEMA),
     (7, REVIEW_FINDINGS_SCHEMA),
     (8, ATTEMPT_MODELS_SCHEMA),
@@ -492,6 +493,7 @@ const ADDED_TABLES: [(u32, &str); 37] = [
     (STOP_VERSION, include_str!("store/stops.sql")),
     (HISTORY_VERSION, include_str!("history/schema.sql")),
     (WATCH_VERSION, include_str!("watch/schema.sql")),
+    (RECOVERY_VERSION, include_str!("recovery/schema.sql")),
 ];
 
 #[derive(Debug, Error)]

@@ -262,6 +262,7 @@ fn restarts_before_first_round_keep_one_stopped_alarm_and_gap() -> anyhow::Resul
             "orcargo":"/bin/false","settings":"stack.yaml","environment":"demo","services":["api"],
             "checks":{"api":["/bin/true"]},"practice_days":1,"seconds":30,"way_back":"propose"}}),
         )?,
+        approval: None,
         providers: crate::registry::Registry::default(),
         watchdog: crate::safety::Watchdog::default(),
         limits: BTreeMap::new(),

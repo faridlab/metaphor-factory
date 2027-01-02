@@ -66,6 +66,8 @@ pub mod provider;
 #[cfg(unix)]
 pub mod queue;
 #[cfg(unix)]
+pub mod recovery;
+#[cfg(unix)]
 pub mod registry;
 pub mod review;
 pub mod run;

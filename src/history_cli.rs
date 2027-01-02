@@ -92,6 +92,7 @@ fn attempt(command: &Command) -> Option<Attempt> {
         Command::Release {
             action: release::Action::Approve { .. },
         } => ("release-approval", None),
+        Command::Recovery { action } => (action.history_action()?, None),
         Command::Deploy { action } => (history::deployment_name(action)?, None),
         Command::Queue { view } => match view {
             View::Work {

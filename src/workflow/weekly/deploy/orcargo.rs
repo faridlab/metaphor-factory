@@ -35,7 +35,7 @@ pub(super) struct Event {
     pub version: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct History {
     pub attempts: Vec<Attempt>,
     #[serde(default)]
@@ -164,6 +164,7 @@ impl<'a> Host<'a> {
                     .is_none_or(|rate| rate.maximum.is_finite() && rate.maximum >= 0.0),
             "invalid deployment settings"
         );
+        config.validate_restart()?;
         let settings = settings(config)?;
         let mut programs = BTreeMap::new();
         let mut add = |path: &Path| -> Result<()> {
@@ -176,6 +177,7 @@ impl<'a> Host<'a> {
             .checks
             .values()
             .chain(&config.data_check)
+            .chain(&config.restart)
             .chain(config.error_rate.iter().map(|r| &r.command))
         {
             Scanner::default().check("deployment command", &args.join(" "))?;
@@ -243,12 +245,31 @@ impl<'a> Host<'a> {
     // Build and pull logs have no bearing on the outcome. Drain them even
     // when they exceed the capture limit for structured reports.
     pub fn run(&self, args: &[&str]) -> Result<ExitStatus> {
+        self.drain(&self.config.orcargo, self.command(args))
+    }
+
+    pub fn restart(&self) -> Result<()> {
+        let (program, args) = self
+            .config
+            .restart
+            .as_deref()
+            .and_then(<[String]>::split_first)
+            .context("missing restart")?;
+        let mut command = Command::new(program);
+        command.args(args);
+        ensure!(
+            self.drain(Path::new(program), command)?.success(),
+            "restart failed"
+        );
+        Ok(())
+    }
+
+    fn drain(&self, program: &Path, mut command: Command) -> Result<ExitStatus> {
         ensure!(
             Self::bind(self.config)?.binding == self.binding,
             "deployment configuration changed"
         );
-        let mut command = self.command(args);
-        self.configure(&self.config.orcargo, &mut command)?;
+        self.configure(program, &mut command)?;
         supervisor::stream(
             command,
             Vec::new(),
@@ -327,6 +348,14 @@ impl<'a> Host<'a> {
     }
 
     pub fn status(&self) -> Result<Status> {
+        self.services(true)
+    }
+
+    pub fn outage_version(&self) -> Result<String> {
+        self.services(false)?.version()
+    }
+
+    fn services(&self, healthy: bool) -> Result<Status> {
         let report = self.read("status")?;
         let services = report["services"].as_array().context("missing services")?;
         let mut versions = BTreeMap::new();
@@ -335,9 +364,10 @@ impl<'a> Host<'a> {
             let service = found.next().context("missing release service")?;
             ensure!(
                 found.next().is_none()
-                    && service["outcome"] == "ok"
-                    && service["state"] == "running"
-                    && service["health"] == "healthy",
+                    && (!healthy
+                        || service["outcome"] == "ok"
+                            && service["state"] == "running"
+                            && service["health"] == "healthy"),
                 "unhealthy or duplicate release service"
             );
             let version = service["version"].as_str().context("missing version")?;

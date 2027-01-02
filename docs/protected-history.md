@@ -52,6 +52,8 @@ Database decisions and their entries commit or roll back together. Identical ret
 | `limit-raise`, `limit-release` | Provider budget increase and release of a provider hold |
 | `queue-stop`, `queue-start`, `queue-pause`, `queue-resume`, `queue-wait`, `series-stop` | Dispatch switch, individual holds, owner waits and ending a slice series |
 | `stop-all`, `start-all` | Emergency stop and confirmed restart |
+| `recovery-rule`, `recovery-approval` | Operator approval and withdrawal of test rules and individual [service recovery](service-recovery.md) approvals. Withdrawal has reason `withdrawn`. |
+| `recovery-proposal`, `recovery-restart`, `recovery-rollback`, `recovery-result` | Factory proposals, paired starts and results, then measurement confirmation or a fixed stop reason. The deployment target carries the plan digest when available. An interrupted start remains unknown. |
 | `watch-off` | Switching off a stopped [service watcher](watching.md), which silences its alarm and closes open incidents. The reason is a private detail. Readings, incidents and their tickets stay in their own records. |
 | `release-approval` | Approval of a prepared release |
 | `deployment-approval`, `deployment-start`, `deployment-back`, `deployment-settle`, `deployment-practise`, `deployment-reconcile` | Deployment operations and a single reconciliation entry when inspection changes the saved receipt digest. Repeated `deploy show` calls with the same receipt add nothing. Private results hold the receipt digest and returned state. A failed practice, pending decision or rollback of a requested start counts as a failed operation. Keep the original release and deployment receipts. |

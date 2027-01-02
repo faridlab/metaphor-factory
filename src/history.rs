@@ -218,6 +218,22 @@ impl Entry {
         self
     }
 
+    #[cfg(unix)]
+    pub(crate) fn service(
+        action: &'static str,
+        name: &str,
+        revision: &str,
+        reason: &'static str,
+    ) -> Self {
+        let mut event = Self::factory(action, "factory");
+        if matches!(action, "recovery-rule" | "recovery-approval") {
+            event.actor = "operator";
+        }
+        event.target = format!("deployment:{}", identifier(name));
+        event.reason = reason;
+        event.revision(revision)
+    }
+
     fn document(&self, db: &Connection) -> Result<Option<(Option<String>, String)>> {
         let Some(data) = &self.data else {
             return Ok(None);
