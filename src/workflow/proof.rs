@@ -221,9 +221,10 @@ impl Store {
         attempt: i64,
         tested: &Revision,
         policy: &str,
+        verification: crate::approval::Verification<'_>,
     ) -> Result<Option<String>, ApprovalError> {
-        self.verify_proof::<super::refactor::Report>(run, attempt, tested, policy)?;
-        self.verify_proof::<super::bugfix::Report>(run, attempt, tested, policy)
+        self.verify_proof::<super::refactor::Report>(run, attempt, tested, policy, verification)?;
+        self.verify_proof::<super::bugfix::Report>(run, attempt, tested, policy, verification)
     }
 
     fn verify_proof<T: Evidence>(
@@ -232,6 +233,7 @@ impl Store {
         attempt: i64,
         tested: &Revision,
         policy: &str,
+        verification: crate::approval::Verification<'_>,
     ) -> Result<Option<String>, ApprovalError> {
         let hash: Option<String> = self
             .connection
@@ -246,9 +248,15 @@ impl Store {
             return Ok(None);
         }
         let text = saved::<T>(&self.connection, run)?.ok_or(T::INVALID)?;
-        let receipt = clean::read_evidence(self.state_dir()?, &self.proof_path::<T>(run)?)
-            .map_err(|_| T::INVALID)?;
-        if receipt != text.as_bytes() || hash != Some(digest(text.as_bytes())) {
+        let live = matches!(verification, crate::approval::Verification::Live(_));
+        if live {
+            let receipt = clean::read_evidence(self.state_dir()?, &self.proof_path::<T>(run)?)
+                .map_err(|_| T::INVALID)?;
+            if receipt != text.as_bytes() {
+                return Err(T::INVALID);
+            }
+        }
+        if hash != Some(digest(text.as_bytes())) {
             return Err(T::INVALID);
         }
         let report: T = serde_json::from_str(&text)?;
@@ -264,7 +272,11 @@ impl Store {
         if !valid {
             return Err(T::INVALID);
         }
-        report.verify(self.state_dir()?, policy, tested)
+        if live {
+            report.verify(self.state_dir()?, policy, tested)
+        } else {
+            Ok(None)
+        }
     }
 }
 

@@ -1,0 +1,268 @@
+//! The same read-only questions serve the terminal and the local app.
+use metaphor_factory::{
+    audit::{AttemptAudit, RunAudit},
+    queue::Decision,
+    run::{Run, RunId},
+    store::{Store, StoreError},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{io::Write, path::Path};
+
+use super::Config;
+use text::{Clock, command, name, project};
+
+mod decisions;
+mod forecast;
+mod now;
+mod run;
+mod steps;
+pub(super) mod text;
+mod work;
+
+pub(super) enum Question {
+    Decisions,
+    Now,
+    Work(Option<String>),
+    Run(RunId),
+}
+
+#[derive(clap::Subcommand)]
+pub(crate) enum Query {
+    Decisions,
+    Now,
+    Work {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    Run {
+        id: RunId,
+    },
+}
+
+pub(super) fn terminal(
+    config: Option<&Config>,
+    path: &Path,
+    query: Query,
+    mut out: impl Write,
+) -> anyhow::Result<()> {
+    let question = match query {
+        Query::Decisions => Question::Decisions,
+        Query::Now => Question::Now,
+        Query::Work { project } => Question::Work(project),
+        Query::Run { id } => Question::Run(id),
+    };
+    match config
+        .ok_or(Problem::UNAVAILABLE)
+        .and_then(|config| answer(config, path, &question))
+    {
+        Ok(reply) => crate::write_json(out, &reply),
+        Err(problem) => {
+            crate::write_json(&mut out, &problem.envelope())?;
+            anyhow::bail!("{}", problem.message)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Debug)]
+pub(super) struct Problem {
+    pub code: &'static str,
+    pub message: &'static str,
+}
+
+impl Problem {
+    pub const NOT_FOUND: Self = Self::new("not_found", "No such page or run was found.");
+    pub const UNAVAILABLE: Self = Self::new(
+        "unavailable",
+        "Cannot read the Factory configuration or records. Check the files and try again.",
+    );
+    pub const NEWER: Self = Self::new(
+        "newer_records",
+        "These records need a newer Factory. Upgrade the program and restart the console.",
+    );
+    pub const BUSY: Self = Self::new("busy", "The console is busy. Try again shortly.");
+    pub const BAD: Self = Self::new("bad_request", "Check the address and query parameters.");
+    pub const fn new(code: &'static str, message: &'static str) -> Self {
+        Self { code, message }
+    }
+    pub fn envelope(self) -> Value {
+        json!({"version":1,"error":self})
+    }
+    pub fn from_error(error: &anyhow::Error) -> Self {
+        match error.downcast_ref::<StoreError>() {
+            Some(StoreError::NotFound(_)) => Self::NOT_FOUND,
+            Some(StoreError::Version(1..)) => Self::NEWER,
+            Some(StoreError::Database(error)) if locked(error) => Self::BUSY,
+            _ if error.downcast_ref::<rusqlite::Error>().is_some_and(locked) => Self::BUSY,
+            _ => Self::UNAVAILABLE,
+        }
+    }
+}
+
+fn locked(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+pub(super) fn read(config: &Config) -> anyhow::Result<Option<Store>> {
+    let db = config.database_path();
+    Ok(db
+        .try_exists()?
+        .then(|| Store::open_for_read(&db))
+        .transpose()?)
+}
+
+pub(super) fn answer(
+    config: &Config,
+    config_path: &Path,
+    question: &Question,
+) -> Result<Value, Problem> {
+    collect(config, config_path, question).map_err(|error| Problem::from_error(&error))
+}
+
+fn collect(config: &Config, path: &Path, question: &Question) -> anyhow::Result<Value> {
+    let clock = Clock::new()?;
+    let store = read(config)?;
+    let store = store.as_ref();
+    let data = match question {
+        Question::Decisions => serde_json::to_value(decisions::list(config, path, store, &clock)?)?,
+        Question::Now => serde_json::to_value(now::overview(config, path, store, &clock)?)?,
+        Question::Work(filter) => {
+            serde_json::to_value(work::board(config, store, filter.as_deref(), &clock)?)?
+        }
+        Question::Run(id) => serde_json::to_value(run::detail(
+            config,
+            path,
+            store.ok_or(StoreError::NotFound(id.get()))?,
+            *id,
+            &clock,
+        )?)?,
+    };
+    Ok(
+        json!({"version":1,"read_at":clock.read_at()?,"person":{"name":null,"role":null},"data":data}),
+    )
+}
+
+#[derive(Serialize)]
+struct List<T> {
+    items: Vec<T>,
+    total: usize,
+}
+
+impl<T> List<T> {
+    fn empty() -> Self {
+        Self {
+            items: Vec::new(),
+            total: 0,
+        }
+    }
+}
+
+impl<T> FromIterator<T> for List<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        let items: Vec<_> = iter.into_iter().collect();
+        Self {
+            total: items.len(),
+            items,
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Copy)]
+pub(super) struct Words {
+    pub code: &'static str,
+    pub sentence: &'static str,
+}
+
+impl Words {
+    pub const fn new(code: &'static str, sentence: &'static str) -> Self {
+        Self { code, sentence }
+    }
+}
+
+#[derive(Serialize)]
+struct Identity {
+    run_id: i64,
+    tracker: String,
+    issue: u32,
+    title: Option<String>,
+    project: Option<String>,
+    workspace: Option<String>,
+}
+
+impl Identity {
+    fn new(run: &Run, target: Option<&(String, String)>) -> Self {
+        Self {
+            run_id: run.id.get(),
+            tracker: name(run.task.tracker()),
+            issue: run.task.issue().get(),
+            title: None,
+            project: target.map(project),
+            workspace: target.map(|(workspace, _)| name(workspace)),
+        }
+    }
+}
+
+#[derive(Serialize, Default)]
+pub(super) struct Agent {
+    role: Option<&'static str>,
+    provider: Option<String>,
+}
+
+impl Agent {
+    pub fn from_attempt(attempt: Option<&AttemptAudit>) -> Self {
+        let role = match attempt.and_then(|a| a.role.as_deref()) {
+            Some("implement") => Some("implementer"),
+            Some("review") => Some("reviewer"),
+            Some("plan") => Some("planner"),
+            Some("compatibility") => Some("compatibility"),
+            Some("report") => Some("report"),
+            _ => None,
+        };
+        Self {
+            role,
+            provider: attempt
+                .and_then(|a| a.provider.as_deref())
+                .and_then(metaphor_factory::commands::console_text),
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Cost {
+    usd: Option<f64>,
+    #[serde(rename = "calls_with_cost")]
+    priced: u64,
+    #[serde(rename = "calls_without_cost")]
+    unpriced: u64,
+}
+
+impl Cost {
+    fn run(audit: &RunAudit) -> Self {
+        let mut cost = Self::default();
+        for attempt in audit.attempts.iter().filter(|a| a.status != "not_started") {
+            if let Some(price) = attempt.usage.as_ref().and_then(|u| u.cost.as_ref()) {
+                cost.priced += 1;
+                *cost.usd.get_or_insert(0.0) += price.amount;
+            } else {
+                cost.unpriced += 1;
+            }
+        }
+        if cost.priced == 0 && cost.unpriced == 0 {
+            cost.usd = Some(0.0);
+        }
+        cost.usd = cost.usd.map(metaphor_factory::spend::money);
+        cost
+    }
+}
+
+pub(super) fn decisions(config: &Config, store: Option<&Store>) -> anyhow::Result<Vec<Decision>> {
+    Ok(store
+        .map(|s| s.queue_decisions_with_presence(config.approval.as_ref()))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+pub(super) use decisions::meaning;

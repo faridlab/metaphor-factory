@@ -15,6 +15,9 @@ use metaphor_factory::store::Store;
 
 use super::{Config, ExecuteArgs, Target, execute_workflow, read_input};
 
+mod api;
+mod app;
+mod data;
 mod graph;
 mod html;
 mod now;
@@ -23,10 +26,19 @@ mod pages;
 pub(crate) mod progress;
 mod status;
 mod web;
+pub(crate) use data::text::command;
+pub(crate) use web::serve_service;
 mod work;
 
 #[derive(Subcommand)]
 pub(super) enum View {
+    /// Print the read-only versioned console answer as JSON.
+    Data {
+        #[command(subcommand)]
+        query: data::Query,
+        #[arg(from_global)]
+        config: PathBuf,
+    },
     /// Serve the read-only console on 127.0.0.1 until stopped.
     Serve {
         /// Leave unset to let the system choose an available port.
@@ -73,9 +85,25 @@ pub(super) enum View {
     Approve(super::ApproveArgs),
 }
 
-pub(super) fn run(view: Option<View>, config: &Config, mut out: impl Write) -> anyhow::Result<()> {
+pub(super) fn run(
+    view: Option<View>,
+    config: Result<Config, crate::config::ConfigError>,
+    out: impl Write,
+) -> anyhow::Result<()> {
+    if let Some(View::Data {
+        query,
+        config: path,
+    }) = view
+    {
+        return data::terminal(config.as_ref().ok(), &path, query, Terminal(out));
+    }
+    safely(config, out, |config, out| display(view, config, out))
+}
+
+fn display(view: Option<View>, config: &Config, mut out: impl Write) -> anyhow::Result<()> {
     match view {
         None => overview(config, &mut out),
+        Some(View::Data { .. }) => unreachable!("handled before rendering"),
         Some(View::Serve {
             port,
             config: path,

@@ -10,7 +10,25 @@ struct Point<'a> {
     start: Option<i64>,
 }
 
+impl Point<'_> {
+    fn elapsed(&self, record: &Record, now: i64) -> Option<u64> {
+        self.start
+            .and_then(|from| record.active(Some(from), Some(now)))
+    }
+
+    fn step(&self, elapsed: Option<u64>) -> Value {
+        json!({"role":self.role,"number":self.number,"active_seconds":elapsed})
+    }
+}
+
 impl Record {
+    // Matching checks only the roles in the target. An implementer alone
+    // cannot identify which reviewer will be used.
+    fn comparison(&self) -> Option<Target> {
+        self.observed(None)
+            .filter(|t| t.models.contains_key("implement") && t.models.contains_key("review"))
+    }
+
     fn points(&self) -> Vec<Point<'_>> {
         let mut groups = Vec::new();
         let mut counts = std::collections::BTreeMap::new();
@@ -114,9 +132,7 @@ impl History {
             return unknown(state, "The stored policy is unavailable.");
         };
         let sample = self.sample(target, Some(id));
-        let seconds = range(sample.records.iter().map(|r| r.active(None, None)));
-        json!({"version":1,"state":state,"step":null,"basis":sample.basis,"seconds":seconds,
-            "reason":seconds.is_none().then_some("Fewer than five comparable runs have complete times.")})
+        sample.full(state, sample.duration())
     }
 
     pub(super) fn remaining(
@@ -132,9 +148,7 @@ impl History {
         }
         if status == RunStatus::Registered {
             let saved = if policy.is_none() {
-                current.and_then(|r| r.observed(None)).filter(|t| {
-                    t.models.contains_key("implement") && t.models.contains_key("review")
-                })
+                current.and_then(Record::comparison)
             } else {
                 None
             };
@@ -146,24 +160,32 @@ impl History {
         let Some(point) = run.points().pop() else {
             return self.full(id, policy, "running");
         };
-        let elapsed = point
-            .start
-            .and_then(|from| run.active(Some(from), Some(now)));
-        let step = json!({"role":point.role,"number":point.number,"active_seconds":elapsed});
+        let elapsed = point.elapsed(run, now);
         let Some(target) = run.observed(policy) else {
             let mut answer = unknown(
                 "running",
                 "The workflow or a single model for each role is unknown.",
             );
-            answer["step"] = step;
+            answer["step"] = point.step(elapsed);
             return answer;
         };
-        let sample = self.sample(&target, Some(id));
-        let tails: Vec<_> = sample
-            .records
-            .iter()
-            .filter_map(|r| r.tail(&point))
-            .collect();
+        self.sample(&target, Some(id)).at_point(&point, elapsed)
+    }
+}
+
+impl super::history::Sample<'_> {
+    pub(super) fn duration(&self) -> Option<super::Range<u64>> {
+        range(self.records.iter().map(|r| r.active(None, None)))
+    }
+
+    fn full(&self, state: &str, seconds: Option<super::Range<u64>>) -> Value {
+        json!({"version":1,"state":state,"step":null,"basis":self.basis,"seconds":seconds,
+            "reason":seconds.is_none().then_some("Fewer than five comparable runs have complete times.")})
+    }
+
+    fn at_point(&self, point: &Point<'_>, elapsed: Option<u64>) -> Value {
+        let step = point.step(elapsed);
+        let tails: Vec<_> = self.records.iter().filter_map(|r| r.tail(point)).collect();
         let seconds = elapsed.and_then(|used| {
             range(
                 tails
@@ -180,7 +202,7 @@ impl History {
         } else {
             None
         };
-        json!({"version":1,"state":"running","seconds":seconds,"step":step,"basis":sample.basis,"reason":reason})
+        json!({"version":1,"state":"running","seconds":seconds,"step":step,"basis":self.basis,"reason":reason})
     }
 }
 
@@ -203,6 +225,45 @@ impl Remaining {
             })
             .ok();
         Self { data }
+    }
+
+    /// Compare an audited run using only recorded selections. Reuse the
+    /// same sample for the whole run and the current step.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn forecast(&self, run: &Run) -> Value {
+        let id = run.id.get();
+        let Some((history, now, record)) = self
+            .data
+            .as_ref()
+            .and_then(|(history, now)| history.runs.get(&id).map(|record| (history, *now, record)))
+        else {
+            return json!({"remaining":self.for_run(run, || None)});
+        };
+        let active = record.active(None, Some(now));
+        // A started run is compared by the roles called so far, as `for_run` does.
+        let target = if run.status == RunStatus::Registered {
+            record.comparison()
+        } else {
+            record.observed(None)
+        };
+        let Some(target) = target else {
+            return json!({"active_seconds":active});
+        };
+        let sample = history.sample(&target, Some(id));
+        let estimate = sample.duration();
+        let (_, cost, complete) = sample.prices();
+        let remaining = if inactive(run.status, Some(record)).is_some() {
+            Value::Null
+        } else if run.status == RunStatus::Registered {
+            sample.full("not_started", estimate)
+        } else if let Some(point) = record.points().pop() {
+            sample.at_point(&point, point.elapsed(record, now))
+        } else {
+            Value::Null
+        };
+        json!({"estimate":estimate, "active_seconds":active, "remaining":remaining,
+            "cost_estimate":super::Sample::price(cost, complete)})
     }
 
     /// Pass the effective run status from the audit. Resolve a saved policy

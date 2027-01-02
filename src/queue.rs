@@ -91,6 +91,17 @@ fn decision_attempts(version: u32) -> &'static str {
 pub(crate) const TARGET_COLUMNS: &str = "CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.workspace') ELSE x.workspace END,
             CASE WHEN json_valid(q.request) THEN json_extract(q.request, '$.spec.target.project') ELSE x.project END";
 
+struct Candidate {
+    number: i64,
+    dispatched: bool,
+    queue_hold: Option<String>,
+    conflict: bool,
+    project: Option<(String, String)>,
+    waiting_since: Option<String>,
+    severe: bool,
+    held_revision: Option<String>,
+}
+
 fn decision_query(version: u32) -> String {
     let controls = if version >= crate::store::CONTROL_VERSION {
         "run_controls"
@@ -195,6 +206,26 @@ impl Store {
         Ok(())
     }
 
+    // Finish the candidate query before auditing runs. In rollback mode a
+    // live cursor would keep the writer waiting through every audit.
+    fn decision_candidates(&self, version: u32) -> rusqlite::Result<Vec<Candidate>> {
+        self.connection
+            .prepare(&decision_query(version))?
+            .query_map([], |row| {
+                Ok(Candidate {
+                    number: row.get(0)?,
+                    dispatched: row.get(1)?,
+                    queue_hold: row.get(2)?,
+                    conflict: row.get(3)?,
+                    project: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),
+                    waiting_since: row.get(6)?,
+                    severe: row.get(7)?,
+                    held_revision: row.get(8)?,
+                })
+            })?
+            .collect()
+    }
+
     /// Read current owner decisions in risk order, oldest first at each risk.
     ///
     /// # Errors
@@ -215,11 +246,11 @@ impl Store {
         if version < 6 {
             return Ok(Vec::new());
         }
-        let mut query = self.connection.prepare(&decision_query(version))?;
-        let mut rows = query.query([])?;
         let mut decisions = Vec::new();
-        while let Some(row) = rows.next()? {
-            let id = RunId::new(row.get(0)?)?;
+        for candidate in self.decision_candidates(version)? {
+            let id = RunId::new(candidate.number)?;
+            let queue_hold = candidate.queue_hold;
+            let held_revision = candidate.held_revision;
             match self.ensure_current(id) {
                 Err(StoreError::Superseded(_)) => continue,
                 result => result?,
@@ -228,7 +259,6 @@ impl Store {
             let pending_plan = audit.technical_plan.filter(|plan| {
                 plan.decision == "pending" && audit.run.status == RunStatus::GateHeld
             });
-            let queue_hold: Option<String> = row.get(2)?;
             let paused = queue_hold.as_deref() == Some("operator_paused");
             let hold_reason = if pending_plan.is_some()
                 || audit
@@ -240,10 +270,9 @@ impl Store {
             } else {
                 audit.limit_hold.clone().or(queue_hold)
             };
-            let held_revision: Option<String> = row.get(8)?;
             let reason = if held_revision.is_some() {
                 "dependency_review"
-            } else if row.get::<_, bool>(3)? {
+            } else if candidate.conflict {
                 "integration_conflict"
             } else if matches!(audit.dit_publication, Some(PublicationStatus::Pending)) {
                 "publication"
@@ -269,7 +298,7 @@ impl Store {
                     _ => continue,
                 }
             };
-            let risk = if row.get::<_, bool>(7)?
+            let risk = if candidate.severe
                 || matches!(
                     reason,
                     "integration_conflict" | "exception" | "limit" | "gate_failure"
@@ -288,7 +317,7 @@ impl Store {
                 item: QueueItem {
                     stop: audit.stop,
                     run: audit.run,
-                    dispatched: row.get(1)?,
+                    dispatched: candidate.dispatched,
                     current: true,
                     pending_failure: false,
                     hold_reason,
@@ -296,10 +325,10 @@ impl Store {
                         .or_else(|| audit.review.map(|review| review.revision)),
                     dit_publication: audit.dit_publication,
                 },
-                project: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),
+                project: candidate.project,
                 technical_plan: pending_plan,
                 change_size: audit.change_size,
-                waiting_since: row.get(6)?,
+                waiting_since: candidate.waiting_since,
                 reason,
                 risk,
                 estimated_review_minutes: 5_u32.saturating_add(findings.saturating_mul(2)),

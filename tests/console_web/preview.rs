@@ -206,7 +206,16 @@ fn failed_and_public_listeners_and_low_memory_leave_no_app() -> Result<()> {
     let fixture = Fixture::new()?;
     for (host, memory) in [("fail", 1), ("0.0.0.0", 1), ("127.0.0.1", u64::MAX)] {
         fixture.configure(host, 60, memory)?;
-        let result = fixture.invoke(&["preview", "start", "1"])?;
+        // The preview frees its port before the app binds it. A connection of
+        // another test can take the port in between.
+        let taken = b"Address already in use";
+        let mut result = fixture.invoke(&["preview", "start", "1"])?;
+        for _ in 0..3 {
+            if !result.stderr.windows(taken.len()).any(|part| part == taken) {
+                break;
+            }
+            result = fixture.invoke(&["preview", "start", "1"])?;
+        }
         assert!(!result.status.success());
         assert!(!fixture.dir("1").exists());
         assert!(result.stderr.len() < 4096);

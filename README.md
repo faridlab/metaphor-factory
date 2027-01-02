@@ -486,18 +486,29 @@ Run approval on the machine that has the tested worktree and use `--complete-iss
 
 For a Codex successor that checks DIT between interactive sessions, see the [local continuation schedule](docs/continuation.md).
 
+## Local service
+
+Run `metaphor-factory service start` and open the private one-use link within ten minutes.
+The [read-only service](docs/service.md) stays on loopback after the terminal closes.
+Use `service status`, `service link` or `service stop` with the same configuration.
+`service file` prints an optional user start file for launchd or systemd.
+
 ## Local operator console
 
 Use [private app previews](docs/previews.md) to open a reviewed change on loopback before approval.
 
 Run `metaphor-factory console serve` and open the printed URL on the same machine. Keep that one-use URL private.
 The browser receives a session cookie and redirects to the dashboard. Use Refresh to read new evidence. The
-[web console](docs/decisions/0004-local-console.md) shows owner decisions first, then running, blocked and recent
+[web console](docs/decisions/0006-local-service.md) shows owner decisions first, then running, blocked and recent
 work. Run details show recorded events, gate baselines, review findings and reported usage. Copy the displayed
 commands into a terminal in the original working directory to inspect local evidence or open other tools.
 
 The server binds to `127.0.0.1` on a system-selected port. Use `console serve --port 8080` to select a port.
 Ctrl-C or a Factory safety stop ends the session. Restart the command for a fresh URL.
+
+After sign-in, append `app/` to the dashboard address to open the embedded app. The same session protects
+the [read-only JSON addresses](docs/console-data.md) under `api/v1/`. Without a server, use
+`console data decisions`, `console data now`, `console data work [--project NAME]` or `console data run ID`.
 
 ```sh
 metaphor-factory console

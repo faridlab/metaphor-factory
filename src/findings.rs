@@ -186,6 +186,7 @@ pub struct Report {
 }
 
 pub struct FindingSummary {
+    pub status: String,
     pub id: String,
     pub severity: String,
     pub title: String,
@@ -227,7 +228,7 @@ fn history(db: &Connection, version: u32, attempt: Option<i64>) -> Result<Histor
     let mut query = db.prepare(&format!(
         "SELECT r.tracker, r.issue, r.id, a.id, date(coalesce(a.finished_at,a.started_at)) AS day,
                 coalesce(c.issue_id,q.issue_id), f.id, f.category, f.severity, f.summary,
-                f.status='rejected' {rejected}
+                f.status='rejected' {rejected}, f.status
          FROM attempts a JOIN runs r ON r.id=a.run_id
          LEFT JOIN run_coordination c ON c.run_id=r.id
          LEFT JOIN queue_entries q ON q.run_id=r.id
@@ -268,6 +269,7 @@ fn history(db: &Connection, version: u32, attempt: Option<i64>) -> Result<Histor
         }
         if attempt.is_some() {
             history.summaries.push(FindingSummary {
+                status: row.get(11)?,
                 id: finding,
                 severity,
                 title,
