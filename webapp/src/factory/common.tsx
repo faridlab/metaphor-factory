@@ -164,16 +164,23 @@ export function whoText(who: Who | null | undefined): string | null {
   return parts.length ? `Who can decide: ${parts.join(", ")}` : null;
 }
 
+/** An option the program refuses has no command, and its sentence says so; leaving things as they are does not. */
+const refused = (option: Option) =>
+  !option.command && /^(not possible|cannot be done)/i.test(option.sentence);
+
 /** The ways to decide: what each does, the command to copy when there is one, and the one recommended. */
 export function OptionList({
   options,
   note,
   about,
+  cards,
 }: {
   options: Option[];
   note?: string | null;
   /** What the options are about, to tell the copy buttons apart: "run 41". */
   about: string;
+  /** A class that draws each option as a card: the recommended one comes first, a refused one is marked. */
+  cards?: string;
 }) {
   if (options.length === 0) {
     return <p className={s.says}>{note ?? "No options were sent."}</p>;
@@ -181,14 +188,27 @@ export function OptionList({
   const variables = ["OPERATOR", "REASON"].filter((name) =>
     options.some((option) => option.command?.includes(`$${name}`)),
   );
+  const shown = cards
+    ? [...options].sort((a, b) => Number(!!b.recommended) - Number(!!a.recommended))
+    : options;
   return (
     <>
-      <ul className={s.options} aria-label={`Options for ${about}`}>
-        {options.map((option) => (
-          <li key={option.label} data-recommended={option.recommended || undefined}>
+      <ul
+        className={cards ? `${s.options} ${cards}` : s.options}
+        aria-label={`Options for ${about}`}
+      >
+        {shown.map((option) => (
+          <li
+            key={option.label}
+            data-recommended={option.recommended || undefined}
+            data-refused={(cards && refused(option)) || undefined}
+          >
             <p className={s.label}>
               {option.label}
               {option.recommended ? <StatusPill status="Recommended" tone="good" /> : null}
+              {cards && refused(option) ? (
+                <StatusPill status="Not possible" tone="neutral" />
+              ) : null}
             </p>
             {option.recommended && option.reason ? (
               <p className={s.reason}>Why: {option.reason}</p>
