@@ -19,7 +19,7 @@ use crate::integration::{IntegrationReceipt, PullRequestState};
 use crate::run::{RunId, RunStatus};
 use crate::store::{RETENTION_VERSION, Store, schema_version};
 
-const EVIDENCE_LIMIT: u64 = 1024 * 1024;
+pub(crate) const EVIDENCE_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -183,6 +183,7 @@ pub(crate) fn held_work(
     }
     if action == HeldWork::ArchiveAll && artifacts.is_some() {
         fs::rename(paths.artifacts, archive.join("artifacts"))?;
+        crate::workflow::review_saved::remove_records(&archive.join("artifacts"));
     }
     Ok(Some(archive.strip_prefix(&root)?.to_owned()))
 }

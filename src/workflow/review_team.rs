@@ -4,10 +4,12 @@ use std::path::Path;
 
 use super::review_copy::ReviewCopy;
 use super::review_passes::{Pass, Plan};
+use super::review_saved::{Key, Saved, prompt_digest};
 use super::{
     Adapter, ExecutionError, Findings, MAX_INPUT_BYTES, RecordedAttempt, Request, Role, Round,
     StoreError, WorkflowError,
 };
+use crate::acceptance::SYNTHESIS;
 use crate::approval::checked_review;
 use crate::context::{InstructionSource, Snapshot};
 use crate::review::{Finding, RecordedFinding, ReportedFinding, ResolutionStatus, ReviewOutput};
@@ -28,6 +30,9 @@ pub(super) fn overhead(names: &[String]) -> usize {
 }
 
 pub(super) struct Team<'a> {
+    pub saved: &'a mut Saved,
+    pub advisory: std::ops::Range<usize>,
+    pub snapshot: &'a Snapshot,
     pub discussion: &'a mut super::team::Discussion,
     pub plan: &'a Plan<'a>,
     pub directory: &'a Path,
@@ -56,14 +61,132 @@ pub(super) fn opened_files(
     Ok(sources)
 }
 
+impl Team<'_> {
+    pub(super) fn checked(
+        &mut self,
+        round: &Round<'_>,
+        (attempt, reads): Reply,
+        key: Option<&Key>,
+    ) -> Result<Pass, WorkflowError> {
+        let opened = opened_files(self.copy, self.files, Some(attempt.id), reads)?;
+        let report = checked_review(
+            round.input.scanner(),
+            attempt.output(),
+            self.snapshot.decision_selection(),
+        )?;
+        if let Some(key) = key {
+            self.saved.store(round, key, &attempt, &opened)?;
+        }
+        Ok(Pass {
+            attempt,
+            opened,
+            report,
+            sources: Vec::new(),
+        })
+    }
+}
+
 impl Round<'_> {
     fn independent_reviews(
         &self,
         reviewer: &dyn Adapter,
-        directory: &Path,
+        team: &mut Team<'_>,
         prompt: &str,
         label: Option<&str>,
-    ) -> Result<Vec<Reply>, WorkflowError> {
+    ) -> Result<Vec<Pass>, WorkflowError> {
+        let names = &self.input.policy.document.parallel.reviewers;
+        let mut calls = Vec::new();
+        for name in names {
+            let key = Key {
+                label: label.map_or_else(|| name.clone(), |pass| format!("{name} {pass}")),
+                prompt: prompt_digest(&focus(name), prompt, &team.advisory),
+            };
+            let reply = if label == Some(SYNTHESIS) {
+                None
+            } else {
+                team.saved.take(self, &key, team.copy)?
+            };
+            calls.push((key, reply));
+        }
+        if label.is_none() || label == Some(SYNTHESIS) {
+            team.saved.finish_groups(self)?;
+        }
+        // A later failed judge can leave every name available but none able
+        // to serve as the latest receipt required for approval.
+        if label.is_none() && calls.iter().all(|(_, reply)| reply.is_some()) {
+            let latest: i64 = self
+                .store
+                .connection
+                .query_row(
+                    "SELECT max(id) FROM attempts WHERE run_id=?1",
+                    [self.input.run.get()],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::from)?;
+            if !calls
+                .iter()
+                .any(|(_, reply)| reply.as_ref().is_some_and(|(a, _)| a.id == latest))
+                && let Some((_, reply)) = calls.last_mut()
+                && let Some((attempt, _)) = reply.take()
+            {
+                team.saved.reject(
+                    self,
+                    attempt.id,
+                    "a newer attempt requires a fresh final receipt",
+                )?;
+            }
+        }
+        let mut replies = Vec::new();
+        let mut fresh = Vec::new();
+        for (index, (key, reply)) in calls.into_iter().enumerate() {
+            if let Some(reply) = reply {
+                self.reuse_pass(reply.0.id, &format!("{}{prompt}", focus(&names[index])))?;
+                replies.push(Some(team.checked(self, reply, None)?));
+            } else {
+                fresh.push((index, key));
+                replies.push(None);
+            }
+        }
+        if !fresh.is_empty() {
+            self.fresh_reviews(reviewer, team, prompt, label, &fresh, &mut replies)?;
+        }
+        replies
+            .into_iter()
+            .map(|reply| reply.ok_or(WorkflowError::ReviewMismatch))
+            .collect()
+    }
+
+    fn review_version(&self, reviewer: &dyn Adapter) -> Result<String, StoreError> {
+        let timeout = self.input.policy.agent_timeout(Role::Review);
+        self.store.check_pause(
+            reviewer.account(),
+            crate::limits::clock(&self.store.connection)?,
+        )?;
+        let capabilities = crate::provider::probe_for_run(reviewer, timeout, self.cancel)
+            .map_err(StoreError::Execution)?;
+        capabilities
+            .require(Role::Review)
+            .map_err(ExecutionError::from)
+            .map_err(StoreError::Execution)?;
+        if let Some(selection) = self.input.policy.model(Role::Review) {
+            selection
+                .check_version(&capabilities.version)
+                .map_err(ExecutionError::from)
+                .map_err(StoreError::Execution)?;
+        }
+        Ok(capabilities.version)
+    }
+
+    fn fresh_reviews(
+        &self,
+        reviewer: &dyn Adapter,
+        team: &mut Team<'_>,
+        prompt: &str,
+        label: Option<&str>,
+        fresh: &[(usize, Key)],
+        replies: &mut [Option<Pass>],
+    ) -> Result<(), WorkflowError> {
+        let directory = team.directory;
         let policy = self.input.policy;
         let settings = &policy.document.parallel;
         let run = self.input.run;
@@ -72,31 +195,16 @@ impl Round<'_> {
         let width = self.store.review_width(
             self.input.source,
             reviewer,
-            settings.reviewers.len(),
+            fresh.len(),
             settings.reservation.is_some(),
         )?;
-        let mut replies = Vec::new();
-        for names in settings.reviewers.chunks(width) {
+        for batch in fresh.chunks(width) {
             self.check_owner()?;
-            self.store.check_pause(
-                reviewer.account(),
-                crate::limits::clock(&self.store.connection).map_err(StoreError::from)?,
-            )?;
-            let capabilities = crate::provider::probe_for_run(reviewer, timeout, self.cancel)
-                .map_err(StoreError::Execution)?;
-            capabilities
-                .require(Role::Review)
-                .map_err(ExecutionError::from)
-                .map_err(StoreError::Execution)?;
-            if let Some(selection) = policy.model(Role::Review) {
-                selection
-                    .check_version(&capabilities.version)
-                    .map_err(ExecutionError::from)
-                    .map_err(StoreError::Execution)?;
-            }
+            let version = self.review_version(reviewer)?;
             let mut jobs = Vec::new();
             let mut reserve = || -> Result<(), WorkflowError> {
-                for name in names {
+                for (index, key) in batch {
+                    let name = &settings.reviewers[*index];
                     let prompt = format!("{}{prompt}", focus(name));
                     if prompt.len() > MAX_INPUT_BYTES {
                         return Err(WorkflowError::ReviewHeld(
@@ -107,8 +215,7 @@ impl Round<'_> {
                     self.check_owner()?;
                     policy.recheck_skills(Role::Review)?;
                     let mut options = self.review_options(label);
-                    options.review_pass =
-                        Some(label.map_or_else(|| name.clone(), |pass| format!("{name} {pass}")));
+                    options.review_pass = Some(key.label.clone());
                     jobs.push(self.store.reserve_review(
                         run,
                         reviewer,
@@ -119,7 +226,7 @@ impl Round<'_> {
                         },
                         timeout,
                         options,
-                        (&capabilities.version, settings.reservation),
+                        (&version, settings.reservation),
                     )?);
                 }
                 self.check_owner()
@@ -130,19 +237,25 @@ impl Round<'_> {
             }
             let (results, owner) = self.batch(jobs, Job::run);
             let mut failure = None;
-            for result in results {
-                match self
+            let mut invalid = None;
+            for ((index, key), result) in batch.iter().zip(results) {
+                let save = (label != Some(SYNTHESIS)).then_some(key);
+                let checked = self
                     .store
                     .finish_review_pass(run, reviewer, directory, result)
-                {
-                    Ok(reply) => replies.push(reply),
-                    Err(error) => {
-                        let error = WorkflowError::from(error);
+                    .map_err(WorkflowError::from)
+                    .and_then(|reply| team.checked(self, reply, save));
+                match checked {
+                    Ok(pass) => replies[*index] = Some(pass),
+                    Err(error @ WorkflowError::Store(_)) => {
                         if error.unconfirmed_stop()
                             || failure.as_ref().is_none_or(WorkflowError::cancelled)
                         {
                             failure = Some(error);
                         }
+                    }
+                    Err(error) => {
+                        invalid.get_or_insert(error);
                     }
                 }
             }
@@ -152,8 +265,11 @@ impl Round<'_> {
                 return Err(error);
             }
             owner?;
+            if let Some(error) = invalid {
+                return Err(error);
+            }
         }
-        Ok(replies)
+        Ok(())
     }
 
     pub(super) fn team_pass(
@@ -162,13 +278,20 @@ impl Round<'_> {
         team: &mut Team<'_>,
         prompt: &str,
         label: Option<&str>,
-        snapshot: &Snapshot,
         part: Option<&str>,
     ) -> Result<Pass, WorkflowError> {
-        let replies = self.independent_reviews(reviewer, team.directory, prompt, label)?;
+        let replies = self.independent_reviews(reviewer, team, prompt, label)?;
         let mut combined: Option<Pass> = None;
         let mut joined = Joined::default();
-        for (name, (attempt, reads)) in self
+        for (
+            name,
+            Pass {
+                attempt,
+                opened,
+                mut report,
+                ..
+            },
+        ) in self
             .input
             .policy
             .document
@@ -177,14 +300,10 @@ impl Round<'_> {
             .iter()
             .zip(replies)
         {
-            let opened = opened_files(team.copy, team.files, Some(attempt.id), reads)?;
-            let scanner = self.input.scanner();
-            let mut report =
-                checked_review(scanner, attempt.output(), snapshot.decision_selection())?;
             // Validate every claim against this pass before merging evidence.
             self.history
                 .observe(&report, &mut BTreeSet::new(), |_| true)?;
-            self.pass_evidence(team.plan, &attempt, &report, snapshot, &opened, part)?;
+            self.pass_evidence(team.plan, &attempt, &report, team.snapshot, &opened, part)?;
             team.discussion.observe(
                 name,
                 attempt.id,
@@ -197,7 +316,9 @@ impl Round<'_> {
                     .map(|item| (item, vec![name.clone()])),
             );
             if let Some(pass) = &mut combined {
-                pass.attempt = attempt;
+                if attempt.id > pass.attempt.id {
+                    pass.attempt = attempt;
+                }
                 pass.opened.extend(opened);
                 merge(&mut pass.report, report);
             } else {

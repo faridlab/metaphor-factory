@@ -6,6 +6,9 @@ use crate::review::ReviewOutput;
 use crate::workflow::review_copy::ReviewCopy;
 use std::os::unix::fs::symlink;
 
+#[path = "review_saved_tests.rs"]
+mod saved;
+
 fn fixture() -> anyhow::Result<(tempfile::TempDir, Revision)> {
     let repo = tempfile::tempdir()?;
     let root = repo.path();
@@ -197,6 +200,8 @@ fn live_caller_regression_needs_context() -> anyhow::Result<()> {
 struct OfflineReviewer {
     prompts: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     edit_on: usize,
+    fail_on: usize,
+    minor: bool,
     rows: Vec<serde_json::Value>,
     decoder: Claude,
 }
@@ -206,6 +211,8 @@ impl Adapter for OfflineReviewer {
         Ok(Self {
             prompts: self.prompts.clone(),
             edit_on: self.edit_on,
+            fail_on: self.fail_on,
+            minor: self.minor,
             rows: self.rows.clone(),
             decoder: self.decoder.context_reviewer()?,
         })
@@ -248,7 +255,10 @@ impl Adapter for OfflineReviewer {
         } else {
             "Read"
         };
-        let findings = if request
+        let findings = if self.minor {
+            serde_json::json!([{"severity":"minor","category":"logic","file":"src/0.txt","line":1,
+                "summary":"Extra row","failure_scenario":"Wrong count","suggested_fix":"Count once"}])
+        } else if request
             .prompt
             .contains("Filter every ledger query by tenant.")
         {
@@ -289,6 +299,11 @@ impl Adapter for OfflineReviewer {
         let script = r#"cat >/dev/null
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"fixture"}' "$1"
 printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"}]}}' "$2""#;
+        let script = if prompts.len() == self.fail_on {
+            "cat >/dev/null; sleep 0.3; exit 1"
+        } else {
+            script
+        };
         let mut command = std::process::Command::new("sh");
         command
             .current_dir(request.checkout)

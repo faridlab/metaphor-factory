@@ -64,7 +64,7 @@ pub enum ContextError {
     BriefEncoding(#[source] std::string::FromUtf8Error),
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, serde::Deserialize, Serialize)]
 pub struct InstructionSource {
     pub path: PathBuf,
     pub git_blob: String,

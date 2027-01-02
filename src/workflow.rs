@@ -98,6 +98,7 @@ mod review_copy;
 mod review_guidance_tests;
 mod review_passes;
 mod review_repair;
+pub(crate) mod review_saved;
 mod review_team;
 #[cfg(test)]
 mod review_tests;
@@ -2909,7 +2910,7 @@ impl Round<'_> {
         Ok(None)
     }
 
-    fn review(
+    fn review_inner(
         &self,
         (changes, dependencies, migrations, health): (
             &Changes,
@@ -3040,6 +3041,7 @@ impl Round<'_> {
                 outcomes,
                 requires_pull_request: input.policy.requires_pull_request(),
                 stage,
+                close_passes: true,
                 reading,
             },
             |details| {

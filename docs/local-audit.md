@@ -71,7 +71,7 @@ The value is an absolute ceiling. Usage still counts toward everyone else's tota
 
 Before confirmation, Factory explains what the next queue pass or repeat of the same `run execute` command can keep. It estimates the remaining work from the next call, or the whole run for a fresh start. Time, tokens and cost each need complete records from at least five comparable finished runs. Missing prices can make cost unknown. If the hold or decision changes during confirmation, repeat the command.
 
-With unchanged inputs, Factory keeps the committed implementation, proof or pending repair. Checks follow the [same reuse rules as `run resume`](recovery.md#continue-the-same-run). An unfinished review starts at its first pass. Paid calls still count toward every limit, even when repeated. A clean checkout stays in place. Factory archives partial edits and restores the saved revision without refunding repairs or handover returns.
+With unchanged inputs, Factory keeps the committed implementation, proof or pending repair. Checks follow the [same reuse rules as `run resume`](recovery.md#continue-the-same-run). Factory can reuse finished review passes if the commit, prompt, policy and provider are unchanged. A provider CLI update alone does not invalidate a pass. The final synthesis always runs again. Paid calls still count toward every limit, even when repeated. A clean checkout stays in place. Factory archives partial edits and restores the saved revision without refunding repairs or handover returns.
 
 Without saved work, or if the task, policy, providers, environment or saved revision changed, a direct run starts again from the approved base. Reports start again too. The queue holds changed inputs. Restore a moved source checkout or changed workflow, route or prompt set before retrying. Review private `run-<id>-held-*` archives under the state directory for retention.
 
@@ -128,6 +128,8 @@ The `attempts` field in `review-files.json` lists paths relative to the copy for
 For acceptance criteria, each pass can cite the guidance it received and files it opened itself. A read by another group or named reviewer does not count. A whole document qualifies only if its Git blob matches the tested commit. If the run edited a guidance file, only the new and surrounding lines shown in the supplied patch qualify. Deleted files provide no lines. The final synthesis of an unnamed review can repeat proof from any group.
 
 Both modes budget 256 KiB for the complete prompt. If the patch needs multiple calls, `review_pass` events identify each file group and the final synthesis. All group findings count toward approval. The final pass combines the summaries and can add cross-file findings. An oversized file or synthesis holds the run. A failed call stops review without an approval receipt.
+
+During an unfinished review, Factory saves checked file group and named reviewer replies in private `review-pass-<attempt>.json` files. The `review_pass_events` list in `run audit` shows which attempts were saved, reused or discarded and why. Reuse requires an intact file and its matching event. Factory checks opened files against the new copy and validates the reply again. It removes saved passes when it records the review, including an intermediate repair round. Single unnamed reviews, final synthesis and settling calls always run afresh.
 
 ## Verification
 
