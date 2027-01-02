@@ -49,18 +49,18 @@ export function workAddress(project: string | null, only: Only | null = null): s
   return query.length ? `work?${query.join("&")}` : "work";
 }
 
+/** The runs that are not yet approved. */
+export const openRuns = (stages: WorkStage[]) =>
+  stages.reduce((sum, stage) => sum + (stage.code === "approved" ? 0 : stage.total), 0);
+
 /** The line under the title. The totals count every run, also those the answer does not list. */
 export function workSummary(
   stages: WorkStage[],
   project: string | null,
   only: Only | null,
 ): string {
-  let open = 0;
-  let approved = 0;
-  for (const stage of stages) {
-    if (stage.code === "approved") approved += stage.total;
-    else open += stage.total;
-  }
+  const open = openRuns(stages);
+  const approved = stages.find((stage) => stage.code === "approved")?.total ?? 0;
   const where = project === null ? "" : ` in ${project}`;
   if (only === "waiting_on_you") return `${open} waiting on you${where}.`;
   if (only === "held") return `${open} held${where}.`;

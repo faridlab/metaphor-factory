@@ -1,0 +1,72 @@
+/*
+ * The side menu as a narrow column of names. The shell has no setting for these, so they are set here: no rail of
+ * apps, no search, no account button, no icons, no heading over the one group of screens, and a fixed width that the
+ * page beside it gains.
+ */
+:global(.bb-root > nav) {
+  display: none;
+}
+
+/* Without the rail the card is the whole window. */
+:global(.bb-root > nav + div) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+:global(.bb-root aside[aria-label="Navigation"]) {
+  /* Over the width the shell writes on the element from a person's drag. */
+  /* biome-ignore lint/complexity/noImportantStyles: nothing else wins over an inline style */
+  width: 210px !important;
+}
+
+/* The title: the name alone. */
+:global(aside[aria-label="Navigation"] > div:first-child) {
+  padding: 8px 12px 0;
+  font-size: 15px;
+
+  :global(.mantine-Avatar-root) {
+    display: none;
+  }
+
+  span {
+    font-size: inherit;
+  }
+}
+
+/* The search box, here and as the icon of the phone's bar. */
+:global(aside[aria-label="Navigation"] > div:nth-child(2)),
+:global(.bb-root button[aria-label="Search"]) {
+  display: none;
+}
+
+:global(aside[aria-label="Navigation"] > [role="separator"]),
+:global(aside[aria-label="Navigation"] h2),
+:global(aside[aria-label="Navigation"] a > span:first-child:has(> svg)) {
+  display: none;
+}
+
+:global(aside[aria-label="Navigation"] > nav) {
+  padding-inline: 12px;
+}
+
+/* The person's button at the foot of the phone's drawer. */
+:global(.mantine-Drawer-body aside + div) {
+  display: none;
+}
+
+.note,
+.pill {
+  font-family: var(--mantine-font-family);
+}
+
+.pill {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--bb-ink);
+  color: var(--bb-bg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}

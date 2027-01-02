@@ -1,6 +1,6 @@
 /** What the Factory's four pages share: words for unknown values, times and money, run names, commands and options. */
-import { Anchor } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { Anchor, VisuallyHidden } from "@mantine/core";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { CopyIconButton } from "@/components/form/CopyField";
@@ -19,6 +19,9 @@ import {
   type Who,
 } from "./api";
 import s from "./common.module.css";
+import menu from "./menu.module.css";
+import type { Now } from "./now.types";
+import { type Only, type Work, workAddress } from "./workData";
 
 /** How often a page asks again while it is in view. */
 export const EVERY = 30_000;
@@ -110,6 +113,42 @@ export function useDecisions() {
   });
 }
 
+/** The live view, read once for its page and for the count in the menu. */
+export function useNow() {
+  return useQuery({
+    queryKey: ["factory", "now"],
+    queryFn: ({ signal }) => readFactory<Now>("now", signal),
+    refetchInterval: EVERY,
+  });
+}
+
+/** The board, read once for its page and, unfiltered, for the count in the menu. */
+export function useWork(project: string | null, only: Only | null) {
+  return useQuery({
+    queryKey: ["factory", "work", project, only],
+    queryFn: ({ signal }) => readFactory<Work>(workAddress(project, only), signal),
+    refetchInterval: EVERY,
+    // Another project's board stays, dimmed, until the chosen one has been read.
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** A number beside a menu entry: what is shown and, where the figure alone says too little, what is read out. */
+export function MenuNote({ shown, said, pill }: { shown: string; said?: string; pill?: boolean }) {
+  return (
+    <span className={pill ? menu.pill : menu.note}>
+      {said ? (
+        <>
+          <span aria-hidden>{shown}</span>
+          <VisuallyHidden> {said}</VisuallyHidden>
+        </>
+      ) : (
+        shown
+      )}
+    </span>
+  );
+}
+
 /** How urgently something needs a person's attention. It says nothing about how much is at stake. */
 const ATTENTION = {
   high: { tone: "bad", label: "Needs attention: high" },
@@ -196,16 +235,27 @@ export function whoText(who: Who | null | undefined): string | null {
   return parts.length ? `Who can decide: ${parts.join(", ")}` : null;
 }
 
+/**
+ * Whether the program refuses this option now. The service says so itself; an answer from a version that does
+ * not send the field yet is read the old way, by an option with no command whose sentence says it is not possible.
+ */
+const refused = (option: Option) =>
+  (option as Option & { refused?: boolean }).refused ??
+  (!option.command && /^(not possible|cannot be done)/i.test(option.sentence));
+
 /** The ways to decide: what each does, the command to copy when there is one, and the one recommended. */
 export function OptionList({
   options,
   note,
   about,
+  cards,
 }: {
   options: Option[];
   note?: string | null;
   /** What the options are about, to tell the copy buttons apart: "run 41". */
   about: string;
+  /** A class that draws each option as a card: the recommended one comes first, a refused one is marked. */
+  cards?: string;
 }) {
   if (options.length === 0) {
     return <p className={s.says}>{note ?? "No options were sent."}</p>;
@@ -213,19 +263,34 @@ export function OptionList({
   const variables = ["OPERATOR", "REASON"].filter((name) =>
     options.some((option) => option.command?.includes(`$${name}`)),
   );
+  const shown = cards
+    ? [...options].sort((a, b) => Number(!!b.recommended) - Number(!!a.recommended))
+    : options;
   return (
     <>
-      <ul className={s.options} aria-label={`Options for ${about}`}>
-        {options.map((option) => (
-          <li key={option.label} data-recommended={option.recommended || undefined}>
+      <ul
+        className={cards ? `${s.options} ${cards}` : s.options}
+        aria-label={`Options for ${about}`}
+      >
+        {shown.map((option) => (
+          <li
+            key={option.label}
+            data-recommended={option.recommended || undefined}
+            data-refused={(cards && refused(option)) || undefined}
+          >
             <p className={s.label}>
               {option.label}
               {option.recommended ? <StatusPill status="Recommended" tone="good" /> : null}
+              {cards && refused(option) ? (
+                <StatusPill status="Not possible" tone="neutral" />
+              ) : null}
             </p>
+            {/* A card says what the option does first; the plain list leads with why it is recommended. */}
+            {cards ? <p className={s.says}>{option.sentence}</p> : null}
             {option.recommended && option.reason ? (
               <p className={s.reason}>Why: {option.reason}</p>
             ) : null}
-            <p className={s.says}>{option.sentence}</p>
+            {cards ? null : <p className={s.says}>{option.sentence}</p>}
             {option.command ? (
               // Only the recommended option's command is open: a list of seven open commands hides the choice.
               <details className={s.fold} open={option.recommended || undefined}>
