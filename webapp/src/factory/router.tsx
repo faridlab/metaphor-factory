@@ -10,6 +10,7 @@ import { Cost } from "./Cost";
 import { FactoryNow } from "./FactoryNow";
 import { NeedsYou } from "./NeedsYou";
 import { OneRun } from "./OneRun";
+import { Production } from "./Production";
 import { Releases } from "./Releases";
 import { Team } from "./Team";
 import { Work } from "./Work";
@@ -29,6 +30,7 @@ export function buildRouter(history?: RouterHistory) {
     page("/cost", Cost),
     page("/releases", Releases),
     page("/team", Team),
+    page("/production", Production),
     // The rail's button for the app leads here.
     createRoute({
       getParentRoute: () => root,

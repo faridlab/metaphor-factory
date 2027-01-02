@@ -1,0 +1,464 @@
+{
+  "version": 1,
+  "read_at": "2027-01-02T04:42:00Z",
+  "person": {
+    "name": null,
+    "role": null
+  },
+  "data": {
+    "watcher": {
+      "state": {
+        "code": "watching",
+        "sentence": "Watching"
+      },
+      "heartbeat_at": "2027-01-02T04:41:48Z",
+      "stale_after_seconds": 210,
+      "off_reason": null,
+      "gaps": {
+        "items": [
+          {
+            "started_at": "2027-01-01T23:10:00Z",
+            "ended_at": "2027-01-01T23:31:00Z"
+          }
+        ],
+        "total": 1
+      },
+      "action": null
+    },
+    "targets": {
+      "items": [
+        {
+          "name": "invoices",
+          "project": "invoices",
+          "workspace": "harbour",
+          "production": true,
+          "health": {
+            "code": "failing",
+            "sentence": "Failing"
+          },
+          "last_reading_at": "2027-01-02T04:41:48Z",
+          "blind_since": null,
+          "version": "2.3.1",
+          "deployed_at": "2027-01-01T14:01:00Z",
+          "recovery": {
+            "code": "ask_every_time",
+            "sentence": "Every step waits for your signed approval.",
+            "until": null
+          }
+        },
+        {
+          "name": "rate-quotes",
+          "project": "rate-quotes",
+          "workspace": "harbour",
+          "production": true,
+          "health": {
+            "code": "healthy",
+            "sentence": "Healthy"
+          },
+          "last_reading_at": "2027-01-02T04:41:48Z",
+          "blind_since": null,
+          "version": null,
+          "deployed_at": null,
+          "recovery": {
+            "code": "ask_every_time",
+            "sentence": "Every step waits for your signed approval.",
+            "until": null
+          }
+        },
+        {
+          "name": "invoices-test",
+          "project": "invoices",
+          "workspace": "harbour",
+          "production": false,
+          "health": {
+            "code": "healthy",
+            "sentence": "Healthy"
+          },
+          "last_reading_at": "2027-01-02T04:41:48Z",
+          "blind_since": null,
+          "version": "2.4.0",
+          "deployed_at": "2027-01-01T18:30:00Z",
+          "recovery": {
+            "code": "standing_rule",
+            "sentence": "Factory may restart or go back on its own, at most once in 24 hours, under your rule.",
+            "until": "2027-01-31T00:00:00Z"
+          }
+        }
+      ],
+      "total": 3
+    },
+    "open": {
+      "items": [
+        {
+          "id": 3,
+          "target": "invoices",
+          "production": true,
+          "state": {
+            "code": "open",
+            "sentence": "Open: the service is still failing."
+          },
+          "started_at": "2027-01-02T04:12:00Z",
+          "opened_at": "2027-01-02T04:15:00Z",
+          "answers_again_at": null,
+          "watching_until": null,
+          "closed_at": null,
+          "close_reason": null,
+          "returns": 0,
+          "signals": {
+            "items": [
+              {
+                "name": "error_rate",
+                "sentence": "The error-rate check reports up to 6.2% of requests failing; its limit is 1%. How many requests that is: not recorded.",
+                "first_at": "2027-01-02T04:12:00Z",
+                "last_at": "2027-01-02T04:41:48Z",
+                "readings": 30
+              },
+              {
+                "name": "check:api",
+                "sentence": "The check \"api\" failed.",
+                "first_at": "2027-01-02T04:13:00Z",
+                "last_at": "2027-01-02T04:41:48Z",
+                "readings": 27
+              }
+            ],
+            "total": 2
+          },
+          "cause": {
+            "code": "estimate",
+            "sentence": "The change released in 2.3.1 may reject invoices that have no tax line.",
+            "written_by": "model",
+            "confidence": "low",
+            "unknowns": ["Whether every failing request is an invoice without a tax line."]
+          },
+          "step": {
+            "code": "rollback",
+            "state": {
+              "code": "proposed",
+              "sentence": "Prepared, waiting for your approval."
+            },
+            "reason": {
+              "code": "approval-required",
+              "sentence": "The proposed step needs your approval."
+            },
+            "sentence": "Go back from 2.3.1 to 2.3.0.",
+            "from": "2.3.1",
+            "to": "2.3.0",
+            "database": {
+              "code": "keep",
+              "sentence": "The database is kept: 2.3.1 changed no migration files, so data written since stays."
+            },
+            "goes_with_it": {
+              "items": [
+                {
+                  "sentence": "The fix for incident 2, released in 2.3.1, is removed too.",
+                  "incident": 2,
+                  "run_id": 36
+                }
+              ],
+              "total": 1
+            },
+            "prepared_at": "2027-01-02T04:15:40Z",
+            "authority": null,
+            "approved_by": null,
+            "approved_at": null,
+            "started_at": null,
+            "finished_at": null,
+            "by_hand": {
+              "label": "Go back by hand",
+              "command": null,
+              "sentence": "Not offered: 2.3.1 passed its checks, so no restore is proposed. Going back by hand restores the database from the backup taken before the update, and everything written since is lost."
+            }
+          },
+          "fix": null,
+          "still_wrong": null,
+          "notices": {
+            "items": [
+              {
+                "kind": "incident",
+                "sentence": "Incident open.",
+                "state": {
+                  "code": "sent",
+                  "sentence": "Sent"
+                },
+                "attempts": 1,
+                "created_at": "2027-01-02T04:15:00Z",
+                "sent_at": "2027-01-02T04:15:02Z"
+              },
+              {
+                "kind": "recovery_proposed",
+                "sentence": "Recovery step waits for approval.",
+                "state": {
+                  "code": "retry",
+                  "sentence": "Not delivered yet; it will be tried again"
+                },
+                "attempts": 2,
+                "created_at": "2027-01-02T04:15:40Z",
+                "sent_at": null
+              }
+            ],
+            "total": 2
+          },
+          "followups": {
+            "items": [
+              {
+                "label": "Bug for this incident",
+                "state": null,
+                "ticket": "billing #221",
+                "url": null,
+                "run_id": null,
+                "command": null
+              }
+            ],
+            "total": 1
+          }
+        }
+      ],
+      "total": 1
+    },
+    "closed": {
+      "items": [
+        {
+          "id": 2,
+          "target": "invoices",
+          "production": true,
+          "state": {
+            "code": "closed",
+            "sentence": "Closed: the service stayed healthy while it was watched."
+          },
+          "started_at": "2027-01-01T13:02:00Z",
+          "opened_at": "2027-01-01T13:05:00Z",
+          "answers_again_at": "2027-01-01T14:02:00Z",
+          "watching_until": null,
+          "closed_at": "2027-01-01T14:40:00Z",
+          "close_reason": null,
+          "returns": 0,
+          "signals": {
+            "items": [
+              {
+                "name": "check:api",
+                "sentence": "The check \"api\" failed.",
+                "first_at": "2027-01-01T13:02:00Z",
+                "last_at": "2027-01-01T13:59:00Z",
+                "readings": 56
+              }
+            ],
+            "total": 1
+          },
+          "cause": {
+            "code": "test",
+            "sentence": "A test repeats the fault: it failed before the fix and passed after it.",
+            "written_by": null,
+            "confidence": null,
+            "unknowns": []
+          },
+          "step": null,
+          "fix": {
+            "run_id": 36,
+            "tracker": "billing",
+            "issue": 210,
+            "stage": {
+              "code": "done",
+              "sentence": "Done: released, the service recovered and the fix is in main."
+            },
+            "steps": {
+              "items": [
+                {
+                  "sentence": "Change approved",
+                  "by": {
+                    "role": "owner",
+                    "name": null
+                  },
+                  "at": "2027-01-01T13:31:00Z",
+                  "method": null
+                },
+                {
+                  "sentence": "Release approved",
+                  "by": {
+                    "role": "owner",
+                    "name": null
+                  },
+                  "at": "2027-01-01T13:48:00Z",
+                  "method": null
+                },
+                {
+                  "sentence": "Production deployment approved",
+                  "by": {
+                    "role": "owner",
+                    "name": null
+                  },
+                  "at": "2027-01-01T13:55:00Z",
+                  "method": "touch-id"
+                },
+                {
+                  "sentence": "2.3.1 deployed and checked",
+                  "by": null,
+                  "at": "2027-01-01T14:01:00Z",
+                  "method": null
+                }
+              ],
+              "total": 4
+            }
+          },
+          "still_wrong": null,
+          "notices": {
+            "items": [
+              {
+                "kind": "incident",
+                "sentence": "Incident open.",
+                "state": {
+                  "code": "sent",
+                  "sentence": "Sent"
+                },
+                "attempts": 1,
+                "created_at": "2027-01-01T13:05:00Z",
+                "sent_at": "2027-01-01T13:05:03Z"
+              },
+              {
+                "kind": "hotfix_approval",
+                "sentence": "Production hotfix needs Touch ID.",
+                "state": {
+                  "code": "sent",
+                  "sentence": "Sent"
+                },
+                "attempts": 1,
+                "created_at": "2027-01-01T13:49:00Z",
+                "sent_at": "2027-01-01T13:49:02Z"
+              },
+              {
+                "kind": "incident_closed",
+                "sentence": "Healthy again",
+                "state": {
+                  "code": "sent",
+                  "sentence": "Sent"
+                },
+                "attempts": 1,
+                "created_at": "2027-01-01T14:40:00Z",
+                "sent_at": "2027-01-01T14:40:02Z"
+              }
+            ],
+            "total": 3
+          },
+          "followups": {
+            "items": [
+              {
+                "label": "Bug and closing review",
+                "state": null,
+                "ticket": "billing #210",
+                "url": null,
+                "run_id": null,
+                "command": null
+              },
+              {
+                "label": "The fix is in main",
+                "state": {
+                  "code": "done",
+                  "sentence": "Done"
+                },
+                "ticket": null,
+                "url": null,
+                "run_id": 36,
+                "command": null
+              },
+              {
+                "label": "Look into the cause and how to prevent it",
+                "state": null,
+                "ticket": "billing #214",
+                "url": null,
+                "run_id": null,
+                "command": null
+              }
+            ],
+            "total": 3
+          }
+        },
+        {
+          "id": 1,
+          "target": "invoices-test",
+          "production": false,
+          "state": {
+            "code": "closed",
+            "sentence": "Closed: the service stayed healthy while it was watched."
+          },
+          "started_at": "2026-12-31T09:20:00Z",
+          "opened_at": "2026-12-31T09:23:00Z",
+          "answers_again_at": "2026-12-31T09:26:00Z",
+          "watching_until": null,
+          "closed_at": "2026-12-31T09:56:00Z",
+          "close_reason": null,
+          "returns": 0,
+          "signals": {
+            "items": [
+              {
+                "name": "check:api",
+                "sentence": "The check \"api\" failed.",
+                "first_at": "2026-12-31T09:20:00Z",
+                "last_at": "2026-12-31T09:24:00Z",
+                "readings": 5
+              }
+            ],
+            "total": 1
+          },
+          "cause": null,
+          "step": {
+            "code": "restart",
+            "state": {
+              "code": "recovered",
+              "sentence": "Done: the watcher measured recovery."
+            },
+            "reason": {
+              "code": "confirmed",
+              "sentence": "The watcher measured recovery and Factory verified the stack."
+            },
+            "sentence": "Restart the service.",
+            "from": null,
+            "to": null,
+            "database": null,
+            "goes_with_it": null,
+            "prepared_at": "2026-12-31T09:23:20Z",
+            "authority": "standing_rule",
+            "approved_by": {
+              "role": "owner",
+              "name": null
+            },
+            "approved_at": null,
+            "started_at": "2026-12-31T09:23:30Z",
+            "finished_at": "2026-12-31T09:31:00Z",
+            "by_hand": null
+          },
+          "fix": null,
+          "still_wrong": null,
+          "notices": {
+            "items": [
+              {
+                "kind": "incident",
+                "sentence": "Incident open.",
+                "state": {
+                  "code": "sent",
+                  "sentence": "Sent"
+                },
+                "attempts": 1,
+                "created_at": "2026-12-31T09:23:00Z",
+                "sent_at": "2026-12-31T09:23:04Z"
+              }
+            ],
+            "total": 1
+          },
+          "followups": {
+            "items": [
+              {
+                "label": "Bug for this incident",
+                "state": null,
+                "ticket": "billing #204",
+                "url": null,
+                "run_id": null,
+                "command": null
+              }
+            ],
+            "total": 1
+          }
+        }
+      ],
+      "total": 2
+    }
+  }
+}

@@ -321,9 +321,58 @@
               }
             ],
             "options_note": null
+          },
+          {
+            "kind": "recovery_approval",
+            "source": {
+              "code": "production",
+              "label": "Production"
+            },
+            "workspace": "harbour",
+            "project": "invoices",
+            "title": "invoices is failing in production",
+            "question": "Should invoices go back from 2.3.1 to 2.3.0?",
+            "who": {
+              "role": "owner",
+              "name": null
+            },
+            "deadline": null,
+            "waiting_since": "2027-01-02T04:15:40Z",
+            "blocks": "Nothing is done about the failing service until this is approved or it is fixed another way.",
+            "options": [
+              {
+                "label": "Read the proposal first",
+                "sentence": "Shows the prepared step and what it rests on. Changes nothing.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml recovery show 3",
+                "recommended": true,
+                "reason": "Going back also removes the fix for incident 2: check that before you sign."
+              },
+              {
+                "label": "Approve going back to 2.3.0",
+                "sentence": "Signs this one plan with Touch ID; the watcher then runs it. The database is kept. The fix released in 2.3.1 goes away with it. There is no second step for this incident.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml recovery approve 3 --plan 4be1d07a9c2f5e8813a6f0b2c7d94e15a8b3c60f1d2e7a94b5c8d01f6e3a2b79 --operator \"$OPERATOR\"",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Start a fix instead",
+                "sentence": "Puts a bug fix for this incident at the front of the queue. It gives no right to deploy, and the service keeps failing meanwhile.",
+                "command": "metaphor-factory --config ~/.metaphor-factory/factory.toml hotfix start 3",
+                "recommended": false,
+                "reason": null
+              },
+              {
+                "label": "Leave it",
+                "sentence": "The service stays as it is and keeps failing. Nothing is done on its own.",
+                "command": null,
+                "recommended": false,
+                "reason": null
+              }
+            ],
+            "options_note": null
           }
         ],
-        "total": 6
+        "total": 7
       },
       "suggestions": {
         "items": [
