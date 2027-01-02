@@ -236,10 +236,10 @@ impl ChangeSets<'_> {
                 }
             };
             let pr = part.integration.mode == Mode::PullRequest;
-            let complete = pr
-                && before.merged
-                && (previous.state != "merged" || previous.error.is_some())
-                && (previous.published || previous.state == "started");
+            let finish_merge =
+                before.merged && (previous.state != "merged" || previous.error.is_some());
+            let complete =
+                pr && finish_merge && (previous.published || previous.state == "started");
             if !before.merged && previous.state == "merged" {
                 bail!(
                     "the target of {} no longer contains the merged change. Inspect the target before continuing",
@@ -247,6 +247,14 @@ impl ChangeSets<'_> {
                 );
             }
             if (before.merged && !complete) || (!before.merged && previous.waiting()) {
+                if finish_merge {
+                    self.recover_contracts(part, &facts).with_context(|| {
+                        format!(
+                            "Cannot record contract checks for {}. Resolve the error and repeat changeset integrate {name}",
+                            part.project
+                        )
+                    })?;
+                }
                 let status = previous.status(&before);
                 if previous.state != status
                     || previous.commit.as_ref() != Some(&before.commit)
@@ -278,6 +286,20 @@ impl ChangeSets<'_> {
             }
         }
         Ok(true)
+    }
+
+    // A push can succeed before the receipt or the contract check is durable.
+    fn recover_contracts(&self, part: &Repository, facts: &Facts) -> Result<()> {
+        if let Some(check) = crate::spaces::contracts::prepare(
+            self.store,
+            RunId::new(facts.run)?,
+            facts.attempt,
+            &part.root,
+            &facts.revision,
+        )? {
+            check.record(self.store, "target")?;
+        }
+        Ok(())
     }
 
     fn deliver_step(

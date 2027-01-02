@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod checkout;
+pub(crate) mod contracts;
 mod overview;
 mod remote;
 mod sign_in;
@@ -20,11 +21,13 @@ pub use sign_in::{Account, Registry as SignIns, SignIn, set_sign_in};
 #[cfg(test)]
 mod tests;
 mod usage;
+mod warnings;
 
 pub use checkout::{check_root, check_tracker, guard_target, validate_location};
 pub(crate) use checkout::{identity, private_files};
 pub use overview::{Counts, Link, Overview, Separation, Space, Workspace, overview};
 pub use usage::{Sources, SpendToday};
+pub use warnings::{Warning, acknowledge, warnings};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Registration {
@@ -195,12 +198,25 @@ pub fn remove_workspace(store: &Store, name: &str, operator: &str) -> Result<()>
         )
         .optional()?
         .context("unknown workspace")?;
+    // Timestamps alone cannot distinguish two workspaces created in the same second.
+    tx.execute(
+        "UPDATE contract_warnings SET workspace_removed=1 WHERE workspace=?1",
+        [name],
+    )?;
     record(
         tx,
         "workspace-remove",
         operator,
         json!({"name":name,"client":client}),
     )
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Terms<'a> {
+    pub reason: Option<&'a str>,
+    pub share_memory: bool,
+    pub share_sign_in: bool,
+    pub contracts: &'a [String],
 }
 
 /// Replace a connection, or disconnect when no reason is supplied.
@@ -211,11 +227,17 @@ pub fn connect(
     store: &Store,
     from: &str,
     to: &str,
-    reason: Option<&str>,
-    share: bool,
-    share_sign_in: bool,
+    terms: Terms<'_>,
     operator: &str,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let Terms {
+        reason,
+        share_memory: share,
+        share_sign_in,
+        contracts: paths,
+    } = terms;
+    let contracts = contracts::validate(paths)?;
+    let mut missing = Vec::new();
     let (workspace, consumer) = from.split_once('/').context("expected WORKSPACE/SPACE")?;
     let (other, dependency) = to.split_once('/').context("expected WORKSPACE/SPACE")?;
     ensure!(
@@ -224,8 +246,21 @@ pub fn connect(
     );
     ensure!(consumer != dependency, "A space cannot use itself.");
     let tx = history::immediate(&store.connection)?;
-    let previous = tx.query_row("SELECT reason,share_memory,share_sign_in FROM space_connections WHERE workspace=?1 AND user_space=?2 AND used_space=?3",
-        params![workspace,consumer,dependency], |r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?))).optional()?;
+    let previous = tx
+        .query_row(
+            "SELECT reason,share_memory,share_sign_in,contracts FROM space_connections
+         WHERE workspace=?1 AND user_space=?2 AND used_space=?3",
+            params![workspace, consumer, dependency],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
     if share_sign_in || previous.as_ref().is_some_and(|p| p.2) {
         sign_in::check_connection(store, from, to, share_sign_in)?;
     }
@@ -242,11 +277,17 @@ pub fn connect(
                 "Space {workspace}/{name} does not exist."
             );
         }
+        if !contracts.is_empty() {
+            missing = contracts::missing(store, to, &contracts)?;
+        }
         tx.execute(
-            "INSERT INTO space_connections(workspace,user_space,used_space,reason,share_memory,added_at,share_sign_in) VALUES(?1,?2,?3,?4,?5,unixepoch(),?6)
-            ON CONFLICT(workspace,user_space,used_space) DO UPDATE SET
-            reason=excluded.reason,share_memory=excluded.share_memory,share_sign_in=excluded.share_sign_in,added_at=excluded.added_at",
-            params![workspace, consumer, dependency, text, share,share_sign_in],
+            "INSERT INTO space_connections(workspace,user_space,used_space,reason,share_memory,
+             added_at,share_sign_in,contracts) VALUES(?1,?2,?3,?4,?5,unixepoch(),?6,?7)
+             ON CONFLICT(workspace,user_space,used_space) DO UPDATE SET
+             reason=excluded.reason,share_memory=excluded.share_memory,share_sign_in=excluded.share_sign_in,
+             contracts=excluded.contracts,added_at=excluded.added_at",
+            params![workspace, consumer, dependency, text, share, share_sign_in,
+                serde_json::to_string(&contracts)?],
         )?;
         "space-connect"
     } else {
@@ -258,12 +299,21 @@ pub fn connect(
         "space-disconnect"
     };
     let mut details = json!({"from":from,"to":to,"reason":reason,"share_memory":share,
-        "previous":previous.as_ref().map(|(text,memory,_)|(text,memory))});
+        "previous":previous.as_ref().map(|(text,memory,_,_)|(text,memory))});
+    if !contracts.is_empty() {
+        details["contracts"] = json!(contracts);
+    }
+    if let Some((_, _, _, raw)) = &previous
+        && raw != "[]"
+    {
+        details["previous_contracts"] = serde_json::from_str(raw)?;
+    }
     if share_sign_in || previous.as_ref().is_some_and(|p| p.2) {
         details["share_sign_in"] = share_sign_in.into();
         details["previous_share_sign_in"] = json!(previous.map(|p| p.2));
     }
-    record(tx, action, operator, details)
+    record(tx, action, operator, details)?;
+    Ok(missing)
 }
 
 /// Add a checkout or move an existing registration, preserving its identity.

@@ -1333,3 +1333,6 @@ mod hotfix;
 
 #[path = "fixtures/lifted.rs"]
 mod lifted;
+
+#[path = "integration/contracts.rs"]
+mod contracts;

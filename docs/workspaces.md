@@ -35,7 +35,7 @@ metaphor-factory workspace show studio
 metaphor-factory space connect studio/shop studio/api --reason "Shop calls the catalog API" --share-memory
 ```
 
-The first space uses the second. Repeating the command replaces the reason and both sharing permissions. Repeat each flag you want to keep. A link can only join spaces in one workspace. Review the [solution sharing settings](solutions.md) before allowing memory in either direction.
+The first space uses the second. Repeating the command replaces the reason, both sharing permissions and the entire contract list. Repeat each flag and path you want to keep. A link can only join spaces in one workspace. Review the [solution sharing settings](solutions.md) before allowing memory in either direction.
 
 Select a project for each run using the target shown by Factory. If the spaces belong to different workspaces or use different sign-in folders, first [choose sign-ins](#choose-sign-ins), configure an [isolated worker](continuation.md#isolated-workers) and use a compatible policy. The example assumes the registration returned run ID 1.
 
@@ -46,6 +46,26 @@ metaphor-factory run execute 1 --workspace studio --project shop --environment l
 ```
 
 A new enqueue must pass the same checks. An existing queue entry held as `isolation_required` remains eligible for the next worker pass. Correct the worker configuration or sandbox permissions and repeat `metaphor-factory queue work`. A watching worker checks registrations on each selection. Restart it to reload changed configuration. Changed approved inputs still require the usual queue input checks.
+
+## Contract warnings
+
+The shop uses the catalog API. To warn the shop when the API changes, name files or folders in the API repository.
+
+```sh
+metaphor-factory space connect studio/shop studio/api --reason "Shop calls the catalog API" \
+  --contract schema/catalog.json --contract public/types
+metaphor-factory space warnings
+metaphor-factory space acknowledge 1 --operator owner
+metaphor-factory space warnings --all
+```
+
+Use up to 50 repository-relative paths of at most 300 bytes each. Separate components with `/`. Avoid empty components, `.`, `..` and control characters. Factory ignores case and removes duplicates. It lists paths missing at HEAD in `contracts_not_found`. Check the spelling. A future file can still match.
+
+Only changes delivered through Factory count. On the first delivery of an approved change in `studio/api`, Factory warns `studio/shop` once if any file matches. A folder covers all its descendants. Both names of a rename count. A pull request triggers the warning when it opens. Merging it adds no second warning. Changes in the shop do not warn the API. Warnings stay within the workspace and never start, queue, hold or change work.
+
+`workspace show` and `workspace list` show the paths in `connections[].contracts` and open warnings in `contract_warnings`. Empty fields are omitted. `space warnings` lists open warnings across workspaces, even after disconnection or removal. A move keeps the warning. If the original workspace or dependent space is gone, `registered` is false.
+
+Use the warning ID with `space acknowledge`. Only acknowledgement closes it. Use `--all` to see the first operator and time. The optional `later_run_id` identifies the newest run in the dependent space that started after the warning, passed the checks required for approval and is awaiting approval or approved. It does not prove that the run tested the changed contract.
 
 ## What is separated and what is not
 

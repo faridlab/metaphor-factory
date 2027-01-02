@@ -62,7 +62,8 @@ pub(crate) const TEAM_VERSION: u32 = 55;
 pub(crate) const HOTFIX_VERSION: u32 = 56;
 pub(crate) const SPACES_VERSION: u32 = 57;
 pub(crate) const SIGN_INS_VERSION: u32 = 58;
-pub(crate) const SCHEMA_VERSION: u32 = SIGN_INS_VERSION;
+pub(crate) const CONTRACTS_VERSION: u32 = 59;
+pub(crate) const SCHEMA_VERSION: u32 = CONTRACTS_VERSION;
 pub(crate) const REVIEW_FINDINGS_VERSION: u32 = 7;
 pub(crate) const CHECKS_VERSION: u32 = 10;
 pub(crate) const RETENTION_VERSION: u32 = 11;
@@ -508,6 +509,7 @@ const ADDED_TABLES: &[(u32, &str)] = &[
     (TEAM_VERSION, include_str!("team.sql")),
     (HOTFIX_VERSION, include_str!("hotfix/schema.sql")),
     (SPACES_VERSION, include_str!("spaces/schema.sql")),
+    (CONTRACTS_VERSION, include_str!("spaces/contracts.sql")),
 ];
 
 #[derive(Debug, Error)]
@@ -1198,13 +1200,7 @@ impl Store {
                 migration.execute_batch(schema)?;
             }
         }
-        if version < SIGN_INS_VERSION
-            && !migration
-                .prepare("SELECT 1 FROM pragma_table_info('spaces') WHERE name='sign_in'")?
-                .exists([])?
-        {
-            migration.execute_batch(include_str!("spaces/sign_in.sql"))?;
-        }
+        migrate_space_columns(&migration, version)?;
         crate::history::initialize(&migration, version, existing)?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
@@ -1888,6 +1884,24 @@ impl Store {
         let path = self.path.canonicalize().map_err(StoreError::OpenLock)?;
         LocalLease::open(&path.with_extension("orcargo.lock"))
     }
+}
+
+fn migrate_space_columns(migration: &Connection, version: u32) -> rusqlite::Result<()> {
+    if version < SIGN_INS_VERSION
+        && !migration
+            .prepare("SELECT 1 FROM pragma_table_info('spaces') WHERE name='sign_in'")?
+            .exists([])?
+    {
+        migration.execute_batch(include_str!("spaces/sign_in.sql"))?;
+    }
+    if version < CONTRACTS_VERSION
+        && !migration
+            .prepare("SELECT 1 FROM pragma_table_info('space_connections') WHERE name='contracts'")?
+            .exists([])?
+    {
+        migration.execute_batch(include_str!("spaces/contracts_column.sql"))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn schema_version(connection: &Connection) -> rusqlite::Result<u32> {
