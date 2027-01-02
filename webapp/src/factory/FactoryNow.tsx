@@ -1,5 +1,4 @@
 import { Anchor } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import { LoadError } from "@/components/LoadError";
@@ -9,13 +8,12 @@ import { Page } from "@/components/page/Page";
 import { CardSkeleton } from "@/components/page/Skeletons";
 import { EmptyState, StatusPill } from "@/components/primitives";
 import { formatDateTime } from "@/lib/format";
-import { readFactory, type Stuck } from "./api";
+import type { Stuck } from "./api";
 import {
   Attention,
   costNote,
   dollars,
   durationText,
-  EVERY,
   earlierRuns,
   FoldedCommand,
   NewWorkNotice,
@@ -25,6 +23,7 @@ import {
   runLabel,
   runNumbers,
   since,
+  useNow,
 } from "./common";
 import s from "./now.module.css";
 import type {
@@ -418,11 +417,7 @@ function Totals({ now }: { now: Now }) {
 }
 
 export function FactoryNow() {
-  const { data, error, refetch, dataUpdatedAt } = useQuery({
-    queryKey: ["factory", "now"],
-    queryFn: ({ signal }) => readFactory<Now>("now", signal),
-    refetchInterval: EVERY,
-  });
+  const { data, error, refetch, dataUpdatedAt } = useNow();
   // After a failed refresh a run may have left its step, so the times stay as they were read.
   const passed = useSecondsSince(dataUpdatedAt, Boolean(data) && !error);
 

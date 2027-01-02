@@ -212,7 +212,7 @@ describe("Cost", () => {
   it("is listed in its own group of the menu", async () => {
     open(fixture);
     await read();
-    expect(screen.getByText("Set up and limits")).toBeTruthy();
+    expect(screen.getByText("Improve")).toBeTruthy();
     expect(screen.getAllByRole("link", { name: "Cost" }).length).toBeGreaterThan(0);
   });
 });

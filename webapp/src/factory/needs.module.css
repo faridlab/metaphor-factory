@@ -51,16 +51,17 @@
 }
 
 .list {
-  flex: 1.15 1 270px;
+  flex: 0 1 280px;
 }
 
+/* The open decision takes what the two lists beside it leave. */
 .detail {
-  flex: 1.5 1 340px;
+  flex: 1 1 340px;
   outline: none;
 }
 
 .side {
-  flex: 1 1 230px;
+  flex: 0 1 275px;
 }
 
 /* The card of what can wait sits back from the decision beside it. */
@@ -318,6 +319,13 @@ ul.cards > li[data-refused] {
 
 .back {
   display: none;
+}
+
+/* Too narrow for three columns: what can wait goes under the other two and takes the whole width. */
+@container (max-width: 926px) {
+  .side {
+    flex: 1 1 100%;
+  }
 }
 
 @container (max-width: 759px) {

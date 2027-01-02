@@ -1,4 +1,3 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Chip, Dot } from "@/components/controls";
 import { LoadError } from "@/components/LoadError";
@@ -7,8 +6,7 @@ import { Page } from "@/components/page/Page";
 import { CardSkeleton } from "@/components/page/Skeletons";
 import { StatusPill } from "@/components/primitives";
 import { formatDateTime } from "@/lib/format";
-import { readFactory } from "./api";
-import { Attention, durationText, EVERY, runNumbers } from "./common";
+import { Attention, durationText, runNumbers, useWork } from "./common";
 import shared from "./factory.module.css";
 import s from "./work.module.css";
 import {
@@ -16,7 +14,6 @@ import {
   type Work as WorkData,
   type WorkRun,
   type WorkStage,
-  workAddress,
   workSummary,
 } from "./workData";
 
@@ -169,13 +166,7 @@ function Stage({ stage }: { stage: WorkStage }) {
 
 export function Work() {
   const { project, only, choose } = useFilters();
-  const { data, error, refetch, isPlaceholderData } = useQuery({
-    queryKey: ["factory", "work", project, only],
-    queryFn: ({ signal }) => readFactory<WorkData>(workAddress(project, only), signal),
-    refetchInterval: EVERY,
-    // Another project's board stays, dimmed, until the chosen one has been read.
-    placeholderData: keepPreviousData,
-  });
+  const { data, error, refetch, isPlaceholderData } = useWork(project, only);
 
   const work = data?.data;
   return (

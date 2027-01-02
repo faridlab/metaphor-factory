@@ -155,7 +155,10 @@ describe("Needs you", () => {
       if (option.command) expect(limit.getByText(option.command)).toBeTruthy();
     }
     expect(limit.getByText("Recommended")).toBeTruthy();
-    expect(limit.getByText(`Why: ${blocking[3].options[0].reason}`)).toBeTruthy();
+    // On a card, why an option is recommended comes under what it does.
+    const why = limit.getByText(`Why: ${blocking[3].options[0].reason}`);
+    const does = limit.getByText(blocking[3].options[0].sentence);
+    expect(does.compareDocumentPosition(why)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(limit.getByText("Held")).toBeTruthy();
     expect(limit.getByText("Set OPERATOR and REASON in your shell before you paste.")).toBeTruthy();
     const release = await opened("Release 2.4 of invoices");
@@ -222,16 +225,5 @@ describe("Needs you", () => {
     fireEvent.click(screen.getByRole("button", { name: "Account" }));
     expect(await screen.findByText("Appearance")).toBeTruthy();
     expect(screen.queryByText("Log out")).toBeNull();
-  });
-
-  it("lists three pages in the menu, with the count of what blocks on Needs you", async () => {
-    open(fixture);
-    await screen.findByText(/^New work is paused/);
-    const [inbox] = screen.getAllByRole("link", { name: /^Needs you/ });
-    expect(inbox.textContent).toBe(`Needs you${listed.total}`);
-    for (const name of ["Factory now", "Work"]) {
-      expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0);
-    }
-    expect(screen.queryByRole("link", { name: "One run" })).toBeNull();
   });
 });

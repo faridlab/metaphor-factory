@@ -1,6 +1,6 @@
 /** What the Factory's four pages share: words for unknown values, times and money, run names, commands and options. */
-import { Anchor } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { Anchor, VisuallyHidden } from "@mantine/core";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { CopyIconButton } from "@/components/form/CopyField";
@@ -16,6 +16,9 @@ import {
   type Who,
 } from "./api";
 import s from "./common.module.css";
+import menu from "./menu.module.css";
+import type { Now } from "./now.types";
+import { type Only, type Work, workAddress } from "./workData";
 
 /** How often a page asks again while it is in view. */
 export const EVERY = 30_000;
@@ -76,6 +79,42 @@ export function useDecisions() {
     queryFn: ({ signal }) => readFactory<Decisions>("decisions", signal),
     refetchInterval: EVERY,
   });
+}
+
+/** The live view, read once for its page and for the count in the menu. */
+export function useNow() {
+  return useQuery({
+    queryKey: ["factory", "now"],
+    queryFn: ({ signal }) => readFactory<Now>("now", signal),
+    refetchInterval: EVERY,
+  });
+}
+
+/** The board, read once for its page and, unfiltered, for the count in the menu. */
+export function useWork(project: string | null, only: Only | null) {
+  return useQuery({
+    queryKey: ["factory", "work", project, only],
+    queryFn: ({ signal }) => readFactory<Work>(workAddress(project, only), signal),
+    refetchInterval: EVERY,
+    // Another project's board stays, dimmed, until the chosen one has been read.
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** A number beside a menu entry: what is shown and, where the figure alone says too little, what is read out. */
+export function MenuNote({ shown, said, pill }: { shown: string; said?: string; pill?: boolean }) {
+  return (
+    <span className={pill ? menu.pill : menu.note}>
+      {said ? (
+        <>
+          <span aria-hidden>{shown}</span>
+          <VisuallyHidden> {said}</VisuallyHidden>
+        </>
+      ) : (
+        shown
+      )}
+    </span>
+  );
 }
 
 /** How urgently something needs a person's attention. It says nothing about how much is at stake. */
@@ -210,10 +249,12 @@ export function OptionList({
                 <StatusPill status="Not possible" tone="neutral" />
               ) : null}
             </p>
+            {/* A card says what the option does first; the plain list leads with why it is recommended. */}
+            {cards ? <p className={s.says}>{option.sentence}</p> : null}
             {option.recommended && option.reason ? (
               <p className={s.reason}>Why: {option.reason}</p>
             ) : null}
-            <p className={s.says}>{option.sentence}</p>
+            {cards ? null : <p className={s.says}>{option.sentence}</p>}
             {option.command ? (
               // Only the recommended option's command is open: a list of seven open commands hides the choice.
               <details className={s.fold} open={option.recommended || undefined}>
