@@ -61,6 +61,17 @@ pub(super) struct Usage {
 }
 
 impl Command {
+    #[must_use]
+    pub fn history_action(&self) -> Option<&'static str> {
+        match self.action {
+            Action::Share {
+                confirm: Some(_), ..
+            } => Some("solution-share"),
+            Action::Withdraw { .. } => Some("solution-withdraw"),
+            _ => None,
+        }
+    }
+
     /// Execute an operator command against the local database.
     ///
     /// # Errors
@@ -222,6 +233,7 @@ impl Book<'_> {
             review["confirm"] = token.into();
             return Ok(review);
         };
+        let tx = crate::history::immediate(self.db)?;
         ensure!(
             provided == token
                 && self.db.execute(
@@ -229,12 +241,27 @@ impl Book<'_> {
              WHERE id=?3 AND project=?4 AND withdrawn=0 AND preview=?5",
                     params![review["level"].as_str(), audience, id, self.project, token]
                 )? == 1,
-            "preview the exact record and audience again"
+            crate::history::Refused::Confirmation("preview the exact record and audience again")
         );
+        crate::history::solution(
+            &tx,
+            id,
+            "solution-share",
+            json!({"level":level,"recipients":targets,"digest":token}),
+        )?;
+        tx.commit()?;
         Ok(json!({"id":id,"level":level,"recipients":targets}))
     }
 
     pub(super) fn withdraw(&self, id: i64) -> Result<()> {
+        let tx = crate::history::immediate(self.db)?;
+        if self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM solutions WHERE id=? AND project=? AND withdrawn=1)",
+            params![id, self.project],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
         ensure!(
             self.db.execute(
                 "UPDATE solutions SET withdrawn=1,preview=NULL WHERE id=?1 AND project=?2",
@@ -242,6 +269,13 @@ impl Book<'_> {
             )? == 1,
             "solution unavailable"
         );
+        crate::history::solution(
+            &tx,
+            id,
+            "solution-withdraw",
+            json!({"project":self.project}),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

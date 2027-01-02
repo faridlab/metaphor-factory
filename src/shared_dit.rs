@@ -314,7 +314,7 @@ impl SharedTracker {
         self.update_checked(
             |snapshot| {
                 self.require_review(snapshot, reference, &approval.tested)?;
-                snapshot.publish_approval(issue, reference, key, approval, complete, check)
+                snapshot.post_approval(issue, reference, key, approval, complete, check)
             },
             || check.publication(approval.tested.as_str(), Some(approval), reference),
         )
@@ -405,7 +405,7 @@ impl SharedTracker {
         self.update_checked(
             |snapshot| {
                 self.require_review(snapshot, &receipt.issue, receipt.approved())?;
-                snapshot.publish_integration(issue, receipt, complete, check)
+                snapshot.post_integration(issue, receipt, complete, check)
             },
             || check.publication(receipt.approved().as_str(), None, &receipt.issue),
         )

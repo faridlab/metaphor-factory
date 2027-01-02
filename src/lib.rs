@@ -42,6 +42,7 @@ mod git;
 pub mod handoff;
 #[cfg(unix)]
 pub mod health;
+pub mod history;
 #[cfg(unix)]
 pub mod integration;
 #[cfg(unix)]

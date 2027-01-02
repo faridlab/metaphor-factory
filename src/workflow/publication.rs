@@ -128,7 +128,9 @@ impl Store {
         };
         let tested = review.map(|(revision, _)| revision);
         if let Tracker::Shared(shared) = tracker {
-            shared.resume_result(identity, run, tested, disposition)?;
+            crate::history::return_issue(self, run, tested.is_none(), || {
+                shared.resume_result(identity, run, tested, disposition)
+            })?;
         } else {
             let actor = self
                 .connection
@@ -143,7 +145,9 @@ impl Store {
                 actor,
                 issue_id: identity,
             };
-            tracker.resume_local(self, &claim, run, tested, disposition)?;
+            crate::history::return_issue(self, run, tested.is_none(), || {
+                tracker.resume_local(self, &claim, run, tested, disposition)
+            })?;
         }
         Ok(())
     }

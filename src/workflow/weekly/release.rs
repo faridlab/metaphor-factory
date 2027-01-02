@@ -13,7 +13,7 @@ use super::{
     Batch, Job, LocalLease, Operator, Repository, Revision, Store, checks, digest, extensions, fs,
     git, model_policy, private_dir, risks, safety, save, timed,
 };
-use crate::secret_scan::Scanner;
+use crate::{history::Refused, secret_scan::Scanner};
 
 mod approved;
 mod changes;
@@ -23,7 +23,7 @@ pub(super) use changes::semver;
 pub(super) use package::executable;
 mod record;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -106,7 +106,10 @@ impl Action {
             }
         } else {
             let saved: Selection = serde_json::from_value(read(latest)?)?;
-            ensure!(saved.digest.is_some(), "missing prepared digest");
+            ensure!(
+                saved.digest.is_some(),
+                Refused::Evidence("missing prepared digest")
+            );
             job.revision.clone_from(&saved.commit);
             saved
         };
@@ -132,7 +135,10 @@ impl Action {
             eprintln!("Type the release digest to approve {expected}");
             let mut answer = String::new();
             std::io::BufReader::new(std::io::stdin().lock().take(128)).read_line(&mut answer)?;
-            ensure!(answer.trim_end() == expected, "approval was not confirmed");
+            ensure!(
+                answer.trim_end() == expected,
+                Refused::Confirmation("approval was not confirmed")
+            );
             Ok(())
         })
     }
@@ -150,7 +156,7 @@ fn operator_input(job: &Job<'_>, path: &Path) -> Result<Vec<u8>> {
 fn read(path: &Path) -> Result<Value> {
     ensure!(
         extensions::operator_file(path),
-        "missing or unsafe release receipt"
+        Refused::Evidence("missing or unsafe release receipt")
     );
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
@@ -254,13 +260,16 @@ impl Settings {
                 selection.digest.as_ref() == Some(expected)
                     && expected.len() == 64
                     && expected.bytes().all(|b| b.is_ascii_hexdigit()),
-                "wrong release digest"
+                Refused::Evidence("wrong release digest")
             );
             confirm(expected)?;
         }
         let mut plan = self.changes(&job, &store, &tag)?;
         if plan["decisions"] != json!([]) {
-            ensure!(selection.digest.is_none(), "release issue links changed");
+            ensure!(
+                selection.digest.is_none(),
+                Refused::Evidence("release issue links changed")
+            );
             return Ok(json!({"state":"needs a decision","changes":plan}));
         }
         if let Some(reason) = &selection.reason {
@@ -270,7 +279,10 @@ impl Settings {
                 "override must match committed version and have a reason"
             );
         } else if plan["proposed"] != version {
-            ensure!(selection.digest.is_none(), "release proposal changed");
+            ensure!(
+                selection.digest.is_none(),
+                Refused::Evidence("release proposal changed")
+            );
             return Ok(json!({"state":"needs a decision","committed":version,"changes":plan}));
         }
         plan["reason"] = json!(selection.reason);
@@ -303,11 +315,13 @@ impl Settings {
         } else {
             ensure!(
                 selection.digest.as_deref() == view["digest"].as_str(),
-                "prepared record changed"
+                Refused::Evidence("prepared record changed")
             );
         }
-        self.decision(&job, &store, action, &tag, &mut view)?;
-        Ok(view)
+        crate::history::release(&store, action, || {
+            self.decision(&job, &store, action, &tag, &mut view)?;
+            Ok(view)
+        })
     }
 
     fn binding(&self, job: &Job<'_>) -> Result<Value> {
@@ -315,7 +329,7 @@ impl Settings {
         let operator = job.batch.operator;
         ensure!(
             digest(&operator_input(job, &job.repo.policy)?) == policy.digest,
-            "release policy changed"
+            Refused::Evidence("release policy changed")
         );
         Ok(json!({"configuration":digest(&fs::read(operator.config)?),
             "settings":digest(&serde_json::to_vec(self)?),"workflow":policy.flow.sha256,
@@ -378,21 +392,21 @@ impl Settings {
         if !path.try_exists()? {
             ensure!(
                 !matches!(action, Action::Verify { .. }),
-                "approval required"
+                Refused::Evidence("approval required")
             );
             return Ok(());
         }
         let approval = read(&path)?;
         ensure!(
             approval["digest"] == view["digest"],
-            "approval does not match record"
+            Refused::Evidence("approval does not match record")
         );
         let owner =
             store.approval_operator(approval["operator"].as_str().context("missing operator")?)?;
         if let Action::Approve { operator, .. } = action {
             ensure!(
                 operator.trim() == owner,
-                "already approved by another operator"
+                Refused::Evidence("already approved by another operator")
             );
         }
         view["approval"] = approval;
@@ -407,7 +421,7 @@ impl Settings {
             )?;
             ensure!(
                 target.trim() == job.revision.as_str(),
-                "published tag mismatch"
+                Refused::Evidence("published tag mismatch")
             );
             let files = timed(job.deadline, |cancel| {
                 package::Runner {
@@ -420,7 +434,7 @@ impl Settings {
             })?;
             ensure!(
                 files == view["record"]["build"]["files"],
-                "published files differ"
+                Refused::Evidence("published files differ")
             );
             view["verified"] = json!(true);
         } else if !tag_exists(job, tag)? {
@@ -441,6 +455,9 @@ fn tag_exists(job: &Job<'_>, tag: &str) -> Result<bool> {
 }
 
 fn absent(job: &Job<'_>, tag: &str) -> Result<()> {
-    ensure!(!tag_exists(job, tag)?, "release tag already exists");
+    ensure!(
+        !tag_exists(job, tag)?,
+        Refused::Evidence("release tag already exists")
+    );
     Ok(())
 }

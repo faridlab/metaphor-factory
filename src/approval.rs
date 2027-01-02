@@ -634,7 +634,7 @@ impl Store {
         let settings = presence.map(|(config, _)| config);
         let mut approval = self.approve_current(request, true, settings)?;
         let attempt = approval.attempt;
-        tx.execute(
+        let changed = tx.execute(
             "INSERT INTO approvals(run_id,attempt_id,revision,policy,operator) VALUES (?1,?2,?3,?4,?5)
              ON CONFLICT(run_id,attempt_id) DO UPDATE SET revision=excluded.revision,
                 policy=excluded.policy,operator=excluded.operator,recorded_at=CURRENT_TIMESTAMP WHERE ?6",
@@ -660,6 +660,7 @@ impl Store {
             .attach(&mut approval)?;
         }
         let publication = publish.then(|| self.prepare_publication(run)).transpose()?;
+        crate::history::approval(&tx, &approval, changed)?;
         tx.commit()?;
         self.end_preview(run);
         Ok((approval, publication))

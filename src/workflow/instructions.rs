@@ -234,6 +234,12 @@ impl Store {
         if was_pending && !report.pending() {
             self.restart_dispatch(run)?;
         }
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("instruction-decision", run).details(serde_json::json!({
+                "operator":operator,"reason":reason,"conflict":id,"choice":action
+            })),
+        )?;
         tx.commit()?;
         Ok(())
     }

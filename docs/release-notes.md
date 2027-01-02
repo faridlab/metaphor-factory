@@ -1,5 +1,6 @@
 # Unreleased
 
+- [Protected history](protected-history.md) links sensitive actions across runs. Use `audit verify` to check tracker references and `audit export` to save the public chain.
 - Implementation prompts now list write paths and protected checks, including with custom prompt bodies.
 - Ordinary edits outside the write paths can be undone before staging using the gate repair budget.
 - Run, queue and console views show a safe stop reason and next step, including the failing gate, protected path or scan location when safe. The patch view locates uncommitted work.

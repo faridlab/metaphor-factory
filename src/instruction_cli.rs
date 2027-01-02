@@ -8,7 +8,7 @@ use crate::{Config, write_json};
 
 #[derive(Args)]
 pub(crate) struct Decision {
-    id: RunId,
+    pub(crate) id: RunId,
     /// Exact conflict ID from run audit.
     #[arg(long)]
     conflict: String,

@@ -260,8 +260,45 @@ fn lost_connection_switches_the_writer_unless_the_call_times_out() -> Result<()>
                 calls.lines().any(|s| s == "writer role"),
                 mode != "lost-check"
             );
+            let (actor, reason, details): (String, String, String) = db.query_row(
+                "SELECT e.actor,e.reason,d.document FROM history_entries e
+                 JOIN history_details d ON d.seq=e.seq
+                 WHERE e.action='provider-switch' AND e.target LIKE 'run:1@%'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(
+                (actor.as_str(), reason.as_str()),
+                ("factory", "unavailable")
+            );
+            let details: Value = serde_json::from_str(&details)?;
+            assert_eq!(
+                details["fields"],
+                json!({"role":"implement","from":"writer","to":"next-writer"})
+            );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_history_failure_prevents_the_switch() -> Result<()> {
+    let case = Case::new("writer", "c-reader")?;
+    case.mode("writer", "lost")?;
+    case.prepare()?;
+    let db = rusqlite::Connection::open(case.fixture.root.path().join("state/factory.sqlite3"))?;
+    db.execute_batch(
+        "CREATE TRIGGER fail_switch BEFORE INSERT ON history_entries
+         WHEN NEW.action='provider-switch' BEGIN SELECT RAISE(ABORT,'history unavailable'); END;",
+    )?;
+    case.fixture
+        .cli(&case.args(false), Some("history unavailable"))?;
+    assert!(case.audit()?.get("provider_switches").is_none());
+    assert!(!case.calls()?.contains("next-"));
+    assert_eq!(
+        case.fixture.cli(&["audit", "verify"], None)?["state"],
+        "intact"
+    );
     Ok(())
 }
 

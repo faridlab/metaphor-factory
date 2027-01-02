@@ -432,6 +432,15 @@ impl Store {
             "question no longer matches the execution checkpoint"
         );
         self.restart_dispatch(run)?;
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("owner-answer", run)
+                .revision(revision.as_str())
+                .policy(&record.policy)
+                .details(
+                    serde_json::json!({"operator":operator,"answer":answer,"question":expected}),
+                ),
+        )?;
         tx.commit()?;
         Ok(())
     }

@@ -178,6 +178,53 @@ impl Claim {
     }
 }
 
+#[cfg(unix)]
+fn approval_text(approval: &Approval, key: &str, field: fn(&str) -> &str) -> String {
+    let mut evidence = format!(
+        "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
+        field(&approval.operator),
+        approval.run.get(),
+        approval.tested.as_str(),
+        approval.policy,
+        key
+    );
+    if let Some(details) = &approval.proof {
+        details.comment(&mut evidence);
+    }
+    if let Some(reason) = &approval.reason {
+        let text = reason.trim();
+        let end = text
+            .match_indices(['.', '!', '?'])
+            .map(|(index, _)| index + 1)
+            .find(|&index| text[index..].starts_with(char::is_whitespace))
+            .unwrap_or(text.len());
+        evidence.push_str(" Reason: ");
+        evidence.push_str(field(&text[..end]));
+        if !evidence.ends_with(['.', '!', '?']) {
+            evidence.push('.');
+        }
+    }
+    if !approval.skipped_gates.is_empty() {
+        evidence.push_str(" Skipped gates — ");
+        evidence.push_str(field(&approval.skipped_gates.join(", ")));
+        evidence.push('.');
+    }
+    if let Some(comment) = &approval.bugfix {
+        evidence.push(' ');
+        evidence.push_str(field(comment));
+    }
+    if !approval.accepted_findings.is_empty() {
+        use std::fmt::Write as _;
+        evidence.push_str(" Accepted findings by severity:");
+        for (severity, count) in &approval.accepted_findings {
+            // Writing into a String cannot fail.
+            write!(evidence, " {severity}={count}").expect("String formatting is infallible");
+        }
+        evidence.push('.');
+    }
+    evidence
+}
+
 impl Tracker<'_> {
     /// Read the issue detail produced by the native DIT CLI.
     ///
@@ -525,10 +572,10 @@ impl Tracker<'_> {
         disposition: Disposition<'_>,
         tested: Option<&crate::handoff::Revision>,
     ) -> Result<(), DitError> {
-        match self {
+        crate::history::return_issue(store, id, !disposition.is_reviewed(), || match self {
             Self::Shared(shared) => shared.record(claim, id, disposition, tested),
             _ => self.record_with_revision(claim, id, disposition, tested, Some(store)),
-        }
+        })
     }
 
     // Completion runs after the claim was released. Only undo our own review.
@@ -541,14 +588,16 @@ impl Tracker<'_> {
         tested: &crate::handoff::Revision,
         message: Option<&str>,
     ) -> Result<(), DitError> {
-        if let Self::Shared(shared) = self {
-            return shared.cancel_review(issue, run, tested, message);
-        }
-        let _mutation = self.lock_mutation()?;
-        if !self.review_published(store, issue, run, tested)? {
-            return Err(DitError::StaleClaim);
-        }
-        self.reset_review(issue, message, Some((store, run, tested)))
+        crate::history::tracker(store, run, "tracker-return", || {
+            if let Self::Shared(shared) = self {
+                return shared.cancel_review(issue, run, tested, message);
+            }
+            let _mutation = self.lock_mutation()?;
+            if !self.review_published(store, issue, run, tested)? {
+                return Err(DitError::StaleClaim);
+            }
+            self.reset_review(issue, message, Some((store, run, tested)))
+        })
     }
 
     // Caller has verified a local receipt under lock or a shared receipt
@@ -641,8 +690,10 @@ impl Tracker<'_> {
             return self.publish_approval(issue, reference, key, approval, complete, check);
         }
         let _mutation = self.lock_mutation()?;
-        self.publish_local(issue, reference, key, approval, complete, check)?;
-        self.save_review_receipt(store, reference, approval.run, &approval.tested)
+        crate::history::publish(store, approval.run, complete, || {
+            self.publish_local(issue, reference, key, approval, complete, check)?;
+            self.save_review_receipt(store, reference, approval.run, &approval.tested)
+        })
     }
 
     /// Publish one approval receipt to a stable DIT issue. Resume after a partial write.
@@ -652,6 +703,21 @@ impl Tracker<'_> {
     /// Returns an error for another issue, an unrelated completion, or a DIT failure.
     #[cfg(unix)]
     pub fn publish_approval(
+        &self,
+        issue: NonZeroU32,
+        reference: &str,
+        key: &str,
+        approval: &Approval,
+        complete: bool,
+        check: crate::presence::Check<'_>,
+    ) -> Result<(), DitError> {
+        crate::history::publish(check.store, check.run, complete, || {
+            self.post_approval(issue, reference, key, approval, complete, check)
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn post_approval(
         &self,
         issue: NonZeroU32,
         reference: &str,
@@ -685,52 +751,16 @@ impl Tracker<'_> {
         if !approval.criteria.is_empty() && self.criteria(issue, reference)? != approval.criteria {
             return Err(DitError::CriteriaChanged);
         }
-        let mut evidence = format!(
-            "Human approval by {} for Factory run {} at {}. Policy digest: {}. Factory receipt: {}.",
-            public_field(&approval.operator),
-            approval.run.get(),
-            approval.tested.as_str(),
-            approval.policy,
-            key
-        );
-        if let Some(details) = &approval.proof {
-            details.comment(&mut evidence);
-        }
-        if let Some(reason) = &approval.reason {
-            let text = reason.trim();
-            let end = text
-                .match_indices(['.', '!', '?'])
-                .map(|(index, _)| index + 1)
-                .find(|&index| text[index..].starts_with(char::is_whitespace))
-                .unwrap_or(text.len());
-            evidence.push_str(" Reason: ");
-            evidence.push_str(public_field(&text[..end]));
-            if !evidence.ends_with(['.', '!', '?']) {
-                evidence.push('.');
-            }
-        }
-        if !approval.skipped_gates.is_empty() {
-            evidence.push_str(" Skipped gates — ");
-            evidence.push_str(public_field(&approval.skipped_gates.join(", ")));
-            evidence.push('.');
-        }
-        if let Some(comment) = &approval.bugfix {
-            evidence.push(' ');
-            evidence.push_str(public_field(comment));
-        }
-        if !approval.accepted_findings.is_empty() {
-            use std::fmt::Write as _;
-            evidence.push_str(" Accepted findings by severity:");
-            for (severity, count) in &approval.accepted_findings {
-                // Writing into a String cannot fail.
-                write!(evidence, " {severity}={count}").expect("String formatting is infallible");
-            }
-            evidence.push('.');
-        }
+        let mut evidence = approval_text(approval, key, public_field);
+        // An earlier version may have posted the same approval with visible paths.
+        let original = approval_text(approval, key, |text| text);
         let output = self.invoke(None, "issue", &["show", reference])?;
-        let already_written = String::from_utf8_lossy(&output)
-            .lines()
-            .any(|line| line.trim() == evidence);
+        crate::history::comment(check.store, &mut evidence)?;
+        let already_written = String::from_utf8_lossy(&output).lines().any(|line| {
+            [&evidence, &original]
+                .into_iter()
+                .any(|text| crate::history::same_comment(line, text))
+        });
         let verify = || check.publication(approval.tested.as_str(), Some(approval), reference);
         verify()?;
         if current.status == "done" {
@@ -764,6 +794,19 @@ impl Tracker<'_> {
         complete: bool,
         check: crate::presence::Check<'_>,
     ) -> Result<(), DitError> {
+        crate::history::publish(check.store, check.run, complete, || {
+            self.post_integration(issue, receipt, complete, check)
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn post_integration(
+        &self,
+        issue: NonZeroU32,
+        receipt: &crate::integration::IntegrationReceipt,
+        complete: bool,
+        check: crate::presence::Check<'_>,
+    ) -> Result<(), DitError> {
         if let Self::Shared(shared) = self {
             return shared.publish_integration(issue, receipt, complete, check);
         }
@@ -775,7 +818,7 @@ impl Tracker<'_> {
         if current.id != receipt.issue || current.number != Some(issue) {
             return Err(DitError::IssueIdentity);
         }
-        let evidence = format!(
+        let mut evidence = format!(
             "Factory pull request {} for revision {} is {}.",
             pr.url,
             receipt.revision.as_str(),
@@ -785,10 +828,11 @@ impl Tracker<'_> {
                 crate::integration::PullRequestState::Merged => "merged",
             }
         );
+        crate::history::comment(check.store, &mut evidence)?;
         let output = self.invoke(None, "issue", &["show", &receipt.issue])?;
         let recorded = String::from_utf8_lossy(&output)
             .lines()
-            .any(|line| line.trim() == evidence);
+            .any(|line| crate::history::same_comment(line, &evidence));
         // After a recheck the delivered revision differs. The proof names the approved one.
         let verify = || check.publication(receipt.approved().as_str(), None, &receipt.issue);
         verify()?;

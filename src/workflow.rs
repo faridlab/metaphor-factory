@@ -1157,7 +1157,10 @@ fn execute_with_dispatch(
     let (claim, progress, archive) = match dispatch {
         Dispatch::Resume(_) | Dispatch::Substitute => {
             let mut restart = resume::check_dispatch(store, input, item.status, dispatch)?;
-            restart.take_over(store, input, tracker)?;
+            let confirmed = matches!(dispatch, Dispatch::Resume(true));
+            crate::history::resume(store, input.run, confirmed, || {
+                restart.take_over(store, input, tracker)
+            })?;
             if restart.reviewed {
                 return restart.publish(store, tracker, input, cancel);
             }

@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::{Action, Operator, Selection, Settings, fs, read};
+use super::{Action, Operator, Refused, Selection, Settings, fs, read};
 
 impl Settings {
     pub(in crate::workflow::weekly) fn for_deployment(
@@ -46,20 +46,24 @@ fn approved(root: &Path, expected: Option<&str>) -> Result<Selection> {
         let approval = read(&path)?;
         let id = approval["digest"]
             .as_str()
-            .context("missing approved digest")?;
+            .context(Refused::Evidence("missing approved digest"))?;
         if expected.is_none_or(|wanted| wanted == id) {
             candidates.push((
-                approval["at"].as_u64().context("missing approval time")?,
+                approval["at"]
+                    .as_u64()
+                    .context(Refused::Evidence("missing approval time"))?,
                 entry.path(),
                 id.to_owned(),
             ));
         }
     }
     candidates.sort_unstable();
-    let (at, dir, id) = candidates.pop().context("approved release required")?;
+    let (at, dir, id) = candidates
+        .pop()
+        .context(Refused::Evidence("approved release required"))?;
     ensure!(
         candidates.last().is_none_or(|other| other.0 < at),
-        "ambiguous approval time"
+        Refused::Evidence("ambiguous approval time")
     );
     let record = read(&dir.join("record.json"))?;
     let reason: Option<String> = serde_json::from_value(record["reason"].clone())?;

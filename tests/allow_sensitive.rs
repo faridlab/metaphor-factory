@@ -383,3 +383,18 @@ fn a_private_security_gate_refuses_sensitive_environment_overrides() -> Result<(
     document["gates"][0]["environment_variables"] = json!(["TEST_TOKEN"]);
     assert_rejected(&document, &["only the allowed checks"])
 }
+
+#[test]
+fn allowing_a_sensitive_variable_changes_the_policy_digest() -> Result<()> {
+    let mut definition = gate("fixture gate", &["TEST_TOKEN"], "true");
+    let digest = |gate: &Value| -> Result<Value> {
+        let bytes = serde_json::to_vec(&policy(std::slice::from_ref(gate)))?;
+        let plan = serde_json::to_value(Policy::decode(&bytes)?.plan())?;
+        Ok(plan["policy"].clone())
+    };
+    let before = digest(&definition)?;
+    assert!(before.is_string());
+    definition["allow_sensitive"] = json!(["TEST_TOKEN"]);
+    assert_ne!(digest(&definition)?, before);
+    Ok(())
+}

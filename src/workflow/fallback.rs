@@ -474,6 +474,14 @@ impl Store {
                   AND a.status IN ('failed','not_started') AND m.provider=?3 AND a.role IN (?2,'compatibility')))",
                 params![id,change.role.as_str(),change.from,change.to,change.reason,change.wait,
                     revision.as_str(),claimed && change.reason!="review_independence"]).map_err(StoreError::from)?;
+            crate::history::switch(
+                &tx,
+                input.run,
+                revision.as_str(),
+                &input.policy.digest,
+                [change.role.as_str(), change.from, change.to, change.reason],
+            )
+            .map_err(StoreError::from)?;
         }
         // A pre-claim attempt may have stopped while the run was still registered.
         tx.execute("DELETE FROM run_stops WHERE run_id=?1", [id])

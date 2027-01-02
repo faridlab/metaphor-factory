@@ -25,6 +25,8 @@ impl Store {
 
     // Writers hold the workflow lease across the read and all side effects.
     pub(super) fn update_report(&self, run: RunId, report: &Value) -> Result<()> {
+        let tx = crate::history::immediate(&self.connection)?;
+        crate::history::report(&tx, run, report)?;
         ensure!(
             self.connection.execute(
                 "UPDATE local_reports SET document=?2 WHERE run_id=?1",
@@ -32,6 +34,7 @@ impl Store {
             )? == 1,
             "missing local report"
         );
+        tx.commit()?;
         Ok(())
     }
 

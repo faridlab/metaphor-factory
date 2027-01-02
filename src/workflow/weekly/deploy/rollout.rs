@@ -58,7 +58,7 @@ impl Session<'_> {
         &self,
         release: &Release,
         practice: bool,
-        confirm: fn(&str) -> Result<()>,
+        confirm: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Record> {
         let started_ms = now()?;
         let production = self.host.config.kind == Kind::Production;
@@ -133,7 +133,7 @@ impl Session<'_> {
         &self,
         release: &Release,
         practice: bool,
-        confirm: fn(&str) -> Result<()>,
+        confirm: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Value> {
         let mut record = self.prepare(release, practice, confirm)?;
         let result = self.host.run(&["update", &release.version, "-y"]);
@@ -220,7 +220,7 @@ impl Session<'_> {
         record.view()
     }
 
-    pub fn back(&self, id: &str, confirm: fn(&str) -> Result<()>) -> Result<Value> {
+    pub fn back(&self, id: &str, confirm: impl FnOnce(&str) -> Result<()>) -> Result<Value> {
         let mut record = self.current()?.context("no deployment")?;
         if matches!(record.phase, Phase::Returning | Phase::Drilling) {
             return self.show();
@@ -229,7 +229,7 @@ impl Session<'_> {
             record.phase == Phase::Proposed
                 && record.view()?["digest"] == id
                 && record.configuration == self.host.binding,
-            "expected the current proposed deployment digest"
+            crate::history::Refused::Evidence("expected the current proposed deployment digest")
         );
         self.host.supported()?;
         eprintln!(

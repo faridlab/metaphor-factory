@@ -18,7 +18,7 @@ pub enum Disposition {
 }
 
 impl Disposition {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Accept => "accepted",
             Self::Reject => "rejected",
@@ -105,6 +105,7 @@ impl Store {
         if severity == "critical" && input.confirmation != Some(summary.as_str()) {
             return Err(ApprovalError::FindingConfirmation);
         }
+        crate::history::finding(&tx, run, input, &policy, attempt, &summary)?;
         let changed = tx.execute(
             "INSERT INTO finding_decisions (attempt_id, finding_id, revision, policy, disposition, operator, reason)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)

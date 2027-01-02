@@ -43,7 +43,7 @@ enum Method {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     presence: Method,
-    enrolment: PathBuf,
+    pub(crate) enrolment: PathBuf,
     key_file: Option<PathBuf>,
     helper: Option<PathBuf>,
 }

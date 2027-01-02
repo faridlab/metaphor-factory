@@ -648,6 +648,13 @@ impl Store {
                 reason
             ],
         )?;
+        crate::history::append(
+            &tx,
+            &crate::history::Entry::run("limit-raise", id).details(serde_json::json!({
+                "operator":operator, "reason":reason, "scope":scope.to_string(),
+                "metric":metric, "value":value, "previous":previous
+            })),
+        )?;
         if status == RunStatus::GateHeld {
             self.release_hold(id)?;
         }
@@ -678,6 +685,10 @@ impl Store {
                 )? == 1,
             "run is not held for a provider limit"
         );
+        crate::history::append(
+            &self.connection,
+            &crate::history::Entry::run("limit-release", id),
+        )?;
         self.restart_dispatch(id)?;
         Ok(())
     }

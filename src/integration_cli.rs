@@ -7,7 +7,7 @@ use crate::{Config, publish_integration, read_input, write_json};
 
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    id: RunId,
+    pub(crate) id: RunId,
     #[arg(long)]
     policy: PathBuf,
     /// Skip an earlier approval for a policy with `target_moved`.
@@ -66,7 +66,7 @@ pub(crate) fn integrate(args: &Args, config: &Config, stdout: impl Write) -> Res
         args.operator.as_deref(),
     );
     let _ = store.record_integration_result(id, result.is_ok());
-    if recheck && let Err(error) = &result {
+    if recheck && let Err(error) = result {
         let message = format!("{error:#}");
         if ![
             "repeat run integrate",
@@ -76,11 +76,15 @@ pub(crate) fn integrate(args: &Args, config: &Config, stdout: impl Write) -> Res
         .iter()
         .any(|hint| message.contains(*hint))
         {
-            anyhow::bail!(
+            let message = format!(
                 "{message}. Resolve this and repeat run integrate {} --policy FILE",
                 id.get()
             );
+            return Err(
+                metaphor_factory::integration::IntegrationError::Retry { message, error }.into(),
+            );
         }
+        return Err(error);
     }
     write_json(stdout, &result?)
 }
